@@ -1,0 +1,37 @@
+[package]
+name = "campfire"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Private peer-to-peer voice, chat, screen sharing and files for friends"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+bytes = "1"
+cpal = "0.18.2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow"] }
+iroh = "1.4.1"
+rand = "0.9"
+rfd = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs"] }
+moq-video = { version = "=0.1.23", default-features = false, features = ["capture"] }
+moq-net = "=0.3.23"
+moq-mux = "=0.10.24"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+wasapi = "0.27.0"
+windows-registry = "0.6.1"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[build-dependencies]
+winresource = "0.1"

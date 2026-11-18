@@ -1,0 +1,58 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod audio;
+mod contacts;
+mod desktop_audio;
+mod files;
+mod network;
+mod screen;
+mod steam;
+mod storage;
+mod ui_bits;
+mod video;
+mod video_gl;
+mod video_wire;
+
+fn main() {
+    if let Err(error) = launch() {
+        eprintln!("Campfire: {error:#}");
+        let _ = rfd::MessageDialog::new()
+            .set_title("Campfire — ошибка")
+            .set_description(format!("{error:#}"))
+            .set_level(rfd::MessageLevel::Error)
+            .show();
+        std::process::exit(1);
+    }
+}
+
+fn launch() -> anyhow::Result<()> {
+    let paths = storage::DataPaths::initialize()?;
+    let instance_lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(paths.root.join("Settings/application.lock"))?;
+    instance_lock.try_lock().map_err(|error| {
+        anyhow::anyhow!("Эта копия Campfire уже запущена или папка данных недоступна: {error}")
+    })?;
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("Campfire")
+            .with_icon(std::sync::Arc::new(eframe::egui::IconData {
+                rgba: include_bytes!("../assets/Campfire.rgba").to_vec(),
+                width: 64,
+                height: 64,
+            }))
+            .with_inner_size([1380.0, 900.0])
+            .with_min_inner_size([1000.0, 650.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Campfire",
+        options,
+        Box::new(move |cc| Ok(Box::new(app::Campfire::new(cc, paths)))),
+    )
+    .map_err(|error| anyhow::anyhow!("Не удалось открыть окно: {error}"))
+}

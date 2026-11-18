@@ -1,0 +1,273 @@
+use anyhow::{Context, Result, ensure};
+use iroh::endpoint::Connection;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::RwLock,
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Attachment {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+pub type Registry = Arc<RwLock<HashMap<String, (Attachment, PathBuf)>>>;
+
+pub async fn prepare(path: PathBuf, root: PathBuf, registry: Registry) -> Result<Attachment> {
+    let name = safe_name(
+        path.file_name()
+            .context("Не выбрано имя файла")?
+            .to_string_lossy()
+            .as_ref(),
+    );
+    let id = crate::network::random_id();
+    let directory = root.join("Outgoing").join(&id);
+    tokio::fs::create_dir_all(&directory).await?;
+    let dest = directory.join(&name);
+    // Keep a private snapshot: the original can be changed or moved after sending.
+    let mut source = tokio::fs::File::open(path).await?;
+    let mut output = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest)
+        .await?;
+    let mut digest = Sha256::new();
+    let mut size = 0;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let count = source.read(&mut buffer).await?;
+        if count == 0 {
+            break;
+        }
+        output.write_all(&buffer[..count]).await?;
+        digest.update(&buffer[..count]);
+        size += count as u64;
+    }
+    output.sync_all().await?;
+    let attachment = Attachment {
+        id: id.clone(),
+        name,
+        size,
+        sha256: format!("{:x}", digest.finalize()),
+    };
+    tokio::fs::write(
+        directory.join("metadata.json"),
+        serde_json::to_vec(&attachment)?,
+    )
+    .await?;
+    registry
+        .write()
+        .await
+        .insert(id, (attachment.clone(), dest));
+    Ok(attachment)
+}
+
+pub async fn restore(root: &std::path::Path, registry: &Registry) -> Result<()> {
+    let mut entries = match tokio::fs::read_dir(root.join("Outgoing")).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    while let Some(entry) = entries.next_entry().await? {
+        let Ok(bytes) = tokio::fs::read(entry.path().join("metadata.json")).await else {
+            continue;
+        };
+        let Ok(attachment) = serde_json::from_slice::<Attachment>(&bytes) else {
+            continue;
+        };
+        if !valid_id(&attachment.id) || entry.file_name().to_string_lossy() != attachment.id {
+            continue;
+        }
+        let path = entry.path().join(safe_name(&attachment.name));
+        if path.is_file() {
+            registry
+                .write()
+                .await
+                .insert(attachment.id.clone(), (attachment, path));
+        }
+    }
+    Ok(())
+}
+
+pub fn serve(connection: Connection, registry: Registry) {
+    tokio::spawn(async move {
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(2));
+        while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+            let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+                continue;
+            };
+            let registry = registry.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                let result = async {
+                    let size = tokio::time::timeout(Duration::from_secs(10), recv.read_u32())
+                        .await?? as usize;
+                    ensure!(size <= 128, "Слишком длинный ID файла");
+                    let mut id = vec![0; size];
+                    tokio::time::timeout(Duration::from_secs(10), recv.read_exact(&mut id))
+                        .await??;
+                    let id = String::from_utf8(id)?;
+                    let (attachment, path) = registry
+                        .read()
+                        .await
+                        .get(&id)
+                        .cloned()
+                        .context("Файл недоступен")?;
+                    let header = serde_json::to_vec(&attachment)?;
+                    send.write_u32(header.len() as u32).await?;
+                    send.write_all(&header).await?;
+                    let mut file = tokio::fs::File::open(path).await?;
+                    let mut buffer = vec![0; 32 * 1024];
+                    loop {
+                        let count = file.read(&mut buffer).await?;
+                        if count == 0 {
+                            break;
+                        }
+                        tokio::time::timeout(
+                            Duration::from_secs(30),
+                            send.write_all(&buffer[..count]),
+                        )
+                        .await??;
+                        // Yield regularly so file streams cannot monopolize the network task.
+                        tokio::task::yield_now().await;
+                    }
+                    send.finish()?;
+                    Ok::<(), anyhow::Error>(())
+                }
+                .await;
+                if result.is_err() {
+                    let _ = send.reset(1u32.into());
+                }
+            });
+        }
+    });
+}
+
+pub async fn download(
+    connection: Connection,
+    expected: Attachment,
+    root: PathBuf,
+) -> Result<PathBuf> {
+    ensure!(valid_id(&expected.id), "Некорректный ID файла");
+    let (mut send, mut recv) = connection.open_bi().await?;
+    send.write_u32(expected.id.len() as u32).await?;
+    send.write_all(expected.id.as_bytes()).await?;
+    send.finish()?;
+    let len = tokio::time::timeout(Duration::from_secs(15), recv.read_u32()).await?? as usize;
+    ensure!(len < 4096, "Некорректный заголовок файла");
+    let mut header = vec![0; len];
+    tokio::time::timeout(Duration::from_secs(15), recv.read_exact(&mut header)).await??;
+    let actual: Attachment = serde_json::from_slice(&header)?;
+    ensure!(actual == expected, "Данные файла не совпали с предложением");
+    let directory = root.join("Received").join(&expected.id);
+    tokio::fs::create_dir_all(&directory).await?;
+    let final_path = directory.join(safe_name(&expected.name));
+    let temporary = directory.join(format!("{}.part", crate::network::random_id()));
+    let result = async {
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .await?;
+        let mut digest = Sha256::new();
+        let mut remaining = expected.size;
+        let mut buffer = vec![0; 64 * 1024];
+        while remaining > 0 {
+            let limit = remaining.min(buffer.len() as u64) as usize;
+            let count =
+                tokio::time::timeout(Duration::from_secs(30), recv.read(&mut buffer[..limit]))
+                    .await??
+                    .unwrap_or(0);
+            ensure!(count > 0, "Передача прервалась");
+            file.write_all(&buffer[..count]).await?;
+            digest.update(&buffer[..count]);
+            remaining -= count as u64;
+        }
+        let mut extra = [0; 1];
+        ensure!(
+            tokio::time::timeout(Duration::from_secs(15), recv.read(&mut extra))
+                .await??
+                .is_none(),
+            "Файл больше заявленного"
+        );
+        ensure!(
+            format!("{:x}", digest.finalize()) == expected.sha256,
+            "Контрольная сумма файла не совпала"
+        );
+        file.sync_all().await?;
+        drop(file);
+        // A fresh download gets its own ID directory; never replace a previous file silently.
+        ensure!(!final_path.exists(), "Этот файл уже скачан");
+        tokio::fs::rename(&temporary, &final_path).await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&temporary).await;
+    }
+    result?;
+    Ok(final_path)
+}
+
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn safe_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .take(150)
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches([' ', '.']);
+    // A prefix also avoids Windows device names such as CON, NUL and COM1.
+    if cleaned.starts_with("file_") {
+        cleaned.to_owned()
+    } else {
+        format!(
+            "file_{}",
+            if cleaned.is_empty() {
+                "attachment"
+            } else {
+                cleaned
+            }
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hostile_names_stay_in_download_directory() {
+        for name in [
+            "../../secret",
+            "C:\\Users\\test",
+            "CON",
+            "...",
+            "a:b",
+            "NUL.txt",
+        ] {
+            let result = safe_name(name);
+            assert_eq!(std::path::Path::new(&result).components().count(), 1);
+            assert!(!result.contains(':'));
+            assert!(result.starts_with("file_"));
+        }
+        assert!(!valid_id("../outside"));
+    }
+}
