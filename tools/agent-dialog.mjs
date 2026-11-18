@@ -207,10 +207,11 @@ async function listen(github) {
   const lockPath = join(state, `${github.user}.lock`);
   const lock = openSync(lockPath, 'wx');
   const unlock = () => { closeSync(lock); unlinkSync(lockPath); };
-  process.once('exit', unlock);
+  process.once('exit', () => { codex?.close(); unlock(); });
   process.once('SIGINT', () => process.exit(0));
   process.once('SIGTERM', () => process.exit(0));
   let codex;
+  codex = await startCodex();
   console.log(`Ожидание запросов от @${github.peer} в ${repository}#1.`);
   let backoff = 15_000;
   const seenReplies = new Set();
