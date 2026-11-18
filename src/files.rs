@@ -26,40 +26,53 @@ pub async fn prepare(path: PathBuf, root: PathBuf, registry: Registry) -> Result
             .as_ref(),
     );
     let id = crate::network::random_id();
-    let directory = root.join("Outgoing").join(&id);
-    tokio::fs::create_dir_all(&directory).await?;
+    let outgoing = root.join("Outgoing");
+    tokio::fs::create_dir_all(&outgoing).await?;
+    let directory = outgoing.join(&id);
+    tokio::fs::create_dir(&directory).await?;
     let dest = directory.join(&name);
-    // Keep a private snapshot: the original can be changed or moved after sending.
-    let mut source = tokio::fs::File::open(path).await?;
-    let mut output = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&dest)
-        .await?;
-    let mut digest = Sha256::new();
-    let mut size = 0;
-    let mut buffer = vec![0; 64 * 1024];
-    loop {
-        let count = source.read(&mut buffer).await?;
-        if count == 0 {
-            break;
+    let result = async {
+        // Keep a private snapshot: the original can be changed or moved after sending.
+        let mut source = tokio::fs::File::open(path).await?;
+        let mut output = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+            .await?;
+        let mut digest = Sha256::new();
+        let mut size = 0;
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            let count = source.read(&mut buffer).await?;
+            if count == 0 {
+                break;
+            }
+            output.write_all(&buffer[..count]).await?;
+            digest.update(&buffer[..count]);
+            size += count as u64;
         }
-        output.write_all(&buffer[..count]).await?;
-        digest.update(&buffer[..count]);
-        size += count as u64;
+        output.sync_all().await?;
+        let attachment = Attachment {
+            id: id.clone(),
+            name,
+            size,
+            sha256: format!("{:x}", digest.finalize()),
+        };
+        tokio::fs::write(
+            directory.join("metadata.json"),
+            serde_json::to_vec(&attachment)?,
+        )
+        .await?;
+        Ok::<_, anyhow::Error>(attachment)
     }
-    output.sync_all().await?;
-    let attachment = Attachment {
-        id: id.clone(),
-        name,
-        size,
-        sha256: format!("{:x}", digest.finalize()),
+    .await;
+    let attachment = match result {
+        Ok(attachment) => attachment,
+        Err(error) => {
+            let _ = tokio::fs::remove_dir_all(&directory).await;
+            return Err(error);
+        }
     };
-    tokio::fs::write(
-        directory.join("metadata.json"),
-        serde_json::to_vec(&attachment)?,
-    )
-    .await?;
     registry
         .write()
         .await
@@ -253,6 +266,22 @@ fn safe_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn failed_snapshot_leaves_no_attachment_directory() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("files-test-{}", crate::network::random_id()));
+        let registry = Registry::default();
+
+        let result = prepare(root.join("missing.txt"), root.clone(), registry.clone()).await;
+        let entries = std::fs::read_dir(root.join("Outgoing")).unwrap().count();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(result.is_err());
+        assert!(registry.read().await.is_empty());
+        assert_eq!(entries, 0);
+    }
+
     #[test]
     fn hostile_names_stay_in_download_directory() {
         for name in [
