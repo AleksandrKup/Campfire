@@ -41,9 +41,10 @@ fn notification_mute_preserves_voice_and_screen_output() {
         deafened: Arc::new(AtomicBool::new(false)),
         output_rate: VOICE_SAMPLE_RATE,
         channels: 2,
+        echo_render: None,
     };
     let mut output = [0.0; 16];
-    playback.render_output(&mut output, |sample| sample);
+    playback.render_output(&mut output, 0, |sample| sample);
     assert!(output.iter().all(|sample| (*sample - 0.5).abs() < 1e-6));
     set_notification_gains(&mut mixer.lock().unwrap(), 200);
     let channels = mixer.lock().unwrap();
@@ -94,16 +95,17 @@ fn output_mixer_drains_voice_buffer_in_order_and_mute_clears_it() {
         deafened: Arc::new(AtomicBool::new(false)),
         output_rate: VOICE_SAMPLE_RATE,
         channels: 2,
+        echo_render: None,
     };
     let mut output = vec![0.0; VOICE_SAMPLES_PER_PACKET * 2];
     // A suspended output must not consume the queue shared with its replacement.
     playback.enabled.store(false, Ordering::Relaxed);
-    playback.render_output(&mut output, |sample| sample);
+    playback.render_output(&mut output, 0, |sample| sample);
     assert!(output.iter().all(|sample| *sample == 0.0));
     playback.enabled.store(true, Ordering::Relaxed);
     for (sequence, packet) in packets.iter().enumerate() {
         let expected = reference_decoder.decode(sequence as u64, Some(packet));
-        playback.render_output(&mut output, |sample| sample);
+        playback.render_output(&mut output, 0, |sample| sample);
         for (frame, sample) in output.as_chunks::<2>().0.iter().zip(expected) {
             assert_eq!(*frame, [sample.clamp(-1.0, 1.0); 2]);
         }
@@ -114,7 +116,7 @@ fn output_mixer_drains_voice_buffer_in_order_and_mute_clears_it() {
         .get_mut("friend")
         .unwrap()
         .set_gain(0.0);
-    playback.render_output(&mut output, |sample| sample);
+    playback.render_output(&mut output, 0, |sample| sample);
     assert!(output.iter().all(|sample| *sample == 0.0));
     assert!(mixer.lock().unwrap()["friend"].voice_playback.is_none());
 }
@@ -233,9 +235,10 @@ fn friends_can_be_amplified_independently_and_muted_immediately() {
         deafened: Arc::new(AtomicBool::new(false)),
         output_rate: VOICE_SAMPLE_RATE,
         channels: 2,
+        echo_render: None,
     };
     let mut frame = [0.0; 2];
-    output.render_output(&mut frame, |sample| sample);
+    output.render_output(&mut frame, 0, |sample| sample);
     assert_eq!(frame, [0.3125; 2]);
     mixer
         .lock()
@@ -243,7 +246,7 @@ fn friends_can_be_amplified_independently_and_muted_immediately() {
         .get_mut("alice")
         .unwrap()
         .set_gain(0.0);
-    output.render_output(&mut frame, |sample| sample);
+    output.render_output(&mut frame, 0, |sample| sample);
     assert_eq!(frame, [0.0625; 2]);
     assert_eq!(mixer.lock().unwrap()["bob"].gain, 0.5);
 }
@@ -272,41 +275,42 @@ fn voice_activation_filters_packets_and_mute_clears_the_release_tail() {
         activation_gate: crate::media::voice_activation::ActivationGate::default(),
         transmitting: Arc::new(AtomicBool::new(false)),
         input_clipped: Arc::new(AtomicBool::new(false)),
+        echo_capture: None,
     };
-    capture.packetize_input(&[0.01; 320], |sample| sample);
+    capture.packetize_input(&[0.01; 320], 0, |sample| sample);
     assert!(receiver.try_recv().is_err());
     assert!(!capture.transmitting.load(Ordering::Relaxed));
     assert!(capture.level.load(Ordering::Relaxed) != 0);
-    capture.packetize_input(&[0.5; 320], |sample| sample);
+    capture.packetize_input(&[0.5; 320], 0, |sample| sample);
     let packet = receiver.try_recv().unwrap();
     assert_eq!(
         voice_codec::VoiceHeader::parse(&packet).unwrap().sequence,
         0
     );
     for expected_sequence in [1, 2] {
-        capture.packetize_input(&[0.01; 320], |sample| sample);
+        capture.packetize_input(&[0.01; 320], 0, |sample| sample);
         let packet = receiver.try_recv().unwrap();
         assert_eq!(
             voice_codec::VoiceHeader::parse(&packet).unwrap().sequence,
             expected_sequence
         );
     }
-    capture.packetize_input(&[0.01; 320], |sample| sample);
+    capture.packetize_input(&[0.01; 320], 0, |sample| sample);
     assert!(receiver.try_recv().is_err());
-    capture.packetize_input(&[0.5; 320], |sample| sample);
+    capture.packetize_input(&[0.5; 320], 0, |sample| sample);
     assert!(receiver.try_recv().is_ok());
-    capture.packetize_input(&[0.5; 160], |sample| sample);
+    capture.packetize_input(&[0.5; 160], 0, |sample| sample);
     capture.muted.store(true, Ordering::Relaxed);
-    capture.packetize_input(&[0.5; 320], |sample| sample);
+    capture.packetize_input(&[0.5; 320], 0, |sample| sample);
     capture.muted.store(false, Ordering::Relaxed);
-    capture.packetize_input(&[0.01; 320], |sample| sample);
+    capture.packetize_input(&[0.01; 320], 0, |sample| sample);
     assert!(receiver.try_recv().is_err());
     assert!(!capture.transmitting.load(Ordering::Relaxed));
     capture.voice_activation.store(
         crate::media::voice_activation::VoiceActivation::default().encode(),
         Ordering::Relaxed,
     );
-    capture.packetize_input(&[0.01; 320], |sample| sample);
+    capture.packetize_input(&[0.01; 320], 0, |sample| sample);
     assert!(voice_codec::VoiceHeader::parse(&receiver.try_recv().unwrap()).is_some());
 }
 
@@ -333,8 +337,9 @@ fn capture_resampling_gain_clipping_and_mute_preserve_packet_format() {
         activation_gate: crate::media::voice_activation::ActivationGate::default(),
         transmitting: Arc::new(AtomicBool::new(false)),
         input_clipped: Arc::new(AtomicBool::new(false)),
+        echo_capture: None,
     };
-    capture.packetize_input(&vec![0.5f32; 1920], |sample| sample);
+    capture.packetize_input(&vec![0.5f32; 1920], 0, |sample| sample);
     let packet = receiver.try_recv().unwrap();
     let (header, payload) = voice_codec::parse_packet(&packet).unwrap();
     assert_eq!(header.sequence, 0);
@@ -346,7 +351,7 @@ fn capture_resampling_gain_clipping_and_mute_preserve_packet_format() {
     capture
         .input_gain
         .store(2.0f32.to_bits(), Ordering::Relaxed);
-    capture.packetize_input(&vec![0.75; 1920], |sample| sample);
+    capture.packetize_input(&vec![0.75; 1920], 0, |sample| sample);
     let packet = receiver.try_recv().unwrap();
     assert_eq!(
         voice_codec::VoiceHeader::parse(&packet).unwrap().sequence,
@@ -357,7 +362,7 @@ fn capture_resampling_gain_clipping_and_mute_preserve_packet_format() {
     capture
         .input_gain
         .store(0.0f32.to_bits(), Ordering::Relaxed);
-    capture.packetize_input(&vec![0.75; 1920], |sample| sample);
+    capture.packetize_input(&vec![0.75; 1920], 0, |sample| sample);
     let packet = receiver.try_recv().unwrap();
     assert_eq!(
         voice_codec::VoiceHeader::parse(&packet).unwrap().sequence,
@@ -366,7 +371,7 @@ fn capture_resampling_gain_clipping_and_mute_preserve_packet_format() {
     assert!(!capture.input_clipped.load(Ordering::Relaxed));
     assert_eq!(capture.level.load(Ordering::Relaxed), 0);
     muted.store(true, Ordering::Relaxed);
-    capture.packetize_input(&vec![0.5; 1920], |sample| sample);
+    capture.packetize_input(&vec![0.5; 1920], 0, |sample| sample);
     assert!(receiver.try_recv().is_err());
 }
 #[test]
@@ -390,16 +395,17 @@ fn stream_volume_is_independent_of_voice() {
         deafened: deafened.clone(),
         output_rate: 16_000,
         channels: 2,
+        echo_render: None,
     };
     let mut output = vec![0.0; 16];
-    playback.render_output(&mut output, |sample| sample);
+    playback.render_output(&mut output, 0, |sample| sample);
     assert_eq!(output[0], 0.25);
     assert_eq!(output[1], 0.5);
     mixer.lock().unwrap().get_mut("screen:friend").unwrap().gain = 1.0;
-    playback.render_output(&mut output, |sample| sample);
+    playback.render_output(&mut output, 0, |sample| sample);
     assert_eq!(output[0], 0.5);
     assert_eq!(output[1], 1.0);
     deafened.store(true, Ordering::Relaxed);
-    playback.render_output(&mut output, |sample| sample);
+    playback.render_output(&mut output, 0, |sample| sample);
     assert!(output.iter().all(|&sample| sample == 0.0));
 }

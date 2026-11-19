@@ -1,4 +1,5 @@
 use super::Audio;
+use super::echo::EchoCapture;
 use crate::media::voice_codec::{
     self, FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET, SAMPLE_RATE as VOICE_SAMPLE_RATE,
 };
@@ -27,6 +28,7 @@ pub(super) struct MicrophonePacketizer {
     pub(super) activation_gate: crate::media::voice_activation::ActivationGate,
     pub(super) transmitting: Arc<AtomicBool>,
     pub(super) input_clipped: Arc<AtomicBool>,
+    pub(super) echo_capture: Option<EchoCapture>,
 }
 impl MicrophonePacketizer {
     pub(super) fn new(
@@ -53,9 +55,15 @@ impl MicrophonePacketizer {
             activation_gate: crate::media::voice_activation::ActivationGate::default(),
             transmitting: audio.transmitting.clone(),
             input_clipped: audio.input_clipped.clone(),
+            echo_capture: Some(EchoCapture::new(audio.echo_reference.clone())),
         })
     }
-    pub(super) fn packetize_input<T: Copy>(&mut self, data: &[T], convert: impl Fn(T) -> f32) {
+    pub(super) fn packetize_input<T: Copy>(
+        &mut self,
+        data: &[T],
+        capture_delay_ms: i32,
+        convert: impl Fn(T) -> f32,
+    ) {
         if self.muted.load(Ordering::Relaxed) || self.deafened.load(Ordering::Relaxed) {
             self.pending.clear();
             self.activation_gate.reset();
@@ -78,6 +86,9 @@ impl MicrophonePacketizer {
                 self.phase -= self.rate;
                 self.pending.push((mono.clamp(-1.0, 1.0) * 32767.0) as i16);
                 if self.pending.len() == VOICE_SAMPLES_PER_PACKET {
+                    if let Some(echo) = &mut self.echo_capture {
+                        echo.process(&mut self.pending, capture_delay_ms);
+                    }
                     let allowed = self
                         .activation_gate
                         .permits_packet(&self.pending, activation);
@@ -127,6 +138,7 @@ pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
         activation_gate: crate::media::voice_activation::ActivationGate::default(),
         transmitting: Arc::new(AtomicBool::new(false)),
         input_clipped: Arc::new(AtomicBool::new(false)),
+        echo_capture: None,
     };
     let samples: Vec<f32> = (0..VOICE_SAMPLE_RATE * 2)
         .map(|sample_index| {
@@ -134,7 +146,7 @@ pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
                 * 0.05
         })
         .collect();
-    capture.packetize_input(&samples, |sample| sample);
+    capture.packetize_input(&samples, 0, |sample| sample);
     let mut packets = Vec::new();
     while let Ok(packet) = receiver.try_recv() {
         packets.push(packet);

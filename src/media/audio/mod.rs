@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 
 mod capture;
 mod devices;
+mod echo;
 mod playback;
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,7 @@ pub struct Audio {
     output: PreparedOutput,
     output_device_id: String,
     mixer: Mixer,
+    echo_reference: Arc<echo::EchoReference>,
     pub muted: Arc<AtomicBool>,
     pub deafened: Arc<AtomicBool>,
     pub level: Arc<AtomicU32>,
@@ -46,9 +48,15 @@ impl Audio {
         let muted = Arc::new(AtomicBool::new(true));
         let deafened = Arc::new(AtomicBool::new(false));
         let level = Arc::new(AtomicU32::new(0));
+        let echo_reference = Arc::new(echo::EchoReference::default());
         let (error_sender, errors) = std::sync::mpsc::channel();
-        let output =
-            PreparedOutput::prepare(output_id, mixer.clone(), deafened.clone(), &error_sender)?;
+        let output = PreparedOutput::prepare(
+            output_id,
+            mixer.clone(),
+            deafened.clone(),
+            echo_reference.clone(),
+            &error_sender,
+        )?;
         output.start()?;
         Ok(Self {
             input: None,
@@ -56,6 +64,7 @@ impl Audio {
             output,
             output_device_id: output_id.to_owned(),
             mixer,
+            echo_reference,
             muted,
             deafened,
             level,
@@ -83,9 +92,11 @@ impl Audio {
             output_id,
             self.mixer.clone(),
             self.deafened.clone(),
+            self.echo_reference.clone(),
             &self.error_sender,
         )?;
         self.output.pause();
+        self.echo_reference.clear();
         if let Err(error) = replacement.start() {
             if let Err(rollback) = self.output.start() {
                 return Err(error.context(format!(
@@ -131,6 +142,9 @@ impl Audio {
             (percent.min(200) as f32 / 100.0).to_bits(),
             Ordering::Relaxed,
         );
+    }
+    pub fn set_echo_cancellation(&self, enabled: bool) {
+        self.echo_reference.set_enabled(enabled);
     }
     pub fn set_voice_activation(
         &self,

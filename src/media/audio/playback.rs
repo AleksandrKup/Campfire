@@ -100,16 +100,31 @@ pub(super) struct OutputMixer {
     pub(super) deafened: Arc<AtomicBool>,
     pub(super) output_rate: u32,
     pub(super) channels: usize,
+    pub(super) echo_render: Option<super::echo::EchoRender>,
 }
 
 impl OutputMixer {
-    pub(super) fn render_output<T: Copy>(&mut self, data: &mut [T], convert: impl Fn(f32) -> T) {
+    pub(super) fn render_output<T: Copy>(
+        &mut self,
+        data: &mut [T],
+        playback_delay_ms: i32,
+        convert: impl Fn(f32) -> T,
+    ) {
         if !self.enabled.load(Ordering::Relaxed) {
             data.fill(convert(0.0));
             return;
         }
+        let mut echo_render = self
+            .echo_render
+            .as_mut()
+            .and_then(|reference| reference.active().then_some(reference));
         let Ok(mut voices) = self.mixer.try_lock() else {
             data.fill(convert(0.0));
+            if let Some(reference) = &mut echo_render {
+                for _ in 0..data.len() / self.channels {
+                    reference.push(0.0, playback_delay_ms);
+                }
+            }
             return;
         };
         let deafened = self.deafened.load(Ordering::Relaxed);
@@ -139,14 +154,22 @@ impl OutputMixer {
             if deafened {
                 mixed = [0.0; 2];
             }
+            let reference_sample;
             if self.channels == 1 {
-                frame[0] = convert(((mixed[0] + mixed[1]) * 0.5).clamp(-1.0, 1.0));
+                reference_sample = ((mixed[0] + mixed[1]) * 0.5).clamp(-1.0, 1.0);
+                frame[0] = convert(reference_sample);
             } else {
-                frame[0] = convert(mixed[0].clamp(-1.0, 1.0));
-                frame[1] = convert(mixed[1].clamp(-1.0, 1.0));
+                let left = mixed[0].clamp(-1.0, 1.0);
+                let right = mixed[1].clamp(-1.0, 1.0);
+                frame[0] = convert(left);
+                frame[1] = convert(right);
+                reference_sample = (left + right) * 0.5;
                 for sample in frame.iter_mut().skip(2) {
                     *sample = convert(0.0);
                 }
+            }
+            if let Some(reference) = &mut echo_render {
+                reference.push(reference_sample, playback_delay_ms);
             }
         }
     }

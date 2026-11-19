@@ -87,6 +87,26 @@ impl Campfire {
     }
 
     pub(super) fn draw_voice_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(
+            interface,
+            "Обработка микрофона",
+            |interface| {
+                if settings_ui::row(
+                    interface,
+                    "Подавление эха",
+                    "Уменьшает попадание звука Campfire из колонок в микрофон.",
+                    |interface, _| {
+                        settings_ui::toggle(
+                            interface,
+                            "Подавление эха",
+                            &mut self.settings.echo_cancellation,
+                        )
+                    },
+                ) {
+                    self.settings_changed_at = Some(Instant::now());
+                }
+            },
+        );
         settings_ui::section(interface, "Активация голоса", |interface| {
             if crate::ui::voice_activation::controls(
                 interface,
