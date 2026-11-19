@@ -1,10 +1,19 @@
 use super::{Action, Campfire};
+use crate::ui::interface_scale::InterfaceScale;
 use crate::ui::settings::{self as settings_ui, SettingsPage};
 use crate::ui::theme::{MUTED, RED};
 use eframe::egui::{self, RichText};
 use std::time::Instant;
 
 impl Campfire {
+    pub(super) fn set_interface_scale(&mut self, context: &egui::Context, scale: InterfaceScale) {
+        if self.settings.interface_scale != scale {
+            self.settings.interface_scale = scale;
+            scale.apply(context);
+            self.settings_changed_at = Some(Instant::now());
+        }
+    }
+
     pub(super) fn save_settings(&mut self) {
         self.context
             .send_viewport_cmd(egui::ViewportCommand::Title(format!(
@@ -66,6 +75,15 @@ impl Campfire {
     }
 
     fn draw_application_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(interface, "Интерфейс", |interface| {
+            let scale = settings_ui::row(
+                interface,
+                "Масштаб",
+                "100% соответствует масштабу Windows.",
+                |interface, width| self.settings.interface_scale.picker(interface, width),
+            );
+            self.set_interface_scale(interface.ctx(), scale);
+        });
         settings_ui::section(interface, "Диагностика", |interface| {
             interface.label("Версия приложения, настройки медиа и счётчики текущего сеанса.");
             if interface.button("Сохранить отчёт").clicked() {

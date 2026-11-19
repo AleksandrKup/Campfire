@@ -1,6 +1,6 @@
 use crate::{
     talk_shortcut::TalkShortcut,
-    ui::{settings as settings_ui, theme::MUTED},
+    ui::{interface_scale::InterfaceScale, settings as settings_ui, theme::MUTED},
 };
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers, RichText};
 
@@ -13,15 +13,21 @@ pub(crate) enum Shortcut {
     Mute,
     Deafen,
     Fullscreen,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
 }
 
 impl Shortcut {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 8] = [
         Self::Settings,
         Self::Search,
         Self::Mute,
         Self::Deafen,
         Self::Fullscreen,
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::ZoomReset,
     ];
 
     fn binding(self) -> KeyboardShortcut {
@@ -32,6 +38,9 @@ impl Shortcut {
             Self::Mute => KeyboardShortcut::new(voice_modifiers, Key::M),
             Self::Deafen => KeyboardShortcut::new(voice_modifiers, Key::D),
             Self::Fullscreen => KeyboardShortcut::new(Modifiers::NONE, Key::F11),
+            Self::ZoomIn => KeyboardShortcut::new(Modifiers::CTRL, Key::Plus),
+            Self::ZoomOut => KeyboardShortcut::new(Modifiers::CTRL, Key::Minus),
+            Self::ZoomReset => KeyboardShortcut::new(Modifiers::CTRL, Key::Num0),
         }
     }
 
@@ -42,16 +51,19 @@ impl Shortcut {
             Self::Mute => "Включить или выключить микрофон",
             Self::Deafen => "Включить или выключить звук звонка",
             Self::Fullscreen => "Полноэкранный режим",
+            Self::ZoomIn => "Увеличить масштаб",
+            Self::ZoomOut => "Уменьшить масштаб",
+            Self::ZoomReset => "Сбросить масштаб",
         }
     }
 
-    fn reserved_for_talk(self, talk: TalkShortcut) -> bool {
-        let modifiers = self.binding().modifiers;
+    fn reserved_for_talk(self, talk: TalkShortcut, modifiers: Modifiers) -> bool {
         let overlaps = match (talk.virtual_key, self) {
             (RIGHT_CONTROL_VIRTUAL_KEY, _) => modifiers.ctrl,
             (key, Self::Search) => key == u16::from(b'F'),
             (key, Self::Mute) => key == u16::from(b'M'),
             (key, Self::Deafen) => key == u16::from(b'D'),
+            (key, Self::ZoomReset) => key == u16::from(b'0'),
             _ => false,
         };
         overlaps
@@ -61,10 +73,9 @@ impl Shortcut {
     }
 
     pub(crate) fn take(self, input: &mut egui::InputState, talk: Option<TalkShortcut>) -> bool {
-        if !input.focused || talk.is_some_and(|talk| self.reserved_for_talk(talk)) {
+        if !input.focused {
             return false;
         }
-        let binding = self.binding();
         let mut pressed = false;
         input.events.retain(|event| {
             if let Event::Key {
@@ -74,11 +85,8 @@ impl Shortcut {
                 pressed: true,
                 repeat,
             } = event
-                && physical_key.unwrap_or(*key) == binding.logical_key
-                && modifiers.ctrl == binding.modifiers.ctrl
-                && modifiers.shift == binding.modifiers.shift
-                && modifiers.alt == binding.modifiers.alt
-                && !modifiers.mac_cmd
+                && self.matches(physical_key.unwrap_or(*key), *modifiers)
+                && !talk.is_some_and(|talk| self.reserved_for_talk(talk, *modifiers))
             {
                 pressed |= !repeat;
                 return false;
@@ -87,14 +95,46 @@ impl Shortcut {
         });
         pressed
     }
+
+    fn matches(self, key: Key, modifiers: Modifiers) -> bool {
+        if matches!(self, Self::ZoomIn) && matches!(key, Key::Plus | Key::Equals) {
+            return modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd;
+        }
+        let binding = self.binding();
+        key == binding.logical_key
+            && modifiers.ctrl == binding.modifiers.ctrl
+            && modifiers.shift == binding.modifiers.shift
+            && modifiers.alt == binding.modifiers.alt
+            && !modifiers.mac_cmd
+    }
+}
+
+pub(crate) fn interface_scale(
+    input: &mut egui::InputState,
+    talk: Option<TalkShortcut>,
+    current: InterfaceScale,
+) -> InterfaceScale {
+    if Shortcut::ZoomReset.take(input, talk) {
+        return InterfaceScale::default();
+    }
+    match (
+        Shortcut::ZoomIn.take(input, talk),
+        Shortcut::ZoomOut.take(input, talk),
+    ) {
+        (true, false) => current.increased(),
+        (false, true) => current.decreased(),
+        _ => current,
+    }
 }
 
 pub(crate) fn show(interface: &mut egui::Ui, talk: Option<TalkShortcut>) {
     settings_ui::section(interface, "Горячие клавиши", |interface| {
         for shortcut in Shortcut::ALL {
             settings_ui::row(interface, shortcut.label(), "", |interface, _| {
-                let keys = interface.ctx().format_shortcut(&shortcut.binding());
-                let reserved = talk.is_some_and(|talk| shortcut.reserved_for_talk(talk));
+                let binding = shortcut.binding();
+                let keys = interface.ctx().format_shortcut(&binding);
+                let reserved =
+                    talk.is_some_and(|talk| shortcut.reserved_for_talk(talk, binding.modifiers));
                 interface
                     .label(RichText::new(keys).monospace().color(MUTED))
                     .on_hover_text(if reserved {
@@ -168,7 +208,78 @@ mod tests {
             virtual_key: RIGHT_CONTROL_VIRTUAL_KEY,
             ..talk
         };
-        assert!(Shortcut::Settings.reserved_for_talk(right_control));
-        assert!(!Shortcut::Fullscreen.reserved_for_talk(right_control));
+        assert!(Shortcut::Settings.reserved_for_talk(right_control, Modifiers::CTRL));
+        assert!(!Shortcut::Fullscreen.reserved_for_talk(right_control, Modifiers::NONE));
+    }
+
+    #[test]
+    fn zoom_keeps_saved_scale_when_push_to_talk_reserves_the_chord() {
+        let scale = serde_json::from_str("125").unwrap();
+        for (key, modifiers, talk) in [
+            (
+                Key::Num0,
+                Modifiers::CTRL,
+                TalkShortcut {
+                    virtual_key: u16::from(b'0'),
+                    ..Default::default()
+                },
+            ),
+            (
+                Key::Num0,
+                Modifiers::CTRL,
+                TalkShortcut {
+                    virtual_key: u16::from(b'0'),
+                    control: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                Key::Minus,
+                Modifiers::CTRL,
+                TalkShortcut {
+                    virtual_key: RIGHT_CONTROL_VIRTUAL_KEY,
+                    ..Default::default()
+                },
+            ),
+            (
+                Key::Equals,
+                Modifiers::CTRL | Modifiers::SHIFT,
+                TalkShortcut {
+                    virtual_key: RIGHT_CONTROL_VIRTUAL_KEY,
+                    shift: true,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let mut input = egui::InputState::default();
+            input.focused = true;
+            input.events.push(key_press(key, None, modifiers, false));
+            let updated = interface_scale(&mut input, Some(talk), scale);
+            assert_eq!(serde_json::to_string(&updated).unwrap(), "125");
+            assert_eq!(input.events.len(), 1);
+        }
+    }
+
+    #[test]
+    fn zoom_requires_focus_and_supports_main_keyboard_and_numpad() {
+        let mut input = egui::InputState::default();
+        input.focused = false;
+        let initial = InterfaceScale::default();
+        input
+            .events
+            .push(key_press(Key::Num0, None, Modifiers::CTRL, false));
+        let zoomed = initial.increased();
+        assert_eq!(interface_scale(&mut input, None, zoomed), zoomed);
+        input.focused = true;
+        assert_eq!(interface_scale(&mut input, None, zoomed), initial);
+        for (key, modifiers) in [
+            (Key::Equals, Modifiers::CTRL),
+            (Key::Equals, Modifiers::CTRL | Modifiers::SHIFT),
+            (Key::Plus, Modifiers::CTRL),
+        ] {
+            input.events.push(key_press(key, None, modifiers, false));
+            assert_eq!(interface_scale(&mut input, None, initial), zoomed);
+            assert!(input.events.is_empty());
+        }
     }
 }

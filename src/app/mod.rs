@@ -55,6 +55,8 @@ pub(crate) struct Settings {
     extra: HashMap<String, serde_json::Value>,
     close_to_tray: bool,
     reduced_motion: bool,
+    #[serde(rename = "interface_scale_percent")]
+    interface_scale: crate::ui::interface_scale::InterfaceScale,
     chat_density: crate::ui::chat::layout::ChatDensity,
     panel_widths: crate::ui::panel_widths::PanelWidths,
     notification_sounds: crate::notification_sounds::NotificationPreferences,
@@ -91,6 +93,7 @@ impl Default for Settings {
             extra: HashMap::new(),
             close_to_tray: false,
             reduced_motion: false,
+            interface_scale: crate::ui::interface_scale::InterfaceScale::default(),
             chat_density: crate::ui::chat::layout::ChatDensity::default(),
             panel_widths: crate::ui::panel_widths::PanelWidths::default(),
             notification_sounds: crate::notification_sounds::NotificationPreferences::default(),
@@ -269,6 +272,9 @@ impl Campfire {
         let chat = chat::ChatState::new(paths.root.join("Media"));
         let mut settings = loaded_settings.value;
         crate::ui::motion::apply(&creation_context.egui_ctx, settings.reduced_motion);
+        settings
+            .interface_scale
+            .initialize(&creation_context.egui_ctx);
         let status = [loaded_settings.notice, window_preferences.take_notice()]
             .into_iter()
             .flatten()
