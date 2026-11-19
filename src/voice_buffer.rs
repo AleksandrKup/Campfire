@@ -1,19 +1,16 @@
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use bytes::Bytes;
+use std::{collections::BTreeMap, time::Instant};
 
-pub const VOICE_PACKET_SAMPLES: usize = 320;
-const PACKET_DURATION: Duration = Duration::from_millis(20);
+use crate::voice_codec::FRAME_DURATION as PACKET_DURATION;
 const MIN_BUFFER_PACKETS: u32 = 2;
 const MAX_BUFFER_PACKETS: u32 = 8;
 const MAX_SEQUENCE_GAP: u64 = 128;
 
-/// Bounded playout queue for existing 20 ms PCM voice packets. Arrival jitter
+/// Bounded playout queue for 20 ms Opus voice packets. Arrival jitter
 /// changes the next buffering period; packets already due are never replayed.
 #[derive(Default)]
 pub struct VoiceBuffer {
-    packets: BTreeMap<u64, Vec<[f32; 2]>>,
+    packets: BTreeMap<u64, Bytes>,
     next_sequence: Option<u64>,
     exhausted: bool,
     started: bool,
@@ -22,14 +19,18 @@ pub struct VoiceBuffer {
     last_arrival: Option<(u64, Instant)>,
     jitter_seconds: f64,
 }
+pub struct Playout {
+    pub sequence: u64,
+    pub payload: Option<Bytes>,
+}
 impl VoiceBuffer {
     fn target_packets(&self) -> usize {
         let minimum = f64::from(MIN_BUFFER_PACKETS);
         (minimum + (4.0 * self.jitter_seconds / PACKET_DURATION.as_secs_f64()).round())
             .clamp(minimum, f64::from(MAX_BUFFER_PACKETS)) as usize
     }
-    pub fn insert(&mut self, sequence: u64, samples: Vec<[f32; 2]>, arrival: Instant) {
-        if samples.len() != VOICE_PACKET_SAMPLES || self.exhausted {
+    pub fn insert(&mut self, sequence: u64, payload: Bytes, arrival: Instant) {
+        if self.exhausted {
             return;
         }
         if let Some(expected) = self.next_sequence {
@@ -73,7 +74,7 @@ impl VoiceBuffer {
         }
         self.next_sequence.get_or_insert(sequence);
         self.buffering_since.get_or_insert(arrival);
-        self.packets.insert(sequence, samples);
+        self.packets.insert(sequence, payload);
         let maximum_packets = self.target_packets() + 2;
         // Bound sequence distance too: a single future packet after a long
         // loss burst must not cause seconds of synthesized silence.
@@ -93,7 +94,7 @@ impl VoiceBuffer {
                 .map(|(&sequence, _)| sequence);
         }
     }
-    pub fn pop_packet(&mut self, now: Instant) -> Option<Vec<[f32; 2]>> {
+    pub fn pop_packet(&mut self, now: Instant) -> Option<Playout> {
         if self.packets.is_empty() {
             self.started = false;
             self.buffering_since = None;
@@ -109,21 +110,29 @@ impl VoiceBuffer {
         }
         let expected = self.next_sequence?;
         self.has_played = true;
-        let packet = self
-            .packets
-            .remove(&expected)
-            .unwrap_or_else(|| vec![[0.0; 2]; VOICE_PACKET_SAMPLES]);
+        let payload = self.packets.remove(&expected);
         self.next_sequence = expected.checked_add(1);
         self.exhausted = self.next_sequence.is_none();
-        Some(packet)
+        Some(Playout {
+            sequence: expected,
+            payload,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn packet(value: f32) -> Vec<[f32; 2]> {
-        vec![[value; 2]; VOICE_PACKET_SAMPLES]
+    use std::time::Duration;
+    fn packet(value: f32) -> Bytes {
+        Bytes::copy_from_slice(&value.to_le_bytes())
+    }
+    fn play(buffer: &mut VoiceBuffer, now: Instant) -> Option<f32> {
+        buffer.pop_packet(now).map(|frame| {
+            frame.payload.map_or(0.0, |payload| {
+                f32::from_le_bytes(payload[..].try_into().unwrap())
+            })
+        })
     }
     #[test]
     fn an_old_packet_cannot_replay_after_an_empty_queue() {
@@ -132,39 +141,21 @@ mod tests {
         buffer.insert(1, packet(0.2), start);
         buffer.insert(0, packet(0.1), start + Duration::from_millis(10));
         assert_eq!(
-            buffer
-                .pop_packet(start + Duration::from_millis(40))
-                .unwrap()[0],
-            [0.1; 2]
+            play(&mut buffer, start + Duration::from_millis(40)).unwrap(),
+            0.1
         );
         assert_eq!(
-            buffer
-                .pop_packet(start + Duration::from_millis(60))
-                .unwrap()[0],
-            [0.2; 2]
+            play(&mut buffer, start + Duration::from_millis(60)).unwrap(),
+            0.2
         );
-        assert!(
-            buffer
-                .pop_packet(start + Duration::from_millis(80))
-                .is_none()
-        );
+        assert!(play(&mut buffer, start + Duration::from_millis(80)).is_none());
         buffer.insert(0, packet(0.9), start + Duration::from_millis(90));
-        assert!(
-            buffer
-                .pop_packet(start + Duration::from_millis(150))
-                .is_none()
-        );
+        assert!(play(&mut buffer, start + Duration::from_millis(150)).is_none());
         buffer.insert(2, packet(0.3), start + Duration::from_millis(200));
-        assert!(
-            buffer
-                .pop_packet(start + Duration::from_millis(239))
-                .is_none()
-        );
+        assert!(play(&mut buffer, start + Duration::from_millis(239)).is_none());
         assert_eq!(
-            buffer
-                .pop_packet(start + Duration::from_millis(400))
-                .unwrap()[0],
-            [0.3; 2]
+            play(&mut buffer, start + Duration::from_millis(400)).unwrap(),
+            0.3
         );
     }
     #[test]
@@ -174,21 +165,9 @@ mod tests {
         buffer.insert(0, packet(0.1), start);
         buffer.insert(1, packet(0.2), start + Duration::from_millis(120));
         assert!(buffer.target_packets() > MIN_BUFFER_PACKETS as usize);
-        assert!(
-            buffer
-                .pop_packet(start + Duration::from_millis(140))
-                .is_some()
-        );
-        assert!(
-            buffer
-                .pop_packet(start + Duration::from_millis(160))
-                .is_some()
-        );
-        assert!(
-            buffer
-                .pop_packet(start + Duration::from_millis(180))
-                .is_none()
-        );
+        assert!(play(&mut buffer, start + Duration::from_millis(140)).is_some());
+        assert!(play(&mut buffer, start + Duration::from_millis(160)).is_some());
+        assert!(play(&mut buffer, start + Duration::from_millis(180)).is_none());
 
         let resumed = start + Duration::from_secs(2);
         buffer.insert(1, packet(0.9), resumed);
@@ -196,19 +175,16 @@ mod tests {
         buffer.insert(3, packet(0.4), resumed + PACKET_DURATION);
         let minimum_delay = PACKET_DURATION * MIN_BUFFER_PACKETS;
         assert!(
-            buffer
-                .pop_packet(resumed + minimum_delay - Duration::from_millis(1))
-                .is_none()
+            play(
+                &mut buffer,
+                resumed + minimum_delay - Duration::from_millis(1)
+            )
+            .is_none()
         );
+        assert_eq!(play(&mut buffer, resumed + minimum_delay).unwrap(), 0.3);
         assert_eq!(
-            buffer.pop_packet(resumed + minimum_delay).unwrap()[0],
-            [0.3; 2]
-        );
-        assert_eq!(
-            buffer
-                .pop_packet(resumed + minimum_delay + PACKET_DURATION)
-                .unwrap()[0],
-            [0.4; 2]
+            play(&mut buffer, resumed + minimum_delay + PACKET_DURATION).unwrap(),
+            0.4
         );
     }
     #[test]
@@ -216,70 +192,50 @@ mod tests {
         let start = Instant::now();
         let mut buffer = VoiceBuffer::default();
         buffer.insert(0, packet(0.1), start);
-        assert!(
-            buffer
-                .pop_packet(start + Duration::from_millis(39))
-                .is_none()
-        );
+        assert!(play(&mut buffer, start + Duration::from_millis(39)).is_none());
         buffer.insert(2, packet(0.3), start + Duration::from_millis(40));
         buffer.insert(1, packet(0.2), start + Duration::from_millis(45));
         buffer.insert(1, packet(0.9), start + Duration::from_millis(46));
         assert_eq!(
-            buffer
-                .pop_packet(start + Duration::from_millis(60))
-                .unwrap()[0],
-            [0.1; 2]
+            play(&mut buffer, start + Duration::from_millis(60)).unwrap(),
+            0.1
         );
         assert_eq!(
-            buffer
-                .pop_packet(start + Duration::from_millis(80))
-                .unwrap()[0],
-            [0.2; 2]
+            play(&mut buffer, start + Duration::from_millis(80)).unwrap(),
+            0.2
         );
         buffer.insert(0, packet(0.9), start + Duration::from_millis(90));
         assert_eq!(
-            buffer
-                .pop_packet(start + Duration::from_millis(100))
-                .unwrap()[0],
-            [0.3; 2]
+            play(&mut buffer, start + Duration::from_millis(100)).unwrap(),
+            0.3
         );
-        assert!(
-            buffer
-                .pop_packet(start + Duration::from_millis(120))
-                .is_none()
-        );
+        assert!(play(&mut buffer, start + Duration::from_millis(120)).is_none());
     }
     #[test]
-    fn lost_packet_is_silence_and_a_gap_cannot_overflow_or_grow_without_bound() {
+    fn a_missing_packet_occupies_one_slot_and_a_gap_stays_bounded() {
         let start = Instant::now();
         let mut buffer = VoiceBuffer::default();
         buffer.insert(0, packet(0.1), start);
         buffer.insert(2, packet(0.3), start + Duration::from_millis(40));
         assert_eq!(
-            buffer
-                .pop_packet(start + Duration::from_millis(40))
-                .unwrap()[0],
-            [0.1; 2]
+            play(&mut buffer, start + Duration::from_millis(40)).unwrap(),
+            0.1
         );
         assert_eq!(
-            buffer
-                .pop_packet(start + Duration::from_millis(60))
-                .unwrap()[0],
-            [0.0; 2]
+            play(&mut buffer, start + Duration::from_millis(60)).unwrap(),
+            0.0
         );
         assert_eq!(
-            buffer
-                .pop_packet(start + Duration::from_millis(80))
-                .unwrap()[0],
-            [0.3; 2]
+            play(&mut buffer, start + Duration::from_millis(80)).unwrap(),
+            0.3
         );
         buffer.insert(u64::MAX, packet(0.5), start + Duration::from_secs(1));
         assert_eq!(
-            buffer.pop_packet(start + Duration::from_secs(2)).unwrap()[0],
-            [0.5; 2]
+            play(&mut buffer, start + Duration::from_secs(2)).unwrap(),
+            0.5
         );
         buffer.insert(0, packet(0.9), start + Duration::from_secs(3));
-        assert!(buffer.pop_packet(start + Duration::from_secs(4)).is_none());
+        assert!(play(&mut buffer, start + Duration::from_secs(4)).is_none());
     }
     #[test]
     fn a_long_loss_burst_cannot_delay_the_newest_packet_for_seconds() {
@@ -289,10 +245,12 @@ mod tests {
         buffer.insert(64, packet(0.5), start + Duration::from_millis(1280));
         let mut recovered = false;
         for offset in 0..4 {
-            let output = buffer
-                .pop_packet(start + Duration::from_millis(1300 + offset * 20))
-                .unwrap();
-            recovered |= output[0] == [0.5; 2];
+            let output = play(
+                &mut buffer,
+                start + Duration::from_millis(1300 + offset * 20),
+            )
+            .unwrap();
+            recovered |= output == 0.5;
         }
         assert!(recovered);
     }
@@ -309,7 +267,7 @@ mod tests {
             buffer.insert(sequence, packet(0.1), start + Duration::from_millis(140));
         }
         assert!(buffer.packets.len() <= 10);
-        assert!(buffer.pop_packet(start + Duration::from_secs(2)).is_some());
+        assert!(play(&mut buffer, start + Duration::from_secs(2)).is_some());
         assert!(buffer.next_sequence.unwrap() > 980);
     }
 }
