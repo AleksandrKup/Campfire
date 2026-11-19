@@ -50,7 +50,12 @@ impl Invite {
     }
     pub fn room_id(&self) -> String {
         use sha2::{Digest, Sha256};
-        format!("{:x}", Sha256::digest(self.secret.as_bytes()))
+        let mut digest = Sha256::new();
+        digest.update(b"campfire/room-id/2\0");
+        digest.update([self.version]);
+        digest.update(self.host.id.as_bytes());
+        digest.update(self.secret.as_bytes());
+        format!("{:x}", digest.finalize())
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]

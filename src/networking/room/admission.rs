@@ -215,6 +215,7 @@ mod tests {
         assert!(permit.verify(&other_room, member).is_err());
         let mut other_host = invite.clone();
         other_host.host = SecretKey::generate().public().into();
+        assert_ne!(invite.room_id(), other_host.room_id());
         assert!(permit.verify(&other_host, member).is_err());
         let mut changed = permit.clone();
         changed.version = 1;
