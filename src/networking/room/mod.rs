@@ -8,6 +8,9 @@ use iroh::{
 };
 use std::{collections::HashMap, path::PathBuf, sync::mpsc as standard_channel};
 use tokio::sync::mpsc;
+mod admission;
+#[cfg(test)]
+mod admission_tests;
 mod connections;
 mod protocol;
 mod runtime;
@@ -15,7 +18,7 @@ mod runtime;
 mod tests;
 use protocol::RoomMessage;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
-const ALPN: &[u8] = b"campfire/room/3";
+const ALPN: &[u8] = b"campfire/room/4";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -26,6 +29,10 @@ pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
 }
 
 pub enum Command {
+    AdmissionDecision {
+        id: String,
+        allow: bool,
+    },
     Text {
         text: String,
         media: Option<crate::chat::media::ChatMedia>,
@@ -64,6 +71,11 @@ pub enum Command {
     Stop,
 }
 pub enum Event {
+    AdmissionRequested {
+        id: String,
+        member: Member,
+    },
+    AdmissionFinished(String),
     Ready {
         invite: Invite,
         own_id: String,
@@ -125,6 +137,13 @@ impl Drop for RoomHandle {
     }
 }
 enum InternalRoomEvent {
+    AdmissionRejected(String),
+    AdmissionRequested {
+        id: String,
+        member: Member,
+        decision: tokio::sync::oneshot::Sender<bool>,
+    },
+    AdmissionFinished(String),
     Connected {
         member: Member,
         connection: Connection,
@@ -201,4 +220,32 @@ pub fn timestamp() -> u64 {
 }
 pub fn random_id() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>())
+}
+
+#[cfg(test)]
+pub(crate) fn start_automatically_approved_fixture(
+    settings: PathBuf,
+    name: String,
+    invite: Option<Invite>,
+    local: bool,
+) -> RoomHandle {
+    let mut handle = start(settings, name, invite, local);
+    let (events, receiver) = standard_channel::channel();
+    let original = std::mem::replace(&mut handle.events, receiver);
+    let commands = handle.commands.clone();
+    std::thread::spawn(move || {
+        while let Ok(event) = original.recv() {
+            if let Event::AdmissionRequested { id, .. } = event {
+                if commands
+                    .blocking_send(Command::AdmissionDecision { id, allow: true })
+                    .is_err()
+                {
+                    break;
+                }
+            } else if events.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    handle
 }

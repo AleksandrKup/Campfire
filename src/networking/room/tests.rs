@@ -5,8 +5,9 @@ use iroh::{Endpoint, EndpointAddr, SecretKey};
 use std::{collections::HashSet, path::PathBuf, time::Duration};
 use tokio::sync::mpsc;
 
-use super::connections::establish_room_connection;
+use super::connections::{Handshake, establish_connection};
 use super::protocol::{read_wire, write_wire};
+use super::start_automatically_approved_fixture as start;
 use super::*;
 
 fn text_command(text: impl Into<String>) -> Command {
@@ -197,7 +198,7 @@ fn a_reply_keeps_the_original_author_and_message_id_across_local_peers() {
     assert!(!reference.points_to(&reply.author, &original.id));
     assert_eq!(reply.reply_to, Some(reference));
 }
-fn event_matching(handle: &RoomHandle, predicate: impl Fn(&Event) -> bool) -> Event {
+pub(super) fn event_matching(handle: &RoomHandle, predicate: impl Fn(&Event) -> bool) -> Event {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         assert!(
@@ -213,15 +214,17 @@ fn event_matching(handle: &RoomHandle, predicate: impl Fn(&Event) -> bool) -> Ev
 }
 #[tokio::test]
 async fn discarded_link_does_not_emit_room_events() {
+    let host_key = SecretKey::generate();
     let host = loopback_endpoint_builder()
+        .map(|builder| builder.secret_key(host_key.clone()))
         .unwrap()
         .alpns(vec![ALPN.to_vec()])
         .bind()
         .await
         .unwrap();
     let guest = loopback_endpoint_builder().unwrap().bind().await.unwrap();
-    let hello = |endpoint: &Endpoint, name: &str| RoomMessage::Hello {
-        secret: "local room".into(),
+    let hello = |endpoint: &Endpoint, name: &str| Handshake {
+        secret: "l".repeat(43),
         member: Member {
             structured_calls: true,
             name: name.into(),
@@ -236,20 +239,49 @@ async fn discarded_link_does_not_emit_room_events() {
     assert_eq!(addresses.len(), 1);
     assert!(addresses[0].ip().is_loopback());
     let host_hello = hello(&host, "Host");
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("discarded-admission-{}", random_id()));
+    std::fs::create_dir_all(directory.join("RoomAdmission")).unwrap();
+    let invite = Invite {
+        version: 2,
+        host: host.addr(),
+        secret: "l".repeat(43),
+        name: "Test".into(),
+    };
+    crate::storage::save_json(
+        &directory
+            .join("RoomAdmission")
+            .join(format!("{}.approved.json", invite.room_id())),
+        &std::collections::BTreeSet::from([guest.id()]),
+    )
+    .unwrap();
+    let admission = std::sync::Arc::new(
+        super::admission::Admission::load(&directory, invite, host_key).unwrap(),
+    );
     let handshake = tokio::spawn(async move {
         let connection = host.accept().await.unwrap().await.unwrap();
-        establish_room_connection(connection, false, host_hello, events)
+        establish_connection(connection, false, host_hello, events, admission)
             .await
             .unwrap();
     });
     let connection = guest.connect(host_addr, ALPN).await.unwrap();
     let (mut send_stream, mut receive_stream) = connection.open_bi().await.unwrap();
-    write_wire(&mut send_stream, &hello(&guest, "Guest"))
-        .await
-        .unwrap();
+    let guest_hello = hello(&guest, "Guest");
+    write_wire(
+        &mut send_stream,
+        &RoomMessage::SecureHello {
+            secret: guest_hello.secret,
+            member: guest_hello.member,
+            permit: None,
+            grant: None,
+        },
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         read_wire(&mut receive_stream).await.unwrap(),
-        RoomMessage::Hello { .. }
+        RoomMessage::SecureHello { .. }
     ));
     let Some(InternalRoomEvent::Connected { accepted, .. }) = incoming.recv().await else {
         panic!("Expected a pending connection");

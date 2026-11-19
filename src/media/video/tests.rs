@@ -75,7 +75,8 @@ fn hardware_4k60_p2p_delivery() {
     let viewer_settings = root.join("Viewer/Settings");
     std::fs::create_dir_all(&host_settings).unwrap();
     std::fs::create_dir_all(&viewer_settings).unwrap();
-    let host = room::start(host_settings, "Video host".into(), None, true);
+    let host =
+        room::start_automatically_approved_fixture(host_settings, "Video host".into(), None, true);
     let invite = loop {
         if let Event::Ready { invite, .. } =
             host.events.recv_timeout(Duration::from_secs(10)).unwrap()
@@ -83,7 +84,7 @@ fn hardware_4k60_p2p_delivery() {
             break invite;
         }
     };
-    let viewer = room::start(
+    let viewer = room::start_automatically_approved_fixture(
         viewer_settings,
         "Video viewer".into(),
         Some(invite.clone()),

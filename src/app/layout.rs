@@ -197,6 +197,7 @@ impl Campfire {
                 .show(context, |interface| {
                     interface.label(format!("Комната «{}»", self.room.name));
                     interface.label("Отправь это приглашение своим друзьям");
+                    interface.label("Новый ключ сможет войти после подтверждения создателя. Допуск для прямых соединений действует семь дней и обновляется при входе через создателя.");
                     let mut code = self.room.invite_output.clone();
                     interface.add(
                         egui::TextEdit::multiline(&mut code)

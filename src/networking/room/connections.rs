@@ -3,8 +3,13 @@ use super::protocol::{RoomMessage, read_wire, write_wire};
 use super::{InternalRoomEvent, Member};
 use anyhow::{Result, bail, ensure};
 use iroh::{Endpoint, EndpointAddr, endpoint::Connection};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
+#[derive(Clone)]
+pub(super) struct Handshake {
+    pub(super) secret: String,
+    pub(super) member: Member,
+}
 pub(super) fn broadcast_roster(
     peers: &BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)>,
     members: &[Member],
@@ -16,14 +21,16 @@ pub(super) fn broadcast_roster(
 pub(super) fn connect_to_member(
     endpoint: Endpoint,
     address: EndpointAddr,
-    hello: RoomMessage,
+    hello: Handshake,
     internal: mpsc::Sender<InternalRoomEvent>,
+    admission: Arc<super::admission::Admission>,
 ) {
     tokio::spawn(async move {
         let id = address.id.to_string();
-        let result = tokio::time::timeout(Duration::from_secs(12), async {
+        let lifetime = Duration::from_secs(140);
+        let result = tokio::time::timeout(lifetime, async {
             let connection = endpoint.connect(address, ALPN).await?;
-            establish_room_connection(connection, true, hello, internal.clone()).await
+            establish_connection(connection, true, hello, internal.clone(), admission).await
         })
         .await;
         let error = match result {
@@ -34,39 +41,93 @@ pub(super) fn connect_to_member(
         let _ = internal.send(InternalRoomEvent::Failed(id, error)).await;
     });
 }
-pub(super) async fn establish_room_connection(
+pub(super) async fn establish_connection(
     connection: Connection,
     outgoing: bool,
-    hello: RoomMessage,
+    hello: Handshake,
     internal: mpsc::Sender<InternalRoomEvent>,
+    admission: Arc<super::admission::Admission>,
+) -> Result<()> {
+    let result =
+        establish_handshake(connection.clone(), outgoing, hello, internal, admission).await;
+    if result.is_err() {
+        connection.close(1u32.into(), b"room admission rejected");
+    }
+    result
+}
+
+async fn establish_handshake(
+    connection: Connection,
+    outgoing: bool,
+    hello: Handshake,
+    internal: mpsc::Sender<InternalRoomEvent>,
+    admission: Arc<super::admission::Admission>,
 ) -> Result<()> {
     let (mut send_stream, mut receive_stream) = if outgoing {
         connection.open_bi().await?
     } else {
         connection.accept_bi().await?
     };
+    let expected = &hello.secret;
+    let own = &hello.member;
+    let secure_hello = |grant| RoomMessage::SecureHello {
+        secret: expected.clone(),
+        member: own.clone(),
+        permit: admission.own_permit(),
+        grant,
+    };
     if outgoing {
-        write_wire(&mut send_stream, &hello).await?;
+        write_wire(&mut send_stream, &secure_hello(None)).await?;
     }
     let remote = read_wire(&mut receive_stream).await?;
-    let (
-        RoomMessage::Hello {
-            secret: expected, ..
-        },
-        RoomMessage::Hello { secret, mut member },
-    ) = (&hello, remote)
-    else {
-        bail!("Ожидалось приветствие");
+    let (secret, mut member, permit, grant) = match remote {
+        RoomMessage::AdmissionRejected => {
+            let _ = internal
+                .send(InternalRoomEvent::AdmissionRejected(
+                    connection.remote_id().to_string(),
+                ))
+                .await;
+            bail!("Вход не подтверждён. Для нового запроса выйдите и подключитесь к комнате снова");
+        }
+        RoomMessage::SecureHello {
+            secret,
+            member,
+            permit,
+            grant,
+        } => (secret, member, permit, grant),
+        _ => bail!("Версия допуска в комнату не совпала"),
     };
     ensure!(*expected == secret, "Приглашение не подходит к комнате");
     ensure!(
         member.address.id == connection.remote_id(),
         "Идентичность не совпала"
     );
-    if !outgoing {
-        write_wire(&mut send_stream, &hello).await?;
-    }
     member.name = member.name.chars().take(40).collect();
+    let granted = {
+        let decision = tokio::select! {
+            decision = admission.authorize(&member, permit.as_ref(), &internal) => decision,
+            _ = connection.closed() => bail!("Соединение закрыто до подтверждения входа"),
+        };
+        let granted = match decision {
+            Ok(granted) => granted,
+            Err(error) => {
+                if !outgoing {
+                    let _ = write_wire(&mut send_stream, &RoomMessage::AdmissionRejected).await;
+                    let _ = send_stream.finish();
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(2), send_stream.stopped()).await;
+                }
+                return Err(error);
+            }
+        };
+        if let Some(grant) = grant {
+            admission.remember_permit(grant)?;
+        }
+        granted
+    };
+    if !outgoing {
+        write_wire(&mut send_stream, &secure_hello(granted)).await?;
+    }
     let id = connection.remote_id().to_string();
     let (sender, mut receiver) = mpsc::channel(128);
     let (accepted, admission) = tokio::sync::oneshot::channel();

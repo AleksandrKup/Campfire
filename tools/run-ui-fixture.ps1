@@ -1,7 +1,7 @@
 param(
     [ValidatePattern('^[A-Za-z0-9_-]{1,32}$')][string]$FixtureName = 'smoke',
     [string]$TargetDirectory,
-    [ValidateSet('standard', 'attachments', 'gallery')][string]$Scenario = 'standard',
+    [ValidateSet('standard', 'attachments', 'gallery', 'admission')][string]$Scenario = 'standard',
     [switch]$Wait
 )
 $ErrorActionPreference = 'Stop'
@@ -44,6 +44,7 @@ try {
     $testName = switch ($Scenario) {
         'attachments' { 'attachment_fixture::attachment_controls_ui_fixture' }
         'gallery' { 'attachment_fixture::attachments_gallery_ui_fixture' }
+        'admission' { 'app::tests::admission_controls_ui_fixture' }
         default { 'isolated_portable_ui_fixture' }
     }
     if ($listing.ExitCode -ne 0 -or -not ((Get-Content -LiteralPath $testList) -contains "${testName}: test")) { throw 'Runner does not contain the selected isolated UI fixture' }
