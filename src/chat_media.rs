@@ -4,6 +4,7 @@ use eframe::egui;
 use image::{ImageFormat, ImageReader, Limits};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     fs::{self, File},
     io::{Cursor, Read},
@@ -70,18 +71,25 @@ impl ChatMedia {
             && self.png.len() <= MAX_ENCODED_BYTES
     }
 
+    #[cfg(test)]
     pub(crate) fn from_path(path: &Path, kind: MediaKind) -> Option<Self> {
-        let name = path.file_stem()?.to_str()?.trim().to_owned();
-        let bytes = read_png(path)?;
+        let name = path.file_stem()?.to_str()?.trim();
+        Self::from_png(kind, name, &read_png(path)?)
+    }
+
+    fn from_png(kind: MediaKind, name: &str, bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return None;
+        }
         let media = Self {
             kind,
-            name,
-            png: STANDARD.encode(&bytes),
+            name: name.to_owned(),
+            png: STANDARD.encode(bytes),
         };
         if !media.has_valid_metadata() {
             return None;
         }
-        decode_png(&bytes)?;
+        decode_png(bytes)?;
         Some(media)
     }
 
@@ -151,8 +159,31 @@ impl TextureCache {
 struct PackEntry {
     name: String,
     pack: String,
-    path: PathBuf,
+    source: PackEntrySource,
 }
+
+enum PackEntrySource {
+    Bundled(&'static [u8]),
+    Personal(PathBuf),
+}
+
+impl PackEntry {
+    fn png(&self) -> Option<Cow<'_, [u8]>> {
+        match &self.source {
+            PackEntrySource::Bundled(png) => Some(Cow::Borrowed(png)),
+            PackEntrySource::Personal(path) => read_png(path).map(Cow::Owned),
+        }
+    }
+}
+
+struct BundledMedia {
+    kind: MediaKind,
+    pack: &'static str,
+    name: &'static str,
+    png: &'static [u8],
+}
+
+const BUNDLED_MEDIA: &[BundledMedia] = include!(concat!(env!("OUT_DIR"), "/bundled_media.rs"));
 
 fn pack_entries(directory: &Path, pack: &str) -> impl Iterator<Item = PackEntry> {
     fs::read_dir(directory)
@@ -172,13 +203,12 @@ fn pack_entries(directory: &Path, pack: &str) -> impl Iterator<Item = PackEntry>
             Some(PackEntry {
                 name: name.to_owned(),
                 pack: pack.to_owned(),
-                path,
+                source: PackEntrySource::Personal(path),
             })
         })
 }
 
 pub struct ChatMediaPicker {
-    bundled: PathBuf,
     personal: PathBuf,
     panel: Option<MediaKind>,
     entries: Vec<PackEntry>,
@@ -192,9 +222,8 @@ pub struct ChatMediaPicker {
 }
 
 impl ChatMediaPicker {
-    pub fn new(bundled: PathBuf, personal: PathBuf) -> Self {
+    pub fn new(personal: PathBuf) -> Self {
         Self {
-            bundled,
             personal,
             panel: None,
             entries: Vec::new(),
@@ -419,7 +448,7 @@ impl ChatMediaPicker {
                             interface.ctx(),
                             &index.to_string(),
                             &entry.name,
-                            || read_png(&entry.path).and_then(|bytes| decode_png(&bytes)),
+                            || entry.png().and_then(|png| decode_png(&png)),
                         );
                         if let Some(texture) = preview {
                             let button = egui::Button::image(
@@ -431,7 +460,9 @@ impl ChatMediaPicker {
                             .corner_radius(9)
                             .frame_when_inactive(false);
                             if interface.add(button).on_hover_text(&entry.name).clicked() {
-                                picked = ChatMedia::from_path(&entry.path, kind);
+                                picked = entry
+                                    .png()
+                                    .and_then(|png| ChatMedia::from_png(kind, &entry.name, &png));
                             }
                         }
                     }
@@ -469,23 +500,34 @@ impl ChatMediaPicker {
     fn reload(&mut self, kind: MediaKind) {
         self.preview_textures.0.clear();
         self.entries.clear();
-        for root in [&self.bundled, &self.personal] {
-            let directory = root.join(kind.directory());
-            self.entries.extend(pack_entries(&directory, "Без пака"));
-            for folder in fs::read_dir(&directory)
-                .into_iter()
-                .flatten()
-                .filter_map(Result::ok)
-            {
-                if folder.file_type().is_ok_and(|file_type| file_type.is_dir()) {
-                    let name = folder.file_name();
-                    self.entries
-                        .extend(pack_entries(&folder.path(), &name.to_string_lossy()));
-                }
+        let directory = self.personal.join(kind.directory());
+        self.entries.extend(pack_entries(&directory, "Без пака"));
+        for folder in fs::read_dir(&directory)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+        {
+            if folder.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+                let name = folder.file_name();
+                self.entries
+                    .extend(pack_entries(&folder.path(), &name.to_string_lossy()));
             }
         }
+        self.entries.extend(
+            BUNDLED_MEDIA
+                .iter()
+                .filter(|media| media.kind == kind)
+                .map(|media| PackEntry {
+                    name: media.name.to_owned(),
+                    pack: media.pack.to_owned(),
+                    source: PackEntrySource::Bundled(media.png),
+                }),
+        );
+        // Stable sorting keeps personal replacements first for identical pack and image names.
         self.entries
             .sort_by(|left, right| (&left.pack, &left.name).cmp(&(&right.pack, &right.name)));
+        self.entries
+            .dedup_by(|left, right| left.pack == right.pack && left.name == right.name);
         self.packs = self
             .entries
             .iter()
@@ -533,29 +575,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn files_added_to_personal_packs_are_discovered_on_reload() {
+    fn bundled_packs_load_without_files_and_personal_packs_can_replace_images() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join(format!("media-pack-test-{}", crate::network::random_id()));
         let personal = root.join("DataCampfire/Media");
-        let pack = personal.join("Stickers/Радость");
-        fs::create_dir_all(&pack).unwrap();
-        let mut picker = ChatMediaPicker::new(root.join("Assets"), personal);
+        let mut picker = ChatMediaPicker::new(personal.clone());
+        picker.reload(MediaKind::Emoji);
+        assert_eq!(picker.entries.len(), 41);
         picker.reload(MediaKind::Sticker);
-        assert!(picker.entries.is_empty());
+        assert_eq!(picker.entries.len(), 120);
+        assert_eq!(picker.packs.len(), 5);
+        let original = picker
+            .entries
+            .iter()
+            .find(|entry| entry.pack == "Костёр")
+            .unwrap();
+        let original_name = original.name.clone();
+        let original_png = original.png().unwrap().into_owned();
+        assert!(ChatMedia::from_png(MediaKind::Sticker, &original_name, &original_png).is_some());
 
-        let original = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("assets/media/Stickers/Костёр/Огонёк с маршмеллоу.png");
-        fs::copy(original, pack.join("Искра.png")).unwrap();
+        let personal_pack = personal.join("Stickers/Радость");
+        let replacement_pack = personal.join("Stickers/Костёр");
+        fs::create_dir_all(&personal_pack).unwrap();
+        fs::create_dir_all(&replacement_pack).unwrap();
+        fs::write(personal_pack.join("Искра.png"), &original_png).unwrap();
+        fs::write(
+            replacement_pack.join(format!("{original_name}.png")),
+            &original_png,
+        )
+        .unwrap();
         picker.reload(MediaKind::Sticker);
-        assert_eq!(picker.packs, ["Радость"]);
-        assert_eq!(picker.entries[0].name, "Искра");
-        assert!(
-            ChatMedia::from_path(&picker.entries[0].path, MediaKind::Sticker)
-                .unwrap()
-                .image()
-                .is_some()
-        );
+        assert_eq!(picker.entries.len(), 121);
+        assert!(picker.packs.iter().any(|pack| pack == "Радость"));
+        let replacement = picker
+            .entries
+            .iter()
+            .find(|entry| entry.pack == "Костёр" && entry.name == original_name)
+            .unwrap();
+        assert!(matches!(replacement.source, PackEntrySource::Personal(_)));
+        assert_eq!(replacement.png().unwrap().as_ref(), original_png);
         fs::remove_dir_all(root).unwrap();
     }
 }

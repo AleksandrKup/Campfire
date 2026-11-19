@@ -269,10 +269,7 @@ impl Campfire {
         mut window_preferences: crate::window_preferences::WindowPreferences,
     ) -> Self {
         interface_components::apply_theme(&creation_context.egui_ctx);
-        let chat_media = crate::chat_media::ChatMediaPicker::new(
-            paths.bundled_media.clone(),
-            paths.root.join("Media"),
-        );
+        let chat_media = crate::chat_media::ChatMediaPicker::new(paths.root.join("Media"));
         let mut settings = loaded_settings.value;
         let status = [loaded_settings.notice, window_preferences.take_notice()]
             .into_iter()
