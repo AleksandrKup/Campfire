@@ -1485,8 +1485,6 @@ impl Campfire {
             if response.clicked() {
                 self.friends_page = true;
                 self.voice_page = false;
-                self.friend_search.clear();
-                self.settings.friend_filter = crate::friend_views::FriendFilter::All;
             }
             response
                 .on_hover_text(if online {
@@ -1495,7 +1493,10 @@ impl Campfire {
                     "Не в сети · ПКМ: громкость"
                 })
                 .context_menu(|interface| {
-                    let favorite = self.settings.favorite_friends.contains(&friend.room_peer);
+                    let favorite = self
+                        .settings
+                        .favorite_friends
+                        .contains(&friend.address.id.to_string());
                     if interface
                         .button(if favorite {
                             "Убрать из избранного"
@@ -1505,7 +1506,7 @@ impl Campfire {
                         .clicked()
                     {
                         self.actions
-                            .push(Action::ToggleFavorite(friend.room_peer.clone()));
+                            .push(Action::ToggleFavorite(friend.address.id.to_string()));
                     }
                     if interface
                         .add_enabled(online, egui::Button::new("Позвонить"))
@@ -2114,7 +2115,7 @@ impl Campfire {
                 for friend in friends {
                     let friend_id = friend.address.id.to_string();
                     let is_online = self.friend_online.get(&friend_id) == Some(&true);
-                    let is_favorite = self.settings.favorite_friends.contains(&friend.room_peer);
+                    let is_favorite = self.settings.favorite_friends.contains(&friend.address.id.to_string());
                     let status_text = if is_online { "В сети" } else { "Не в сети" };
                     let status_color = if is_online { GREEN } else { MUTED };
                     egui::Frame::new().inner_margin(12).show(interface, |interface| {
@@ -2127,7 +2128,7 @@ impl Campfire {
                             interface.with_layout(egui::Layout::right_to_left(egui::Align::Center), |interface| {
                                 if interface.small_button(if is_favorite { "★" } else { "☆" })
                                     .on_hover_text(if is_favorite { "Убрать из избранного" } else { "В избранное" }).clicked() {
-                                    self.actions.push(Action::ToggleFavorite(friend.room_peer.clone()));
+                                    self.actions.push(Action::ToggleFavorite(friend.address.id.to_string()));
                                 }
                                 interface.menu_button("Громкость", |interface| {
                                     if voice_volume_controls(interface, &mut self.settings.voice_volumes, &friend.room_peer) {
