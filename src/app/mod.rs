@@ -26,6 +26,7 @@ mod tests;
 
 use crate::call_states::CallTarget;
 use crate::media::audio::NoiseSuppression;
+use crate::media::screen::ShareResolution;
 use crate::networking::room::{Invite, Member};
 use crate::storage::DataPaths;
 use crate::ui::settings::SettingsPage;
@@ -81,6 +82,7 @@ pub(crate) struct Settings {
     push_to_talk: bool,
     talk_shortcut: crate::talk_shortcut::TalkShortcut,
     last_invite: String,
+    screen_resolution: ShareResolution,
     #[serde(rename = "screen_fps")]
     screen_frames_per_second: u32,
     #[serde(rename = "screen_mbps")]
@@ -126,6 +128,7 @@ impl Default for Settings {
             push_to_talk: false,
             talk_shortcut: crate::talk_shortcut::TalkShortcut::default(),
             last_invite: String::new(),
+            screen_resolution: ShareResolution::default(),
             screen_frames_per_second: 60,
             screen_megabits_per_second: 40,
             share_audio: true,
