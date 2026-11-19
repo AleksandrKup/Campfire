@@ -1,10 +1,7 @@
 use crate::video::{StreamStatistics, VideoEncoder, validate_dimensions};
 use anyhow::{Context, Result};
 use bytes::Bytes;
-use std::{
-    sync::{Arc, atomic::Ordering, mpsc},
-    time::{Duration, Instant},
-};
+use std::sync::{Arc, atomic::Ordering, mpsc};
 pub type Source = moq_video::capture::Source;
 pub fn sources() -> Result<Vec<(String, Source)>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -72,8 +69,6 @@ impl Sharing {
                         )?;
                         counters.width.store(width.into(), Ordering::Relaxed);
                         counters.height.store(height.into(), Ordering::Relaxed);
-                        let mut interval = Instant::now();
-                        let mut count = 0u64;
                         loop {
                             let frame = tokio::select! {
                                 _=stopped.changed() => return Ok(()),
@@ -87,32 +82,27 @@ impl Sharing {
                                 "Размер источника изменился"
                             );
                             for packet in encoder.encode(&frame)? {
+                                let length = packet.len();
                                 tokio::select! {
                                     _=stopped.changed() => return Ok(()),
                                     result=sender.send(packet) => {
                                         result.context("Трансляция отключена")?;
                                     }
                                 }
-                                count += 1;
-                                counters.frames.fetch_add(1, Ordering::Relaxed);
-                            }
-                            if interval.elapsed() >= Duration::from_secs(1) {
-                                counters.frames_per_second.store(
-                                    (count as f64 / interval.elapsed().as_secs_f64()).round()
-                                        as u64,
-                                    Ordering::Relaxed,
-                                );
-                                count = 0;
-                                interval = Instant::now();
+                                counters.record_packet(length);
+                                counters.record_frame(width, height);
                             }
                         }
                         for packet in encoder.flush()? {
+                            let length = packet.len();
                             tokio::select! {
                                 _=stopped.changed() => return Ok(()),
                                 result=sender.send(packet) => {
                                     result?;
                                 }
                             }
+                            counters.record_packet(length);
+                            counters.record_frame(width, height);
                         }
                         // A resized source is reopened at its new native geometry.
                     }

@@ -2247,22 +2247,41 @@ impl Campfire {
                 "В ЭФИРЕ",
                 RED,
             );
-            if own && let Some(sharing) = &self.sharing {
-                interface.painter().text(
-                    rect.left_top() + egui::vec2(8.0, 10.0),
+            let statistics = if own {
+                self.sharing.as_ref().map(|sharing| &sharing.stats)
+            } else {
+                self.players.get(&id).map(|player| &player.stats)
+            };
+            if let Some(statistics) = statistics {
+                let area = egui::Rect::from_min_size(
+                    rect.left_top() + egui::vec2(8.0, 8.0),
+                    egui::vec2(
+                        (rect.width() - 100.0).max(1.0),
+                        if own { 22.0 } else { 38.0 },
+                    ),
+                );
+                let painter = interface.painter().with_clip_rect(area);
+                painter.rect_filled(area, 4.0, Color32::from_black_alpha(170));
+                painter.text(
+                    area.left_top() + egui::vec2(4.0, 3.0),
                     egui::Align2::LEFT_TOP,
-                    sharing.stats.label(),
+                    if own {
+                        statistics.label()
+                    } else {
+                        statistics.viewer_label()
+                    },
                     egui::FontId::proportional(10.0),
                     TEXT,
                 );
-            } else if let Some(player) = self.players.get(&id) {
-                interface.painter().text(
-                    rect.left_top() + egui::vec2(8.0, 10.0),
-                    egui::Align2::LEFT_TOP,
-                    player.stats.label(),
-                    egui::FontId::proportional(10.0),
-                    TEXT,
-                );
+                interface
+                    .interact(
+                        area,
+                        egui::Id::new(("stream_statistics", &id)),
+                        egui::Sense::hover(),
+                    )
+                    .on_hover_ui(|interface| {
+                        interface.label(statistics.details(own));
+                    });
             }
             if !self.players.contains_key(&id) {
                 interface.scope_builder(
