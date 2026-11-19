@@ -10,6 +10,10 @@ impl Campfire {
         for action in std::mem::take(&mut self.actions) {
             let result = (|| -> anyhow::Result<()> {
                 match action {
+                    Action::SetHistoryRetention(period) => {
+                        self.history_retention.apply(&self.paths.settings, period)?;
+                    }
+                    Action::RunHistoryCleanup => self.history_retention.run_now(),
                     Action::ConfirmContactRemoval { id, block } => {
                         self.contact_removal = Some((id, block))
                     }

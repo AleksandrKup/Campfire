@@ -10,6 +10,7 @@ mod chat_drafts;
 mod desktop_integration;
 mod diagnostics;
 mod file_drop;
+mod history;
 mod media;
 mod missed_calls;
 mod networking;

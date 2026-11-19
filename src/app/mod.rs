@@ -7,6 +7,7 @@ mod contact_controls;
 mod contacts;
 mod events;
 mod friend_requests;
+mod history_retention;
 mod invitations;
 mod layout;
 mod lifecycle;
@@ -204,6 +205,8 @@ pub(crate) fn validate_import_settings(json: &str) -> anyhow::Result<String> {
 }
 
 enum Action {
+    SetHistoryRetention(crate::history::retention::RetentionPeriod),
+    RunHistoryCleanup,
     ExportDiagnostics,
     Create,
     Join,
@@ -270,6 +273,8 @@ impl Tile {
 }
 pub struct Campfire {
     paths: DataPaths,
+    history_storage: crate::history::HistoryStorage,
+    history_retention: history_retention::HistoryRetentionState,
     diagnostic_report: Option<std::path::PathBuf>,
     profile_backup: profile_backup::ProfileBackup,
     all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch,
@@ -338,16 +343,22 @@ impl Campfire {
     ) -> Self {
         theme::apply_theme(&creation_context.egui_ctx);
         let chat = chat::ChatState::new(paths.root.join("Media"));
+        let history_storage = crate::history::HistoryStorage::new(paths.chats.clone());
+        let history_retention = history_retention::HistoryRetentionState::load(&paths.settings);
         let mut settings = loaded_settings.value;
         crate::ui::motion::apply(&creation_context.egui_ctx, settings.reduced_motion);
         settings
             .interface_scale
             .initialize(&creation_context.egui_ctx);
-        let status = [loaded_settings.notice, window_preferences.take_notice()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let status = [
+            loaded_settings.notice,
+            window_preferences.take_notice(),
+            history_retention.notice(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
         settings.talk_shortcut.normalize();
         settings.microphone_gain_percent = settings.microphone_gain_percent.min(200);
         settings.voice_activation.normalize();
@@ -406,6 +417,8 @@ impl Campfire {
             desktop,
             exiting: false,
             paths,
+            history_storage,
+            history_retention,
             diagnostic_report: None,
             profile_backup: profile_backup::ProfileBackup::default(),
             all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch::default(),

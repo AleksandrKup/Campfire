@@ -44,6 +44,7 @@ impl Campfire {
             });
         self.settings_page = page;
         if close {
+            self.history_retention.dismiss_confirmation();
             self.settings_dialog = false;
             self.settings_changed_at = None;
             self.save_settings();
@@ -141,6 +142,7 @@ impl Campfire {
                 self.actions.push(Action::Reveal(path.clone()));
             }
         });
+        self.draw_history_retention_settings(interface);
         settings_ui::section(interface, "Анимации", |interface| {
             if settings_ui::row(
                 interface,

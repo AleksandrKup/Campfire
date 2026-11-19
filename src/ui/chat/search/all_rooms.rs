@@ -58,6 +58,16 @@ impl Drop for AllRoomsSearch {
 }
 
 impl AllRoomsSearch {
+    pub(crate) fn invalidate(&mut self) {
+        self.cancel();
+        self.cursors.clear();
+        self.page = None;
+        self.selection = None;
+        self.error = None;
+        self.changed_at = self.open.then(Instant::now);
+        self.reset_results_scroll = true;
+        self.reset_context_scroll = true;
+    }
     pub(crate) fn open(&mut self, names: HashMap<String, String>) {
         self.cancel();
         self.open = true;
