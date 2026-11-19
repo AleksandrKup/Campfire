@@ -42,8 +42,9 @@ jobs:
           $compilerDigest = [System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($compilerIdentity))
           "fingerprint=$([Convert]::ToHexString($compilerDigest).ToLowerInvariant())" |
             Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
-      - name: Cache registry and compiled dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore public registry and compiled dependencies
+        id: dependency-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -55,9 +56,9 @@ jobs:
             target/release/deps
             target/release/build
             target/release/.fingerprint
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ steps.rust.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
+          key: deps-v2-${{ runner.os }}-${{ runner.arch }}-cargo-${{ steps.rust.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-cargo-${{ steps.rust.outputs.fingerprint }}-
+            deps-v2-${{ runner.os }}-${{ runner.arch }}-cargo-${{ steps.rust.outputs.fingerprint }}-
       - name: Rebuild Campfire from this checkout
         run: |
           cargo clean --package campfire
@@ -80,3 +81,25 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+      - name: Remove application artifacts before saving dependency cache
+        run: |
+          cargo clean --package campfire
+          if ($LASTEXITCODE -ne 0) { throw 'Debug package cache cleanup failed' }
+          cargo clean --package campfire --release
+          if ($LASTEXITCODE -ne 0) { throw 'Release package cache cleanup failed' }
+      - name: Save public registry and compiled dependencies
+        if: steps.dependency-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            target/debug/deps
+            target/debug/build
+            target/debug/.fingerprint
+            target/release/deps
+            target/release/build
+            target/release/.fingerprint
+          key: ${{ steps.dependency-cache.outputs.cache-primary-key }}
