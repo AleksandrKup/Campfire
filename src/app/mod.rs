@@ -281,7 +281,7 @@ enum Action {
     DismissInvitation(CallTarget),
     JumpToMessage {
         room_id: String,
-        message_id: String,
+        message_key: crate::chat::MessageKey,
     },
     AcceptCall,
     DeclineCall,

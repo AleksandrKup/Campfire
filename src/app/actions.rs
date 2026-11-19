@@ -166,7 +166,7 @@ impl Campfire {
                     }
                     Action::JumpToMessage {
                         room_id,
-                        message_id,
+                        message_key,
                     } => {
                         if self.room.id.as_ref() == Some(&room_id) {
                             if self.fullscreen {
@@ -175,8 +175,8 @@ impl Campfire {
                             }
                             self.friends_page = false;
                             self.voice_page = false;
-                            self.chat.message_scroll_target = Some(message_id.clone());
-                            self.chat.message_highlight = Some((message_id, Instant::now()));
+                            self.chat.message_scroll_target = Some(message_key.clone());
+                            self.chat.message_highlight = Some((message_key, Instant::now()));
                         }
                     }
                     Action::ToggleFull => {

@@ -205,7 +205,7 @@ impl ChatSearch {
         context: &egui::Context,
         room: Option<(&str, &str)>,
         messages: &[ChatMessage],
-    ) -> Option<(String, String)> {
+    ) -> Option<(String, crate::chat::MessageKey)> {
         if !self.open {
             return None;
         }
@@ -309,7 +309,7 @@ impl ChatSearch {
                 }
                 if submit_first && let Some(index) = self.matches.get(self.page * RESULTS_PER_PAGE)
                 {
-                    return Some(messages[*index].id.clone());
+                    return Some(crate::chat::MessageKey::from(&messages[*index]));
                 }
                 self.draw_results(interface, messages)
             });
@@ -378,7 +378,7 @@ impl ChatSearch {
         &mut self,
         interface: &mut egui::Ui,
         messages: &[ChatMessage],
-    ) -> Option<String> {
+    ) -> Option<crate::chat::MessageKey> {
         let mut chosen = None;
         let window_height = interface.ctx().content_rect().height();
         let results_height =
@@ -423,7 +423,7 @@ impl ChatSearch {
                         .on_hover_text(&label)
                         .clicked()
                     {
-                        chosen = Some(message.id.clone());
+                        chosen = Some(crate::chat::MessageKey::from(message));
                     }
                 }
             });

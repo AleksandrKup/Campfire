@@ -233,7 +233,11 @@ impl Campfire {
                     self.room.members = members;
                 }
                 Event::Message(message) => {
-                    if !self.chat.seen.insert(message.id.clone()) {
+                    if !self
+                        .chat
+                        .seen
+                        .insert(crate::chat::MessageKey::from(&message))
+                    {
                         continue;
                     }
                     if message.author == self.room.own_id
@@ -259,7 +263,7 @@ impl Campfire {
                     }
                     self.chat
                         .received_at
-                        .insert(crate::history::MessageKey::from(&message), received_at);
+                        .insert(crate::chat::MessageKey::from(&message), received_at);
                     self.chat.messages.push(message);
                 }
                 Event::Status(status) => self.status = status,

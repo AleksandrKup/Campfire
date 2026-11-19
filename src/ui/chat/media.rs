@@ -35,26 +35,31 @@ fn color_image(image: image::RgbaImage) -> egui::ColorImage {
     )
 }
 
-#[derive(Default)]
-struct TextureCache(VecDeque<(String, Option<egui::TextureHandle>)>);
+struct TextureCache<Key>(VecDeque<(Key, Option<egui::TextureHandle>)>);
 
-impl TextureCache {
+impl<Key> Default for TextureCache<Key> {
+    fn default() -> Self {
+        Self(VecDeque::new())
+    }
+}
+
+impl<Key: PartialEq> TextureCache<Key> {
     fn get(
         &mut self,
         context: &egui::Context,
-        key: &str,
+        key: Key,
         name: &str,
         image: impl FnOnce() -> Option<egui::ColorImage>,
     ) -> Option<egui::TextureHandle> {
         let entry = self
             .0
             .iter()
-            .position(|(cached_key, _)| cached_key == key)
+            .position(|(cached_key, _)| cached_key == &key)
             .and_then(|index| self.0.remove(index))
             .unwrap_or_else(|| {
                 let texture = image()
                     .map(|image| context.load_texture(name, image, egui::TextureOptions::LINEAR));
-                (key.to_owned(), texture)
+                (key, texture)
             });
         let texture = entry.1.clone();
         self.0.push_back(entry);
@@ -125,8 +130,8 @@ pub struct ChatMediaPicker {
     pack_filter: String,
     search: String,
     page: usize,
-    preview_textures: TextureCache,
-    message_textures: TextureCache,
+    preview_textures: TextureCache<String>,
+    message_textures: TextureCache<crate::chat::MessageKey>,
     selected: Option<ChatMedia>,
 }
 
@@ -168,12 +173,12 @@ impl ChatMediaPicker {
         if let Some(media) = &self.selected {
             let remove = interface
                 .horizontal(|interface| {
-                    if let Some(texture) =
-                        self.preview_textures
-                            .get(interface.ctx(), "draft", media.name(), || {
-                                media.rgba().map(color_image)
-                            })
-                    {
+                    if let Some(texture) = self.preview_textures.get(
+                        interface.ctx(),
+                        "draft".into(),
+                        media.name(),
+                        || media.rgba().map(color_image),
+                    ) {
                         interface.add(egui::Image::new(&texture).max_size(egui::Vec2::splat(28.0)));
                     }
                     interface.label(media.fallback());
@@ -357,7 +362,7 @@ impl ChatMediaPicker {
                         });
                         let preview = self.preview_textures.get(
                             interface.ctx(),
-                            &index.to_string(),
+                            index.to_string(),
                             &entry.name,
                             || {
                                 entry
@@ -456,7 +461,12 @@ impl ChatMediaPicker {
         self.page = 0;
     }
 
-    pub fn show_message(&mut self, interface: &mut egui::Ui, id: &str, media: &ChatMedia) {
+    pub fn show_message(
+        &mut self,
+        interface: &mut egui::Ui,
+        key: &crate::chat::MessageKey,
+        media: &ChatMedia,
+    ) {
         let size = egui::Vec2::splat(
             media
                 .kind()
@@ -468,11 +478,11 @@ impl ChatMediaPicker {
         if !interface.is_rect_visible(rect) {
             return;
         }
-        if let Some(texture) = self
-            .message_textures
-            .get(interface.ctx(), id, media.name(), || {
-                media.rgba().map(color_image)
-            })
+        if let Some(texture) =
+            self.message_textures
+                .get(interface.ctx(), key.clone(), media.name(), || {
+                    media.rgba().map(color_image)
+                })
         {
             let fit = size.x / texture.size_vec2().max_elem();
             let image_rect = egui::Rect::from_center_size(rect.center(), texture.size_vec2() * fit);
@@ -491,6 +501,39 @@ impl ChatMediaPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_textures_with_the_same_message_id_remain_independent_between_authors() {
+        let message = |author: &str| -> crate::networking::room::ChatMessage {
+            serde_json::from_value(serde_json::json!({
+                "id":"same-id", "author":author, "name":author,
+                "text":"", "timestamp":0
+            }))
+            .unwrap()
+        };
+        let first = crate::chat::MessageKey::from(&message("first-author"));
+        let second = crate::chat::MessageKey::from(&message("second-author"));
+        let context = egui::Context::default();
+        let mut cache = TextureCache::default();
+        let first_texture = cache
+            .get(&context, first.clone(), "first", || {
+                Some(egui::ColorImage::filled([1, 1], egui::Color32::RED))
+            })
+            .unwrap();
+        let second_texture = cache
+            .get(&context, second, "second", || {
+                Some(egui::ColorImage::filled([1, 1], egui::Color32::GREEN))
+            })
+            .unwrap();
+        assert_ne!(first_texture.id(), second_texture.id());
+        let reused = cache
+            .get(&context, first, "first", || {
+                panic!("Texture should be reused")
+            })
+            .unwrap();
+        assert_eq!(reused.id(), first_texture.id());
+        assert_eq!(cache.0.len(), 2);
+    }
 
     #[test]
     fn bundled_packs_load_without_files_and_personal_packs_can_replace_images() {

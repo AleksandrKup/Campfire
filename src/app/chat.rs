@@ -15,8 +15,8 @@ pub(super) struct ChatState {
     pub(super) read_suspended_until: Option<Instant>,
     pub(super) read_markers_need_reconcile: bool,
     pub(super) messages: Vec<ChatMessage>,
-    pub(super) seen: HashSet<String>,
-    pub(super) received_at: HashMap<crate::history::MessageKey, u64>,
+    pub(super) seen: HashSet<crate::chat::MessageKey>,
+    pub(super) received_at: HashMap<crate::chat::MessageKey, u64>,
     pub(super) downloaded: HashMap<String, std::path::PathBuf>,
     pub(super) downloads:
         HashMap<String, Arc<crate::networking::files::progress::TransferProgress>>,
@@ -26,8 +26,8 @@ pub(super) struct ChatState {
     pub(super) media_picker: crate::ui::chat::media::ChatMediaPicker,
     pub(super) history_search: crate::ui::chat::search::ChatSearch,
     pub(super) attachments: crate::ui::chat::attachments::RoomAttachments,
-    pub(super) message_scroll_target: Option<String>,
-    pub(super) message_highlight: Option<(String, Instant)>,
+    pub(super) message_scroll_target: Option<crate::chat::MessageKey>,
+    pub(super) message_highlight: Option<(crate::chat::MessageKey, Instant)>,
 }
 
 impl ChatState {
@@ -36,7 +36,7 @@ impl ChatState {
         let received_at = &self.received_at;
         self.messages.retain(|message| {
             received_at
-                .get(&crate::history::MessageKey::from(message))
+                .get(&crate::chat::MessageKey::from(message))
                 .copied()
                 .unwrap_or(message.timestamp)
                 >= cutoff
@@ -44,16 +44,11 @@ impl ChatState {
         let retained_keys: HashSet<_> = self
             .messages
             .iter()
-            .map(crate::history::MessageKey::from)
+            .map(crate::chat::MessageKey::from)
             .collect();
         self.received_at
             .retain(|key, _| retained_keys.contains(key));
-        let retained_ids: HashSet<_> = self
-            .messages
-            .iter()
-            .map(|message| message.id.as_str())
-            .collect();
-        self.seen.retain(|id| retained_ids.contains(id.as_str()));
+        self.seen.retain(|key| retained_keys.contains(key));
         if self.reply_to.as_ref().is_some_and(|reference| {
             !self
                 .messages
@@ -65,14 +60,14 @@ impl ChatState {
         if self
             .message_scroll_target
             .as_ref()
-            .is_some_and(|id| !retained_ids.contains(id.as_str()))
+            .is_some_and(|key| !retained_keys.contains(key))
         {
             self.message_scroll_target = None;
         }
         if self
             .message_highlight
             .as_ref()
-            .is_some_and(|(id, _)| !retained_ids.contains(id.as_str()))
+            .is_some_and(|(key, _)| !retained_keys.contains(key))
         {
             self.message_highlight = None;
         }
@@ -302,10 +297,10 @@ impl Campfire {
                         interface.colored_label(theme::RED, "Новые сообщения");
                     }
                     interface.add_space(self.settings.chat_density.message_gap());
-                    let highlight = self.chat.message_highlight.as_ref().is_some_and(|(id, time)| {
-                        id == &message.id && time.elapsed() < Duration::from_secs(6)
+                    let highlight = self.chat.message_highlight.as_ref().is_some_and(|(key, time)| {
+                        key.matches(message) && time.elapsed() < Duration::from_secs(6)
                     });
-                    let row = egui::Frame::new()
+                    let row = interface.push_id((&message.author, &message.id), |interface| egui::Frame::new()
                         .fill(if highlight {
                             Color32::from_rgb(59, 48, 31)
                         } else {
@@ -320,7 +315,7 @@ impl Campfire {
                                 {
                                     self.actions.push(Action::JumpToMessage {
                                         room_id: room_id.clone(),
-                                        message_id: original.id.clone(),
+                                        message_key: crate::chat::MessageKey::from(original),
                                     });
                                 }
                             }
@@ -331,7 +326,7 @@ impl Campfire {
                                 can_reply,
                                 |interface| {
                                     if let Some(media) = &message.media {
-                                        self.chat.media_picker.show_message(interface, &message.id, media);
+                                        self.chat.media_picker.show_message(interface, &crate::chat::MessageKey::from(message), media);
                                     }
                                     if let Some(file) = &message.attachment {
                                         egui::Frame::new()
@@ -391,13 +386,13 @@ impl Campfire {
                                     }
                                 },
                             )
-                        });
+                        })).inner;
                     if row.inner {
                         self.actions.push(Action::ReplyTo(
                             crate::chat::replies::ReplyReference::new(&message.author, &message.id),
                         ));
                     }
-                    if self.chat.message_scroll_target.as_ref() == Some(&message.id) {
+                    if self.chat.message_scroll_target.as_ref().is_some_and(|key| key.matches(message)) {
                         row.response.scroll_to_me(Some(egui::Align::Center));
                         let animation = interface.style().scroll_animation.duration.max.clamp(0.0, 1.0);
                         self.chat.read_suspended_until = Some(Instant::now() + Duration::from_secs_f32(animation + 0.1));
