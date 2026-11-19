@@ -1,4 +1,5 @@
 use crate::call_states::{CallOutcome, CallSignal};
+use crate::profile_presence::ProfilePresence;
 use anyhow::{Context, Result, ensure};
 use iroh::{Endpoint, EndpointAddr, SecretKey, endpoint::presets};
 use serde::{Deserialize, Serialize};
@@ -9,15 +10,41 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{RwLock, mpsc as channel};
+mod presence;
 mod protocol;
+use presence::{ObservationSource, ObservedPresence};
 use protocol::{read_contact_message, write_contact_message};
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+use protocol::exchange_contact_message;
 use protocol::{
-    ContactMessage, ContactReply, ContactRequest, exchange_contact_message,
-    exchange_contact_message_with_signal,
+    ContactMessage, ContactReply, ContactRequest, exchange_contact_message_with_profile,
 };
-const ALPN: &[u8] = b"campfire/contacts/4";
+const ALPN: &[u8] = b"campfire/contacts/5";
+
+#[derive(Clone)]
+pub struct Profile {
+    pub name: String,
+    pub(crate) presence: ProfilePresence,
+}
+impl From<&str> for Profile {
+    fn from(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            presence: ProfilePresence::default(),
+        }
+    }
+}
+impl Profile {
+    fn normalized(&self) -> Self {
+        Self {
+            name: crate::networking::room::normalized_display_name(&self.name)
+                .unwrap_or_else(|| "Друг".into()),
+            presence: self.presence.normalized(),
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Friend {
     pub name: String,
@@ -28,7 +55,7 @@ pub struct Friend {
 }
 pub enum Command {
     Friends(Vec<Friend>),
-    Name(String),
+    Profile(Profile),
     Call {
         friend: String,
         invite: crate::networking::room::Invite,
@@ -48,6 +75,7 @@ pub enum Event {
         online: bool,
         name: String,
         address: Option<EndpointAddr>,
+        presence: ProfilePresence,
     },
     Call {
         id: String,
@@ -85,9 +113,11 @@ enum Update {
         id: String,
         name: String,
         address: Option<EndpointAddr>,
+        presence: ProfilePresence,
+        source: ObservationSource,
     },
 }
-pub fn start(directory: PathBuf, name: String, friends: Vec<Friend>, local: bool) -> Service {
+pub fn start(directory: PathBuf, profile: Profile, friends: Vec<Friend>, local: bool) -> Service {
     let (commands, receiver) = channel::channel(64);
     let (events, event_receiver) = mpsc::channel();
     std::thread::spawn(move || {
@@ -98,7 +128,7 @@ pub fn start(directory: PathBuf, name: String, friends: Vec<Friend>, local: bool
                 .build()?;
             runtime.block_on(run_contact_service(
                 directory,
-                name,
+                profile,
                 friends,
                 local,
                 receiver,
@@ -117,7 +147,7 @@ pub fn start(directory: PathBuf, name: String, friends: Vec<Friend>, local: bool
 }
 async fn run_contact_service(
     directory: PathBuf,
-    name: String,
+    profile: Profile,
     friends: Vec<Friend>,
     local: bool,
     mut commands: channel::Receiver<Command>,
@@ -158,10 +188,11 @@ async fn run_contact_service(
     }
     let _ = events.send(Event::Ready(endpoint.addr()));
     let friends = Arc::new(RwLock::new(friends));
-    let profile = Arc::new(RwLock::new(name));
+    let profile = Arc::new(RwLock::new(profile.normalized()));
     let (update, mut updates) = channel::channel(128);
     let mut last_seen: HashMap<String, Instant> = HashMap::new();
     let mut online: HashMap<String, bool> = HashMap::new();
+    let mut presences: HashMap<String, ObservedPresence> = HashMap::new();
     let period = if local {
         Duration::from_millis(200)
     } else {
@@ -179,10 +210,11 @@ async fn run_contact_service(
                 Some(Command::Friends(list)) => {
                     last_seen.retain(|identity, _| list.iter().any(|friend| friend.address.id.to_string() == *identity));
                     online.retain(|identity, _| list.iter().any(|friend| friend.address.id.to_string() == *identity));
+                    presences.retain(|identity, _| list.iter().any(|friend| friend.address.id.to_string() == *identity));
                     *friends.write().await = list;
                 }
-                Some(Command::Name(name)) => {
-                    *profile.write().await = name.chars().take(40).collect()
+                Some(Command::Profile(updated)) => {
+                    *profile.write().await = updated.normalized()
                 }
                 Some(Command::Call { friend, invite, call_id }) => {
                     let recipient = friends.read().await.iter()
@@ -191,13 +223,14 @@ async fn run_contact_service(
                     if let Some(friend) = recipient {
                         let endpoint = endpoint.clone();
                         let events = events.clone();
+                        let presence = profile.read().await.presence.for_contacts();
                         tokio::spawn(async move {
                             let signal = call_id.as_ref().map(|call_id| CallSignal {
                                 call_id: call_id.clone(),
                                 outcome: CallOutcome::Ringing,
                             });
-                            match exchange_contact_message_with_signal(
-                                &endpoint, &friend, ContactMessage::Call(invite), signal,
+                            match exchange_contact_message_with_profile(
+                                &endpoint, &friend, ContactMessage::Call(invite), signal, presence,
                             ).await {
                                 Ok(reply) => {
                                     if let Some(call_id) = call_id {
@@ -229,9 +262,10 @@ async fn run_contact_service(
                         .cloned();
                     if let Some(friend) = recipient {
                         let endpoint = endpoint.clone();
+                        let presence = profile.read().await.presence.for_contacts();
                         tokio::spawn(async move {
-                            let _ = exchange_contact_message_with_signal(
-                                &endpoint, &friend, ContactMessage::Answer(accepted), signal,
+                            let _ = exchange_contact_message_with_profile(
+                                &endpoint, &friend, ContactMessage::Answer(accepted), signal, presence,
                             ).await;
                         });
                     }
@@ -275,12 +309,14 @@ async fn run_contact_service(
                         if let ContactMessage::Call(invite) = &request.body {
                             invite.validate()?;
                         }
+                        let own_profile = profile.read().await.clone();
                         write_contact_message(
                             &mut send_stream,
                             &ContactReply {
                                 structured_calls: true,
-                                name: profile.read().await.clone(),
+                                name: own_profile.name,
                                 address: endpoint.addr(),
+                                presence: own_profile.presence.for_contacts(),
                             },
                         )
                         .await?;
@@ -290,6 +326,8 @@ async fn run_contact_service(
                                 id: remote.clone(),
                                 name: friend.name.clone(),
                                 address: None,
+                                presence: request.presence.for_contacts(),
+                                source: ObservationSource::IncomingRequest,
                             })
                             .await;
                         match request.body {
@@ -317,16 +355,20 @@ async fn run_contact_service(
                     .await;
                 });
             }
-            Some(Update::Seen{ id,name,address } )=updates.recv() => {
+            Some(Update::Seen{ id,name,address,presence,source } )=updates.recv() => {
                 if !friends.read().await.iter().any(|friend| friend.address.id.to_string() == id) { continue; }
                 last_seen.insert(id.clone(), Instant::now());
                 let changed = online.insert(id.clone(), true) != Some(true);
-                if changed || address.is_some() {
+                let observation = presences.entry(id.clone()).or_default();
+                let changed_presence = observation.observe(presence, source);
+                let presence = observation.profile.clone();
+                if changed || changed_presence || address.is_some() {
                     let _ = events.send(Event::Online {
                         id,
                         online: true,
                         name,
                         address,
+                        presence,
                     });
                 }
             }
@@ -339,22 +381,27 @@ async fn run_contact_service(
                         && online.get(&id) == Some(&true)
                     {
                         online.insert(id.clone(), false);
+                        presences.remove(&id);
                         let _ = events.send(Event::Online {
                             id: id.clone(),
                             online: false,
                             name: friend.name.clone(),
                             address: None,
+                            presence: ProfilePresence::default(),
                         });
                     }
                     let endpoint = endpoint.clone();
                     let sender = update.clone();
+                    let presence = profile.read().await.presence.for_contacts();
                     tokio::spawn(async move {
-                        if let Ok(reply) = exchange_contact_message(&endpoint, &friend, ContactMessage::Ping).await {
+                        if let Ok(reply) = exchange_contact_message_with_profile(&endpoint, &friend, ContactMessage::Ping, None, presence).await {
                             let _ = sender
                                 .send(Update::Seen {
                                     id,
                                     name: reply.name,
                                     address: Some(reply.address),
+                                    presence: reply.presence,
+                                    source: ObservationSource::ProbeReply,
                                 })
                                 .await;
                         }

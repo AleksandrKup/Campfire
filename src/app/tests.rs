@@ -1,6 +1,24 @@
 use super::{Settings, load_settings};
 
 #[test]
+fn profile_presence_defaults_and_custom_status_survive_profile_serialization() {
+    let mut settings: Settings = serde_json::from_str(r#"{"name":"Друг"}"#).unwrap();
+    assert_eq!(
+        settings.profile_presence,
+        crate::profile_presence::ProfilePresence::default()
+    );
+    settings.profile_presence.mode = crate::profile_presence::PresenceMode::DoNotDisturb;
+    settings.profile_presence.status = "Играю с друзьями 🔥".into();
+    let restored: Settings =
+        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert_eq!(restored.profile_presence, settings.profile_presence);
+    assert_eq!(
+        restored.contact_profile().presence.status,
+        "Играю с друзьями 🔥"
+    );
+}
+
+#[test]
 fn room_nicknames_survive_profile_reload_without_changing_global_name() {
     let settings: Settings = serde_json::from_str(
         r#"{"name":"Общее имя","room_nicknames":{"room-a":"Костёр","room-b":"Игра"}}"#,
