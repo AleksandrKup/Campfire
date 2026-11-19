@@ -387,6 +387,7 @@ pub(super) async fn run_room_service(
                     }
                     if own.presence.sharing && !presence.sharing {
                         viewers.clear();
+                        video_send_pressure.set_viewers(0);
                     }
                     presence.update_stream_viewers(viewers.values().copied());
                     own.presence = presence;
@@ -688,6 +689,7 @@ pub(super) async fn run_room_service(
                     } else {
                         viewers.remove(&id);
                     }
+                    video_send_pressure.set_viewers(viewers.len());
                     if own.presence.update_stream_viewers(viewers.values().copied()) {
                         presence_needs_retry = send_own_presence(&own, &peers);
                         let _ = events.send(Event::Members(room_members(&own, &peers)));
@@ -787,6 +789,7 @@ pub(super) async fn run_room_service(
                         continue;
                     }
                     viewers.remove(&id);
+                    video_send_pressure.set_viewers(viewers.len());
                     pending_watch_updates.remove(&id);
                     video_links.remove(&id);
                     if peers.remove(&id).is_some() {

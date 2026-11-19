@@ -121,11 +121,7 @@ impl Sharing {
                     let mut adaptive = AdaptiveBitrate::new(
                         quality.megabits_per_second,
                         Instant::now(),
-                        send_pressure.total(),
-                    );
-                    counters.target_megabits_per_second.store(
-                        adaptive.target_megabits_per_second.into(),
-                        Ordering::Relaxed,
+                        send_pressure.feedback(),
                     );
                     loop {
                         let mut capture = tokio::select! {
@@ -139,7 +135,7 @@ impl Sharing {
                             encoded_size.width,
                             encoded_size.height,
                             quality.frames_per_second,
-                            adaptive.target_megabits_per_second,
+                            adaptive.prepare_encoder(&counters, send_pressure.feedback()),
                         )?);
                         counters
                             .width
@@ -161,7 +157,7 @@ impl Sharing {
                                     adaptive.adjust_encoder(
                                         &mut active_encoder,
                                         &counters,
-                                        send_pressure.total(),
+                                        send_pressure.feedback(),
                                     );
                                 }
                                 let frame = quality::resize_frame(frame, encoded_size)?;
@@ -181,11 +177,8 @@ impl Sharing {
                                     if !activation.wait(&mut stopped).await {
                                         return Ok(());
                                     }
-                                    adaptive = AdaptiveBitrate::new(
-                                        quality.megabits_per_second,
-                                        Instant::now(),
-                                        send_pressure.total(),
-                                    );
+                                    adaptive
+                                        .reset_samples(Instant::now(), send_pressure.feedback());
                                 }
                                 let length = packet.len();
                                 tokio::select! {

@@ -19,7 +19,7 @@ impl VideoEncoder {
         width: u32,
         height: u32,
         frames_per_second: u32,
-        megabits_per_second: u32,
+        bits_per_second: u64,
     ) -> Result<Self> {
         validate_dimensions(width, height)?;
         ensure!(
@@ -29,9 +29,7 @@ impl VideoEncoder {
         let mut config =
             encode::Config::new(width, height, moq_video::Rate::new(frames_per_second, 1)?);
         config.kind = encode::Kind::Hardware;
-        config.bitrate = Some(moq_net::bandwidth::Rate::from_bps(
-            u64::from(megabits_per_second) * 1_000_000,
-        ));
+        config.bitrate = Some(moq_net::bandwidth::Rate::from_bps(bits_per_second));
         config.gop = encode::Gop::Keyframe {
             interval: frames_per_second / 2,
         };
@@ -48,10 +46,9 @@ impl VideoEncoder {
         let output = self.inner.encode(frame)?;
         self.pack(output)
     }
-    pub(crate) fn set_bitrate(&mut self, megabits_per_second: u32) -> Result<()> {
-        self.inner.set_bitrate(moq_net::bandwidth::Rate::from_bps(
-            u64::from(megabits_per_second) * 1_000_000,
-        ))?;
+    pub(crate) fn set_bitrate(&mut self, bits_per_second: u64) -> Result<()> {
+        self.inner
+            .set_bitrate(moq_net::bandwidth::Rate::from_bps(bits_per_second))?;
         Ok(())
     }
     fn pack(&mut self, frames: Vec<encode::Encoded>) -> Result<Vec<Bytes>> {
