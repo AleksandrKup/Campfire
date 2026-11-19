@@ -1,0 +1,241 @@
+use crate::call_states::{CallOutcome, CallSignal};
+use iroh::{EndpointAddr, SecretKey};
+use serde::Deserialize;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use super::*;
+#[test]
+fn call_metadata_preserves_legacy_contact_messages() {
+    #[derive(Deserialize)]
+    struct LegacyRequest {
+        token: String,
+        body: ContactMessage,
+    }
+    let request = ContactRequest {
+        token: "test-token".into(),
+        body: ContactMessage::Answer(false),
+        call_signal: Some(CallSignal {
+            call_id: crate::networking::room::random_id(),
+            outcome: CallOutcome::Busy,
+        }),
+    };
+    let legacy: LegacyRequest =
+        serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
+    assert_eq!(legacy.token, "test-token");
+    assert!(matches!(legacy.body, ContactMessage::Answer(false)));
+    let request = ContactRequest {
+        token: "test-token".into(),
+        body: ContactMessage::Ping,
+        call_signal: None,
+    };
+    assert!(
+        serde_json::to_value(request)
+            .unwrap()
+            .get("call_signal")
+            .is_none()
+    );
+    let unknown: CallSignal = serde_json::from_value(
+        serde_json::json!({"call_id":crate::networking::room::random_id(),"outcome":"FutureState"}),
+    )
+    .unwrap();
+    assert!(!unknown.is_valid());
+}
+#[test]
+fn readable_address_name_preserves_contact_wire_format() {
+    let address = EndpointAddr::new(SecretKey::generate().public());
+    let friend = Friend {
+        name: "Test friend".into(),
+        address: address.clone(),
+        room_peer: "test-peer".into(),
+        token: "x".repeat(43),
+    };
+    let serialized = serde_json::to_value(&friend).unwrap();
+    assert!(serialized.get("addr").is_some());
+    assert!(serialized.get("address").is_none());
+    let restored: Friend = serde_json::from_value(serialized).unwrap();
+    assert_eq!(restored.address, address);
+    let reply = ContactReply {
+        structured_calls: true,
+        name: "Test reply".into(),
+        address: address.clone(),
+    };
+    let serialized = serde_json::to_value(reply).unwrap();
+    assert!(serialized.get("addr").is_some());
+    let restored: ContactReply = serde_json::from_value(serialized).unwrap();
+    assert_eq!(restored.address, address);
+}
+fn matching_event(service: &Service, predicate: impl Fn(&Event) -> bool) -> Event {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline {
+        if let Ok(event) = service.events.recv_timeout(Duration::from_millis(100))
+            && predicate(&event)
+        {
+            return event;
+        }
+    }
+    panic!("Expected contact event did not arrive");
+}
+fn ready(service: &Service) -> EndpointAddr {
+    loop {
+        if let Event::Ready(address) = service
+            .events
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+        {
+            return address;
+        }
+    }
+}
+#[test]
+fn friends_presence_is_authenticated_and_survives_outside_rooms() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!(
+            "contact-test-{}",
+            crate::networking::room::random_id()
+        ));
+    let alice_directory = root.join("a");
+    let bob_directory = root.join("b");
+    std::fs::create_dir_all(&alice_directory).unwrap();
+    std::fs::create_dir_all(&bob_directory).unwrap();
+    let alice = start(alice_directory, "Alice".into(), vec![], true);
+    let bob = start(bob_directory, "Bob".into(), vec![], true);
+    let alice_address = ready(&alice);
+    let bob_address = ready(&bob);
+    let token = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        rand::random::<[u8; 32]>(),
+    );
+    alice
+        .commands
+        .blocking_send(Command::Friends(vec![Friend {
+            name: "Bob".into(),
+            address: bob_address.clone(),
+            room_peer: "room-b".into(),
+            token: token.clone(),
+        }]))
+        .unwrap();
+    bob.commands
+        .blocking_send(Command::Friends(vec![Friend {
+            name: "Alice".into(),
+            address: alice_address,
+            room_peer: "room-a".into(),
+            token,
+        }]))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut connected = false;
+    while Instant::now() < deadline {
+        if let Ok(Event::Online { online: true, .. }) =
+            alice.events.recv_timeout(Duration::from_millis(200))
+        {
+            connected = true;
+            break;
+        }
+    }
+    assert!(connected);
+    let invite = crate::networking::room::Invite {
+        version: 1,
+        host: bob_address,
+        secret: "x".repeat(43),
+        name: "Test call".into(),
+    };
+    alice
+        .commands
+        .blocking_send(Command::Call {
+            friend: invite.host.id.to_string(),
+            invite: invite.clone(),
+            call_id: None,
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut rang = false;
+    while Instant::now() < deadline {
+        if let Ok(Event::Call { name, .. }) = bob.events.recv_timeout(Duration::from_millis(200)) {
+            assert_eq!(name, "Alice");
+            rang = true;
+            break;
+        }
+    }
+    assert!(rang);
+    for outcome in [
+        CallOutcome::Accepted,
+        CallOutcome::Declined,
+        CallOutcome::Busy,
+        CallOutcome::Expired,
+        CallOutcome::Cancelled,
+    ] {
+        let call_id = crate::networking::room::random_id();
+        alice
+            .commands
+            .blocking_send(Command::Call {
+                friend: invite.host.id.to_string(),
+                invite: invite.clone(),
+                call_id: Some(call_id.clone()),
+            })
+            .unwrap();
+        let Event::Call {
+            id: caller,
+            call_id: Some(received_id),
+            ..
+        } = matching_event(&bob, |event| {
+            matches!(
+                event,
+                Event::Call {
+                    call_id: Some(_),
+                    ..
+                }
+            )
+        })
+        else {
+            unreachable!()
+        };
+        assert_eq!(received_id, call_id);
+        let Event::CallDelivered {
+            call_id: delivered_id,
+            structured,
+            ..
+        } = matching_event(&alice, |event| matches!(event, Event::CallDelivered { .. }))
+        else {
+            unreachable!()
+        };
+        assert!(structured);
+        assert_eq!(delivered_id, call_id);
+        bob.commands
+            .blocking_send(Command::Answer {
+                friend: caller,
+                accepted: outcome == CallOutcome::Accepted,
+                signal: Some(CallSignal {
+                    call_id: call_id.clone(),
+                    outcome,
+                }),
+            })
+            .unwrap();
+        let Event::Answer {
+            signal: Some(signal),
+            accepted,
+            ..
+        } = matching_event(&alice, |event| matches!(event, Event::Answer { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(signal.call_id, call_id);
+        assert_eq!(signal.outcome, outcome);
+        assert_eq!(accepted, outcome == CallOutcome::Accepted);
+    }
+    drop(bob);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut offline = false;
+    while Instant::now() < deadline {
+        if let Ok(Event::Online { online: false, .. }) =
+            alice.events.recv_timeout(Duration::from_millis(200))
+        {
+            offline = true;
+            break;
+        }
+    }
+    assert!(offline);
+}

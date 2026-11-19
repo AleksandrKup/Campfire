@@ -15,7 +15,10 @@ pub struct Capture {
     pub errors: mpsc::Receiver<String>,
 }
 impl Capture {
-    pub fn start(source: crate::screen::Source, sender: tokio::sync::mpsc::Sender<Bytes>) -> Self {
+    pub fn start(
+        source: crate::media::screen::Source,
+        sender: tokio::sync::mpsc::Sender<Bytes>,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let (error_sender, errors) = mpsc::channel();
@@ -44,7 +47,7 @@ impl Drop for Capture {
 }
 
 fn run(
-    source: crate::screen::Source,
+    source: crate::media::screen::Source,
     sender: tokio::sync::mpsc::Sender<Bytes>,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
@@ -131,7 +134,7 @@ mod tests {
     #[ignore = "Requires Windows process loopback audio support"]
     fn system_audio_capture_starts_and_stops_without_microphone() {
         let (sender, _receiver) = tokio::sync::mpsc::channel(16);
-        let capture = Capture::start(crate::screen::Source::Display(None), sender);
+        let capture = Capture::start(crate::media::screen::Source::Display(None), sender);
         std::thread::sleep(std::time::Duration::from_millis(750));
         assert!(
             capture.errors.try_recv().is_err(),

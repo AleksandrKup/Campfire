@@ -1,0 +1,204 @@
+use crate::call_states::CallSignal;
+use anyhow::Result;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use bytes::Bytes;
+use iroh::{
+    Endpoint, EndpointAddr,
+    endpoint::{Connection, presets},
+};
+use std::{collections::HashMap, path::PathBuf, sync::mpsc as standard_channel};
+use tokio::sync::mpsc;
+mod connections;
+mod protocol;
+mod runtime;
+#[cfg(test)]
+mod tests;
+use protocol::RoomMessage;
+pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
+const ALPN: &[u8] = b"campfire/room/3";
+const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
+pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
+
+pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
+    Ok(Endpoint::builder(presets::Minimal)
+        .clear_ip_transports()
+        .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))?)
+}
+
+pub enum Command {
+    Text {
+        text: String,
+        media: Option<crate::chat_media::ChatMedia>,
+        reply_to: Option<crate::chat_replies::ReplyReference>,
+    },
+    Offer(PathBuf),
+    Watch {
+        peer: String,
+        enabled: bool,
+    },
+    Presence(Presence),
+    Contact(EndpointAddr),
+    FriendRequest {
+        peer: String,
+        profile: crate::networking::contacts::Friend,
+    },
+    FriendAccepted {
+        peer: String,
+        profile: crate::networking::contacts::Friend,
+    },
+    FriendDeclined {
+        peer: String,
+    },
+    Ring {
+        call_id: String,
+    },
+    CallSignal {
+        peer: String,
+        signal: CallSignal,
+    },
+    Download {
+        peer: String,
+        attachment: crate::networking::files::Attachment,
+    },
+    VerifyFile(crate::networking::files::Attachment),
+    Stop,
+}
+pub enum Event {
+    Ready {
+        invite: Invite,
+        own_id: String,
+    },
+    Members(Vec<Member>),
+    ConnectionStatus(HashMap<String, crate::networking::connection_status::ConnectionStatus>),
+    Message(ChatMessage),
+    Status(String),
+    FileSaved {
+        id: String,
+        path: PathBuf,
+    },
+    DownloadStarted {
+        id: String,
+        progress: std::sync::Arc<crate::networking::files::progress::TransferProgress>,
+    },
+    FileVerified {
+        id: String,
+        result: Result<(), String>,
+    },
+    FriendRequest {
+        peer: String,
+        profile: crate::networking::contacts::Friend,
+    },
+    FriendAccepted {
+        peer: String,
+        profile: crate::networking::contacts::Friend,
+    },
+    Ring {
+        peer: String,
+        name: String,
+        call_id: Option<String>,
+    },
+    OutgoingRoomCall {
+        call_id: String,
+        targets: Vec<Member>,
+    },
+    CallAnswered {
+        peer: String,
+        signal: CallSignal,
+    },
+    FriendDeclined {
+        peer: String,
+    },
+}
+pub struct RoomHandle {
+    pub commands: mpsc::Sender<Command>,
+    pub events: standard_channel::Receiver<Event>,
+    pub audio: mpsc::Sender<Bytes>,
+    pub audio_events: standard_channel::Receiver<(String, Bytes)>,
+    pub system_audio: mpsc::Sender<Bytes>,
+    pub system_audio_events: standard_channel::Receiver<(String, Bytes)>,
+    pub screen: mpsc::Sender<Bytes>,
+    pub screen_events: standard_channel::Receiver<(String, Bytes)>,
+}
+impl Drop for RoomHandle {
+    fn drop(&mut self) {
+        let _ = self.commands.try_send(Command::Stop);
+    }
+}
+enum InternalRoomEvent {
+    Connected {
+        member: Member,
+        connection: Connection,
+        sender: mpsc::Sender<RoomMessage>,
+        accepted: tokio::sync::oneshot::Sender<()>,
+    },
+    Received(String, RoomMessage),
+    Disconnected(String, usize),
+    Failed(String, String),
+    Prepared(crate::networking::files::Attachment),
+}
+struct RoomChannels {
+    commands: mpsc::Receiver<Command>,
+    events: standard_channel::Sender<Event>,
+    audio: mpsc::Receiver<Bytes>,
+    audio_events: standard_channel::SyncSender<(String, Bytes)>,
+    system_audio: mpsc::Receiver<Bytes>,
+    system_audio_events: standard_channel::SyncSender<(String, Bytes)>,
+    screen: mpsc::Receiver<Bytes>,
+    screen_events: standard_channel::SyncSender<(String, Bytes)>,
+}
+pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: bool) -> RoomHandle {
+    let (commands, receiver) = mpsc::channel(64);
+    let (events, event_receiver) = standard_channel::channel();
+    let (audio, audio_receiver) = mpsc::channel(8);
+    let (audio_events, audio_event_receiver) = standard_channel::sync_channel(128);
+    let (system_audio, system_audio_receiver) = mpsc::channel(16);
+    let (system_audio_events, system_audio_event_receiver) = standard_channel::sync_channel(256);
+    let (screen, screen_receiver) = mpsc::channel(8);
+    let (screen_events, screen_event_receiver) = standard_channel::sync_channel(64);
+    std::thread::spawn(move || {
+        let result = (|| -> Result<()> {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?;
+            runtime.block_on(runtime::run_room_service(
+                settings,
+                name,
+                invite,
+                local,
+                RoomChannels {
+                    commands: receiver,
+                    events: events.clone(),
+                    audio: audio_receiver,
+                    audio_events,
+                    system_audio: system_audio_receiver,
+                    system_audio_events,
+                    screen: screen_receiver,
+                    screen_events,
+                },
+            ))
+        })();
+        if let Err(error) = result {
+            let _ = events.send(Event::Status(format!("Ошибка сети: {error:#}")));
+        }
+    });
+    RoomHandle {
+        commands,
+        events: event_receiver,
+        audio,
+        audio_events: audio_event_receiver,
+        system_audio,
+        system_audio_events: system_audio_event_receiver,
+        screen,
+        screen_events: screen_event_receiver,
+    }
+}
+pub fn timestamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+pub fn random_id() -> String {
+    URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>())
+}

@@ -1,0 +1,159 @@
+use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use super::{Attachment, Registry, safe_name, valid_id};
+/// Locate a previously downloaded attachment without contacting its sender.
+/// This restores the local open-file action; it does not revalidate the hash.
+pub fn existing_download(root: &std::path::Path, attachment: &Attachment) -> Option<PathBuf> {
+    if !valid_id(&attachment.id) {
+        return None;
+    }
+    let path = root
+        .join("Received")
+        .join(&attachment.id)
+        .join(safe_name(&attachment.name));
+    let metadata = std::fs::metadata(&path).ok()?;
+    (metadata.is_file() && metadata.len() == attachment.size).then_some(path)
+}
+
+pub async fn verify_download(root: &std::path::Path, attachment: &Attachment) -> Result<()> {
+    ensure!(valid_id(&attachment.id), "Некорректный ID файла");
+    ensure!(
+        attachment.sha256.len() == 64
+            && attachment
+                .sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit()),
+        "Некорректная контрольная сумма"
+    );
+    let path = root
+        .join("Received")
+        .join(&attachment.id)
+        .join(safe_name(&attachment.name));
+    let mut file = tokio::fs::File::open(&path)
+        .await
+        .context("Скачанный файл недоступен")?;
+    let metadata = file.metadata().await?;
+    ensure!(
+        metadata.is_file() && metadata.len() == attachment.size,
+        "Размер сохранённого файла изменился"
+    );
+    let mut digest = Sha256::new();
+    let mut length = 0u64;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).await?;
+        if count == 0 {
+            break;
+        }
+        length = length
+            .checked_add(count as u64)
+            .context("Размер файла переполнен")?;
+        ensure!(
+            length <= attachment.size,
+            "Размер файла изменился во время проверки"
+        );
+        digest.update(&buffer[..count]);
+        tokio::task::yield_now().await;
+    }
+    ensure!(
+        length == attachment.size && file.metadata().await?.len() == attachment.size,
+        "Размер файла изменился во время проверки"
+    );
+    ensure!(
+        format!("{:x}", digest.finalize()).eq_ignore_ascii_case(&attachment.sha256),
+        "Контрольная сумма не совпала: файл изменён или повреждён"
+    );
+    Ok(())
+}
+
+pub async fn prepare(path: PathBuf, root: PathBuf, registry: Registry) -> Result<Attachment> {
+    let name = safe_name(
+        path.file_name()
+            .context("Не выбрано имя файла")?
+            .to_string_lossy()
+            .as_ref(),
+    );
+    let id = crate::networking::room::random_id();
+    let outgoing = root.join("Outgoing");
+    tokio::fs::create_dir_all(&outgoing).await?;
+    let directory = outgoing.join(&id);
+    tokio::fs::create_dir(&directory).await?;
+    let destination = directory.join(&name);
+    let result = async {
+        // Keep a private snapshot: the original can be changed or moved after sending.
+        let mut source = tokio::fs::File::open(path).await?;
+        let mut output = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destination)
+            .await?;
+        let mut digest = Sha256::new();
+        let mut size = 0;
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            let count = source.read(&mut buffer).await?;
+            if count == 0 {
+                break;
+            }
+            output.write_all(&buffer[..count]).await?;
+            digest.update(&buffer[..count]);
+            size += count as u64;
+        }
+        output.sync_all().await?;
+        let attachment = Attachment {
+            id: id.clone(),
+            name,
+            size,
+            sha256: format!("{:x}", digest.finalize()),
+        };
+        tokio::fs::write(
+            directory.join("metadata.json"),
+            serde_json::to_vec(&attachment)?,
+        )
+        .await?;
+        Ok::<_, anyhow::Error>(attachment)
+    }
+    .await;
+    let attachment = match result {
+        Ok(attachment) => attachment,
+        Err(error) => {
+            let _ = tokio::fs::remove_dir_all(&directory).await;
+            return Err(error);
+        }
+    };
+    registry
+        .write()
+        .await
+        .insert(id, (attachment.clone(), destination));
+    Ok(attachment)
+}
+
+pub async fn restore(root: &std::path::Path, registry: &Registry) -> Result<()> {
+    let mut entries = match tokio::fs::read_dir(root.join("Outgoing")).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    while let Some(entry) = entries.next_entry().await? {
+        let Ok(bytes) = tokio::fs::read(entry.path().join("metadata.json")).await else {
+            continue;
+        };
+        let Ok(attachment) = serde_json::from_slice::<Attachment>(&bytes) else {
+            continue;
+        };
+        if !valid_id(&attachment.id) || entry.file_name().to_string_lossy() != attachment.id {
+            continue;
+        }
+        let path = entry.path().join(safe_name(&attachment.name));
+        if path.is_file() {
+            registry
+                .write()
+                .await
+                .insert(attachment.id.clone(), (attachment, path));
+        }
+    }
+    Ok(())
+}

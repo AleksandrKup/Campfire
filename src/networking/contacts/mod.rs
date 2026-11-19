@@ -1,19 +1,21 @@
 use crate::call_states::{CallOutcome, CallSignal};
 use anyhow::{Context, Result, ensure};
-use iroh::{
-    Endpoint, EndpointAddr, SecretKey,
-    endpoint::{Connection, RecvStream, SendStream, presets},
-};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use iroh::{Endpoint, EndpointAddr, SecretKey, endpoint::presets};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::{RwLock, mpsc as channel},
+use tokio::sync::{RwLock, mpsc as channel};
+mod protocol;
+use protocol::{read_contact_message, write_contact_message};
+#[cfg(test)]
+mod tests;
+use protocol::{
+    ContactMessage, ContactReply, ContactRequest, exchange_contact_message,
+    exchange_contact_message_with_signal,
 };
 const ALPN: &[u8] = b"campfire/contacts/2";
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -29,7 +31,7 @@ pub enum Command {
     Name(String),
     Call {
         friend: String,
-        invite: crate::network::Invite,
+        invite: crate::networking::room::Invite,
         call_id: Option<String>,
     },
     Answer {
@@ -50,7 +52,7 @@ pub enum Event {
     Call {
         id: String,
         name: String,
-        invite: crate::network::Invite,
+        invite: crate::networking::room::Invite,
         call_id: Option<String>,
     },
     Answer {
@@ -77,27 +79,6 @@ impl Drop for Service {
     fn drop(&mut self) {
         let _ = self.commands.try_send(Command::Stop);
     }
-}
-#[derive(Serialize, Deserialize)]
-enum ContactMessage {
-    Ping,
-    Call(crate::network::Invite),
-    Answer(bool),
-}
-#[derive(Serialize, Deserialize)]
-struct ContactRequest {
-    token: String,
-    body: ContactMessage,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    call_signal: Option<CallSignal>,
-}
-#[derive(Serialize, Deserialize)]
-struct ContactReply {
-    #[serde(default)]
-    structured_calls: bool,
-    name: String,
-    #[serde(rename = "addr")]
-    address: EndpointAddr,
 }
 enum Update {
     Seen {
@@ -163,7 +144,7 @@ async fn run_contact_service(
         Err(error) => return Err(error.into()),
     };
     let builder = if local {
-        crate::network::loopback_endpoint_builder()?
+        crate::networking::room::loopback_endpoint_builder()?
     } else {
         Endpoint::builder(presets::N0)
     };
@@ -383,298 +364,4 @@ async fn run_contact_service(
     }
     endpoint.close().await;
     Ok(())
-}
-async fn exchange_contact_message(
-    endpoint: &Endpoint,
-    friend: &Friend,
-    body: ContactMessage,
-) -> Result<ContactReply> {
-    exchange_contact_message_with_signal(endpoint, friend, body, None).await
-}
-async fn exchange_contact_message_with_signal(
-    endpoint: &Endpoint,
-    friend: &Friend,
-    body: ContactMessage,
-    signal: Option<CallSignal>,
-) -> Result<ContactReply> {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        let connection = endpoint.connect(friend.address.clone(), ALPN).await?;
-        let result = exchange_on_connection(&connection, friend, body, signal).await;
-        connection.close(0u32.into(), b"done");
-        result
-    })
-    .await?
-}
-async fn exchange_on_connection(
-    connection: &Connection,
-    friend: &Friend,
-    body: ContactMessage,
-    signal: Option<CallSignal>,
-) -> Result<ContactReply> {
-    let (mut send_stream, mut receive_stream) = connection.open_bi().await?;
-    write_contact_message(
-        &mut send_stream,
-        &ContactRequest {
-            token: friend.token.clone(),
-            body,
-            call_signal: signal,
-        },
-    )
-    .await?;
-    send_stream.finish()?;
-    let reply: ContactReply = read_contact_message(&mut receive_stream).await?;
-    ensure!(
-        reply.address.id == friend.address.id,
-        "Идентичность друга не совпала"
-    );
-    Ok(reply)
-}
-async fn write_contact_message<T: Serialize>(stream: &mut SendStream, value: &T) -> Result<()> {
-    let bytes = serde_json::to_vec(value)?;
-    ensure!(bytes.len() <= 16 * 1024, "Слишком большой пакет");
-    stream.write_u32(bytes.len() as u32).await?;
-    stream.write_all(&bytes).await?;
-    Ok(())
-}
-async fn read_contact_message<T: DeserializeOwned>(stream: &mut RecvStream) -> Result<T> {
-    let length = stream.read_u32().await? as usize;
-    ensure!(length <= 16 * 1024, "Слишком большой пакет");
-    let mut bytes = vec![0; length];
-    stream.read_exact(&mut bytes).await?;
-    Ok(serde_json::from_slice(&bytes)?)
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn call_metadata_preserves_legacy_contact_messages() {
-        #[derive(Deserialize)]
-        struct LegacyRequest {
-            token: String,
-            body: ContactMessage,
-        }
-        let request = ContactRequest {
-            token: "test-token".into(),
-            body: ContactMessage::Answer(false),
-            call_signal: Some(CallSignal {
-                call_id: crate::network::random_id(),
-                outcome: CallOutcome::Busy,
-            }),
-        };
-        let legacy: LegacyRequest =
-            serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
-        assert_eq!(legacy.token, "test-token");
-        assert!(matches!(legacy.body, ContactMessage::Answer(false)));
-        let request = ContactRequest {
-            token: "test-token".into(),
-            body: ContactMessage::Ping,
-            call_signal: None,
-        };
-        assert!(
-            serde_json::to_value(request)
-                .unwrap()
-                .get("call_signal")
-                .is_none()
-        );
-        let unknown: CallSignal = serde_json::from_value(
-            serde_json::json!({"call_id":crate::network::random_id(),"outcome":"FutureState"}),
-        )
-        .unwrap();
-        assert!(!unknown.is_valid());
-    }
-    #[test]
-    fn readable_address_name_preserves_contact_wire_format() {
-        let address = EndpointAddr::new(SecretKey::generate().public());
-        let friend = Friend {
-            name: "Test friend".into(),
-            address: address.clone(),
-            room_peer: "test-peer".into(),
-            token: "x".repeat(43),
-        };
-        let serialized = serde_json::to_value(&friend).unwrap();
-        assert!(serialized.get("addr").is_some());
-        assert!(serialized.get("address").is_none());
-        let restored: Friend = serde_json::from_value(serialized).unwrap();
-        assert_eq!(restored.address, address);
-        let reply = ContactReply {
-            structured_calls: true,
-            name: "Test reply".into(),
-            address: address.clone(),
-        };
-        let serialized = serde_json::to_value(reply).unwrap();
-        assert!(serialized.get("addr").is_some());
-        let restored: ContactReply = serde_json::from_value(serialized).unwrap();
-        assert_eq!(restored.address, address);
-    }
-    fn matching_event(service: &Service, predicate: impl Fn(&Event) -> bool) -> Event {
-        let deadline = Instant::now() + Duration::from_secs(6);
-        while Instant::now() < deadline {
-            if let Ok(event) = service.events.recv_timeout(Duration::from_millis(100))
-                && predicate(&event)
-            {
-                return event;
-            }
-        }
-        panic!("Expected contact event did not arrive");
-    }
-    fn ready(service: &Service) -> EndpointAddr {
-        loop {
-            if let Event::Ready(address) = service
-                .events
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap()
-            {
-                return address;
-            }
-        }
-    }
-    #[test]
-    fn friends_presence_is_authenticated_and_survives_outside_rooms() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!("contact-test-{}", crate::network::random_id()));
-        let alice_directory = root.join("a");
-        let bob_directory = root.join("b");
-        std::fs::create_dir_all(&alice_directory).unwrap();
-        std::fs::create_dir_all(&bob_directory).unwrap();
-        let alice = start(alice_directory, "Alice".into(), vec![], true);
-        let bob = start(bob_directory, "Bob".into(), vec![], true);
-        let alice_address = ready(&alice);
-        let bob_address = ready(&bob);
-        let token = base64::Engine::encode(
-            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-            rand::random::<[u8; 32]>(),
-        );
-        alice
-            .commands
-            .blocking_send(Command::Friends(vec![Friend {
-                name: "Bob".into(),
-                address: bob_address.clone(),
-                room_peer: "room-b".into(),
-                token: token.clone(),
-            }]))
-            .unwrap();
-        bob.commands
-            .blocking_send(Command::Friends(vec![Friend {
-                name: "Alice".into(),
-                address: alice_address,
-                room_peer: "room-a".into(),
-                token,
-            }]))
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(6);
-        let mut connected = false;
-        while Instant::now() < deadline {
-            if let Ok(Event::Online { online: true, .. }) =
-                alice.events.recv_timeout(Duration::from_millis(200))
-            {
-                connected = true;
-                break;
-            }
-        }
-        assert!(connected);
-        let invite = crate::network::Invite {
-            version: 1,
-            host: bob_address,
-            secret: "x".repeat(43),
-            name: "Test call".into(),
-        };
-        alice
-            .commands
-            .blocking_send(Command::Call {
-                friend: invite.host.id.to_string(),
-                invite: invite.clone(),
-                call_id: None,
-            })
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(6);
-        let mut rang = false;
-        while Instant::now() < deadline {
-            if let Ok(Event::Call { name, .. }) =
-                bob.events.recv_timeout(Duration::from_millis(200))
-            {
-                assert_eq!(name, "Alice");
-                rang = true;
-                break;
-            }
-        }
-        assert!(rang);
-        for outcome in [
-            CallOutcome::Accepted,
-            CallOutcome::Declined,
-            CallOutcome::Busy,
-            CallOutcome::Expired,
-            CallOutcome::Cancelled,
-        ] {
-            let call_id = crate::network::random_id();
-            alice
-                .commands
-                .blocking_send(Command::Call {
-                    friend: invite.host.id.to_string(),
-                    invite: invite.clone(),
-                    call_id: Some(call_id.clone()),
-                })
-                .unwrap();
-            let Event::Call {
-                id: caller,
-                call_id: Some(received_id),
-                ..
-            } = matching_event(&bob, |event| {
-                matches!(
-                    event,
-                    Event::Call {
-                        call_id: Some(_),
-                        ..
-                    }
-                )
-            })
-            else {
-                unreachable!()
-            };
-            assert_eq!(received_id, call_id);
-            let Event::CallDelivered {
-                call_id: delivered_id,
-                structured,
-                ..
-            } = matching_event(&alice, |event| matches!(event, Event::CallDelivered { .. }))
-            else {
-                unreachable!()
-            };
-            assert!(structured);
-            assert_eq!(delivered_id, call_id);
-            bob.commands
-                .blocking_send(Command::Answer {
-                    friend: caller,
-                    accepted: outcome == CallOutcome::Accepted,
-                    signal: Some(CallSignal {
-                        call_id: call_id.clone(),
-                        outcome,
-                    }),
-                })
-                .unwrap();
-            let Event::Answer {
-                signal: Some(signal),
-                accepted,
-                ..
-            } = matching_event(&alice, |event| matches!(event, Event::Answer { .. }))
-            else {
-                unreachable!()
-            };
-            assert_eq!(signal.call_id, call_id);
-            assert_eq!(signal.outcome, outcome);
-            assert_eq!(accepted, outcome == CallOutcome::Accepted);
-        }
-        drop(bob);
-        let deadline = Instant::now() + Duration::from_secs(6);
-        let mut offline = false;
-        while Instant::now() < deadline {
-            if let Ok(Event::Online { online: false, .. }) =
-                alice.events.recv_timeout(Duration::from_millis(200))
-            {
-                offline = true;
-                break;
-            }
-        }
-        assert!(offline);
-    }
 }

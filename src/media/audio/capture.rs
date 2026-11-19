@@ -1,0 +1,138 @@
+use crate::media::voice_codec::{
+    self, FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET, SAMPLE_RATE as VOICE_SAMPLE_RATE,
+};
+use bytes::Bytes;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU32, Ordering},
+};
+use tokio::sync::mpsc;
+use anyhow::{Context, Result};
+use super::Audio;
+
+pub(super) struct MicrophonePacketizer {
+    pub(super) phase: u32,
+    pub(super) rate: u32,
+    pub(super) channels: usize,
+    pub(super) pending: Vec<i16>,
+    pub(super) sequence: u64,
+    pub(super) session: u64,
+    pub(super) encoder: voice_codec::VoiceEncoder,
+    pub(super) sender: mpsc::Sender<Bytes>,
+    pub(super) muted: Arc<AtomicBool>,
+    pub(super) deafened: Arc<AtomicBool>,
+    pub(super) level: Arc<AtomicU32>,
+    pub(super) input_gain: Arc<AtomicU32>,
+    pub(super) voice_activation: Arc<AtomicU32>,
+    pub(super) activation_gate: crate::media::voice_activation::ActivationGate,
+    pub(super) transmitting: Arc<AtomicBool>,
+    pub(super) input_clipped: Arc<AtomicBool>,
+}
+impl MicrophonePacketizer {
+    pub(super) fn new(audio: &Audio, sender: mpsc::Sender<Bytes>, rate: u32, channels: usize) -> Result<Self> {
+        Ok(Self {
+            phase: 0,
+            rate,
+            channels,
+            pending: Vec::with_capacity(VOICE_SAMPLES_PER_PACKET),
+            sequence: 0,
+            session: rand::random(),
+            encoder: voice_codec::VoiceEncoder::new().context("Не удалось запустить кодировщик Opus")?,
+            sender,
+            muted: audio.muted.clone(),
+            deafened: audio.deafened.clone(),
+            level: audio.level.clone(),
+            input_gain: audio.input_gain.clone(),
+            voice_activation: audio.voice_activation.clone(),
+            activation_gate: crate::media::voice_activation::ActivationGate::default(),
+            transmitting: audio.transmitting.clone(),
+            input_clipped: audio.input_clipped.clone(),
+        })
+    }
+    pub(super) fn packetize_input<T: Copy>(&mut self, data: &[T], convert: impl Fn(T) -> f32) {
+        if self.muted.load(Ordering::Relaxed) || self.deafened.load(Ordering::Relaxed) {
+            self.pending.clear();
+            self.activation_gate.reset();
+            self.transmitting.store(false, Ordering::Relaxed);
+            self.level.store(0, Ordering::Relaxed);
+            return;
+        }
+        let mut peak = 0.0f32;
+        let gain = f32::from_bits(self.input_gain.load(Ordering::Relaxed));
+        let activation = crate::media::voice_activation::VoiceActivation::decode(
+            self.voice_activation.load(Ordering::Relaxed),
+        );
+        for frame in data.chunks_exact(self.channels) {
+            let mono = frame.iter().map(|&sample| convert(sample)).sum::<f32>()
+                / self.channels as f32
+                * gain;
+            peak = peak.max(mono.abs());
+            self.phase += VOICE_SAMPLE_RATE;
+            while self.phase >= self.rate {
+                self.phase -= self.rate;
+                self.pending.push((mono.clamp(-1.0, 1.0) * 32767.0) as i16);
+                if self.pending.len() == VOICE_SAMPLES_PER_PACKET {
+                    let allowed = self
+                        .activation_gate
+                        .permits_packet(&self.pending, activation);
+                    self.transmitting.store(allowed, Ordering::Relaxed);
+                    if !allowed {
+                        self.pending.clear();
+                        continue;
+                    }
+                    let header = voice_codec::VoiceHeader {
+                        session: self.session,
+                        sequence: self.sequence,
+                    };
+                    let packet = self.encoder.encode(header, &self.pending);
+                    self.pending.clear();
+                    self.sequence += 1;
+                    if let Ok(packet) = packet {
+                        let _ = self.sender.try_send(packet);
+                    }
+                }
+            }
+        }
+        self.level.store(peak.to_bits(), Ordering::Relaxed);
+        if peak >= 1.0 {
+            self.input_clipped.store(true, Ordering::Relaxed);
+        }
+    }
+}
+#[cfg(test)]
+pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
+    let (sender, mut receiver) = mpsc::channel(128);
+    let mut capture = MicrophonePacketizer {
+        phase: 0,
+        rate: VOICE_SAMPLE_RATE,
+        channels: 1,
+        pending: Vec::new(),
+        sequence: 0,
+        session: rand::random(),
+        encoder: voice_codec::VoiceEncoder::new().unwrap(),
+        sender,
+        muted: Arc::new(AtomicBool::new(false)),
+        deafened: Arc::new(AtomicBool::new(false)),
+        level: Arc::new(AtomicU32::new(0)),
+        input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+        voice_activation: Arc::new(AtomicU32::new(
+            crate::media::voice_activation::VoiceActivation::default().encode(),
+        )),
+        activation_gate: crate::media::voice_activation::ActivationGate::default(),
+        transmitting: Arc::new(AtomicBool::new(false)),
+        input_clipped: Arc::new(AtomicBool::new(false)),
+    };
+    let samples: Vec<f32> = (0..VOICE_SAMPLE_RATE * 2)
+        .map(|sample_index| {
+            (std::f32::consts::TAU * 997.0 * sample_index as f32 / VOICE_SAMPLE_RATE as f32).sin()
+                * 0.05
+        })
+        .collect();
+    capture.packetize_input(&samples, |sample| sample);
+    let mut packets = Vec::new();
+    while let Ok(packet) = receiver.try_recv() {
+        packets.push(packet);
+    }
+    assert_eq!(packets.len(), 100);
+    packets
+}

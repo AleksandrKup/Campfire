@@ -1,4 +1,4 @@
-use crate::video::{StreamStatistics, VideoEncoder, validate_dimensions};
+use crate::media::video::{StreamStatistics, VideoEncoder, validate_dimensions};
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use std::sync::{Arc, atomic::Ordering, mpsc};

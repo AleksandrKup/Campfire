@@ -23,7 +23,7 @@ pub fn send_stream(connection: Connection, mut packets: broadcast::Receiver<Byte
                     Err(_) => break,
                 },
             };
-            let Ok(packet) = crate::video::EncodedVideoPacket::parse(bytes.clone()) else {
+            let Ok(packet) = crate::media::video::EncodedVideoPacket::parse(bytes.clone()) else {
                 reset_video_stream(&mut stream);
                 continue;
             };
@@ -76,7 +76,8 @@ pub fn receive(connection: Connection, peer: String, output: mpsc::SyncSender<(S
                     let _ = stream.stop(2u32.into());
                     break;
                 };
-                let Ok(packet) = crate::video::EncodedVideoPacket::parse(bytes.clone()) else {
+                let Ok(packet) = crate::media::video::EncodedVideoPacket::parse(bytes.clone())
+                else {
                     let _ = stream.stop(2u32.into());
                     break;
                 };
@@ -95,7 +96,7 @@ pub fn receive(connection: Connection, peer: String, output: mpsc::SyncSender<(S
 async fn read_video_packet(stream: &mut RecvStream) -> anyhow::Result<Bytes> {
     let length = stream.read_u32().await? as usize;
     anyhow::ensure!(
-        length <= crate::video::MAX_VIDEO_PACKET_BYTES,
+        length <= crate::media::video::MAX_VIDEO_PACKET_BYTES,
         "Видеопакет слишком большой"
     );
     let mut bytes = vec![0; length];

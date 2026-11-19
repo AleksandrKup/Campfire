@@ -1,4 +1,4 @@
-use crate::video::DecodedVideoFrame;
+use crate::media::video::DecodedVideoFrame;
 use eframe::{
     egui,
     glow::{self, HasContext},
@@ -63,11 +63,11 @@ impl Resources {
             let sources = [
                 (
                     glow::VERTEX_SHADER,
-                    include_str!("../assets/shaders/video.vert"),
+                    include_str!("../../assets/shaders/video.vert"),
                 ),
                 (
                     glow::FRAGMENT_SHADER,
-                    include_str!("../assets/shaders/video.frag"),
+                    include_str!("../../assets/shaders/video.frag"),
                 ),
             ];
             for (kind, source) in sources {

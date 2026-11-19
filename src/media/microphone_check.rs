@@ -41,7 +41,7 @@ impl MicrophoneCheck {
         input_device: &str,
         output_device: &str,
         gain_percent: u16,
-        activation: crate::voice_activation::VoiceActivation,
+        activation: crate::media::voice_activation::VoiceActivation,
     ) -> Self {
         Self::start_monitor(
             input_device,
@@ -59,7 +59,7 @@ impl MicrophoneCheck {
         volume_percent: u16,
         maximum_duration: Duration,
         gain_percent: u16,
-        activation: crate::voice_activation::VoiceActivation,
+        activation: crate::media::voice_activation::VoiceActivation,
     ) -> Self {
         let (stop, stopping) = mpsc::channel();
         let (events, receiving) = mpsc::channel();
@@ -73,16 +73,18 @@ impl MicrophoneCheck {
         let output = output_device.to_owned();
         let worker = std::thread::spawn(move || {
             let result = (|| -> Result<()> {
-                let mut audio = crate::audio::Audio::open(&output)?;
+                let mut audio = crate::media::audio::Audio::open(&output)?;
                 // A cancelled startup must not subsequently open a microphone.
                 if !matches!(stopping.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                     return Ok(());
                 }
                 let (sender, mut packets) = tokio::sync::mpsc::channel(8);
                 audio.microphone_gain(worker_levels.gain_percent.load(Ordering::Relaxed) as u16);
-                audio.set_voice_activation(crate::voice_activation::VoiceActivation::decode(
-                    worker_levels.voice_activation.load(Ordering::Relaxed),
-                ));
+                audio.set_voice_activation(
+                    crate::media::voice_activation::VoiceActivation::decode(
+                        worker_levels.voice_activation.load(Ordering::Relaxed),
+                    ),
+                );
                 audio.microphone(sender, &input, true)?;
                 audio.muted.store(false, Ordering::Relaxed);
                 let started = Instant::now();
@@ -101,9 +103,11 @@ impl MicrophoneCheck {
                     }
                     audio
                         .microphone_gain(worker_levels.gain_percent.load(Ordering::Relaxed) as u16);
-                    audio.set_voice_activation(crate::voice_activation::VoiceActivation::decode(
-                        worker_levels.voice_activation.load(Ordering::Relaxed),
-                    ));
+                    audio.set_voice_activation(
+                        crate::media::voice_activation::VoiceActivation::decode(
+                            worker_levels.voice_activation.load(Ordering::Relaxed),
+                        ),
+                    );
                     if audio.input_clipped.swap(false, Ordering::Relaxed) {
                         worker_levels.clipped.store(true, Ordering::Relaxed);
                     }
@@ -153,7 +157,10 @@ impl MicrophoneCheck {
             .gain_percent
             .store(percent.min(200) as u32, Ordering::Relaxed);
     }
-    pub fn set_voice_activation(&self, activation: crate::voice_activation::VoiceActivation) {
+    pub fn set_voice_activation(
+        &self,
+        activation: crate::media::voice_activation::VoiceActivation,
+    ) {
         self.levels
             .voice_activation
             .store(activation.encode(), Ordering::Relaxed);

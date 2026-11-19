@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use std::{collections::BTreeMap, time::Instant};
 
-use crate::voice_codec::FRAME_DURATION as PACKET_DURATION;
+use crate::media::voice_codec::FRAME_DURATION as PACKET_DURATION;
 const MIN_BUFFER_PACKETS: u32 = 2;
 const MAX_BUFFER_PACKETS: u32 = 8;
 const MAX_SEQUENCE_GAP: u64 = 128;

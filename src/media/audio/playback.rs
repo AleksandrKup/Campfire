@@ -1,0 +1,283 @@
+use crate::media::voice_codec::{self, SAMPLE_RATE as VOICE_SAMPLE_RATE};
+use bytes::Bytes;
+
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use super::Audio;
+pub(super) struct VoicePlayback {
+    pub(super) buffer: crate::media::voice_buffer::VoiceBuffer,
+    pub(super) decoder: voice_codec::VoiceDecoder,
+}
+
+pub(super) struct PlaybackChannel {
+    pub(super) samples: VecDeque<[f32; 2]>,
+    pub(super) current: [f32; 2],
+    pub(super) sequence: Option<u64>,
+    pub(super) session: Option<u64>,
+    pub(super) retired_voice_sessions: VecDeque<u64>,
+    pub(super) phase: f64,
+    pub(super) rate: u32,
+    pub(super) gain: f32,
+    pub(super) voice_playback: Option<VoicePlayback>,
+}
+impl Default for PlaybackChannel {
+    fn default() -> Self {
+        Self {
+            samples: VecDeque::new(),
+            current: [0.0; 2],
+            sequence: None,
+            session: None,
+            retired_voice_sessions: VecDeque::new(),
+            phase: 0.0,
+            rate: VOICE_SAMPLE_RATE,
+            gain: 1.0,
+            voice_playback: None,
+        }
+    }
+}
+impl PlaybackChannel {
+    pub(super) fn set_gain(&mut self, gain: f32) {
+        self.gain = if gain.is_finite() {
+            gain.clamp(0.0, 2.0)
+        } else {
+            1.0
+        };
+        if self.gain == 0.0 {
+            self.samples.clear();
+            self.current = [0.0; 2];
+            self.voice_playback = None;
+        }
+    }
+
+    fn reset_session(&mut self, session: u64) {
+        if self.session != Some(session) {
+            self.samples.clear();
+            self.current = [0.0; 2];
+            self.voice_playback = None;
+            self.sequence = None;
+            self.phase = 0.0;
+            self.session = Some(session);
+        }
+    }
+
+    pub(super) fn accepts_voice_session(&mut self, session: u64) -> bool {
+        if self.session == Some(session) {
+            return true;
+        }
+        if self.retired_voice_sessions.contains(&session) {
+            return false;
+        }
+        if let Some(previous) = self.session {
+            const RETIRED_SESSION_LIMIT: usize = 8;
+            if self.retired_voice_sessions.len() == RETIRED_SESSION_LIMIT {
+                self.retired_voice_sessions.pop_front();
+            }
+            self.retired_voice_sessions.push_back(previous);
+        }
+        self.reset_session(session);
+        true
+    }
+}
+pub(super) type Mixer = Arc<Mutex<HashMap<String, PlaybackChannel>>>;
+pub(super) fn set_notification_gains(
+    channels: &mut HashMap<String, PlaybackChannel>,
+    volume_percent: u16,
+) {
+    let gain = f32::from(volume_percent.min(100)) / 100.0;
+    for key in ["__ring", "__activity"] {
+        channels.entry(key.into()).or_default().set_gain(gain);
+    }
+}
+pub(super) struct OutputMixer {
+    pub(super) enabled: Arc<AtomicBool>,
+    pub(super) mixer: Mixer,
+    pub(super) deafened: Arc<AtomicBool>,
+    pub(super) output_rate: u32,
+    pub(super) channels: usize,
+}
+
+impl OutputMixer {
+    pub(super) fn render_output<T: Copy>(&mut self, data: &mut [T], convert: impl Fn(f32) -> T) {
+        if !self.enabled.load(Ordering::Relaxed) {
+            data.fill(convert(0.0));
+            return;
+        }
+        let Ok(mut voices) = self.mixer.try_lock() else {
+            data.fill(convert(0.0));
+            return;
+        };
+        let deafened = self.deafened.load(Ordering::Relaxed);
+        let now = std::time::Instant::now();
+        for frame in data.chunks_exact_mut(self.channels) {
+            let mut mixed = [0.0f32; 2];
+            for voice in voices.values_mut() {
+                voice.phase += voice.rate as f64 / self.output_rate as f64;
+                while voice.phase >= 1.0 {
+                    voice.phase -= 1.0;
+                    if voice.samples.is_empty()
+                        && let Some(playback) = &mut voice.voice_playback
+                        && let Some(frame) = playback.buffer.pop_packet(now)
+                    {
+                        let samples = playback
+                            .decoder
+                            .decode(frame.sequence, frame.payload.as_deref());
+                        voice
+                            .samples
+                            .extend(samples.into_iter().map(|value| [value; 2]));
+                    }
+                    voice.current = voice.samples.pop_front().unwrap_or([0.0; 2]);
+                }
+                mixed[0] += voice.current[0] * voice.gain;
+                mixed[1] += voice.current[1] * voice.gain;
+            }
+            if deafened {
+                mixed = [0.0; 2];
+            }
+            if self.channels == 1 {
+                frame[0] = convert(((mixed[0] + mixed[1]) * 0.5).clamp(-1.0, 1.0));
+            } else {
+                frame[0] = convert(mixed[0].clamp(-1.0, 1.0));
+                frame[1] = convert(mixed[1].clamp(-1.0, 1.0));
+                for sample in frame.iter_mut().skip(2) {
+                    *sample = convert(0.0);
+                }
+            }
+        }
+    }
+}
+impl Audio {
+    pub fn receive(&self, peer: String, packet: &Bytes) {
+        self.receive_with_volume(peer, packet, 100);
+    }
+    pub fn receive_with_volume(&self, peer: String, packet: &Bytes, volume_percent: u16) {
+        if self.deafened.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some((header, payload)) = voice_codec::parse_packet(packet) else {
+            return;
+        };
+        let Ok(mut mixer) = self.mixer.try_lock() else {
+            return;
+        };
+        let voice = mixer.entry(peer).or_default();
+        voice.set_gain(f32::from(volume_percent.min(200)) / 100.0);
+        if voice.gain == 0.0 || !voice.accepts_voice_session(header.session) {
+            return;
+        }
+        if voice.voice_playback.is_none() {
+            let Ok(decoder) = voice_codec::VoiceDecoder::new() else {
+                return;
+            };
+            voice.voice_playback = Some(VoicePlayback {
+                buffer: Default::default(),
+                decoder,
+            });
+        }
+        if let Some(playback) = &mut voice.voice_playback {
+            playback
+                .buffer
+                .insert(header.sequence, payload, std::time::Instant::now());
+        }
+    }
+    pub fn receive_system(&self, peer: &str, bytes: &[u8]) {
+        if bytes.len() != 980 || &bytes[..4] != b"CFA2" || self.deafened.load(Ordering::Relaxed) {
+            return;
+        }
+        let samples = bytes[20..].as_chunks::<4>().0.iter().map(|sample_bytes| {
+            [
+                i16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as f32 / 32768.0,
+                i16::from_le_bytes([sample_bytes[2], sample_bytes[3]]) as f32 / 32768.0,
+            ]
+        });
+        let session = u64::from_be_bytes(bytes[4..12].try_into().unwrap());
+        let sequence = u64::from_be_bytes(bytes[12..20].try_into().unwrap());
+        let Ok(mut mixer) = self.mixer.try_lock() else {
+            return;
+        };
+        let voice = mixer.entry(format!("screen:{peer}")).or_default();
+        voice.rate = 48_000;
+        if voice.gain == 0.0 {
+            voice.samples.clear();
+            return;
+        }
+        voice.reset_session(session);
+        if let Some(last) = voice.sequence {
+            if sequence <= last {
+                return;
+            }
+            voice.samples.extend(std::iter::repeat_n(
+                [0.0; 2],
+                sequence.saturating_sub(last + 1).min(3) as usize * 240,
+            ));
+        }
+        voice.sequence = Some(sequence);
+        if voice.samples.len() > voice.rate as usize / 10 {
+            voice.samples.clear();
+        }
+        voice.samples.extend(samples);
+    }
+    pub fn stream_volume(&self, peer: &str, volume: f32) {
+        self.set_channel_volume(&format!("screen:{peer}"), volume);
+    }
+    pub fn voice_volume(&self, peer: &str, volume_percent: u16) {
+        self.set_channel_volume(peer, f32::from(volume_percent.min(200)) / 100.0);
+    }
+    fn set_channel_volume(&self, key: &str, volume: f32) {
+        if let Ok(mut mixer) = self.mixer.lock() {
+            let voice = mixer.entry(key.to_owned()).or_default();
+            voice.set_gain(volume);
+        }
+    }
+    pub fn remove_peer(&self, peer: &str) {
+        if let Ok(mut mixer) = self.mixer.lock() {
+            mixer.remove(peer);
+            mixer.remove(&format!("screen:{peer}"));
+        }
+    }
+    pub fn ringtone(&self, volume_percent: u16) {
+        self.play_notification(
+            "__ring",
+            crate::notification_sounds::ringtone_samples(),
+            volume_percent,
+        );
+    }
+    pub fn participant_sound(
+        &self,
+        kind: crate::notification_sounds::ActivitySound,
+        volume_percent: u16,
+    ) {
+        self.play_notification(
+            "__activity",
+            crate::notification_sounds::activity_samples(kind),
+            volume_percent,
+        );
+    }
+    fn play_notification(&self, channel: &str, samples: Vec<[f32; 2]>, volume_percent: u16) {
+        if volume_percent == 0 {
+            self.remove_peer(channel);
+            return;
+        }
+        if let Ok(mut mixer) = self.mixer.lock() {
+            mixer.insert(
+                channel.into(),
+                PlaybackChannel {
+                    samples: samples.into(),
+                    gain: f32::from(volume_percent.min(100)) / 100.0,
+                    rate: 48_000,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    pub fn notification_volume(&self, volume_percent: u16) {
+        if let Ok(mut channels) = self.mixer.lock() {
+            set_notification_gains(&mut channels, volume_percent);
+        }
+    }
+}

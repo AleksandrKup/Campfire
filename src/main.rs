@@ -1,10 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod media;
+mod networking;
+#[cfg(test)]
+use media::voice_codec;
+use media::{audio, desktop_audio, microphone_check, screen, video, video_gl};
+use networking::room as network;
+use networking::{contacts, files};
+mod voice_activation;
 mod app;
 mod application_shortcuts;
 #[cfg(test)]
 mod attachment_fixture;
-mod audio;
 mod call_states;
 mod chat_drafts;
 mod chat_formatting;
@@ -13,37 +20,24 @@ mod chat_media;
 mod chat_replies;
 mod chat_search;
 mod connection_status;
-mod contacts;
-mod desktop_audio;
 mod desktop_integration;
 mod diagnostics;
 mod file_drop;
 mod file_transfer;
-mod files;
 mod friend_views;
 mod fullscreen_controls;
 mod interface_motion;
 mod message_time;
-mod microphone_check;
 mod missed_calls;
-mod network;
 mod notification_sounds;
 mod panel_widths;
 mod profile_card;
 mod room_views;
-mod screen;
 mod settings_ui;
 mod steam;
 mod storage;
-mod stream_statistics;
 mod talk_shortcut;
 mod ui_bits;
-mod video;
-mod video_gl;
-mod video_wire;
-mod voice_activation;
-mod voice_buffer;
-mod voice_codec;
 #[cfg(test)]
 mod voice_probe;
 mod window_preferences;
