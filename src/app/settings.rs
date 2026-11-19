@@ -67,7 +67,7 @@ impl Campfire {
             );
             if self.room.handle.is_some() {
                 interface.label(
-                    RichText::new("Участники увидят новое имя при следующем входе в комнату.")
+                    RichText::new("Имя применяется на ходу. В комнате с отдельным ником используется этот ник.")
                         .color(MUTED)
                         .size(13.0),
                 );
@@ -76,6 +76,46 @@ impl Campfire {
                 self.actions.push(Action::SteamName);
             }
         });
+        if let Some(room_id) = self.room.id.clone() {
+            settings_ui::section(
+                interface,
+                "Ник в текущей комнате",
+                |interface| {
+                    interface.label(&self.room.name);
+                    interface.label("Пустое поле использует общее имя. Другие комнаты и список друзей не меняются.");
+                    let mut nickname = self
+                        .settings
+                        .room_nicknames
+                        .get(&room_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    if interface
+                        .add(
+                            egui::TextEdit::singleline(&mut nickname)
+                                .char_limit(40)
+                                .hint_text(&self.settings.name)
+                                .desired_width(interface.available_width()),
+                        )
+                        .changed()
+                    {
+                        if !nickname.is_empty() {
+                            self.settings
+                                .room_nicknames
+                                .insert(room_id.clone(), nickname);
+                        } else {
+                            self.settings.room_nicknames.remove(&room_id);
+                        }
+                        self.settings_changed_at = Some(Instant::now());
+                    }
+                    if self.settings.room_nicknames.contains_key(&room_id)
+                        && interface.button("Использовать общее имя").clicked()
+                    {
+                        self.settings.room_nicknames.remove(&room_id);
+                        self.settings_changed_at = Some(Instant::now());
+                    }
+                },
+            );
+        }
         self.draw_profile_backup(interface);
         self.draw_profile_import(interface);
     }
