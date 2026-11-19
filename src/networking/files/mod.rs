@@ -7,7 +7,7 @@ mod local;
 #[cfg(test)]
 mod tests;
 mod transfer;
-pub use local::{existing_download, prepare, restore, verify_download};
+pub use local::{existing_download, existing_outgoing, prepare, restore, verify_download};
 pub use transfer::{download, serve};
 #[cfg(test)]
 use transfer::{receive_download, receive_download_with_open};

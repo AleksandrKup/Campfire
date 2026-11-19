@@ -7,11 +7,23 @@ use super::{Attachment, Registry, safe_name, valid_id};
 /// Locate a previously downloaded attachment without contacting its sender.
 /// This restores the local open-file action; it does not revalidate the hash.
 pub fn existing_download(root: &std::path::Path, attachment: &Attachment) -> Option<PathBuf> {
+    existing_copy(root, attachment, "Received")
+}
+
+pub fn existing_outgoing(root: &std::path::Path, attachment: &Attachment) -> Option<PathBuf> {
+    existing_copy(root, attachment, "Outgoing")
+}
+
+fn existing_copy(
+    root: &std::path::Path,
+    attachment: &Attachment,
+    directory: &str,
+) -> Option<PathBuf> {
     if !valid_id(&attachment.id) {
         return None;
     }
     let path = root
-        .join("Received")
+        .join(directory)
         .join(&attachment.id)
         .join(safe_name(&attachment.name));
     let metadata = std::fs::metadata(&path).ok()?;
