@@ -61,7 +61,7 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            close_to_tray: true,
+            close_to_tray: false,
             name: String::new(),
             input_device: String::new(),
             output_device: String::new(),
@@ -2430,7 +2430,7 @@ impl Campfire {
                             self.desktop.is_some(),
                             egui::Checkbox::new(
                                 &mut self.settings.close_to_tray,
-                                "При закрытии окна оставлять в трее",
+                                "Закрывать в трей, сохраняя звонок",
                             ),
                         )
                         .changed()
@@ -2654,6 +2654,16 @@ fn voice_volume_controls(
 mod tests {
     use super::*;
 
+    #[test]
+    fn background_calls_require_an_explicit_profile_setting() {
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.close_to_tray);
+        let opted_in: Settings = serde_json::from_str(r#"{"close_to_tray":true}"#).unwrap();
+        assert!(opted_in.close_to_tray);
+        let restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&opted_in).unwrap()).unwrap();
+        assert!(restored.close_to_tray);
+    }
     #[test]
     fn individual_voice_volumes_survive_profile_reload_and_rename() {
         let mut settings = Settings::default();
