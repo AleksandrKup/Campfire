@@ -15,6 +15,7 @@ pub(super) struct HistoryRetentionState {
     next_run: Option<Instant>,
     retry_rooms: Option<Vec<String>>,
     last_result: Option<String>,
+    completed_prunes: Vec<(String, u64)>,
 }
 
 impl HistoryRetentionState {
@@ -31,6 +32,7 @@ impl HistoryRetentionState {
             next_run: None,
             retry_rooms: None,
             last_result: None,
+            completed_prunes: Vec::new(),
         }
     }
     pub(super) fn notice(&self) -> Option<String> {
@@ -77,11 +79,46 @@ impl HistoryRetentionState {
         self.candidate = None;
     }
     pub(super) fn stop(&mut self) {
-        self.job.take();
+        if let Some(job) = self.job.take() {
+            for event in job.stop_and_drain() {
+                if let CleanupEvent::Pruned { room_id, cutoff } = event {
+                    self.completed_prunes.push((room_id, cutoff));
+                }
+            }
+        }
+    }
+    fn apply_completed_prunes(
+        &mut self,
+        chat: &mut super::chat::ChatState,
+        search: &mut crate::ui::chat::search::all_rooms::AllRoomsSearch,
+    ) {
+        for (room_id, cutoff) in std::mem::take(&mut self.completed_prunes) {
+            apply_history_prune(chat, search, &room_id, cutoff);
+        }
+    }
+}
+
+fn apply_history_prune(
+    chat: &mut super::chat::ChatState,
+    search: &mut crate::ui::chat::search::all_rooms::AllRoomsSearch,
+    room_id: &str,
+    cutoff: u64,
+) {
+    search.invalidate();
+    if chat.history_room.as_deref() == Some(room_id) {
+        chat.discard_old_history(cutoff);
     }
 }
 
 impl Campfire {
+    pub(super) fn set_history_retention(&mut self, period: RetentionPeriod) -> anyhow::Result<()> {
+        let outcome = self.history_retention.apply(&self.paths.settings, period);
+        // A worker may have committed since the last UI poll. Apply its queued
+        // effects even if saving the replacement policy failed.
+        self.history_retention
+            .apply_completed_prunes(&mut self.chat, &mut self.all_history);
+        outcome
+    }
     pub(super) fn load_room_history(&mut self, room_id: &str) {
         self.chat.history_room = Some(room_id.into());
         match self.history_storage.load(room_id) {
@@ -114,6 +151,8 @@ impl Campfire {
         }
     }
     pub(super) fn poll_history_retention(&mut self) {
+        self.history_retention
+            .apply_completed_prunes(&mut self.chat, &mut self.all_history);
         let due = self
             .history_retention
             .next_run
@@ -141,12 +180,7 @@ impl Campfire {
             match event {
                 Ok(None) => break,
                 Ok(Some(CleanupEvent::Pruned { room_id, cutoff })) => {
-                    self.all_history.invalidate();
-                    if self.room.id.as_deref() == Some(room_id.as_str())
-                        || self.chat.history_room.as_deref() == Some(room_id.as_str())
-                    {
-                        self.chat.discard_old_history(cutoff);
-                    }
+                    apply_history_prune(&mut self.chat, &mut self.all_history, &room_id, cutoff);
                 }
                 Ok(Some(CleanupEvent::Finished(summary))) => {
                     self.history_retention.stop();

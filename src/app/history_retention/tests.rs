@@ -136,3 +136,61 @@ fn live_history_cleanup_uses_receipt_times_and_discards_stale_reply_and_navigati
     assert!(root.starts_with(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn changing_policy_preserves_committed_prunes_even_when_the_new_policy_cannot_be_saved() {
+    use crate::history::HistoryStorage;
+    for fail_save in [false, true] {
+        let root = test_root();
+        let settings = root.join("Settings");
+        let chats = root.join("Chats");
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::create_dir_all(&chats).unwrap();
+        let storage = HistoryStorage::new(chats.clone());
+        let room_id = "b".repeat(64);
+        let message: crate::networking::room::ChatMessage = serde_json::from_value(
+            serde_json::json!({"id":"old","author":"author","name":"Друг","text":"Старое","timestamp":0}),
+        ).unwrap();
+        storage.append(&room_id, &message, 0).unwrap();
+        let mut chat = super::super::chat::ChatState::new(root.join("Media"));
+        chat.history_room = Some(room_id.clone());
+        chat.seen.insert(message.id.clone());
+        chat.received_at.insert(MessageKey::from(&message), 0);
+        chat.message_scroll_target = Some(message.id.clone());
+        chat.messages.push(message);
+        chat.draft = "Сохранить черновик".into();
+        let mut search = crate::ui::chat::search::all_rooms::AllRoomsSearch::default();
+        search.open(Default::default());
+        let mut state = HistoryRetentionState::load(&settings);
+        state.apply(&settings, RetentionPeriod::SevenDays).unwrap();
+        state.job =
+            Some(CleanupJob::start(storage.clone(), RetentionPeriod::SevenDays, None).unwrap());
+        // Do not poll events: force the policy change to collect the committed
+        // journal replacement that the UI has not observed yet.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !storage.load(&room_id).unwrap().is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let unavailable = root.join("not-a-directory");
+        std::fs::write(&unavailable, b"fixture").unwrap();
+        let result = state.apply(
+            if fail_save { &unavailable } else { &settings },
+            RetentionPeriod::Forever,
+        );
+        assert_eq!(result.is_err(), fail_save);
+        assert_eq!(state.completed_prunes.len(), 1);
+        state.apply_completed_prunes(&mut chat, &mut search);
+        assert!(state.completed_prunes.is_empty());
+        assert!(chat.messages.is_empty());
+        assert!(chat.message_scroll_target.is_none());
+        assert!(chat.seen.is_empty());
+        assert_eq!(chat.draft, "Сохранить черновик");
+        assert!(search.is_open());
+        drop((state, chat, search));
+        assert!(
+            root.starts_with(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"))
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

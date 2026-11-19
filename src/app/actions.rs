@@ -11,7 +11,7 @@ impl Campfire {
             let result = (|| -> anyhow::Result<()> {
                 match action {
                     Action::SetHistoryRetention(period) => {
-                        self.history_retention.apply(&self.paths.settings, period)?;
+                        self.set_history_retention(period)?;
                     }
                     Action::RunHistoryCleanup => self.history_retention.run_now(),
                     Action::ConfirmContactRemoval { id, block } => {

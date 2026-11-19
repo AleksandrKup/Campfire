@@ -70,13 +70,20 @@ impl CleanupJob {
             Err(mpsc::TryRecvError::Disconnected) => anyhow::bail!("Очистка истории прервана"),
         }
     }
-}
-impl Drop for CleanupJob {
-    fn drop(&mut self) {
+    pub(crate) fn stop_and_drain(mut self) -> Vec<CleanupEvent> {
+        self.stop_worker();
+        self.events.try_iter().collect()
+    }
+    fn stop_worker(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+impl Drop for CleanupJob {
+    fn drop(&mut self) {
+        self.stop_worker();
     }
 }
 
@@ -201,6 +208,17 @@ fn prune_room(
     cancelled: &AtomicBool,
     before_commit: impl FnOnce(),
 ) -> Result<PruneResult> {
+    prune_room_with_commit_hooks(storage, room_id, cutoff, cancelled, before_commit, || {})
+}
+
+fn prune_room_with_commit_hooks(
+    storage: &HistoryStorage,
+    room_id: &str,
+    cutoff: u64,
+    cancelled: &AtomicBool,
+    before_commit: impl FnOnce(),
+    before_replace: impl FnOnce(),
+) -> Result<PruneResult> {
     let path = storage.room_path(room_id)?;
     let (file, initial_length, generation) = {
         let generations = storage
@@ -278,6 +296,10 @@ fn prune_room(
     drop(current);
     replacement.sync()?;
     replacement.writer.take();
+    before_replace();
+    // Cancellation can arrive during the tail copy or the final blocking sync.
+    // Recheck at the commit boundary, after all preparation has completed.
+    ensure!(!cancelled.load(Ordering::Relaxed), "Очистка отменена");
     fs::rename(&replacement.path, &path)?;
     generations.insert(room_id.into(), generation.wrapping_add(1));
     Ok(PruneResult::Pruned { removed, unknown })

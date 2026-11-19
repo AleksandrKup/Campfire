@@ -473,7 +473,77 @@ impl AllRoomsSearch {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use std::io::Write;
+
+    #[test]
+    fn journal_replacement_invalidates_page_context_and_a_late_worker_reply() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!(
+                "search-invalidation-{}",
+                crate::networking::room::random_id()
+            ));
+        std::fs::create_dir_all(&root).unwrap();
+        let room = "d".repeat(64);
+        let message: crate::networking::room::ChatMessage = serde_json::from_value(
+            serde_json::json!({"id":"expired","author":"author","name":"Друг","text":"Старое сообщение","timestamp":0}),
+        ).unwrap();
+        std::fs::write(
+            root.join(format!("{room}.jsonl")),
+            serde_json::to_vec(&message).unwrap(),
+        )
+        .unwrap();
+        let query = Query {
+            text: "Старое".into(),
+            ..Default::default()
+        };
+        let page = archive::scan(
+            &root,
+            &HashMap::new(),
+            &query,
+            None,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let hit = page.hits[0].clone();
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = mpsc::channel();
+        let mut search = AllRoomsSearch {
+            open: true,
+            query,
+            page: Some(page),
+            selection: Some(Selection {
+                hit: hit.clone(),
+                context: Some(vec![message.clone()]),
+            }),
+            cursors: vec![hit.key],
+            worker: Some(receiver),
+            cancelled: Some(cancellation.clone()),
+            focus: false,
+            show_filters: false,
+            names: HashMap::new(),
+            changed_at: None,
+            error: None,
+            reset_results_scroll: false,
+            reset_context_scroll: false,
+        };
+        search.invalidate();
+        assert!(cancellation.load(Ordering::Relaxed));
+        assert!(sender.send(Ok(JobResult::Context(vec![message]))).is_err());
+        search.poll();
+        assert!(search.page.is_none());
+        assert!(search.selection.is_none());
+        assert!(search.cursors.is_empty());
+        assert!(search.changed_at.is_some());
+        assert!(search.is_open());
+        assert_eq!(search.query.text, "Старое");
+        drop(search);
+        assert!(
+            root.starts_with(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"))
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     #[ignore = "Explicit saved-history GUI fixture; synthetic messages, no room connection or microphone"]

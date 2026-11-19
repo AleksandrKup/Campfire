@@ -312,6 +312,42 @@ fn a_background_job_updates_only_room_journals_and_never_removes_attachments() {
 }
 
 #[test]
+fn cancellation_after_the_final_tail_sync_preserves_the_original_journal() {
+    let fixture = Fixture::new();
+    fixture
+        .storage
+        .append(&fixture.room, &message("expired", 10), 10)
+        .unwrap();
+    let before = fs::read(fixture.path()).unwrap();
+    let cancelled = AtomicBool::new(false);
+    let result = prune_room_with_commit_hooks(
+        &fixture.storage,
+        &fixture.room,
+        50,
+        &cancelled,
+        || {
+            fixture
+                .storage
+                .append(&fixture.room, &message("new-tail", 100), 100)
+                .unwrap();
+        },
+        || cancelled.store(true, Ordering::Relaxed),
+    );
+    assert!(result.is_err());
+    let bytes = fs::read(fixture.path()).unwrap();
+    assert!(bytes.starts_with(&before));
+    let records = fixture.storage.load(&fixture.room).unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .map(|record| record.message.id.as_str())
+            .collect::<Vec<_>>(),
+        ["expired", "new-tail"]
+    );
+    fixture.assert_no_temporary_files();
+}
+
+#[test]
 fn corrupt_or_newer_policy_does_not_recover_a_destructive_backup_or_modify_configuration() {
     let fixture = Fixture::new();
     let settings = fixture.root.join("DataCampfire/Settings");
