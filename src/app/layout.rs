@@ -1,7 +1,15 @@
 use super::{Action, Campfire};
+use crate::media::screen::ShareResolution;
 use crate::ui::controls::{self, Icon};
 use crate::ui::theme::{BACKGROUND_COLOR, MUTED, SIDEBAR_COLOR};
 use eframe::egui::{self, Color32, RichText, Vec2};
+
+fn share_resolution_label(resolution: ShareResolution) -> String {
+    match resolution.maximum_size() {
+        Some(size) => format!("До {}×{}", size.width, size.height),
+        None => "Исходное (до 4K)".into(),
+    }
+}
 
 impl Campfire {
     pub(super) fn main_content(&mut self, interface: &mut egui::Ui) {
@@ -271,6 +279,20 @@ impl Campfire {
                         }
                         self.draw_share_preview(interface);
                         interface.add_space(10.0);
+                        interface.label("Разрешение трансляции");
+                        egui::ComboBox::from_id_salt("share_resolution")
+                            .width(180.0)
+                            .selected_text(share_resolution_label(self.settings.screen_resolution))
+                            .show_ui(interface, |interface| {
+                                for resolution in ShareResolution::OPTIONS {
+                                    interface.selectable_value(
+                                        &mut self.settings.screen_resolution,
+                                        resolution,
+                                        share_resolution_label(resolution),
+                                    );
+                                }
+                            });
+                        interface.add_space(6.0);
                         interface.label("Частота кадров");
                         interface.horizontal(|interface| {
                             interface.selectable_value(
@@ -290,10 +312,6 @@ impl Campfire {
                                 5..=100,
                             )
                             .text("Мбит/с"),
-                        );
-                        interface.label(
-                            RichText::new("Исходное разрешение до 4K — без уменьшения")
-                                .color(MUTED),
                         );
                         interface.checkbox(
                             &mut self.settings.share_audio,

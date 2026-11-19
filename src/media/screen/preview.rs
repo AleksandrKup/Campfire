@@ -1,4 +1,5 @@
 use super::Source;
+use super::quality::{fit_even_size, resize_frame};
 use crate::media::video::validate_dimensions;
 use anyhow::{Context, Result};
 use moq_video::{Frame, Size, convert};
@@ -73,12 +74,7 @@ fn capture(source: Source, mut stopped: watch::Receiver<bool>) -> Result<convert
 fn current_frame_preview(frame: Frame) -> Result<convert::Rgba> {
     let size = frame.size();
     validate_dimensions(size.width, size.height)?;
-    let thumbnail = preview_size(size);
-    let preview = if thumbnail == size {
-        frame
-    } else {
-        frame.resize(thumbnail, &Default::default())?
-    };
+    let preview = resize_frame(frame, fit_even_size(size, PREVIEW_BOUND))?;
     Ok(preview.surface.to_rgba(&convert::Config::default())?)
 }
 
@@ -89,17 +85,6 @@ async fn first_frame(source: Source) -> Result<Frame> {
     capture.read().await?.context("Источник закрыт")
 }
 
-fn preview_size(size: Size) -> Size {
-    let scale = (f64::from(PREVIEW_BOUND.width) / f64::from(size.width))
-        .min(f64::from(PREVIEW_BOUND.height) / f64::from(size.height))
-        .min(1.0);
-    let scaled_dimension = |dimension| (f64::from(dimension) * scale).floor().max(2.0) as u32 & !1;
-    Size {
-        width: scaled_dimension(size.width),
-        height: scaled_dimension(size.height),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,30 +92,21 @@ mod tests {
     #[test]
     fn preview_fits_wide_and_tall_sources_without_enlarging_small_images() {
         assert_eq!(
-            preview_size(Size {
-                width: 3840,
-                height: 2160
-            }),
+            fit_even_size(Size::new(3840, 2160), PREVIEW_BOUND),
             Size {
                 width: 640,
                 height: 360
             }
         );
         assert_eq!(
-            preview_size(Size {
-                width: 1080,
-                height: 1920
-            }),
+            fit_even_size(Size::new(1080, 1920), PREVIEW_BOUND),
             Size {
                 width: 202,
                 height: 360
             }
         );
         assert_eq!(
-            preview_size(Size {
-                width: 320,
-                height: 180
-            }),
+            fit_even_size(Size::new(320, 180), PREVIEW_BOUND),
             Size {
                 width: 320,
                 height: 180

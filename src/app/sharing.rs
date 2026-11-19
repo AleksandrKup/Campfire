@@ -1,5 +1,5 @@
 use super::Campfire;
-use crate::media::screen::{PendingSharing, Sharing, Source};
+use crate::media::screen::{PendingSharing, ShareQuality, Sharing, Source};
 use crate::networking::room::Command;
 use bytes::Bytes;
 use std::time::{Duration, Instant};
@@ -99,8 +99,11 @@ impl Campfire {
         let video = Sharing::prepare(
             source.clone(),
             handle.screen.clone(),
-            self.settings.screen_frames_per_second,
-            self.settings.screen_megabits_per_second,
+            ShareQuality {
+                resolution: self.settings.screen_resolution,
+                frames_per_second: self.settings.screen_frames_per_second,
+                megabits_per_second: self.settings.screen_megabits_per_second,
+            },
         );
         self.pending_share = Some(PendingShare {
             video,
