@@ -1,4 +1,4 @@
-use eframe::egui::{self, gui_zoom::kb_shortcuts};
+use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 const MIN_PERCENT: u16 = 80;
@@ -39,27 +39,19 @@ impl InterfaceScale {
         selected
     }
 
-    pub(crate) fn keyboard_scale(self, context: &egui::Context) -> Self {
-        context.input_mut(|input| {
-            if input.consume_shortcut(&kb_shortcuts::ZOOM_RESET) {
-                return Self::default();
-            }
-            let increase = input.consume_shortcut(&kb_shortcuts::ZOOM_IN)
-                || input.consume_shortcut(&kb_shortcuts::ZOOM_IN_SECONDARY);
-            let decrease = input.consume_shortcut(&kb_shortcuts::ZOOM_OUT);
-            match (increase, decrease) {
-                (true, false) => SCALE_PRESETS
-                    .into_iter()
-                    .find(|&percent| percent > self.0)
-                    .map_or(self, Self),
-                (false, true) => SCALE_PRESETS
-                    .into_iter()
-                    .rev()
-                    .find(|&percent| percent < self.0)
-                    .map_or(self, Self),
-                _ => self,
-            }
-        })
+    pub(crate) fn increased(self) -> Self {
+        SCALE_PRESETS
+            .into_iter()
+            .find(|&percent| percent > self.0)
+            .map_or(self, Self)
+    }
+
+    pub(crate) fn decreased(self) -> Self {
+        SCALE_PRESETS
+            .into_iter()
+            .rev()
+            .find(|&percent| percent < self.0)
+            .map_or(self, Self)
     }
 }
 

@@ -5,10 +5,6 @@ use std::time::{Duration, Instant};
 
 impl eframe::App for Campfire {
     fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
-        self.set_interface_scale(
-            context,
-            self.settings.interface_scale.keyboard_scale(context),
-        );
         if !self.settings_dialog
             || self.call.in_voice
             || context.input(|input| input.viewport().close_requested())

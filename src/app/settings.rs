@@ -79,7 +79,7 @@ impl Campfire {
             let scale = settings_ui::row(
                 interface,
                 "Масштаб",
-                "100% соответствует масштабу Windows. Ctrl+0 сбрасывает выбор.",
+                "100% соответствует масштабу Windows.",
                 |interface, width| self.settings.interface_scale.picker(interface, width),
             );
             self.set_interface_scale(interface.ctx(), scale);

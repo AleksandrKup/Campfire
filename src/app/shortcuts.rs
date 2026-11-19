@@ -9,8 +9,17 @@ impl Campfire {
     }
 
     pub(super) fn handle_application_shortcuts(&mut self, interface: &mut egui::Ui) {
-        use crate::application_shortcuts::Shortcut;
+        use crate::application_shortcuts::{self, Shortcut};
 
+        let talk_shortcut = self.active_talk_shortcut();
+        let scale = interface.input_mut(|input| {
+            application_shortcuts::interface_scale(
+                input,
+                talk_shortcut,
+                self.settings.interface_scale,
+            )
+        });
+        self.set_interface_scale(interface.ctx(), scale);
         if interface.input_mut(|input| Shortcut::Fullscreen.take(input, None)) {
             self.actions.push(Action::ToggleFull);
         }
@@ -27,7 +36,6 @@ impl Campfire {
         {
             return;
         }
-        let talk_shortcut = self.active_talk_shortcut();
         if self.room.id.is_some()
             && interface.input_mut(|input| Shortcut::Search.take(input, talk_shortcut))
         {
