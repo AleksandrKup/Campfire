@@ -15,6 +15,8 @@ mod connections;
 #[cfg(test)]
 mod invitation_tests;
 mod invitations;
+#[cfg(test)]
+mod load_tests;
 mod protocol;
 mod runtime;
 #[cfg(test)]
@@ -149,6 +151,8 @@ pub enum Event {
     },
 }
 pub struct RoomHandle {
+    #[cfg(test)]
+    stopped: standard_channel::Receiver<()>,
     pub commands: mpsc::Sender<Command>,
     pub events: standard_channel::Receiver<Event>,
     pub audio: mpsc::Sender<Bytes>,
@@ -161,6 +165,15 @@ pub struct RoomHandle {
 impl Drop for RoomHandle {
     fn drop(&mut self) {
         let _ = self.commands.try_send(Command::Stop);
+    }
+}
+#[cfg(test)]
+impl RoomHandle {
+    pub(super) fn stop_and_wait(&self) -> Result<()> {
+        let _ = self.commands.blocking_send(Command::Stop);
+        self.stopped
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|error| anyhow::anyhow!("Room service did not stop: {error}"))
     }
 }
 enum InternalRoomEvent {
@@ -194,6 +207,8 @@ struct RoomChannels {
     screen_events: standard_channel::SyncSender<(String, Bytes)>,
 }
 pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: bool) -> RoomHandle {
+    #[cfg(test)]
+    let (stop_confirmation, stopped) = standard_channel::channel();
     let (commands, receiver) = mpsc::channel(64);
     let (events, event_receiver) = standard_channel::channel();
     let (audio, audio_receiver) = mpsc::channel(8);
@@ -231,8 +246,12 @@ pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: boo
                 crate::networking::errors::message(&error)
             )));
         }
+        #[cfg(test)]
+        let _ = stop_confirmation.send(());
     });
     RoomHandle {
+        #[cfg(test)]
+        stopped,
         commands,
         events: event_receiver,
         audio,
