@@ -59,6 +59,8 @@ pub(crate) struct Settings {
     screen_megabits_per_second: u32,
     share_audio: bool,
     rooms: Vec<SavedRoom>,
+    favorite_rooms: HashSet<String>,
+    room_filter: crate::room_views::RoomFilter,
     only_streams: bool,
     show_members: bool,
     stream_volumes: HashMap<String, StreamVolume>,
@@ -88,6 +90,8 @@ impl Default for Settings {
             screen_megabits_per_second: 40,
             share_audio: true,
             rooms: vec![],
+            favorite_rooms: HashSet::new(),
+            room_filter: crate::room_views::RoomFilter::All,
             only_streams: false,
             show_members: true,
             stream_volumes: HashMap::new(),
@@ -149,6 +153,7 @@ enum Action {
     StreamVolume(String),
     VoiceVolume(String),
     ToggleFavorite(String),
+    ToggleFavoriteRoom(String),
     Focus(String),
     ToggleFull,
     Attach,
@@ -1422,6 +1427,12 @@ impl Campfire {
                         }
                         self.settings_changed_at = Some(Instant::now());
                     }
+                    Action::ToggleFavoriteRoom(id) => {
+                        if !self.settings.favorite_rooms.remove(&id) {
+                            self.settings.favorite_rooms.insert(id);
+                        }
+                        self.settings_changed_at = Some(Instant::now());
+                    }
                     Action::Focus(id) => {
                         if self.focus.as_deref() == Some(&id) {
                             self.focus = None;
@@ -1574,9 +1585,20 @@ impl Campfire {
                 }
                 interface.add_space(8.0);
                 interface.separator();
-                let rooms = self.settings.rooms.clone();
-                for (index, room) in rooms.iter().enumerate() {
-                    let active = self.room_id.as_ref() == Some(&room.id);
+                let rooms = crate::room_views::visible_rooms(
+                    self.settings.rooms.iter().enumerate().map(|(index, room)| {
+                        crate::room_views::RoomSummary {
+                            index,
+                            id: &room.id,
+                            name: &room.name,
+                        }
+                    }),
+                    &self.settings.favorite_rooms,
+                    "",
+                    crate::room_views::RoomFilter::All,
+                );
+                for room in rooms {
+                    let active = self.room_id.as_deref() == Some(room.id);
                     let (rect, response) =
                         interface.allocate_exact_size(Vec2::splat(46.0), egui::Sense::click());
                     interface.painter().rect_filled(
@@ -1596,8 +1618,32 @@ impl Campfire {
                         egui::FontId::proportional(19.0),
                         if active { SIDEBAR_COLOR } else { TEXT },
                     );
-                    if response.on_hover_text(&room.name).clicked() && !active {
-                        self.actions.push(Action::SelectRoom(index));
+                    let favorite = self.settings.favorite_rooms.contains(room.id);
+                    if favorite {
+                        interface.painter().text(
+                            rect.right_bottom() - egui::vec2(8.0, 8.0),
+                            egui::Align2::CENTER_CENTER,
+                            "★",
+                            egui::FontId::proportional(12.0),
+                            TEXT,
+                        );
+                    }
+                    response.context_menu(|interface| {
+                        if interface
+                            .button(if favorite {
+                                "Убрать из избранного"
+                            } else {
+                                "В избранное"
+                            })
+                            .clicked()
+                        {
+                            self.actions
+                                .push(Action::ToggleFavoriteRoom(room.id.into()));
+                            interface.close();
+                        }
+                    });
+                    if response.on_hover_text(room.name).clicked() && !active {
+                        self.actions.push(Action::SelectRoom(room.index));
                     }
                 }
                 interface.add_space(8.0);
@@ -1800,31 +1846,70 @@ impl Campfire {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|interface| {
                 interface.label(RichText::new("Комнаты").strong());
-                if self.settings.rooms.len() > 3 {
-                    interface.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("Найти комнату")
-                            .desired_width(f32::INFINITY),
-                    );
-                }
-                let search = self.search.trim().to_lowercase();
+                interface.horizontal(|interface| {
+                    for (filter, label) in [
+                        (crate::room_views::RoomFilter::All, "Все"),
+                        (crate::room_views::RoomFilter::Favorites, "Избранные"),
+                    ] {
+                        if interface
+                            .selectable_value(&mut self.settings.room_filter, filter, label)
+                            .changed()
+                        {
+                            self.settings_changed_at = Some(Instant::now());
+                        }
+                    }
+                });
+                interface.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text("Найти комнату")
+                        .desired_width(f32::INFINITY),
+                );
+                let rooms = crate::room_views::visible_rooms(
+                    self.settings.rooms.iter().enumerate().map(|(index, room)| {
+                        crate::room_views::RoomSummary {
+                            index,
+                            id: &room.id,
+                            name: &room.name,
+                        }
+                    }),
+                    &self.settings.favorite_rooms,
+                    &self.search,
+                    self.settings.room_filter,
+                );
                 egui::ScrollArea::vertical()
                     .max_height(245.0)
                     .show(interface, |interface| {
-                        for (index, room) in self.settings.rooms.iter().enumerate() {
-                            if room.name.to_lowercase().contains(&search)
-                                && interface_components::navigation_row(
+                        if rooms.is_empty() {
+                            interface.small("Комнаты не найдены");
+                        }
+                        for room in rooms {
+                            interface.horizontal(|interface| {
+                                let favorite = self.settings.favorite_rooms.contains(room.id);
+                                if interface
+                                    .small_button(if favorite { "★" } else { "☆" })
+                                    .on_hover_text(if favorite {
+                                        "Убрать из избранного"
+                                    } else {
+                                        "В избранное"
+                                    })
+                                    .clicked()
+                                {
+                                    self.actions
+                                        .push(Action::ToggleFavoriteRoom(room.id.into()));
+                                }
+                                if interface_components::navigation_row(
                                     interface,
-                                    &room.name,
+                                    room.name,
                                     Some(Icon::Chat),
-                                    self.room_id.as_ref() == Some(&room.id),
+                                    self.room_id.as_deref() == Some(room.id),
                                 )
                                 .clicked()
-                            {
-                                self.actions.push(Action::SelectRoom(index));
-                                self.search.clear();
-                                interface.close();
-                            }
+                                {
+                                    self.actions.push(Action::SelectRoom(room.index));
+                                    self.search.clear();
+                                    interface.close();
+                                }
+                            });
                         }
                     });
                 if interface_components::navigation_row(

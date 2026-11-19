@@ -22,6 +22,7 @@ mod microphone_check;
 mod network;
 mod notification_sounds;
 mod panel_widths;
+mod room_views;
 mod screen;
 mod settings_ui;
 mod steam;
