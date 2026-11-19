@@ -84,7 +84,7 @@ fn gray_test_frame(size: Size, top: u8, bottom: u8) -> Result<Frame> {
 fn produce_test_frames(size: Size, sender: mpsc::SyncSender<Arc<DecodedVideoFrame>>) -> Result<()> {
     let mut dark_top = gray_test_frame(size, 80, 168)?;
     let mut light_top = gray_test_frame(size, 168, 80)?;
-    let mut encoder = VideoEncoder::new(size.width, size.height, 60, 24)?;
+    let mut encoder = VideoEncoder::new(size.width, size.height, 60, 24_000_000)?;
     let mut decoder = VideoDecoder::new();
     let mut decode_packets = |packets| -> Result<bool> {
         for packet in packets {

@@ -312,12 +312,15 @@ impl Campfire {
                                 &mut self.settings.screen_megabits_per_second,
                                 5..=100,
                             )
-                            .text("Макс. Мбит/с"),
+                            .text("Видеобитрейт суммарно, Мбит/с"),
                         );
                         interface.checkbox(
                             &mut self.settings.share_audio,
                             "Передавать звук демонстрации",
                         );
+                        if self.settings.share_audio {
+                            self.draw_share_audio_source(interface);
+                        }
                         interface.add_space(12.0);
                         let preview_pending = matches!(
                             self.share_preview,
