@@ -191,6 +191,7 @@ pub struct Campfire {
     status: String,
     search: String,
     audio: Option<crate::audio::Audio>,
+    microphone_check: Option<crate::microphone_check::MicrophoneCheck>,
     in_voice: bool,
     muted: bool,
     deafened: bool,
@@ -343,6 +344,7 @@ impl Campfire {
                 .join(" "),
             search: String::new(),
             audio: None,
+            microphone_check: None,
             in_voice: false,
             muted: false,
             deafened: false,
@@ -432,6 +434,7 @@ impl Campfire {
         Ok(())
     }
     fn join_voice_channel(&mut self) -> anyhow::Result<()> {
+        self.microphone_check.take();
         if self.in_voice {
             self.voice_page = true;
             self.friends_page = false;
@@ -460,6 +463,7 @@ impl Campfire {
         self.remove_view(&own);
     }
     fn end_call(&mut self) {
+        self.microphone_check.take();
         self.cancel_pending_invitations();
         self.talk_gate = crate::talk_shortcut::TalkGate::default();
         self.stop_share();
@@ -1323,8 +1327,14 @@ impl Campfire {
                     Action::LeaveRoom => self.leave_room(),
                     Action::JoinVoice => self.join_voice_channel()?,
                     Action::EndCall => self.end_call(),
-                    Action::ToggleMute => self.muted = !self.muted,
-                    Action::ToggleDeafen => self.deafened = !self.deafened,
+                    Action::ToggleMute => {
+                        self.microphone_check.take();
+                        self.muted = !self.muted;
+                    }
+                    Action::ToggleDeafen => {
+                        self.microphone_check.take();
+                        self.deafened = !self.deafened;
+                    }
                     Action::ShowShare => {
                         let (sender, receiver) = std::sync::mpsc::channel();
                         self.source_loading = Some(receiver);
@@ -2974,6 +2984,25 @@ impl Campfire {
                     interface
                         .small("Работает и при фокусе на игре. F11 занят полноэкранным режимом.");
                     interface.small("Устройства меняются после переподключения к звонку");
+                    interface.add_space(10.0);
+                    interface.label("Проверка микрофона");
+                    interface.small("Наденьте наушники: локальное прослушивание на 25%, до 30 секунд. Друзья этот звук не получают.");
+                    if let Some(check) = &self.microphone_check {
+                        interface.add(egui::ProgressBar::new(check.level()).text(
+                            if check.ready() { "Уровень микрофона" } else { "Подключаем устройство…" }
+                        ));
+                        if interface.button("Остановить проверку").clicked() {
+                            self.microphone_check.take();
+                        }
+                    } else if interface.add_enabled(!self.in_voice,
+                        egui::Button::new("Проверить микрофон")).clicked() {
+                        self.microphone_check = Some(crate::microphone_check::MicrophoneCheck::start(
+                            &self.settings.input_device, &self.settings.output_device,
+                        ));
+                    }
+                    if self.in_voice {
+                        interface.small("Для локальной проверки сначала выйдите из голосового канала.");
+                    }
                     interface.separator();
                     interface.heading("Звуки уведомлений");
                     let previous_notifications = self.settings.notification_sounds;
@@ -3029,10 +3058,35 @@ impl Campfire {
                 self.save_settings();
             }
         }
+        if !self.settings_dialog {
+            self.microphone_check.take();
+        }
     }
 }
 impl eframe::App for Campfire {
     fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
+        if !self.settings_dialog
+            || self.in_voice
+            || context.input(|input| input.viewport().close_requested())
+            || self.microphone_check.as_ref().is_some_and(|check| {
+                !check.uses_devices(&self.settings.input_device, &self.settings.output_device)
+            })
+        {
+            self.microphone_check.take();
+        }
+        if let Some(check) = &mut self.microphone_check {
+            match check.poll() {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.microphone_check.take();
+                    self.status = "Проверка микрофона завершена".into();
+                }
+                Err(error) => {
+                    self.microphone_check.take();
+                    self.status = format!("Проверка микрофона: {error:#}");
+                }
+            }
+        }
         let desktop_actions = self
             .desktop
             .as_ref()
@@ -3082,7 +3136,7 @@ impl eframe::App for Campfire {
         context.request_repaint_after(Duration::from_millis(
             if !self.players.is_empty() || self.sharing.is_some() {
                 8
-            } else if self.in_voice {
+            } else if self.in_voice || self.microphone_check.is_some() {
                 10
             } else {
                 100
