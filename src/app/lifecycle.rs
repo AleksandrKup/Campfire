@@ -116,7 +116,7 @@ impl eframe::App for Campfire {
                 self.actions.push(Action::ToggleFull);
             } else {
                 self.focus = None;
-                self.share_dialog = false;
+                self.close_share_dialog();
                 self.invite_dialog = false;
             }
         }

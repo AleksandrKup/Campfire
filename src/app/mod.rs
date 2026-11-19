@@ -16,6 +16,7 @@ mod profile_backup;
 mod profile_import;
 mod rooms;
 mod settings;
+mod share_preview;
 mod sharing;
 mod shortcuts;
 mod voice_settings;
@@ -213,6 +214,7 @@ enum Action {
     ToggleMute,
     ToggleDeafen,
     ShowShare,
+    PreviewShare,
     StartShare,
     StopShare,
     Watch(String),
@@ -283,6 +285,7 @@ pub struct Campfire {
     last_microphone_clip: Option<Instant>,
     sharing: Option<crate::media::screen::Sharing>,
     pending_share: Option<sharing::PendingShare>,
+    share_preview: Option<share_preview::SharePreview>,
     desktop_audio: Option<crate::media::desktop_audio::Capture>,
     sources: Vec<(String, crate::media::screen::Source)>,
     selected_source: usize,
@@ -422,6 +425,7 @@ impl Campfire {
             last_microphone_clip: None,
             sharing: None,
             pending_share: None,
+            share_preview: None,
             desktop_audio: None,
             sources: vec![],
             selected_source: 0,

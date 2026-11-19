@@ -13,7 +13,13 @@ pub(super) struct PendingShare {
 }
 
 impl Campfire {
+    pub(super) fn close_share_dialog(&mut self) {
+        self.share_dialog = false;
+        self.share_preview.take();
+    }
+
     pub(super) fn stop_share(&mut self) {
+        self.close_share_dialog();
         self.pending_share.take();
         self.sharing.take();
         self.desktop_audio.take();
@@ -71,22 +77,25 @@ impl Campfire {
         }
     }
 
+    pub(super) fn selected_share_source(&self) -> anyhow::Result<Source> {
+        self.sources
+            .get(self.selected_source)
+            .map(|(_, source)| source.clone())
+            .ok_or_else(|| anyhow::anyhow!("Выбери экран или окно"))
+    }
+
     pub(super) fn start_share(&mut self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.pending_share.is_none(),
             "Источник уже подготавливается"
         );
-        let source = self
-            .sources
-            .get(self.selected_source)
-            .ok_or_else(|| anyhow::anyhow!("Выбери экран или окно"))?
-            .1
-            .clone();
+        let source = self.selected_share_source()?;
         let handle = self
             .room
             .handle
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?;
+        self.share_preview.take();
         let video = Sharing::prepare(
             source.clone(),
             handle.screen.clone(),
@@ -101,7 +110,7 @@ impl Campfire {
                 .then(|| (source, handle.system_audio.clone())),
             deadline: Instant::now() + SOURCE_PREPARATION_TIMEOUT,
         });
-        self.share_dialog = false;
+        self.close_share_dialog();
         self.save_settings();
         Ok(())
     }
