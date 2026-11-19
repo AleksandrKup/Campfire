@@ -1,5 +1,8 @@
 use crate::media::voice_codec::SAMPLE_RATE;
-use sonora::{AudioProcessing, Config, StreamConfig, config::EchoCanceller};
+use sonora::{
+    AudioProcessing, Config, StreamConfig,
+    config::{EchoCanceller, EchoCanceller3Config},
+};
 use std::{
     collections::VecDeque,
     sync::{
@@ -122,7 +125,14 @@ pub(super) struct EchoCapture {
 
 impl EchoCapture {
     pub(super) fn new(reference: Arc<EchoReference>) -> Self {
+        let mut echo_config = EchoCanceller3Config::default();
+        // Detect local speech even when estimated echo power is higher.
+        echo_config
+            .suppressor
+            .dominant_nearend_detection
+            .enr_threshold = 2.0;
         let processor = AudioProcessing::builder()
+            .echo_canceller3_config(echo_config)
             .config(Config {
                 echo_canceller: Some(EchoCanceller::default()),
                 ..Config::default()
@@ -215,5 +225,79 @@ mod tests {
             "echo energy ratio: {}",
             output_energy / input_energy
         );
+    }
+
+    #[test]
+    fn preserves_independent_speech_like_signal_during_double_talk() {
+        const MEASUREMENT_START: usize = 300;
+        let reference = Arc::new(EchoReference::default());
+        reference.set_enabled(true);
+        let mut render = EchoRender::new(reference.clone(), SAMPLE_RATE);
+        let mut capture = EchoCapture::new(reference);
+        let mut random = StdRng::seed_from_u64(92);
+        let mut previous_render = [0.0; FRAME_SAMPLES];
+        let mut microphone_voice = Vec::new();
+        let mut microphone_echo = Vec::new();
+        let mut processed_microphone = Vec::new();
+
+        for frame_index in 0..400 {
+            let playback: Frame = std::array::from_fn(|_| random.random_range(-0.45..0.45));
+            assert!(render.active());
+            for sample in playback {
+                render.push(sample, 0);
+            }
+            let near_end: Frame = std::array::from_fn(|index| {
+                if frame_index < 250 {
+                    return 0.0;
+                }
+                let seconds = (frame_index * FRAME_SAMPLES + index) as f32 / SAMPLE_RATE as f32;
+                let envelope = (std::f32::consts::PI * (4.0 * seconds).fract())
+                    .sin()
+                    .powi(2);
+                let phase = std::f32::consts::TAU * 157.0 * seconds + 12.0 * (8.0 * seconds).sin();
+                envelope
+                    * (0.12 * phase.sin() + 0.08 * (3.0 * phase).sin() + 0.04 * (5.0 * phase).sin())
+            });
+            let echo = previous_render.map(|sample| sample * 0.6);
+            let mut microphone: [i16; FRAME_SAMPLES] =
+                std::array::from_fn(|index| ((near_end[index] + echo[index]) * 32767.0) as i16);
+            capture.process(&mut microphone, 10);
+            if frame_index >= MEASUREMENT_START {
+                microphone_voice.extend(near_end);
+                microphone_echo.extend(echo);
+                processed_microphone.extend(microphone.map(|sample| f32::from(sample) / 32767.0));
+            }
+            previous_render = playback;
+        }
+
+        let voice_gain = matching_gain(&microphone_voice, &processed_microphone);
+        let echo_gain = matching_gain(&microphone_echo, &processed_microphone);
+        assert!(
+            voice_gain >= 0.55,
+            "retained near-end gain: {voice_gain:.3}"
+        );
+        assert!(echo_gain <= 0.3, "residual echo gain: {echo_gain:.3}");
+    }
+
+    fn matching_gain(original: &[f32], processed: &[f32]) -> f32 {
+        // Allow for the filter's delay and measure each known source by correlation.
+        (0..=2 * FRAME_SAMPLES)
+            .map(|delay| {
+                let processed = &processed[delay..];
+                let original = &original[..processed.len()];
+                let matching_signal: f32 = original
+                    .iter()
+                    .zip(processed)
+                    .step_by(4)
+                    .map(|(original, processed)| original * processed)
+                    .sum();
+                let signal_energy: f32 = original
+                    .iter()
+                    .step_by(4)
+                    .map(|sample| sample * sample)
+                    .sum();
+                (matching_signal / signal_energy).abs()
+            })
+            .fold(0.0f32, f32::max)
     }
 }
