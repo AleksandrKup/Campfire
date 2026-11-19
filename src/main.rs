@@ -9,6 +9,7 @@ mod desktop_audio;
 mod desktop_integration;
 mod files;
 mod friend_views;
+mod fullscreen_controls;
 mod message_time;
 mod network;
 mod notification_sounds;
