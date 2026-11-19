@@ -231,7 +231,7 @@ impl Campfire {
             .painter()
             .rect_filled(rect, 7.0, Color32::from_rgb(37, 39, 46));
         if is_stream && let Some(frame) = self.frames.get(&id) {
-            let native = egui::vec2(frame.pixels.width() as f32, frame.pixels.height() as f32);
+            let native = egui::vec2(frame.surface.width() as f32, frame.surface.height() as f32);
             let scale = (rect.width() / native.x).min(rect.height() / native.y);
             let area = egui::Rect::from_center_size(rect.center(), native * scale);
             interface.scope_builder(egui::UiBuilder::new().max_rect(area), |interface| {

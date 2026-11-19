@@ -3,13 +3,22 @@ use eframe::{
     egui,
     glow::{self, HasContext},
 };
+use moq_video::{Color, I420, Surface};
 use std::sync::{Arc, Mutex};
 
-// Keep the decoded planes planar. Convert YUV -> RGB on the GPU instead of
-// making and uploading a full 4K RGBA allocation sixty times per second.
+mod d3d11;
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub struct Renderer {
-    resources: Arc<Mutex<Option<Resources>>>,
+    state: Arc<Mutex<RendererState>>,
+}
+
+#[derive(Default)]
+struct RendererState {
+    resources: Option<Resources>,
+    destroyed: bool,
 }
 struct Resources {
     program: glow::Program,
@@ -17,11 +26,14 @@ struct Resources {
     textures: [glow::Texture; 3],
     size: [u32; 2],
     last: u64,
+    native: Option<d3d11::NativePresenter>,
+    use_native: bool,
+    downloaded: Option<(u64, I420)>,
 }
 impl Renderer {
     pub fn show(&self, interface: &mut egui::Ui, frame: Arc<DecodedVideoFrame>, size: egui::Vec2) {
         let (rect, _) = interface.allocate_exact_size(size, egui::Sense::hover());
-        let state = self.resources.clone();
+        let state = self.state.clone();
         interface.painter().add(egui::PaintCallback {
             rect,
             callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| {
@@ -29,30 +41,29 @@ impl Renderer {
                 let Ok(mut state) = state.lock() else {
                     return;
                 };
-                if state.is_none() {
+                if state.destroyed {
+                    return;
+                }
+                if state.resources.is_none() {
                     match Resources::new(graphics_context) {
-                        Ok(resources) => *state = Some(resources),
+                        Ok(resources) => state.resources = Some(resources),
                         Err(error) => {
                             eprintln!("video renderer: {error}");
                             return;
                         }
                     }
                 }
-                if let Some(resources) = state.as_mut() {
+                if let Some(resources) = state.resources.as_mut() {
                     resources.paint(graphics_context, &frame);
                 }
             })),
         });
     }
     pub fn destroy(&mut self, graphics_context: &glow::Context) {
-        if let Some(resources) = self.resources.lock().unwrap().take() {
-            unsafe {
-                graphics_context.delete_program(resources.program);
-                graphics_context.delete_vertex_array(resources.vertex_array);
-                for texture in resources.textures {
-                    graphics_context.delete_texture(texture);
-                }
-            }
+        let mut state = self.state.lock().unwrap();
+        state.destroyed = true;
+        if let Some(resources) = state.resources.take() {
+            resources.destroy(graphics_context);
         }
     }
 }
@@ -101,16 +112,132 @@ impl Resources {
                 textures,
                 size: [0, 0],
                 last: 0,
+                native: None,
+                use_native: true,
+                downloaded: None,
             })
         }
     }
     fn paint(&mut self, graphics_context: &glow::Context, frame: &DecodedVideoFrame) {
+        if let Surface::Texture(surface) = &frame.surface
+            && self.use_native
+        {
+            let color = frame
+                .surface
+                .color()
+                .unwrap_or_else(|| Color::infer(frame.size()));
+            match self.paint_native(graphics_context, surface, color, frame.id) {
+                Ok(()) => return,
+                Err(error) => {
+                    self.use_native = false;
+                    if let Some(native) = self.native.take() {
+                        native.destroy(graphics_context);
+                    }
+                    eprintln!("video texture interop unavailable: {error:#}");
+                }
+            }
+        }
+        if let Surface::I420(pixels) = &frame.surface {
+            self.downloaded = None;
+            self.paint_planes(graphics_context, pixels, frame.id);
+            return;
+        }
+        frame.request_cpu_presentation();
+        if self
+            .downloaded
+            .as_ref()
+            .is_none_or(|(id, _)| *id != frame.id)
+        {
+            match frame.surface.to_i420() {
+                Ok(pixels) => self.downloaded = Some((frame.id, pixels.into_owned())),
+                Err(error) => {
+                    eprintln!("video texture download: {error}");
+                    return;
+                }
+            }
+        }
+        if let Some((id, pixels)) = self.downloaded.take() {
+            self.paint_planes(graphics_context, &pixels, id);
+            self.downloaded = Some((id, pixels));
+        }
+    }
+
+    fn destroy(mut self, graphics_context: &glow::Context) {
+        if let Some(native) = self.native.take() {
+            native.destroy(graphics_context);
+        }
         unsafe {
-            let pixels = &frame.pixels;
+            graphics_context.delete_program(self.program);
+            graphics_context.delete_vertex_array(self.vertex_array);
+            for texture in self.textures {
+                graphics_context.delete_texture(texture);
+            }
+        }
+    }
+
+    fn paint_native(
+        &mut self,
+        graphics_context: &glow::Context,
+        surface: &moq_video::frame::d3d11::Texture,
+        color: Color,
+        frame_id: u64,
+    ) -> anyhow::Result<()> {
+        if self
+            .native
+            .as_ref()
+            .is_none_or(|native| !native.matches(surface))
+        {
+            if let Some(native) = self.native.take() {
+                native.destroy(graphics_context);
+            }
+            self.native = Some(d3d11::NativePresenter::new(
+                graphics_context,
+                surface,
+                color,
+                frame_id,
+            )?);
+        }
+        let program = self.program;
+        let vertex_array = self.vertex_array;
+        self.native
+            .as_mut()
+            .unwrap()
+            .draw(surface, color, frame_id, |texture| unsafe {
+                graphics_context.use_program(Some(program));
+                graphics_context.bind_vertex_array(Some(vertex_array));
+                graphics_context.uniform_1_i32(
+                    graphics_context
+                        .get_uniform_location(program, "packedRgb")
+                        .as_ref(),
+                    1,
+                );
+                graphics_context.uniform_1_i32(
+                    graphics_context
+                        .get_uniform_location(program, "planeY")
+                        .as_ref(),
+                    0,
+                );
+                graphics_context.active_texture(glow::TEXTURE0);
+                graphics_context.bind_texture(glow::TEXTURE_2D, Some(texture));
+                graphics_context.draw_arrays(glow::TRIANGLES, 0, 3);
+                graphics_context.bind_texture(glow::TEXTURE_2D, None);
+                graphics_context.bind_vertex_array(None);
+                graphics_context.use_program(None);
+            })
+    }
+
+    fn paint_planes(&mut self, graphics_context: &glow::Context, pixels: &I420, frame_id: u64) {
+        unsafe {
             let width = pixels.width();
             let height = pixels.height();
             graphics_context.use_program(Some(self.program));
             graphics_context.bind_vertex_array(Some(self.vertex_array));
+            graphics_context.uniform_1_i32(
+                graphics_context
+                    .get_uniform_location(self.program, "packedRgb")
+                    .as_ref(),
+                0,
+            );
             graphics_context.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             for (index, plane) in [pixels.y(), pixels.u(), pixels.v()].into_iter().enumerate() {
                 graphics_context.active_texture(glow::TEXTURE0 + index as u32);
@@ -152,7 +279,7 @@ impl Resources {
                         glow::UNSIGNED_BYTE,
                         glow::PixelUnpackData::Slice(Some(plane)),
                     );
-                } else if self.last != frame.id {
+                } else if self.last != frame_id {
                     graphics_context.tex_sub_image_2d(
                         glow::TEXTURE_2D,
                         0,
@@ -173,7 +300,7 @@ impl Resources {
                 );
             }
             self.size = [width, height];
-            self.last = frame.id;
+            self.last = frame_id;
             let color = pixels
                 .color()
                 .unwrap_or_else(|| moq_video::Color::infer(pixels.size()));

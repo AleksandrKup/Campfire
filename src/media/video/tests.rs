@@ -45,14 +45,14 @@ fn hardware_4k60_roundtrip_benchmark() {
         for bytes in encoder.encode(&frame).unwrap() {
             packets += 1;
             for frame in decoder.decode(bytes).unwrap() {
-                assert_eq!(frame.pixels.size(), size);
+                assert_eq!(frame.size(), size);
                 decoded += 1;
             }
         }
     }
     for bytes in encoder.flush().unwrap() {
         for frame in decoder.decode(bytes).unwrap() {
-            assert_eq!(frame.pixels.size(), size);
+            assert_eq!(frame.size(), size);
             decoded += 1;
         }
     }
