@@ -768,6 +768,12 @@ impl Campfire {
                     if !self.seen.insert(message.id.clone()) {
                         continue;
                     }
+                    if message.author == self.own_id
+                        && message.attachment.is_some()
+                        && self.status == "Подготовка файла…"
+                    {
+                        self.status.clear();
+                    }
                     if let Some(room) = &self.room_id {
                         let result = (|| -> anyhow::Result<()> {
                             let mut file = OpenOptions::new()
@@ -1702,14 +1708,16 @@ impl Campfire {
                                             RichText::new(&file.name)
                                                 .color(Color32::from_rgb(121, 173, 242)),
                                         );
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{:.2} МБ",
-                                                file.size as f64 / 1_048_576.0
-                                            ))
-                                            .size(11.0)
-                                            .color(MUTED),
-                                        );
+                                        let size = if file.size < 1024 {
+                                            format!("{} Б", file.size)
+                                        } else if file.size < 1_048_576 {
+                                            format!("{:.1} КБ", file.size as f64 / 1024.0)
+                                        } else if file.size < 1_073_741_824 {
+                                            format!("{:.2} МБ", file.size as f64 / 1_048_576.0)
+                                        } else {
+                                            format!("{:.2} ГБ", file.size as f64 / 1_073_741_824.0)
+                                        };
+                                        ui.label(RichText::new(size).size(11.0).color(MUTED));
                                         if let Some(path) = self.downloaded.get(&file.id) {
                                             if ui.small_button("Показать в папке").clicked()
                                             {
