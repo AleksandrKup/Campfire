@@ -39,8 +39,12 @@ try {
     $env:CAMPFIRE_PROBE_SETTINGS = $profilePath
     $env:CAMPFIRE_PROBE_LOCAL = '0'
     $env:CAMPFIRE_PROBE_REVISION = $revision
-    & $runner --exact voice_probe::peer_voice_probe --ignored --nocapture
-    if ($LASTEXITCODE -ne 0) { throw 'Voice probe failed; inspect its result and error' }
+    $stdout = Join-Path $runDirectory 'stdout.log'
+    $stderr = Join-Path $runDirectory 'stderr.log'
+    Write-Output "Running voice probe $Role ($RunId); waiting for its actual exit."
+    $probe = Start-Process -FilePath $runner -ArgumentList @('--exact', 'voice_probe::peer_voice_probe', '--ignored', '--nocapture') -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Wait -PassThru
+    Get-Content -LiteralPath $stdout, $stderr
+    if ($probe.ExitCode -ne 0) { throw 'Voice probe failed; inspect its result and error' }
 } finally {
     foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
     Pop-Location
