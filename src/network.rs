@@ -183,6 +183,7 @@ enum Internal {
         member: Member,
         connection: Connection,
         sender: mpsc::Sender<Wire>,
+        accepted: tokio::sync::oneshot::Sender<()>,
     },
     Received(String, Wire),
     Disconnected(String, usize),
@@ -422,10 +423,15 @@ async fn run(
                 });
             },
             Some(event) = incoming.recv() => match event {
-                Internal::Connected { member, connection, sender } => {
+                Internal::Connected { member, connection, sender, accepted } => {
                     let id = member.addr.id.to_string();
                     connecting.remove(&id);
                     if peers.contains_key(&id) { connection.close(0u32.into(), b"duplicate"); continue; }
+                    // Start reading control messages only for the connection kept in the roster.
+                    if accepted.send(()).is_err() {
+                        connection.close(0u32.into(), b"setup cancelled");
+                        continue;
+                    }
                     crate::files::serve(connection.clone(),registry.clone());
                     let (video_tx,video_rx)=tokio::sync::broadcast::channel(16);
                     crate::video_wire::send(connection.clone(),video_rx);
@@ -586,13 +592,18 @@ async fn setup(
     member.name = member.name.chars().take(40).collect();
     let id = conn.remote_id().to_string();
     let (tx, mut rx) = mpsc::channel(128);
+    let (accepted, admission) = tokio::sync::oneshot::channel();
     internal
         .send(Internal::Connected {
             member,
             connection: conn.clone(),
             sender: tx,
+            accepted,
         })
         .await?;
+    if admission.await.is_err() {
+        return Ok(());
+    }
     tokio::spawn(async move {
         let reader = async {
             loop {
@@ -661,6 +672,142 @@ mod tests {
                 return event;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn discarded_link_does_not_emit_room_events() {
+        let host = Endpoint::builder(presets::Minimal)
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let guest = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+        let hello = |endpoint: &Endpoint, name: &str| Wire::Hello {
+            secret: "local room".into(),
+            member: Member {
+                name: name.into(),
+                addr: endpoint.addr(),
+                presence: Presence::default(),
+                contact: None,
+            },
+        };
+        let (events, mut incoming) = mpsc::channel(8);
+        let host_addr = host.addr();
+        let host_hello = hello(&host, "Host");
+        let handshake = tokio::spawn(async move {
+            let connection = host.accept().await.unwrap().await.unwrap();
+            setup(connection, false, host_hello, events).await.unwrap();
+        });
+
+        let connection = guest.connect(host_addr, ALPN).await.unwrap();
+        let (mut send, mut recv) = connection.open_bi().await.unwrap();
+        write_wire(&mut send, &hello(&guest, "Guest"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_wire(&mut recv).await.unwrap(),
+            Wire::Hello { .. }
+        ));
+        let Some(Internal::Connected { accepted, .. }) = incoming.recv().await else {
+            panic!("Expected a pending connection");
+        };
+        write_wire(&mut send, &Wire::Presence(Presence::default()))
+            .await
+            .unwrap();
+
+        // This is what the roster does with a second link for an already active key.
+        drop(accepted);
+        handshake.await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), incoming.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn concurrent_guest_with_same_key_uses_one_roster_entry() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("room-rejoin-test-{}", random_id()));
+        let host_settings = root.join("host");
+        let guest_settings = root.join("guest");
+        std::fs::create_dir_all(&host_settings).unwrap();
+        std::fs::create_dir_all(&guest_settings).unwrap();
+
+        let host = start(host_settings, "Host".into(), None, true);
+        let Event::Ready { invite, .. } =
+            event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        let first = start(
+            guest_settings.clone(),
+            "First guest".into(),
+            Some(invite.clone()),
+            true,
+        );
+        let Event::Ready { own_id, .. } =
+            event_matching(&first, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        event_matching(
+            &host,
+            |event| matches!(event, Event::Members(members) if members.len() == 2),
+        );
+
+        let reconnecting = start(guest_settings, "Returning guest".into(), Some(invite), true);
+        let Event::Ready {
+            own_id: rejoining_id,
+            ..
+        } = event_matching(&reconnecting, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(rejoining_id, own_id);
+        first
+            .commands
+            .blocking_send(Command::Text("first link".into()))
+            .unwrap();
+        event_matching(&host, |event| match event {
+            Event::Message(message) => message.author == own_id && message.text == "first link",
+            Event::Members(members) => {
+                assert!(members.len() <= 2, "A duplicate guest appeared");
+                false
+            }
+            _ => false,
+        });
+
+        drop(first);
+        event_matching(&host, |event| {
+            let Event::Members(members) = event else {
+                return false;
+            };
+            assert!(
+                members.len() <= 2,
+                "A duplicate guest appeared during reconnect"
+            );
+            members.iter().any(|member| {
+                member.addr.id.to_string() == own_id && member.name == "Returning guest"
+            })
+        });
+        host.commands
+            .blocking_send(Command::Text("host sees returning link".into()))
+            .unwrap();
+        event_matching(
+            &reconnecting,
+            |event| matches!(event, Event::Message(message) if message.text == "host sees returning link"),
+        );
+        reconnecting
+            .commands
+            .blocking_send(Command::Text("returning link".into()))
+            .unwrap();
+        event_matching(&host, |event| {
+            matches!(event, Event::Message(message)
+                if message.author == own_id && message.text == "returning link")
+        });
     }
 
     #[test]
