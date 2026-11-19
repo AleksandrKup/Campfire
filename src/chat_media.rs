@@ -1,3 +1,4 @@
+use crate::ui_bits::{self, Icon, MUTED, SURFACE};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use eframe::egui;
 use image::{ImageFormat, ImageReader, Limits};
@@ -245,15 +246,15 @@ impl ChatMediaPicker {
         }
     }
 
-    pub fn show_toolbar(&mut self, interface: &mut egui::Ui) {
-        for (kind, label) in [
-            (MediaKind::Emoji, "Эмодзи"),
-            (MediaKind::Sticker, "Стикеры"),
+    pub fn show_toolbar(&mut self, interface: &mut egui::Ui) -> Option<&'static str> {
+        let mut anchor = None;
+        for (kind, icon, label) in [
+            (MediaKind::Emoji, Icon::Smile, "Эмодзи"),
+            (MediaKind::Sticker, Icon::Sticker, "Стикеры"),
         ] {
-            if interface
-                .selectable_label(self.panel == Some(kind), label)
-                .clicked()
-            {
+            let button =
+                ui_bits::toolbar_icon(interface, icon, self.panel == Some(kind), false, label);
+            if button.clicked() {
                 if self.panel == Some(kind) {
                     self.close_panel();
                 } else {
@@ -263,23 +264,72 @@ impl ChatMediaPicker {
                     self.reload(kind);
                 }
             }
+            if self.panel == Some(kind) {
+                anchor = Some(button);
+            }
         }
+        let anchor = anchor?;
+        let mut open = true;
+        let choice = egui::Popup::from_response(&anchor)
+            .align(egui::RectAlign::TOP_END)
+            .gap(8.0)
+            .open_bool(&mut open)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(362.0)
+            .layout(egui::Layout::top_down(egui::Align::Min))
+            .frame(
+                egui::Frame::popup(interface.style())
+                    .fill(SURFACE)
+                    .corner_radius(14)
+                    .inner_margin(12),
+            )
+            .show(|interface| self.show_panel(interface))
+            .and_then(|popup| popup.inner);
+        if !open {
+            self.close_panel();
+        }
+        choice
     }
 
-    pub fn show_panel(&mut self, interface: &mut egui::Ui) -> Option<&'static str> {
+    fn show_panel(&mut self, interface: &mut egui::Ui) -> Option<&'static str> {
         let kind = self.panel?;
-        interface.separator();
+        interface.set_width(362.0);
         interface.horizontal(|interface| {
-            if interface.small_button("Обновить набор").clicked() {
-                self.reload(kind);
-            }
-            if interface.small_button("Открыть папку PNG").clicked()
-                && fs::create_dir_all(self.personal.join(kind.directory())).is_ok()
-            {
-                let _ = std::process::Command::new("explorer.exe")
-                    .arg(self.personal.join(kind.directory()))
-                    .spawn();
-            }
+            interface.label(
+                egui::RichText::new(if kind == MediaKind::Sticker {
+                    "Стикеры"
+                } else {
+                    "Эмодзи"
+                })
+                .strong()
+                .size(17.0),
+            );
+            interface.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center),
+                |interface| {
+                    let menu = ui_bits::toolbar_icon(
+                        interface,
+                        Icon::More,
+                        false,
+                        false,
+                        "Управление паками",
+                    );
+                    egui::Popup::menu(&menu).show(|interface| {
+                        if interface.button("Обновить паки").clicked() {
+                            self.reload(kind);
+                            interface.close();
+                        }
+                        if interface.button("Открыть папку с паками").clicked() {
+                            let path = self.personal.join(kind.directory());
+                            if fs::create_dir_all(&path).is_ok() {
+                                let _ =
+                                    std::process::Command::new("explorer.exe").arg(path).spawn();
+                            }
+                            interface.close();
+                        }
+                    });
+                },
+            );
         });
         if kind == MediaKind::Emoji {
             let mut choice = None;
@@ -288,7 +338,8 @@ impl ChatMediaPicker {
                     "😀", "😂", "😍", "😎", "😮", "😢", "❤", "👍", "🔥", "🎉", "👋", "✨",
                 ] {
                     let button = egui::Button::new(egui::RichText::new(emoji).size(21.0))
-                        .min_size(egui::Vec2::splat(34.0));
+                        .min_size(egui::Vec2::splat(34.0))
+                        .frame_when_inactive(false);
                     if interface.add(button).clicked() {
                         choice = Some(emoji);
                     }
@@ -306,6 +357,8 @@ impl ChatMediaPicker {
         interface.horizontal(|interface| {
             let previous_pack = self.pack_filter.clone();
             egui::ComboBox::from_id_salt("chat_media_filter")
+                .width(130.0)
+                .truncate()
                 .selected_text(if self.pack_filter.is_empty() {
                     "Все паки"
                 } else {
@@ -320,7 +373,7 @@ impl ChatMediaPicker {
             if interface
                 .add(
                     egui::TextEdit::singleline(&mut self.search)
-                        .desired_width(interface.available_width().min(196.0))
+                        .desired_width(interface.available_width())
                         .char_limit(MAX_NAME_CHARACTERS)
                         .hint_text("Поиск по названию"),
                 )
@@ -346,27 +399,10 @@ impl ChatMediaPicker {
         }
         let page_count = matches.len().div_ceil(ENTRIES_PER_PAGE);
         self.page = self.page.min(page_count - 1);
-        if page_count > 1 {
-            interface.horizontal(|interface| {
-                if interface
-                    .add_enabled(self.page > 0, egui::Button::new("Назад"))
-                    .clicked()
-                {
-                    self.page -= 1;
-                }
-                interface.label(format!("{} / {page_count}", self.page + 1));
-                if interface
-                    .add_enabled(self.page + 1 < page_count, egui::Button::new("Дальше"))
-                    .clicked()
-                {
-                    self.page += 1;
-                }
-            });
-        }
         let mut picked = None;
         egui::ScrollArea::vertical()
             .id_salt("chat_media_pack")
-            .max_height(126.0)
+            .max_height(206.0)
             .show(interface, |interface| {
                 interface.horizontal_wrapped(|interface| {
                     for &(index, entry) in matches
@@ -391,7 +427,9 @@ impl ChatMediaPicker {
                                     .max_size(size - egui::Vec2::splat(8.0))
                                     .alt_text(&entry.name),
                             )
-                            .min_size(size);
+                            .min_size(size)
+                            .corner_radius(9)
+                            .frame_when_inactive(false);
                             if interface.add(button).on_hover_text(&entry.name).clicked() {
                                 picked = ChatMedia::from_path(&entry.path, kind);
                             }
@@ -399,6 +437,27 @@ impl ChatMediaPicker {
                     }
                 });
             });
+        if page_count > 1 {
+            interface.horizontal(|interface| {
+                if interface
+                    .add_enabled(self.page > 0, egui::Button::new("‹"))
+                    .on_hover_text("Предыдущая страница")
+                    .clicked()
+                {
+                    self.page -= 1;
+                }
+                interface.label(
+                    egui::RichText::new(format!("{} / {page_count}", self.page + 1)).color(MUTED),
+                );
+                if interface
+                    .add_enabled(self.page + 1 < page_count, egui::Button::new("›"))
+                    .on_hover_text("Следующая страница")
+                    .clicked()
+                {
+                    self.page += 1;
+                }
+            });
+        }
         if let Some(media) = picked {
             self.selected = Some(media);
             self.preview_textures.0.retain(|(key, _)| key != "draft");

@@ -4,8 +4,8 @@ use crate::{
     network::{self, ChatMessage, Command, Event, Invite, Member, Presence, RoomHandle},
     storage::DataPaths,
     ui_bits::{
-        self as interface_components, ACCENT, BACKGROUND_COLOR, BORDER, GREEN, Icon, MUTED,
-        RAIL_COLOR, RED, SIDEBAR_COLOR, SURFACE, TEXT,
+        self as interface_components, ACCENT, BACKGROUND_COLOR, GREEN, Icon, MUTED, RAIL_COLOR,
+        RED, SIDEBAR_COLOR, SURFACE, TEXT,
     },
 };
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
@@ -164,6 +164,13 @@ enum Action {
     AcceptCall,
     DeclineCall,
 }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum RoomEntry {
+    #[default]
+    Create,
+    Join,
+}
 struct IncomingCall {
     name: String,
     invite: Option<Invite>,
@@ -221,6 +228,8 @@ pub struct Campfire {
     message_scroll_target: Option<String>,
     message_highlight: Option<(String, Instant)>,
     room_dialog: bool,
+    room_entry: RoomEntry,
+    invalid_room_invite: bool,
     settings_dialog: bool,
     settings_page: SettingsPage,
     invite_dialog: bool,
@@ -374,6 +383,8 @@ impl Campfire {
             message_scroll_target: None,
             message_highlight: None,
             room_dialog: false,
+            room_entry: RoomEntry::default(),
+            invalid_room_invite: false,
             settings_dialog: false,
             settings_page: SettingsPage::default(),
             invite_dialog: false,
@@ -1653,164 +1664,67 @@ impl Campfire {
             }
         }
     }
-    fn draw_channel_sidebar(&mut self, interface: &mut egui::Ui) -> (egui::Rect, f32) {
+    fn draw_channel_sidebar(
+        &mut self,
+        interface: &mut egui::Ui,
+        show_members: bool,
+    ) -> (egui::Rect, f32) {
         let maximum = self
             .settings
             .panel_widths
-            .channel_maximum(interface.available_width(), self.settings.show_members);
+            .channel_maximum(interface.available_width(), show_members);
         let panel = egui::Panel::left("channels")
             .exact_size(self.settings.panel_widths.channels.min(maximum))
             .resizable(false)
-            .frame(egui::Frame::new().fill(SIDEBAR_COLOR).inner_margin(10))
+            .frame(egui::Frame::new().fill(SIDEBAR_COLOR).inner_margin(11))
             .show(interface, |interface| {
-                interface.add_space(4.0);
-                interface.label(
-                    RichText::new(if self.room_name.is_empty() {
-                        "Campfire"
-                    } else {
-                        &self.room_name
-                    })
-                    .strong()
-                    .size(17.0),
-                );
-                interface.add_space(8.0);
-                interface.separator();
+                self.draw_sidebar_header(interface);
                 egui::Panel::bottom("profile")
                     .frame(
                         egui::Frame::new()
-                            .fill(Color32::from_rgb(24, 25, 29))
-                            .inner_margin(7),
+                            .fill(SURFACE)
+                            .corner_radius(12)
+                            .inner_margin(9),
                     )
+                    .show(interface, |interface| self.draw_profile_dock(interface));
+                egui::ScrollArea::vertical()
+                    .id_salt("room_navigation")
                     .show(interface, |interface| {
-                        if self.in_voice || self.sharing.is_some() || !self.players.is_empty() {
-                            interface.colored_label(
-                                GREEN,
-                                if self.in_voice {
-                                    "Голосовая связь подключена"
-                                } else {
-                                    "Просмотр трансляций"
-                                },
-                            );
-                            interface.small(&self.room_name);
-                            interface.horizontal(|interface| {
-                                if interface_components::icon_button(
-                                    interface,
-                                    Icon::Share,
-                                    self.sharing.is_some(),
-                                    "Демонстрация экрана",
-                                )
-                                .clicked()
-                                {
-                                    self.actions.push(if self.sharing.is_some() {
-                                        Action::StopShare
-                                    } else {
-                                        Action::ShowShare
-                                    });
-                                }
-                                if interface_components::icon_button(
-                                    interface,
-                                    Icon::Hangup,
-                                    true,
-                                    "Выйти из звонка",
-                                )
-                                .clicked()
-                                {
-                                    self.actions.push(Action::EndCall);
-                                }
-                            });
-                            interface.separator();
-                        }
-                        interface.horizontal(|interface| {
-                            interface_components::avatar(
-                                interface,
-                                &self.settings.name,
-                                &self.own_id,
-                                30.0,
-                                self.last_presence.speaking,
-                            );
-                            interface.vertical(|interface| {
-                                interface.label(RichText::new(&self.settings.name).strong());
-                                interface.label(
-                                    RichText::new(if self.in_voice {
-                                        "В голосовой комнате"
-                                    } else if self.handle.is_some() {
-                                        "В сети"
-                                    } else {
-                                        "Не в комнате"
-                                    })
-                                    .size(10.0)
-                                    .color(MUTED),
-                                );
-                            });
-                        });
-                        interface.horizontal(|interface| {
-                            if interface_components::icon_button(
-                                interface,
-                                Icon::Microphone,
-                                self.muted,
-                                "Микрофон",
-                            )
-                            .clicked()
-                            {
-                                self.actions.push(Action::ToggleMute);
-                            }
-                            if interface_components::icon_button(
-                                interface,
-                                Icon::Sound,
-                                self.deafened,
-                                "Звук",
-                            )
-                            .clicked()
-                            {
-                                self.actions.push(Action::ToggleDeafen);
-                            }
-                            if interface_components::icon_button(
-                                interface,
-                                Icon::Settings,
-                                false,
-                                "Настройки",
-                            )
-                            .clicked()
-                            {
-                                self.settings_dialog = true;
-                            }
-                        });
-                    });
-                egui::ScrollArea::vertical().show(interface, |interface| {
-                    if interface
-                        .selectable_label(self.friends_page, "Друзья")
+                        interface.spacing_mut().item_spacing.y = 3.0;
+                        if interface_components::navigation_row(
+                            interface,
+                            "Друзья",
+                            Some(Icon::People),
+                            self.friends_page,
+                        )
                         .clicked()
-                    {
-                        self.friends_page = true;
-                    }
-                    interface.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("Найти комнату")
-                            .desired_width(f32::INFINITY),
-                    );
-                    interface.add_space(12.0);
-                    if self.handle.is_some() {
-                        interface.label(RichText::new("ТЕКСТОВЫЕ КАНАЛЫ").size(10.0).color(MUTED));
-                        if interface
-                            .selectable_label(!self.voice_page, "#   общий")
-                            .clicked()
                         {
+                            self.friends_page = true;
                             self.voice_page = false;
-                            self.friends_page = false;
                         }
-                        interface.add_space(16.0);
-                        interface.label(RichText::new("ГОЛОСОВЫЕ КАНАЛЫ").size(10.0).color(MUTED));
-                        interface.horizontal(|interface| {
-                            interface_components::paint_icon(
-                                interface.painter(),
-                                interface.cursor().min + egui::vec2(10.0, 11.0),
-                                Icon::Sound,
-                                MUTED,
-                            );
-                            interface.add_space(23.0);
-                            if interface
-                                .selectable_label(self.voice_page, "Голосовая")
-                                .clicked()
+                        if self.handle.is_some() {
+                            interface.add_space(16.0);
+                            interface
+                                .label(RichText::new("Каналы").color(MUTED).size(12.0).strong());
+                            let chat_selected = !self.voice_page && !self.friends_page;
+                            if interface_components::navigation_row(
+                                interface,
+                                "#   Общий",
+                                None,
+                                chat_selected,
+                            )
+                            .clicked()
+                            {
+                                self.voice_page = false;
+                                self.friends_page = false;
+                            }
+                            if interface_components::navigation_row(
+                                interface,
+                                "Голосовая",
+                                Some(Icon::Sound),
+                                self.voice_page && !self.friends_page,
+                            )
+                            .clicked()
                             {
                                 self.voice_page = true;
                                 self.friends_page = false;
@@ -1818,133 +1732,203 @@ impl Campfire {
                                     self.actions.push(Action::JoinVoice);
                                 }
                             }
-                        });
-                        for member in self.members.iter().filter(|member| member.presence.voice) {
-                            interface.horizontal(|interface| {
-                                interface.add_space(20.0);
-                                interface_components::avatar(
-                                    interface,
-                                    &member.name,
-                                    &member.address.id.to_string(),
-                                    22.0,
-                                    member.presence.speaking,
-                                );
-                                interface.label(
-                                    RichText::new(&member.name).color(if member.presence.muted {
-                                        MUTED
-                                    } else {
-                                        TEXT
-                                    }),
-                                );
-                            });
+                            for member in self.members.iter().filter(|member| member.presence.voice)
+                            {
+                                interface.horizontal(|interface| {
+                                    interface.add_space(31.0);
+                                    interface_components::avatar(
+                                        interface,
+                                        &member.name,
+                                        &member.address.id.to_string(),
+                                        21.0,
+                                        member.presence.speaking,
+                                    );
+                                    let color = if member.presence.muted { MUTED } else { TEXT };
+                                    interface
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(&member.name).color(color),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&member.name);
+                                });
+                            }
                         }
-                        interface.add_space(16.0);
-                        if interface.button("Пригласить друзей").clicked() {
-                            self.invite_dialog = true;
-                        }
-                        if interface.small_button("Выйти из комнаты").clicked() {
-                            self.actions.push(Action::LeaveRoom);
-                        }
-                        interface.add_space(22.0);
-                    }
-                    interface.label(RichText::new("КОМНАТЫ").size(10.0).color(MUTED));
-                    for (index, room) in self.settings.rooms.iter().enumerate() {
-                        if !self.search.is_empty()
-                            && !room
-                                .name
-                                .to_lowercase()
-                                .contains(&self.search.to_lowercase())
-                        {
-                            continue;
-                        }
-                        if interface
-                            .selectable_label(self.room_id.as_ref() == Some(&room.id), &room.name)
-                            .clicked()
-                        {
-                            self.actions.push(Action::SelectRoom(index));
-                        }
-                    }
-                    if interface.button("+  Добавить комнату").clicked() {
-                        self.room_dialog = true;
-                    }
-                    self.draw_friend_sidebar(interface);
-                });
+                    });
             });
         (panel.response.rect, maximum)
     }
-    fn draw_friend_sidebar(&mut self, interface: &mut egui::Ui) {
-        interface.add_space(16.0);
-        interface.separator();
-        let friends = crate::friend_views::visible_friends(
-            &self.settings.friends,
-            &self.friend_online,
-            &self.settings.favorite_friends,
-            "",
-            crate::friend_views::FriendFilter::All,
-        );
-        let online_count = friends
-            .iter()
-            .filter(|friend| self.friend_online.get(&friend.address.id.to_string()) == Some(&true))
-            .count();
-        interface.label(
-            RichText::new(format!("ДРУЗЬЯ · В СЕТИ {online_count}"))
-                .size(10.0)
-                .color(MUTED),
-        );
-        if friends.is_empty() {
-            interface.small("Сохранённых друзей пока нет");
-        }
-        for friend in friends {
-            let online = self.friend_online.get(&friend.address.id.to_string()) == Some(&true);
-            let label = format!("{} {}", if online { "●" } else { "○" }, friend.name);
-            let response = interface.add(
-                egui::Button::new(RichText::new(label).color(if online { GREEN } else { MUTED }))
-                    .frame(false),
-            );
-            if response.clicked() {
-                self.friends_page = true;
-                self.voice_page = false;
-            }
-            response
-                .on_hover_text(if online {
-                    "В сети · ПКМ: звонок и громкость"
-                } else {
-                    "Не в сети · ПКМ: громкость"
-                })
-                .context_menu(|interface| {
-                    let favorite = self
-                        .settings
-                        .favorite_friends
-                        .contains(&friend.address.id.to_string());
-                    if interface
-                        .button(if favorite {
-                            "Убрать из избранного"
-                        } else {
-                            "В избранное"
-                        })
+
+    fn draw_sidebar_header(&mut self, interface: &mut egui::Ui) {
+        let title = if self.room_name.is_empty() {
+            "Campfire"
+        } else {
+            &self.room_name
+        };
+        let menu = interface
+            .horizontal(|interface| {
+                interface
+                    .add_sized(
+                        egui::vec2((interface.available_width() - 42.0).max(70.0), 38.0),
+                        egui::Label::new(RichText::new(title).strong().size(17.0)).truncate(),
+                    )
+                    .on_hover_text(title);
+                interface_components::toolbar_icon(interface, Icon::More, false, false, "Комнаты")
+            })
+            .inner;
+        egui::Popup::menu(&menu)
+            .width(236.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|interface| {
+                interface.label(RichText::new("Комнаты").strong());
+                if self.settings.rooms.len() > 3 {
+                    interface.add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .hint_text("Найти комнату")
+                            .desired_width(f32::INFINITY),
+                    );
+                }
+                let search = self.search.trim().to_lowercase();
+                egui::ScrollArea::vertical()
+                    .max_height(245.0)
+                    .show(interface, |interface| {
+                        for (index, room) in self.settings.rooms.iter().enumerate() {
+                            if room.name.to_lowercase().contains(&search)
+                                && interface_components::navigation_row(
+                                    interface,
+                                    &room.name,
+                                    Some(Icon::Chat),
+                                    self.room_id.as_ref() == Some(&room.id),
+                                )
+                                .clicked()
+                            {
+                                self.actions.push(Action::SelectRoom(index));
+                                self.search.clear();
+                                interface.close();
+                            }
+                        }
+                    });
+                if interface_components::navigation_row(
+                    interface,
+                    "Добавить комнату",
+                    Some(Icon::Plus),
+                    false,
+                )
+                .clicked()
+                {
+                    self.room_dialog = true;
+                    self.room_entry = RoomEntry::Create;
+                    interface.close();
+                }
+                if self.handle.is_some()
+                    && interface
+                        .button(RichText::new("Выйти из комнаты").color(RED))
                         .clicked()
-                    {
-                        self.actions
-                            .push(Action::ToggleFavorite(friend.address.id.to_string()));
-                    }
-                    if interface
-                        .add_enabled(online, egui::Button::new("Позвонить"))
-                        .clicked()
-                    {
-                        self.actions
-                            .push(Action::CallFriend(friend.address.id.to_string()));
-                        interface.close();
-                    }
-                    if voice_volume_controls(
-                        interface,
-                        &mut self.settings.voice_volumes,
-                        &friend.room_peer,
-                    ) {
-                        self.actions.push(Action::VoiceVolume(friend.room_peer));
-                    }
-                });
-        }
+                {
+                    self.actions.push(Action::LeaveRoom);
+                    interface.close();
+                }
+            });
+        interface.add_space(9.0);
     }
+
+    fn draw_profile_dock(&mut self, interface: &mut egui::Ui) {
+        if self.in_voice || self.sharing.is_some() || !self.players.is_empty() {
+            interface.horizontal(|interface| {
+                interface.colored_label(
+                    GREEN,
+                    if self.in_voice {
+                        "Голос подключён"
+                    } else {
+                        "Трансляция"
+                    },
+                );
+                interface.with_layout(
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |interface| {
+                        if interface_components::icon_button(
+                            interface,
+                            Icon::Hangup,
+                            true,
+                            "Выйти из звонка",
+                        )
+                        .clicked()
+                        {
+                            self.actions.push(Action::EndCall);
+                        }
+                        if interface_components::icon_button(
+                            interface,
+                            Icon::Share,
+                            self.sharing.is_some(),
+                            "Демонстрация экрана",
+                        )
+                        .clicked()
+                        {
+                            self.actions.push(if self.sharing.is_some() {
+                                Action::StopShare
+                            } else {
+                                Action::ShowShare
+                            });
+                        }
+                    },
+                );
+            });
+            interface.add_space(3.0);
+        }
+        interface.horizontal(|interface| {
+            interface_components::avatar(
+                interface,
+                &self.settings.name,
+                &self.own_id,
+                32.0,
+                self.last_presence.speaking,
+            );
+            interface.vertical(|interface| {
+                interface.spacing_mut().item_spacing.y = 1.0;
+                interface
+                    .add(egui::Label::new(RichText::new(&self.settings.name).strong()).truncate())
+                    .on_hover_text(&self.settings.name);
+                let presence = if self.in_voice {
+                    "В голосовой"
+                } else if self.handle.is_some() {
+                    "В сети"
+                } else {
+                    "Не в комнате"
+                };
+                interface.label(RichText::new(presence).size(12.0).color(MUTED));
+            });
+        });
+        interface.horizontal(|interface| {
+            if interface_components::icon_button(
+                interface,
+                Icon::Microphone,
+                self.muted,
+                "Микрофон",
+            )
+            .clicked()
+            {
+                self.actions.push(Action::ToggleMute);
+            }
+            if interface_components::icon_button(interface, Icon::Sound, self.deafened, "Звук")
+                .clicked()
+            {
+                self.actions.push(Action::ToggleDeafen);
+            }
+            if interface_components::toolbar_icon(
+                interface,
+                Icon::Settings,
+                self.settings_dialog,
+                false,
+                "Настройки",
+            )
+            .clicked()
+            {
+                self.settings_dialog = true;
+            }
+        });
+    }
+
     fn member_list(&mut self, interface: &mut egui::Ui) -> (egui::Rect, f32) {
         let maximum = crate::panel_widths::PanelWidths::member_maximum(interface.available_width());
         let panel = egui::Panel::right("members")
@@ -1954,8 +1938,8 @@ impl Campfire {
             .show(interface, |interface| {
                 interface.add_space(15.0);
                 interface.label(
-                    RichText::new(format!("УЧАСТНИКИ — {}", self.members.len()))
-                        .size(11.0)
+                    RichText::new(format!("Участники · {}", self.members.len()))
+                        .size(13.0)
                         .color(MUTED),
                 );
                 interface.add_space(12.0);
@@ -2382,77 +2366,86 @@ impl Campfire {
     }
     fn draw_chat(&mut self, interface: &mut egui::Ui) {
         egui::Panel::bottom("composer")
-            .frame(egui::Frame::new().fill(BACKGROUND_COLOR).inner_margin(10))
+            .frame(egui::Frame::new().fill(BACKGROUND_COLOR).inner_margin(9))
             .show(interface, |interface| {
                 let room_ready = self.room_id.is_some();
                 egui::Frame::new()
-                    .fill(SURFACE)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(12)
-                    .inner_margin(10)
+                    .fill(interface_components::CONTROL_SURFACE)
+                    .corner_radius(13)
+                    .inner_margin(6)
                     .show(interface, |interface| {
                         self.chat_media.show_selection(interface);
-                        let response = interface.add_enabled(
-                            room_ready,
-                            egui::TextEdit::multiline(&mut self.draft)
-                                .frame(egui::Frame::NONE)
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(2)
-                                .char_limit(network::MAX_CHAT_MESSAGE_BYTES)
-                                .hint_text("Сообщение в #общий")
-                                .return_key(Some(egui::KeyboardShortcut::new(
-                                    egui::Modifiers::SHIFT,
-                                    egui::Key::Enter,
-                                ))),
-                        );
-                        if response.changed() {
-                            self.remember_draft();
-                        }
-                        let can_send = room_ready
-                            && (!self.draft.trim().is_empty()
-                                || self.chat_media.selected().is_some());
-                        if can_send
-                            && response.has_focus()
-                            && interface.input(|input| {
-                                input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
-                            })
-                        {
-                            self.actions.push(Action::Send);
-                        }
-                        interface.separator();
                         interface.horizontal(|interface| {
-                            interface.add_enabled_ui(room_ready, |interface| {
-                                if interface.button("Прикрепить").clicked() {
-                                    self.actions.push(Action::Attach);
-                                }
-                                self.chat_media.show_toolbar(interface);
-                            });
-                            interface.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |interface| {
-                                    if interface
-                                        .add_enabled(
-                                            can_send,
-                                            interface_components::primary_button("Отправить"),
-                                        )
-                                        .on_hover_text(
-                                            "Enter — отправить, Shift+Enter — новая строка",
-                                        )
-                                        .clicked()
-                                    {
-                                        self.actions.push(Action::Send);
-                                        response.request_focus();
-                                    }
-                                },
-                            );
-                        });
-                        if room_ready && let Some(emoji) = self.chat_media.show_panel(interface) {
-                            if self.draft.len() + emoji.len() <= network::MAX_CHAT_MESSAGE_BYTES {
-                                self.draft.push_str(emoji);
+                            if interface
+                                .add_enabled_ui(room_ready, |interface| {
+                                    interface_components::toolbar_icon(
+                                        interface,
+                                        Icon::Plus,
+                                        false,
+                                        false,
+                                        "Прикрепить файл",
+                                    )
+                                    .clicked()
+                                })
+                                .inner
+                            {
+                                self.actions.push(Action::Attach);
+                            }
+                            let tools_width = 3.0 * (34.0 + interface.spacing().item_spacing.x);
+                            let editor_width =
+                                (interface.available_width() - tools_width).max(80.0);
+                            let response = interface
+                                .add_enabled_ui(room_ready, |interface| {
+                                    interface.add(interface_components::message_editor(
+                                        &mut self.draft,
+                                        editor_width,
+                                    ))
+                                })
+                                .inner;
+                            if response.changed() {
                                 self.remember_draft();
                             }
-                            response.request_focus();
-                        }
+                            let can_send = room_ready
+                                && (!self.draft.trim().is_empty()
+                                    || self.chat_media.selected().is_some());
+                            if can_send
+                                && response.has_focus()
+                                && interface.input(|input| {
+                                    input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
+                                })
+                            {
+                                self.actions.push(Action::Send);
+                            }
+                            if let Some(emoji) = interface
+                                .add_enabled_ui(room_ready, |interface| {
+                                    self.chat_media.show_toolbar(interface)
+                                })
+                                .inner
+                            {
+                                if self.draft.len() + emoji.len() <= network::MAX_CHAT_MESSAGE_BYTES
+                                {
+                                    self.draft.push_str(emoji);
+                                    self.remember_draft();
+                                }
+                                response.request_focus();
+                            }
+                            if interface
+                                .add_enabled_ui(can_send, |interface| {
+                                    interface_components::toolbar_icon(
+                                        interface,
+                                        Icon::Send,
+                                        false,
+                                        true,
+                                        "Отправить · Enter",
+                                    )
+                                    .clicked()
+                                })
+                                .inner
+                            {
+                                self.actions.push(Action::Send);
+                                response.request_focus();
+                            }
+                        });
                     });
             });
         egui::ScrollArea::vertical()
@@ -2515,7 +2508,6 @@ impl Campfire {
                                     if let Some(file) = &message.attachment {
                                         egui::Frame::new()
                                             .fill(SURFACE)
-                                            .stroke(Stroke::new(1.0, BORDER))
                                             .corner_radius(10)
                                             .inner_margin(12)
                                             .show(interface, |interface| {
@@ -2596,7 +2588,10 @@ impl Campfire {
                 interface.label("Пока нет добавленных друзей");
                 let instructions = "Войди в общую комнату и нажми «В друзья» у участника. После принятия запроса друг останется здесь.";
                 interface.label(RichText::new(instructions).color(MUTED));
-                if interface.button("Войти в комнату").clicked() { self.room_dialog = true; }
+                if interface.button("Войти в комнату").clicked() {
+                    self.room_entry = RoomEntry::Join;
+                    self.room_dialog = true;
+                }
             }
             let friends = visible_friends(&self.settings.friends, &self.friend_online,
                 &self.settings.favorite_friends, &self.friend_search, self.settings.friend_filter);
@@ -2754,6 +2749,8 @@ impl Campfire {
                                 interface.spacing_mut().item_spacing.y = 1.0;
                                 let title = if self.friends_page {
                                     "Друзья"
+                                } else if self.room_id.is_none() {
+                                    "Главная"
                                 } else {
                                     "# общий"
                                 };
@@ -2773,18 +2770,28 @@ impl Campfire {
                             interface.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |interface| {
-                                    if interface_components::icon_button(
-                                        interface,
-                                        Icon::People,
-                                        false,
-                                        "Показать / скрыть участников",
-                                    )
-                                    .clicked()
+                                    if self.room_id.is_some()
+                                        && !self.friends_page
+                                        && interface_components::toolbar_icon(
+                                            interface,
+                                            Icon::People,
+                                            self.settings.show_members,
+                                            false,
+                                            "Показать / скрыть участников",
+                                        )
+                                        .clicked()
                                     {
                                         self.settings.show_members = !self.settings.show_members;
                                     }
                                     if self.handle.is_some()
-                                        && interface.button("Пригласить").clicked()
+                                        && interface_components::toolbar_icon(
+                                            interface,
+                                            Icon::Invite,
+                                            false,
+                                            false,
+                                            "Пригласить друга",
+                                        )
+                                        .clicked()
                                     {
                                         self.invite_dialog = true;
                                     }
@@ -2796,10 +2803,14 @@ impl Campfire {
                                         self.actions.push(Action::CallRoom);
                                     }
                                     if self.room_id.is_some()
-                                        && interface
-                                            .button("Поиск")
-                                            .on_hover_text("Поиск в истории · Ctrl+F")
-                                            .clicked()
+                                        && interface_components::toolbar_icon(
+                                            interface,
+                                            Icon::Search,
+                                            self.chat_search.is_open(),
+                                            false,
+                                            "Поиск в истории · Ctrl+F",
+                                        )
+                                        .clicked()
                                     {
                                         self.chat_search.open();
                                     }
@@ -2825,22 +2836,25 @@ impl Campfire {
                     return;
                 }
                 if self.handle.is_none() {
-                    interface.centered_and_justified(|interface| {
-                        interface.vertical_centered(|interface| {
-                            interface
-                                .label(RichText::new("Собирайтесь у костра").strong().size(34.0));
-                            interface.label(
-                                RichText::new("Создайте комнату или войдите по приглашению.")
-                                    .color(MUTED),
-                            );
-                            interface.add_space(10.0);
-                            if interface
-                                .add(interface_components::primary_button("Добавить комнату"))
-                                .clicked()
-                            {
-                                self.room_dialog = true;
-                            }
-                        });
+                    let offset = ((interface.available_height() - 200.0) * 0.44).max(16.0);
+                    interface.add_space(offset);
+                    interface.vertical_centered(|interface| {
+                        interface.add(
+                            egui::Image::new(&self.brand).fit_to_exact_size(Vec2::splat(48.0)),
+                        );
+                        interface.add_space(6.0);
+                        interface.label(RichText::new("Собирайтесь у костра").strong().size(32.0));
+                        interface.label(
+                            RichText::new("Создайте комнату или войдите по приглашению.")
+                                .color(MUTED),
+                        );
+                        interface.add_space(6.0);
+                        if interface
+                            .add(interface_components::primary_button("Добавить комнату"))
+                            .clicked()
+                        {
+                            self.room_dialog = true;
+                        }
                     });
                     return;
                 }
@@ -3209,42 +3223,124 @@ impl Campfire {
             },
         );
     }
+    fn draw_room_entry(&mut self, context: &egui::Context) {
+        let modal = egui::Modal::new(egui::Id::new("room_entry"))
+            .backdrop_color(Color32::from_black_alpha(156))
+            .frame(
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .corner_radius(16)
+                    .inner_margin(24),
+            )
+            .show(context, |interface| {
+                interface.set_width(424.0);
+                interface.spacing_mut().item_spacing.y = 12.0;
+                interface.label(RichText::new("Добавить комнату").strong().size(24.0));
+                egui::Frame::new()
+                    .fill(interface_components::CONTROL_SURFACE)
+                    .corner_radius(10)
+                    .inner_margin(3)
+                    .show(interface, |interface| {
+                        interface.horizontal(|interface| {
+                            for (entry, title) in [
+                                (RoomEntry::Create, "Создать"),
+                                (RoomEntry::Join, "По приглашению"),
+                            ] {
+                                let selected = self.room_entry == entry;
+                                let button =
+                                    egui::Button::new(RichText::new(title).color(if selected {
+                                        ACCENT
+                                    } else {
+                                        MUTED
+                                    }))
+                                    .selected(selected)
+                                    .corner_radius(7)
+                                    .min_size(egui::vec2(116.0, 34.0));
+                                if interface.add(button).clicked() {
+                                    self.room_entry = entry;
+                                    self.invalid_room_invite = false;
+                                }
+                            }
+                        });
+                    });
+                let (field, primary, enabled) = match self.room_entry {
+                    RoomEntry::Create => {
+                        interface.label(RichText::new("Название комнаты").strong());
+                        let field = interface.add(
+                            egui::TextEdit::singleline(&mut self.new_room_name)
+                                .char_limit(60)
+                                .desired_width(f32::INFINITY)
+                                .margin(egui::Margin::symmetric(12, 10))
+                                .hint_text("Например, Вечер у костра"),
+                        );
+                        (
+                            field,
+                            "Создать комнату",
+                            !self.new_room_name.trim().is_empty(),
+                        )
+                    }
+                    RoomEntry::Join => {
+                        interface.label(RichText::new("Приглашение").strong());
+                        let field = interface.add(
+                            egui::TextEdit::multiline(&mut self.invite_input)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY)
+                                .margin(egui::Margin::symmetric(12, 10))
+                                .hint_text("Вставьте приглашение из Campfire"),
+                        );
+                        (
+                            field,
+                            "Войти в комнату",
+                            !self.invite_input.trim().is_empty(),
+                        )
+                    }
+                };
+                if field.changed() {
+                    self.invalid_room_invite = false;
+                }
+                if self.invalid_room_invite && self.room_entry == RoomEntry::Join {
+                    interface.colored_label(
+                        RED,
+                        "Приглашение не распознано. Проверьте, что скопировали его целиком.",
+                    );
+                }
+                let enter = self.room_entry == RoomEntry::Create
+                    && field.lost_focus()
+                    && interface.input(|input| input.key_pressed(egui::Key::Enter));
+                interface
+                    .with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |interface| {
+                            let submit = interface
+                                .add_enabled(enabled, interface_components::primary_button(primary))
+                                .clicked();
+                            if enabled && (submit || enter) {
+                                match self.room_entry {
+                                    RoomEntry::Create => self.actions.push(Action::Create),
+                                    RoomEntry::Join
+                                        if Invite::parse(&self.invite_input).is_ok() =>
+                                    {
+                                        self.actions.push(Action::Join);
+                                    }
+                                    RoomEntry::Join => self.invalid_room_invite = true,
+                                }
+                            }
+                            interface.button("Отмена").clicked()
+                        },
+                    )
+                    .inner
+            });
+        if modal.inner || modal.should_close() {
+            self.room_dialog = false;
+            self.invalid_room_invite = false;
+        }
+    }
+
     fn dialogs(&mut self, context: &egui::Context) {
         self.incoming_dialogs(context);
         self.outgoing_call_dialog(context);
         if self.room_dialog {
-            let mut open = true;
-            egui::Window::new("Добавить комнату")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(440.0)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(context, |interface| {
-                    interface.heading("Собственная компания друзей");
-                    interface.label("Название новой комнаты");
-                    interface.add(
-                        egui::TextEdit::singleline(&mut self.new_room_name)
-                            .char_limit(60)
-                            .desired_width(f32::INFINITY),
-                    );
-                    if interface.button("Создать комнату").clicked() {
-                        self.actions.push(Action::Create);
-                    }
-                    interface.add_space(15.0);
-                    interface.separator();
-                    interface.heading("Есть приглашение?");
-                    interface.add(
-                        egui::TextEdit::multiline(&mut self.invite_input)
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Вставь приглашение друга"),
-                    );
-                    if interface.button("Присоединиться").clicked() {
-                        self.actions.push(Action::Join);
-                    }
-                });
-            self.room_dialog &= open;
+            self.draw_room_entry(context);
         }
         if self.invite_dialog {
             let mut open = true;
@@ -3427,6 +3523,7 @@ impl eframe::App for Campfire {
     }
     fn ui(&mut self, interface: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if !self.settings_dialog
+            && !self.room_dialog
             && interface.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F))
             && self.room_id.is_some()
         {
@@ -3442,20 +3539,17 @@ impl eframe::App for Campfire {
             self.status = status;
         }
         if !self.settings_dialog
+            && !self.room_dialog
+            && !self.chat_search.is_open()
             && interface.input(|input_state| input_state.key_pressed(egui::Key::Escape))
+            && !self.chat_media.close_panel()
         {
-            if self.chat_search.is_open() {
-                self.chat_search.close();
-            } else if !self.chat_media.close_panel() {
-                if self.fullscreen {
-                    self.actions.push(Action::ToggleFull);
-                } else {
-                    self.focus = None;
-                    self.room_dialog = false;
-                    self.share_dialog = false;
-                    self.invite_dialog = false;
-                    self.settings_dialog = false;
-                }
+            if self.fullscreen {
+                self.actions.push(Action::ToggleFull);
+            } else {
+                self.focus = None;
+                self.share_dialog = false;
+                self.invite_dialog = false;
             }
         }
         if interface.input(|input_state| input_state.key_pressed(egui::Key::F11)) {
@@ -3535,11 +3629,11 @@ impl eframe::App for Campfire {
             }
         } else {
             self.draw_room_rail(interface);
-            let (channel_rectangle, channel_maximum) = self.draw_channel_sidebar(interface);
-            let members = self
-                .settings
-                .show_members
-                .then(|| self.member_list(interface));
+            let show_members =
+                self.settings.show_members && self.room_id.is_some() && !self.friends_page;
+            let (channel_rectangle, channel_maximum) =
+                self.draw_channel_sidebar(interface, show_members);
+            let members = show_members.then(|| self.member_list(interface));
             self.main_content(interface);
             self.resize_sidebar(interface, channel_rectangle, channel_maximum, true);
             if let Some((rectangle, maximum)) = members {

@@ -136,7 +136,6 @@ pub fn section(interface: &mut egui::Ui, title: &str, content: impl FnOnce(&mut 
     let content_width = (interface.available_width() - 34.0).max(100.0);
     egui::Frame::new()
         .fill(SURFACE)
-        .stroke(Stroke::new(1.0, BORDER))
         .corner_radius(11)
         .inner_margin(16)
         .show(interface, |interface| {
