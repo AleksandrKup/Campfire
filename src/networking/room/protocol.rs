@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Invite {
+    pub validity: super::invitations::InvitationValidity,
     pub version: u8,
     pub host: EndpointAddr,
     pub secret: String,
@@ -25,7 +26,7 @@ impl Invite {
             self.version == 2 && self.secret.len() == 43,
             "Приглашение устарело или повреждено. Создайте новую комнату"
         );
-        Ok(())
+        self.validate_signature()
     }
     pub fn encode(&self) -> Result<String> {
         self.validate()?;
@@ -44,7 +45,12 @@ impl Invite {
             .trim()
             .strip_prefix("campfire2:")
             .context("Нужно приглашение campfire2:…")?;
-        let invite: Self = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(raw)?)?;
+        let bytes = URL_SAFE_NO_PAD
+            .decode(raw)
+            .map_err(|_| anyhow::anyhow!("Приглашение повреждено. Скопируйте его целиком"))?;
+        let invite: Self = serde_json::from_slice(&bytes).map_err(|_| {
+            anyhow::anyhow!("Приглашение устарело или повреждено. Попросите новое приглашение")
+        })?;
         invite.validate()?;
         Ok(invite)
     }
@@ -100,9 +106,12 @@ pub struct ChatMessage {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum RoomMessage {
-    AdmissionRejected,
+    AdmissionRejected {
+        expired_invitation: bool,
+    },
+    InvitationUpdated(Invite),
     SecureHello {
-        secret: String,
+        invitation: Box<Invite>,
         member: Member,
         permit: Option<super::admission::Permit>,
         grant: Option<super::admission::Permit>,

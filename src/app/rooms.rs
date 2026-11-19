@@ -1,4 +1,4 @@
-use super::{Action, Campfire, RoomEntry};
+use super::{Action, Campfire, RoomEntry, SavedRoom};
 use crate::networking::room::{self, Invite, Member, Presence, RoomHandle};
 use crate::ui::controls;
 use crate::ui::theme::{self, ACCENT, MUTED, RED, SURFACE};
@@ -6,6 +6,7 @@ use eframe::egui::{self, Color32, RichText};
 use std::{collections::HashMap, time::Instant};
 
 pub(super) struct RoomSession {
+    pub(super) invitation_lifetime: room::InvitationLifetime,
     pub(super) admission_requests: Vec<(String, Member)>,
     pub(super) handle: Option<RoomHandle>,
     pub(super) members: Vec<Member>,
@@ -23,6 +24,7 @@ pub(super) struct RoomSession {
 impl RoomSession {
     pub(super) fn new() -> Self {
         Self {
+            invitation_lifetime: room::InvitationLifetime::default(),
             admission_requests: vec![],
             handle: None,
             members: vec![],
@@ -50,6 +52,27 @@ impl RoomSession {
 }
 
 impl Campfire {
+    pub(super) fn remember_invitation(&mut self, invite: &Invite) -> anyhow::Result<()> {
+        let code = invite.encode()?;
+        self.room.invite_output = code.clone();
+        self.settings.last_invite = code.clone();
+        let room = SavedRoom {
+            name: self.room.name.clone(),
+            invite: code,
+            id: invite.room_id(),
+        };
+        if let Some(saved) = self
+            .settings
+            .rooms
+            .iter_mut()
+            .find(|saved| saved.id == room.id)
+        {
+            *saved = room;
+        } else {
+            self.settings.rooms.push(room);
+        }
+        Ok(())
+    }
     pub(super) fn draw_admission_request(&mut self, context: &egui::Context) {
         let Some((request_id, member)) = self.room.admission_requests.first() else {
             return;
@@ -202,6 +225,9 @@ impl Campfire {
                                 .hint_text("Вставьте приглашение из Campfire"),
                         );
                         interface.label("Первый вход требует подтверждения создателя комнаты.");
+                        if Invite::parse(&self.invite_input).is_ok_and(|invite| invite.is_expired()) {
+                            interface.colored_label(RED, "Приглашение истекло. Вернуться смогут только ранее одобренные участники.");
+                        }
                         (
                             field,
                             "Войти в комнату",

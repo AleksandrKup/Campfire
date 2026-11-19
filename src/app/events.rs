@@ -1,4 +1,4 @@
-use super::{Campfire, SavedRoom};
+use super::Campfire;
 use crate::call_states::{CallOutcome, CallTarget};
 use crate::networking::room::{self, ChatMessage, Command, Event, Presence};
 use std::fs::OpenOptions;
@@ -99,6 +99,17 @@ impl Campfire {
             .and_then(|network_handle| network_handle.events.try_recv().ok())
         {
             match event {
+                Event::InvitationUpdated(mut invite) => {
+                    if self.room.id.as_deref() == Some(invite.room_id().as_str()) {
+                        invite.name = self.room.name.clone();
+                        if let Err(error) = self.remember_invitation(&invite) {
+                            self.status = error.to_string();
+                        } else {
+                            self.save_settings();
+                            self.status = "Приглашение комнаты обновлено".into();
+                        }
+                    }
+                }
                 Event::AdmissionRequested { id, member } => {
                     self.room.admission_requests.push((id, member));
                 }
@@ -120,22 +131,9 @@ impl Campfire {
                     self.room.name = invite.name.clone();
                     self.room.id = Some(invite.room_id());
                     self.chat.draft = self.settings.drafts.text(&invite.room_id());
-                    self.room.invite_output = invite.encode().unwrap_or_default();
-                    self.settings.last_invite = self.room.invite_output.clone();
-                    let room = SavedRoom {
-                        name: self.room.name.clone(),
-                        invite: self.room.invite_output.clone(),
-                        id: invite.room_id(),
-                    };
-                    if let Some(saved) = self
-                        .settings
-                        .rooms
-                        .iter_mut()
-                        .find(|saved_room| saved_room.id == room.id)
-                    {
-                        *saved = room;
-                    } else {
-                        self.settings.rooms.push(room);
+                    if let Err(error) = self.remember_invitation(&invite) {
+                        self.status = error.to_string();
+                        continue;
                     }
                     self.save_settings();
                     self.status.clear();

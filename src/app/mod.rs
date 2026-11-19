@@ -4,6 +4,7 @@ mod calls;
 mod chat;
 mod contacts;
 mod events;
+mod invitations;
 mod layout;
 mod lifecycle;
 mod navigation;

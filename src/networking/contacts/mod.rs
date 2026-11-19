@@ -17,7 +17,7 @@ use protocol::{
     ContactMessage, ContactReply, ContactRequest, exchange_contact_message,
     exchange_contact_message_with_signal,
 };
-const ALPN: &[u8] = b"campfire/contacts/3";
+const ALPN: &[u8] = b"campfire/contacts/4";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Friend {
     pub name: String,

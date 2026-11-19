@@ -137,16 +137,17 @@ fn friends_presence_is_authenticated_and_survives_outside_rooms() {
         }
     }
     assert!(connected);
-    let invite = crate::networking::room::Invite {
-        version: 2,
-        host: bob_address,
-        secret: "x".repeat(43),
-        name: "Test call".into(),
-    };
+    let room_creator = SecretKey::generate();
+    let invite = crate::networking::room::Invite::create(
+        room_creator.public().into(),
+        "x".repeat(43),
+        &room_creator,
+    )
+    .unwrap();
     alice
         .commands
         .blocking_send(Command::Call {
-            friend: invite.host.id.to_string(),
+            friend: bob_address.id.to_string(),
             invite: invite.clone(),
             call_id: None,
         })
@@ -172,7 +173,7 @@ fn friends_presence_is_authenticated_and_survives_outside_rooms() {
         alice
             .commands
             .blocking_send(Command::Call {
-                friend: invite.host.id.to_string(),
+                friend: bob_address.id.to_string(),
                 invite: invite.clone(),
                 call_id: Some(call_id.clone()),
             })
