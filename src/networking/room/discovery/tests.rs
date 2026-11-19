@@ -137,6 +137,7 @@ fn stale_and_oversized_caches_are_bounded_and_do_not_replace_future_data() {
     let mut directory = fixture.directory();
     let now = super::super::timestamp();
     directory.remember_at(route(), now - CACHE_LIFETIME_SECONDS);
+    directory.trim(now);
     assert!(directory.confirmed.is_empty());
     directory.remember_at(route(), now);
     directory.flush().unwrap();
@@ -148,4 +149,25 @@ fn stale_and_oversized_caches_are_bounded_and_do_not_replace_future_data() {
     loaded.remember_authenticated(route());
     loaded.flush().unwrap();
     assert_eq!(std::fs::read(&directory.path).unwrap(), oversized);
+}
+
+#[test]
+fn large_confirmed_route_sets_are_saved_within_the_readable_file_budget() {
+    let fixture = Fixture::new();
+    let mut directory = fixture.directory();
+    let relay: iroh::RelayUrl = format!("https://relay.invalid/{}/", "x".repeat(3500))
+        .parse()
+        .unwrap();
+    for _ in 0..256 {
+        directory.remember_authenticated(
+            EndpointAddr::new(SecretKey::generate().public()).with_relay_url(relay.clone()),
+        );
+    }
+    assert_eq!(directory.confirmed.len(), 256);
+    directory.flush().unwrap();
+    assert!(std::fs::metadata(&directory.path).unwrap().len() <= MAX_CACHE_BYTES);
+    let loaded = fixture.directory();
+    assert!(loaded.notice().is_none());
+    assert!(!loaded.confirmed.is_empty());
+    assert!(loaded.confirmed.len() < 256);
 }

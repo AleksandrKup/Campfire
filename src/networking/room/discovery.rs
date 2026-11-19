@@ -220,10 +220,24 @@ impl PeerDirectory {
         if !self.dirty || self.read_only {
             return Ok(());
         }
+        let mut routes: Vec<_> = self.confirmed.values().collect();
+        routes.sort_by_key(|route| std::cmp::Reverse(route.confirmed_at));
+        let mut budget = MAX_CACHE_BYTES as usize - 4096;
+        let routes = routes
+            .into_iter()
+            .filter_map(|route| {
+                let size = serde_json::to_vec(route).ok()?.len() + 1;
+                if size > budget {
+                    return None;
+                }
+                budget -= size;
+                Some(route.clone())
+            })
+            .collect();
         let saved = SavedDirectory {
             schema_version: 1,
             room_id: self.room_id.clone(),
-            routes: self.confirmed.values().cloned().collect(),
+            routes,
         };
         let bytes = serde_json::to_vec(&saved)?;
         ensure!(
@@ -238,7 +252,9 @@ impl PeerDirectory {
 }
 
 fn valid_address(address: &EndpointAddr) -> bool {
-    !address.addrs.is_empty() && address.addrs.len() <= 32
+    !address.addrs.is_empty()
+        && address.addrs.len() <= 32
+        && serde_json::to_vec(address).is_ok_and(|bytes| bytes.len() <= 4096)
 }
 
 #[cfg(test)]

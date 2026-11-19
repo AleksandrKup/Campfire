@@ -19,11 +19,14 @@ mod admission_tests;
 mod connections;
 mod discovery;
 #[cfg(test)]
+mod discovery_tests;
+#[cfg(test)]
 mod invitation_tests;
 mod invitations;
 #[cfg(test)]
 mod load_tests;
 mod protocol;
+mod recent_messages;
 mod runtime;
 #[cfg(test)]
 mod tests;

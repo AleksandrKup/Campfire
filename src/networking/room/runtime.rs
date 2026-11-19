@@ -39,15 +39,23 @@ impl DiscoveryConnector<'_> {
         connecting: &mut HashSet<String>,
         rejected: &HashSet<String>,
     ) {
-        if self.endpoint.id() != self.admission.invitation().host.id
-            && self.admission.own_permit().is_none()
-        {
+        let host = self.admission.invitation().host.id;
+        // Guests already dial the creator. When it is reachable, retain the
+        // ordinary one-direction mesh rule and avoid redundant QUIC links.
+        if self.endpoint.id() == host || self.admission.own_permit().is_none() {
             return;
         }
+        let own_id = self.endpoint.id().to_string();
+        let host_id = host.to_string();
+        let recovering = !peers.contains_key(&host_id);
         let candidates = directory.pending(
             |key| {
                 let id = key.to_string();
-                !peers.contains_key(&id) && !connecting.contains(&id) && !rejected.contains(&id)
+                id != host_id
+                    && (recovering || own_id > id)
+                    && !peers.contains_key(&id)
+                    && !connecting.contains(&id)
+                    && !rejected.contains(&id)
             },
             8usize.saturating_sub(connecting.len()),
         );
@@ -73,6 +81,10 @@ fn prefer_replacement(own_id: &str, remote_id: &str, current: Side, candidate: S
         Side::Server
     };
     current != preferred && candidate == preferred
+}
+fn coordinates_discovery(own_id: &str, host_id: &str, peers: &ConnectedPeers) -> bool {
+    own_id == host_id
+        || (!peers.contains_key(host_id) && peers.keys().all(|peer| own_id < peer.as_str()))
 }
 pub(super) async fn run_room_service(
     settings: PathBuf,
@@ -161,6 +173,7 @@ pub(super) async fn run_room_service(
     let mut peers = ConnectedPeers::new();
     let mut connecting = HashSet::new();
     let mut rejected = HashSet::new();
+    let mut recent_messages = super::recent_messages::RecentMessages::default();
     let registry = crate::networking::files::Registry::default();
     let mut viewers = HashSet::new();
     let mut video_links = std::collections::HashMap::new();
@@ -271,6 +284,7 @@ pub(super) async fn run_room_service(
                         media,
                         reply_to: reply_to.filter(|reference| reference.is_valid()),
                     };
+                    recent_messages.remember(&message, peers.keys());
                     for (_, _, sender) in peers.values() {
                         if sender.try_send(RoomMessage::Text(message.clone())).is_err() {
                             let _ = events.send(Event::Status(
@@ -551,6 +565,7 @@ pub(super) async fn run_room_service(
                         let _ = sender.try_send(RoomMessage::Contact(address.clone()));
                     }
                     directory.remember_authenticated(member.address.clone());
+                    recent_messages.replay(&id, &sender);
                     peers.insert(id, (member, connection, sender));
                     if !is_host {
                         let _ = events.send(Event::Status(String::new()));
@@ -558,7 +573,9 @@ pub(super) async fn run_room_service(
                     let mut members = vec![own.clone()];
                     members.extend(peers.values().map(|(member, _, _)| member.clone()));
                     let _ = events.send(Event::Members(members.clone()));
-                    broadcast_roster(&peers, &members);
+                    if coordinates_discovery(&own_id, &invite.host.id.to_string(), &peers) {
+                        broadcast_roster(&peers, &members);
+                    }
                 }
                 InternalRoomEvent::Received(id, RoomMessage::Text(mut message)) => {
                     if let Some((member, _, _)) = peers.get(&id)
@@ -592,6 +609,7 @@ pub(super) async fn run_room_service(
                         media: None,
                         reply_to: None,
                     };
+                    recent_messages.remember(&message, peers.keys());
                     for (_, _, sender) in peers.values() {
                         let _ = sender.try_send(RoomMessage::Text(message.clone()));
                     }
@@ -704,12 +722,18 @@ pub(super) async fn run_room_service(
                         let mut members = vec![own.clone()];
                         members.extend(peers.values().map(|(member, _, _)| member.clone()));
                         let _ = events.send(Event::Members(members.clone()));
-                        broadcast_roster(&peers, &members);
+                        if coordinates_discovery(&own_id, &invite.host.id.to_string(), &peers) {
+                            broadcast_roster(&peers, &members);
+                        }
                     }
                 }
                 InternalRoomEvent::Failed(id, error) => {
                     connecting.remove(&id);
-                    let _ = events.send(Event::Status(error));
+                    if peers.contains_key(&id) { continue; }
+                    let status = if id == invite.host.id.to_string() && !peers.is_empty() {
+                        "Создатель сейчас недоступен. Связь с остальными участниками сохранена.".into()
+                    } else { error };
+                    let _ = events.send(Event::Status(status));
                 }
                 _ => {}
             },
@@ -724,7 +748,9 @@ pub(super) async fn run_room_service(
                 own.address = endpoint.addr();
                 let mut members = vec![own.clone()];
                 members.extend(peers.values().map(|(member, _, _)| member.clone()));
-                broadcast_roster(&peers, &members);
+                if coordinates_discovery(&own_id, &invite.host.id.to_string(), &peers) {
+                    broadcast_roster(&peers, &members);
+                }
                 for (member, _, _) in peers.values() { directory.remember_authenticated(member.address.clone()); }
                 if let Err(error) = directory.flush() { eprintln!("room discovery cache: {error}"); }
                 if is_host {
@@ -774,5 +800,25 @@ impl WriteKey for std::fs::File {
     fn write_all_sync(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         std::io::Write::write_all(self, bytes)?;
         self.sync_all()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn crossed_dials_choose_the_same_connection_at_both_ends() {
+        let opposite = |side| match side {
+            Side::Client => Side::Server,
+            Side::Server => Side::Client,
+        };
+        for current in [Side::Client, Side::Server] {
+            for candidate in [Side::Client, Side::Server] {
+                let higher = prefer_replacement("b", "a", current, candidate);
+                let lower = prefer_replacement("a", "b", opposite(current), opposite(candidate));
+                assert_eq!(higher, lower);
+                assert_eq!(higher, current == Side::Server && candidate == Side::Client);
+            }
+        }
     }
 }
