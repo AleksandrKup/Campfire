@@ -388,7 +388,7 @@ pub(super) async fn run_room_service(
                             let _ = sender
                                 .send(InternalRoomEvent::Failed(
                                     String::new(),
-                                    format!("Входящее соединение: {error:#}"),
+                                    format!("Входящее соединение: {}", crate::networking::errors::message(&error)),
                                 ))
                                 .await;
                         }

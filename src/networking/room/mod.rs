@@ -205,7 +205,10 @@ pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: boo
             ))
         })();
         if let Err(error) = result {
-            let _ = events.send(Event::Status(format!("Ошибка сети: {error:#}")));
+            let _ = events.send(Event::Status(format!(
+                "Ошибка сети: {}",
+                crate::networking::errors::message(&error)
+            )));
         }
     });
     RoomHandle {
