@@ -4,7 +4,9 @@ use std::{
 };
 
 pub const VOICE_PACKET_SAMPLES: usize = 320;
-const PACKET_SECONDS: f64 = 0.020;
+const PACKET_DURATION: Duration = Duration::from_millis(20);
+const MIN_BUFFER_PACKETS: u32 = 2;
+const MAX_BUFFER_PACKETS: u32 = 8;
 const MAX_SEQUENCE_GAP: u64 = 128;
 
 /// Bounded playout queue for existing 20 ms PCM voice packets. Arrival jitter
@@ -22,7 +24,9 @@ pub struct VoiceBuffer {
 }
 impl VoiceBuffer {
     fn target_packets(&self) -> usize {
-        (2.0 + (4.0 * self.jitter_seconds / PACKET_SECONDS).round()).clamp(2.0, 8.0) as usize
+        let minimum = f64::from(MIN_BUFFER_PACKETS);
+        (minimum + (4.0 * self.jitter_seconds / PACKET_DURATION.as_secs_f64()).round())
+            .clamp(minimum, f64::from(MAX_BUFFER_PACKETS)) as usize
     }
     pub fn insert(&mut self, sequence: u64, samples: Vec<[f32; 2]>, arrival: Instant) {
         if samples.len() != VOICE_PACKET_SAMPLES || self.exhausted {
@@ -47,12 +51,20 @@ impl VoiceBuffer {
             if sequence > previous_sequence {
                 let packet_distance = sequence - previous_sequence;
                 if packet_distance <= MAX_SEQUENCE_GAP {
-                    let arrival_distance = arrival
-                        .saturating_duration_since(previous_arrival)
-                        .as_secs_f64();
-                    let variation =
-                        (arrival_distance - packet_distance as f64 * PACKET_SECONDS).abs();
-                    self.jitter_seconds += (variation - self.jitter_seconds) / 16.0;
+                    let arrival_distance = arrival.saturating_duration_since(previous_arrival);
+                    // Muting or releasing push-to-talk pauses the sender without
+                    // advancing its sequence. A drained queue starts a new talk spurt.
+                    if packet_distance == 1
+                        && self.buffering_since.is_none()
+                        && arrival_distance >= PACKET_DURATION * MAX_BUFFER_PACKETS
+                    {
+                        self.jitter_seconds = 0.0;
+                    } else {
+                        let expected_distance =
+                            packet_distance as f64 * PACKET_DURATION.as_secs_f64();
+                        let variation = (arrival_distance.as_secs_f64() - expected_distance).abs();
+                        self.jitter_seconds += (variation - self.jitter_seconds) / 16.0;
+                    }
                 }
                 self.last_arrival = Some((sequence, arrival));
             }
@@ -89,7 +101,7 @@ impl VoiceBuffer {
         }
         if !self.started {
             let buffering_since = self.buffering_since?;
-            let delay = Duration::from_millis(self.target_packets() as u64 * 20);
+            let delay = PACKET_DURATION * self.target_packets() as u32;
             if now.saturating_duration_since(buffering_since) < delay {
                 return None;
             }
@@ -153,6 +165,50 @@ mod tests {
                 .pop_packet(start + Duration::from_millis(400))
                 .unwrap()[0],
             [0.3; 2]
+        );
+    }
+    #[test]
+    fn a_pause_in_transmission_does_not_inflate_the_next_buffering_period() {
+        let start = Instant::now();
+        let mut buffer = VoiceBuffer::default();
+        buffer.insert(0, packet(0.1), start);
+        buffer.insert(1, packet(0.2), start + Duration::from_millis(120));
+        assert!(buffer.target_packets() > MIN_BUFFER_PACKETS as usize);
+        assert!(
+            buffer
+                .pop_packet(start + Duration::from_millis(140))
+                .is_some()
+        );
+        assert!(
+            buffer
+                .pop_packet(start + Duration::from_millis(160))
+                .is_some()
+        );
+        assert!(
+            buffer
+                .pop_packet(start + Duration::from_millis(180))
+                .is_none()
+        );
+
+        let resumed = start + Duration::from_secs(2);
+        buffer.insert(1, packet(0.9), resumed);
+        buffer.insert(2, packet(0.3), resumed);
+        buffer.insert(3, packet(0.4), resumed + PACKET_DURATION);
+        let minimum_delay = PACKET_DURATION * MIN_BUFFER_PACKETS;
+        assert!(
+            buffer
+                .pop_packet(resumed + minimum_delay - Duration::from_millis(1))
+                .is_none()
+        );
+        assert_eq!(
+            buffer.pop_packet(resumed + minimum_delay).unwrap()[0],
+            [0.3; 2]
+        );
+        assert_eq!(
+            buffer
+                .pop_packet(resumed + minimum_delay + PACKET_DURATION)
+                .unwrap()[0],
+            [0.4; 2]
         );
     }
     #[test]
