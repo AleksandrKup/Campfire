@@ -13,11 +13,14 @@ pub fn send_stream(connection: Connection, mut packets: broadcast::Receiver<Byte
         let mut stream: Option<SendStream> = None;
         loop {
             let bytes = tokio::select! {
-                _=connection.closed()=>break,
-                packet=packets.recv()=>match packet {
-                    Ok(bytes)=>bytes,
-                    Err(broadcast::error::RecvError::Lagged(_))=>{reset_video_stream(&mut stream);continue;},
-                    Err(_)=>break,
+                _ = connection.closed() => break,
+                packet = packets.recv() => match packet {
+                    Ok(bytes) => bytes,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        reset_video_stream(&mut stream);
+                        continue;
+                    }
+                    Err(_) => break,
                 },
             };
             let Ok(packet) = crate::video::EncodedVideoPacket::parse(bytes.clone()) else {

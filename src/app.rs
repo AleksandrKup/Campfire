@@ -2291,7 +2291,7 @@ impl eframe::App for Campfire {
         ));
     }
     fn ui(&mut self, interface: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if interface.input(|source_index| source_index.key_pressed(egui::Key::Escape)) {
+        if interface.input(|input_state| input_state.key_pressed(egui::Key::Escape)) {
             if self.fullscreen {
                 self.actions.push(Action::ToggleFull);
             } else {
@@ -2302,7 +2302,7 @@ impl eframe::App for Campfire {
                 self.settings_dialog = false;
             }
         }
-        if interface.input(|source_index| source_index.key_pressed(egui::Key::F11)) {
+        if interface.input(|input_state| input_state.key_pressed(egui::Key::F11)) {
             self.actions.push(Action::ToggleFull);
         }
         if self.fullscreen {
