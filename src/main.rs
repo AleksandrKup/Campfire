@@ -40,7 +40,10 @@ fn launch() -> anyhow::Result<()> {
     let Some(_session_instance) = desktop_integration::InstanceGuard::acquire()? else {
         return Ok(());
     };
-    let paths = storage::DataPaths::initialize()?;
+    run_interface(storage::DataPaths::initialize()?)
+}
+
+fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
     let _instance_lock = paths.lock_instance()?;
     let loaded_settings = app::load_settings(&paths.settings)?;
     let window_preferences = window_preferences::WindowPreferences::load(&paths.settings)?;
@@ -59,6 +62,15 @@ fn launch() -> anyhow::Result<()> {
             .with_min_inner_size([1000.0, 650.0]),
         ..Default::default()
     };
+    #[cfg(test)]
+    let options = {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        let mut options = options;
+        options.event_loop_builder = Some(Box::new(|builder| {
+            builder.with_any_thread(true);
+        }));
+        options
+    };
     eframe::run_native(
         "Campfire",
         options,
@@ -72,4 +84,23 @@ fn launch() -> anyhow::Result<()> {
         }),
     )
     .map_err(|error| anyhow::anyhow!("Не удалось открыть окно: {error}"))
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Explicit isolated GUI fixture; opens a native test window"]
+fn isolated_portable_ui_fixture() -> anyhow::Result<()> {
+    let executable = std::env::current_exe()?;
+    let directory = executable
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("No test executable directory"))?
+        .canonicalize()?;
+    let fixture_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/ui-fixtures")
+        .canonicalize()?;
+    anyhow::ensure!(
+        directory.starts_with(&fixture_root) && directory != fixture_root,
+        "UI test executable must be copied into this checkout target/ui-fixtures/<name>"
+    );
+    run_interface(storage::DataPaths::initialize()?)
 }
