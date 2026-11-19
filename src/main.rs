@@ -14,6 +14,7 @@ mod media;
 mod missed_calls;
 mod networking;
 mod notification_sounds;
+mod profile_backup;
 mod steam;
 mod storage;
 mod talk_shortcut;
