@@ -11,6 +11,31 @@ use std::{
 use zeroize::Zeroizing;
 
 const FORMAT_VERSION: u32 = 1;
+pub(crate) const MAX_PROFILE_PLAINTEXT_BYTES: u64 = 16 * 1024 * 1024;
+// The encrypted stream adds an age header and authentication tags to the payload.
+pub(crate) const MAX_PROFILE_CIPHERTEXT_BYTES: u64 = MAX_PROFILE_PLAINTEXT_BYTES + 64 * 1024;
+pub(crate) const MAX_SCRYPT_WORK_FACTOR: u8 = 20;
+const EXPORT_SCRYPT_WORK_FACTOR: u8 = 18;
+
+struct BoundedSizeCounter {
+    written: u64,
+}
+
+impl std::io::Write for BoundedSizeCounter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() as u64 > MAX_PROFILE_PLAINTEXT_BYTES.saturating_sub(self.written) {
+            return Err(std::io::Error::other(
+                "Размер профиля превышает 16 МиБ. Копия не создана",
+            ));
+        }
+        self.written += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 #[derive(Serialize)]
 struct BackupPayload<'a> {
@@ -46,7 +71,15 @@ pub(crate) fn export(
         room_key: &room_key,
         contacts_key: &contacts_key,
     };
-    let encryptor = age::Encryptor::with_user_passphrase(passphrase);
+    // Count the exact serialized payload without retaining a plaintext copy.
+    // Reject a profile the importer cannot accept before running the KDF.
+    serde_json::to_writer(BoundedSizeCounter { written: 0 }, &payload)
+        .context("Не удалось подготовить резервную копию")?;
+    let mut recipient = age::scrypt::Recipient::new(passphrase);
+    recipient.set_work_factor(EXPORT_SCRYPT_WORK_FACTOR);
+    let encryptor =
+        age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+            .context("Не удалось подготовить шифрование")?;
     let mut encrypted = encryptor
         .wrap_output(Vec::new())
         .context("Не удалось начать шифрование")?;
@@ -54,6 +87,10 @@ pub(crate) fn export(
     let ciphertext = encrypted
         .finish()
         .context("Не удалось завершить шифрование")?;
+    ensure!(
+        ciphertext.len() as u64 <= MAX_PROFILE_CIPHERTEXT_BYTES,
+        "Зашифрованная копия превышает поддерживаемый размер. Копия не создана"
+    );
 
     let directory = paths.root.join("Backups");
     fs::create_dir_all(&directory).context("Не удалось создать папку резервных копий")?;
@@ -84,6 +121,47 @@ fn read_key(directory: &Path, filename: &str) -> Result<Zeroizing<[u8; 32]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn size_boundary_exports_a_restorable_copy_and_rejects_one_more_byte() -> Result<()> {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("backup-limit-{}", rand::random::<u64>()));
+        let paths = DataPaths {
+            settings: root.join("Settings"),
+            chats: root.join("Chats"),
+            files: root.join("Files"),
+            root,
+        };
+        fs::create_dir_all(&paths.settings)?;
+        fs::write(paths.settings.join("identity.key"), [31; 32])?;
+        fs::write(paths.settings.join("contacts.key"), [33; 32])?;
+        let settings = r#"{"name":"Boundary","padding":""}"#;
+        let payload = BackupPayload {
+            format: "campfire-profile",
+            version: FORMAT_VERSION,
+            settings: serde_json::from_str(settings)?,
+            room_key: &[31; 32],
+            contacts_key: &[33; 32],
+        };
+        let mut counter = BoundedSizeCounter { written: 0 };
+        serde_json::to_writer(&mut counter, &payload)?;
+        let padding = "x".repeat((MAX_PROFILE_PLAINTEXT_BYTES - counter.written) as usize);
+        let mut large_settings = format!(r#"{{"name":"Boundary","padding":"{padding}"}}"#);
+        let password = || SecretString::from("synthetic-size-limit-password".to_owned());
+        let path = export(&paths, &large_settings, password())?;
+        let size = fs::metadata(&path)?.len();
+        assert!(size > MAX_PROFILE_PLAINTEXT_BYTES && size <= MAX_PROFILE_CIPHERTEXT_BYTES);
+        assert_eq!(
+            crate::profile_import::inspect(&path, password())?.name,
+            "Boundary"
+        );
+        large_settings.insert(large_settings.len() - 2, 'x');
+        assert!(export(&paths, &large_settings, password()).is_err());
+        assert_eq!(fs::read_dir(paths.root.join("Backups"))?.count(), 1);
+        fs::remove_dir_all(paths.root)?;
+        Ok(())
+    }
 
     #[test]
     fn encrypted_backup_recovers_profile_and_rejects_another_password() -> Result<()> {

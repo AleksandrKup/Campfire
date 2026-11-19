@@ -11,6 +11,7 @@ mod lifecycle;
 mod navigation;
 mod people;
 mod profile_backup;
+mod profile_import;
 mod rooms;
 mod settings;
 mod sharing;
@@ -180,6 +181,15 @@ pub(crate) fn load_settings(
     Ok(loaded)
 }
 
+pub(crate) fn validate_import_settings(json: &str) -> anyhow::Result<String> {
+    let settings: Settings = serde_json::from_str(json)?;
+    anyhow::ensure!(
+        settings.schema_version <= 1,
+        "Профиль создан более новой версией Campfire. Обновите приложение"
+    );
+    Ok(settings.name)
+}
+
 enum Action {
     ExportDiagnostics,
     Create,
@@ -243,6 +253,7 @@ pub struct Campfire {
     paths: DataPaths,
     diagnostic_report: Option<std::path::PathBuf>,
     profile_backup: profile_backup::ProfileBackup,
+    profile_import: profile_import::ProfileImport,
     room: rooms::RoomSession,
     chat: chat::ChatState,
     call: calls::CallState,
@@ -373,6 +384,7 @@ impl Campfire {
             paths,
             diagnostic_report: None,
             profile_backup: profile_backup::ProfileBackup::default(),
+            profile_import: profile_import::ProfileImport::default(),
             room: rooms::RoomSession::new(),
             chat,
             call: calls::CallState::new(),
