@@ -34,6 +34,7 @@ mod ui_bits;
 mod video;
 mod video_gl;
 mod video_wire;
+mod voice_activation;
 mod voice_buffer;
 #[cfg(test)]
 mod voice_probe;
