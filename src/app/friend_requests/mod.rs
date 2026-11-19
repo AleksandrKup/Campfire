@@ -475,6 +475,9 @@ impl Campfire {
                 interface.set_width(420.0);
                 interface.heading("Заявка в друзья");
                 interface.label(format!("{} хочет добавить тебя в друзья", request.profile.name));
+                interface.small("Ключ участника комнаты");
+                interface.add(egui::Label::new(egui::RichText::new(&request.profile.room_peer).monospace()).wrap());
+                interface.small("Ключ контакта");
                 interface.add(egui::Label::new(egui::RichText::new(request.profile.address.id.to_string()).monospace()).wrap());
                 if !available { interface.label("Заявка сохранена. Для принятия оба участника должны войти в исходную комнату. Отклонить можно сейчас."); }
                 interface.horizontal(|interface| {

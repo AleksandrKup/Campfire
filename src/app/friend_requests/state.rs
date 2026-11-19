@@ -74,6 +74,7 @@ impl FriendRequests {
         if let Some(existing) = self.0.iter_mut().find(|request| {
             request.room_id == room_id
                 && request.profile.address.id == profile.address.id
+                && request.profile.room_peer == profile.room_peer
                 && (request.profile.token == profile.token || request.state == state)
                 && match state {
                     RequestState::Incoming => matches!(
@@ -160,6 +161,7 @@ impl FriendRequests {
             .filter(|request| {
                 request.room_id == incoming.room_id
                     && request.profile.address.id == incoming.profile.address.id
+                    && request.profile.room_peer == incoming.profile.room_peer
                     && request.state == RequestState::Outgoing
             })
             .map(|request| request.profile.token.as_str())
@@ -203,6 +205,48 @@ mod tests {
             room_peer: identity.to_string(),
             token: token.to_string().repeat(43),
         }
+    }
+
+    #[test]
+    fn different_room_keys_cannot_replace_a_request_or_supply_its_shared_token() {
+        let identity = iroh::SecretKey::generate().public();
+        let mut honest = profile(identity, 'z');
+        honest.room_peer = "honest-room-key".into();
+        honest.name = "Настоящий отправитель".into();
+        let mut impostor = honest.clone();
+        impostor.room_peer = "different-room-key".into();
+        impostor.name = "Другой отправитель".into();
+        let mut requests = FriendRequests::default();
+        let (honest_id, _) = requests.record("room", honest.clone(), RequestState::Incoming);
+        let (impostor_id, _) = requests.record("room", impostor.clone(), RequestState::Incoming);
+        assert_ne!(honest_id, impostor_id);
+        assert_eq!(
+            requests.get(&honest_id).unwrap().profile.room_peer,
+            honest.room_peer
+        );
+        assert_eq!(requests.get(&honest_id).unwrap().profile.name, honest.name);
+        impostor.token = "a".repeat(43);
+        requests.record("room", impostor, RequestState::Outgoing);
+        assert_eq!(
+            requests.accepted_token(requests.get(&honest_id).unwrap()),
+            "z".repeat(43)
+        );
+        honest.token = "y".repeat(43);
+        requests.record("room", honest, RequestState::Outgoing);
+        let mut restored: FriendRequests =
+            serde_json::from_str(&serde_json::to_string(&requests).unwrap()).unwrap();
+        assert_eq!(
+            restored.accepted_token(restored.get(&honest_id).unwrap()),
+            "y".repeat(43)
+        );
+        assert!(!restored.remove_matching(
+            "room",
+            "different-room-key",
+            &"z".repeat(43),
+            &[RequestState::Outgoing]
+        ));
+        assert!(restored.get(&honest_id).is_some());
+        assert!(restored.get(&impostor_id).is_some());
     }
 
     #[test]
