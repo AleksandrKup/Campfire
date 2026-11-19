@@ -52,6 +52,9 @@ struct Settings {
     show_members: bool,
     stream_volumes: HashMap<String, StreamVolume>,
     voice_volumes: HashMap<String, u16>,
+    drafts: crate::chat_drafts::ChatDrafts,
+    favorite_friends: HashSet<String>,
+    friend_filter: crate::friend_views::FriendFilter,
     friends: Vec<crate::contacts::Friend>,
 }
 impl Default for Settings {
@@ -70,6 +73,9 @@ impl Default for Settings {
             show_members: true,
             stream_volumes: HashMap::new(),
             voice_volumes: HashMap::new(),
+            drafts: crate::chat_drafts::ChatDrafts::default(),
+            favorite_friends: HashSet::new(),
+            friend_filter: crate::friend_views::FriendFilter::All,
             friends: vec![],
         }
     }
@@ -91,6 +97,7 @@ enum Action {
     StreamMute(String),
     StreamVolume(String),
     VoiceVolume(String),
+    ToggleFavorite(String),
     Focus(String),
     ToggleFull,
     Attach,
@@ -175,6 +182,7 @@ pub struct Campfire {
     join_voice_when_ready: bool,
     settings_changed_at: Option<Instant>,
     window_preferences: crate::window_preferences::WindowPreferences,
+    friend_search: String,
 }
 impl Campfire {
     pub fn new(creation_context: &eframe::CreationContext<'_>, paths: DataPaths) -> Self {
@@ -295,6 +303,7 @@ impl Campfire {
             join_voice_when_ready: false,
             settings_changed_at: None,
             window_preferences,
+            friend_search: String::new(),
         }
     }
     fn save_settings(&mut self) {
@@ -379,6 +388,8 @@ impl Campfire {
         self.voice_page = false;
     }
     fn leave_room(&mut self) {
+        self.remember_draft();
+        self.draft.clear();
         self.end_call();
         self.handle.take();
         self.members.clear();
@@ -478,7 +489,10 @@ impl Campfire {
                 .commands
                 .try_send(Command::Text(self.draft.trim_end().to_owned()))
             {
-                Ok(()) => self.draft.clear(),
+                Ok(()) => {
+                    self.draft.clear();
+                    self.remember_draft();
+                }
                 Err(_) => self.status = "Сообщение не отправлено. Проверь соединение".into(),
             }
         }
@@ -493,6 +507,13 @@ impl Campfire {
             room_peer: self.own_id.clone(),
             token,
         })
+    }
+    fn remember_draft(&mut self) {
+        if let Some(room_id) = &self.room_id
+            && self.settings.drafts.remember(room_id, &self.draft)
+        {
+            self.settings_changed_at = Some(Instant::now());
+        }
     }
     fn store_friend(&mut self, friend: crate::contacts::Friend) {
         if let Some(saved) = self
@@ -727,6 +748,7 @@ impl Campfire {
                     }
                     self.room_name = invite.name.clone();
                     self.room_id = Some(invite.room_id());
+                    self.draft = self.settings.drafts.text(&invite.room_id());
                     self.invite_output = invite.encode().unwrap_or_default();
                     self.settings.last_invite = self.invite_output.clone();
                     let room = SavedRoom {
@@ -968,6 +990,12 @@ impl Campfire {
                         let volume = self.settings.voice_volumes.get(&id).copied().unwrap_or(100);
                         if let Some(audio) = &self.audio {
                             audio.voice_volume(&id, volume);
+                        }
+                        self.settings_changed_at = Some(Instant::now());
+                    }
+                    Action::ToggleFavorite(id) => {
+                        if !self.settings.favorite_friends.remove(&id) {
+                            self.settings.favorite_friends.insert(id);
                         }
                         self.settings_changed_at = Some(Instant::now());
                     }
@@ -1369,13 +1397,13 @@ impl Campfire {
     fn draw_friend_sidebar(&mut self, interface: &mut egui::Ui) {
         interface.add_space(16.0);
         interface.separator();
-        let mut friends = self.settings.friends.clone();
-        friends.sort_by_key(|friend| {
-            (
-                self.friend_online.get(&friend.address.id.to_string()) != Some(&true),
-                friend.name.to_lowercase(),
-            )
-        });
+        let friends = crate::friend_views::visible_friends(
+            &self.settings.friends,
+            &self.friend_online,
+            &self.settings.favorite_friends,
+            "",
+            crate::friend_views::FriendFilter::All,
+        );
         let online_count = friends
             .iter()
             .filter(|friend| self.friend_online.get(&friend.address.id.to_string()) == Some(&true))
@@ -1398,6 +1426,8 @@ impl Campfire {
             if response.clicked() {
                 self.friends_page = true;
                 self.voice_page = false;
+                self.friend_search.clear();
+                self.settings.friend_filter = crate::friend_views::FriendFilter::All;
             }
             response
                 .on_hover_text(if online {
@@ -1406,6 +1436,18 @@ impl Campfire {
                     "Не в сети · ПКМ: громкость"
                 })
                 .context_menu(|interface| {
+                    let favorite = self.settings.favorite_friends.contains(&friend.room_peer);
+                    if interface
+                        .button(if favorite {
+                            "Убрать из избранного"
+                        } else {
+                            "В избранное"
+                        })
+                        .clicked()
+                    {
+                        self.actions
+                            .push(Action::ToggleFavorite(friend.room_peer.clone()));
+                    }
                     if interface
                         .add_enabled(online, egui::Button::new("Позвонить"))
                         .clicked()
@@ -1871,6 +1913,9 @@ impl Campfire {
                                         egui::Key::Enter,
                                     ))),
                             );
+                            if response.changed() {
+                                self.remember_draft();
+                            }
                             if response.has_focus()
                                 && interface.input(|source_index| {
                                     source_index.key_pressed(egui::Key::Enter)
@@ -1975,6 +2020,7 @@ impl Campfire {
             });
     }
     fn draw_friend_list(&mut self, interface: &mut egui::Ui) {
+        use crate::friend_views::{FriendFilter, visible_friends};
         let online_count = self
             .settings
             .friends
@@ -1984,19 +2030,32 @@ impl Campfire {
         egui::Frame::new().inner_margin(24).show(interface, |interface| {
             interface.heading("Друзья");
             interface.label(RichText::new(format!("В сети: {online_count} · Всего: {}", self.settings.friends.len())).color(MUTED));
+            interface.add(egui::TextEdit::singleline(&mut self.friend_search)
+                .hint_text("Найти друга").desired_width(320.0));
+            let mut filter_changed = false;
+            interface.horizontal_wrapped(|interface| {
+                for (filter, label) in [(FriendFilter::All, "Все"), (FriendFilter::Online, "В сети"), (FriendFilter::Favorites, "Избранные")] {
+                    filter_changed |= interface.selectable_value(&mut self.settings.friend_filter, filter, label).changed();
+                }
+            });
+            if filter_changed { self.settings_changed_at = Some(Instant::now()); }
             interface.add_space(15.0);
             if self.settings.friends.is_empty() {
                 interface.label("Пока нет добавленных друзей");
                 let instructions = "Войди в общую комнату и нажми «В друзья» у участника. После принятия запроса друг останется здесь.";
                 interface.label(RichText::new(instructions).color(MUTED));
-                if interface.button("Войти в комнату").clicked() {
-                    self.room_dialog = true;
-                }
+                if interface.button("Войти в комнату").clicked() { self.room_dialog = true; }
+            }
+            let friends = visible_friends(&self.settings.friends, &self.friend_online,
+                &self.settings.favorite_friends, &self.friend_search, self.settings.friend_filter);
+            if !self.settings.friends.is_empty() && friends.is_empty() {
+                interface.label("Нет друзей, подходящих под поиск и выбранный фильтр");
             }
             egui::ScrollArea::vertical().show(interface, |interface| {
-                for friend in &self.settings.friends {
+                for friend in friends {
                     let friend_id = friend.address.id.to_string();
                     let is_online = self.friend_online.get(&friend_id) == Some(&true);
+                    let is_favorite = self.settings.favorite_friends.contains(&friend.room_peer);
                     let status_text = if is_online { "В сети" } else { "Не в сети" };
                     let status_color = if is_online { GREEN } else { MUTED };
                     egui::Frame::new().inner_margin(12).show(interface, |interface| {
@@ -2007,6 +2066,10 @@ impl Campfire {
                                 interface.label(RichText::new(status_text).color(status_color));
                             });
                             interface.with_layout(egui::Layout::right_to_left(egui::Align::Center), |interface| {
+                                if interface.small_button(if is_favorite { "★" } else { "☆" })
+                                    .on_hover_text(if is_favorite { "Убрать из избранного" } else { "В избранное" }).clicked() {
+                                    self.actions.push(Action::ToggleFavorite(friend.room_peer.clone()));
+                                }
                                 interface.menu_button("Громкость", |interface| {
                                     if voice_volume_controls(interface, &mut self.settings.voice_volumes, &friend.room_peer) {
                                         self.actions.push(Action::VoiceVolume(friend.room_peer.clone()));
