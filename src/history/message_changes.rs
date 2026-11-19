@@ -3,7 +3,7 @@ use super::{
     rewrite::{RecordChange, RewriteKind, rewrite_room},
 };
 use crate::{chat::revisions::MessageChange, networking::room::ChatMessage};
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use std::{
     sync::{
         Arc,
@@ -11,11 +11,40 @@ use std::{
         mpsc,
     },
     thread::JoinHandle,
+    time::Duration,
 };
 
 pub(crate) enum SaveEvent {
     Saved(Box<ChatMessage>),
     Failed(String),
+}
+
+#[derive(Debug)]
+struct HistoryBusy;
+impl std::fmt::Display for HistoryBusy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("История изменилась во время сохранения")
+    }
+}
+impl std::error::Error for HistoryBusy {}
+
+fn save_with_retry(
+    cancelled: &AtomicBool,
+    mut save: impl FnMut() -> Result<ChatMessage>,
+) -> Result<ChatMessage> {
+    let mut delay = Duration::from_millis(100);
+    loop {
+        if cancelled.load(Ordering::Relaxed) {
+            anyhow::bail!("Сохранение изменения отменено");
+        }
+        match save() {
+            Err(error) if error.is::<HistoryBusy>() => {
+                std::thread::park_timeout(delay);
+                delay = (delay * 2).min(Duration::from_secs(1));
+            }
+            result => return result,
+        }
+    }
 }
 
 pub(crate) struct MessageChangeJob {
@@ -38,8 +67,9 @@ impl MessageChangeJob {
         let worker = std::thread::Builder::new()
             .name("campfire-message-change".into())
             .spawn(move || {
-                let result =
-                    save_change(&storage, &room_id, &author, &change, &stopped, || {}, || {});
+                let result = save_with_retry(&stopped, || {
+                    save_change(&storage, &room_id, &author, &change, &stopped, || {}, || {})
+                });
                 let event = match result {
                     Ok(message) => SaveEvent::Saved(Box::new(message)),
                     Err(error) => SaveEvent::Failed(format!(
@@ -70,6 +100,7 @@ impl Drop for MessageChangeJob {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
         if let Some(worker) = self.worker.take() {
+            worker.thread().unpark();
             let _ = worker.join();
         }
     }
@@ -130,10 +161,9 @@ fn save_change(
         before_commit,
         before_replace,
     )?;
-    ensure!(
-        !matches!(result.kind, RewriteKind::Busy),
-        "История изменилась во время сохранения. Повтори действие"
-    );
+    if matches!(result.kind, RewriteKind::Busy) {
+        return Err(HistoryBusy.into());
+    }
     saved.ok_or_else(|| anyhow::anyhow!("Сообщение не найдено в сохранённой истории"))
 }
 

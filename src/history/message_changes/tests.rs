@@ -54,6 +54,117 @@ fn message(author: &str, id: &str, text: &str) -> ChatMessage {
 }
 
 #[test]
+fn an_incoming_deletion_retries_rewrite_or_append_conflicts_without_changing_its_version() {
+    use std::io::Write;
+    for append_conflict in [false, true] {
+        let fixture = Fixture::new();
+        let original = message("remote-author", "message", "Удаляемое тело");
+        fixture
+            .storage
+            .append(&fixture.room, &original, 10)
+            .unwrap();
+        fixture
+            .storage
+            .append(&fixture.room, &message("other", "prune", "Очистка"), 0)
+            .unwrap();
+        let deletion =
+            MessageChange::new(&original, &original.author, MessageOperation::Delete).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let mut attempts = 0;
+        let saved = save_with_retry(&cancelled, || {
+            attempts += 1;
+            save_change(
+                &fixture.storage,
+                &fixture.room,
+                &original.author,
+                &deletion,
+                &cancelled,
+                || {
+                    if attempts != 1 {
+                        return;
+                    }
+                    if append_conflict {
+                        let mut file = fs::OpenOptions::new()
+                            .append(true)
+                            .open(fixture.path())
+                            .unwrap();
+                        file.write_all(&vec![b'x'; 1024 * 1024 + 1]).unwrap();
+                        file.write_all(b"\n").unwrap();
+                    } else {
+                        let result = rewrite_room(
+                            &fixture.storage,
+                            &fixture.room,
+                            &cancelled,
+                            |bytes| {
+                                let value: serde_json::Value = serde_json::from_slice(bytes)?;
+                                Ok(if value["id"] == "prune" {
+                                    RecordChange::Remove
+                                } else {
+                                    RecordChange::Keep
+                                })
+                            },
+                            || {},
+                            || {},
+                        )
+                        .unwrap();
+                        assert!(matches!(result.kind, RewriteKind::Committed));
+                    }
+                },
+                || {},
+            )
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert!(saved.is_deleted());
+        assert_eq!(saved.revision.as_ref().unwrap().version, deletion.version);
+        let restored = fixture.storage.load(&fixture.room).unwrap();
+        let restored = restored
+            .iter()
+            .find(|record| record.message.id == original.id)
+            .unwrap();
+        assert!(restored.message.is_deleted());
+        assert_eq!(
+            restored.message.revision.as_ref().unwrap().version,
+            deletion.version
+        );
+        assert!(
+            !fs::read_to_string(fixture.path())
+                .unwrap()
+                .contains("Удаляемое тело")
+        );
+        fixture.assert_clean();
+    }
+}
+
+#[test]
+fn permanent_save_errors_do_not_retry_and_a_busy_wait_can_be_cancelled() {
+    let mut attempts = 0;
+    assert!(
+        save_with_retry(&AtomicBool::new(false), || {
+            attempts += 1;
+            anyhow::bail!("injected permanent write failure")
+        })
+        .is_err()
+    );
+    assert_eq!(attempts, 1);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let stopping = cancelled.clone();
+    let (started, ready) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        save_with_retry(&stopping, || {
+            let _ = started.send(());
+            Err(HistoryBusy.into())
+        })
+    });
+    ready
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap();
+    cancelled.store(true, Ordering::Relaxed);
+    worker.thread().unpark();
+    assert!(worker.join().unwrap().is_err());
+}
+
+#[test]
 fn edits_preserve_other_authors_receipts_unknown_fields_and_concurrent_appends() {
     let fixture = Fixture::new();
     let original = message("first-author", "same-id", "Исходный текст");
