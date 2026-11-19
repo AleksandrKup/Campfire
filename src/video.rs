@@ -1,3 +1,4 @@
+pub use crate::stream_statistics::StreamStatistics;
 use anyhow::{Context, Result, ensure};
 use bytes::{BufMut, Bytes, BytesMut};
 use moq_video::{Frame, I420, decode, encode};
@@ -169,6 +170,7 @@ pub struct VideoDecoder {
     session: Option<u64>,
     last: Option<u64>,
     waiting_key: bool,
+    skipped_packets: u64,
     id: u64,
 }
 impl VideoDecoder {
@@ -178,6 +180,7 @@ impl VideoDecoder {
             session: None,
             last: None,
             waiting_key: true,
+            skipped_packets: 0,
             id: 0,
         }
     }
@@ -192,6 +195,7 @@ impl VideoDecoder {
         }
         if self.waiting_key {
             if !packet.keyframe {
+                self.skipped_packets = self.skipped_packets.saturating_add(1);
                 return Ok(vec![]);
             }
             let catalog = moq_mux::codec::h264::config(&packet.payload)?;
@@ -235,24 +239,6 @@ impl VideoDecoder {
     }
 }
 
-#[derive(Default)]
-pub struct StreamStatistics {
-    pub frames: AtomicU64,
-    pub frames_per_second: AtomicU64,
-    pub width: AtomicU64,
-    pub height: AtomicU64,
-}
-impl StreamStatistics {
-    pub fn label(&self) -> String {
-        format!(
-            "{}×{} · {} кадров/с",
-            self.width.load(Ordering::Relaxed),
-            self.height.load(Ordering::Relaxed),
-            self.frames_per_second.load(Ordering::Relaxed)
-        )
-    }
-}
-
 pub struct Player {
     sender: Option<mpsc::SyncSender<(Bytes, Instant)>>,
     latest: Arc<Mutex<Option<Arc<DecodedVideoFrame>>>>,
@@ -270,36 +256,31 @@ impl Player {
         let (error_sender, errors) = mpsc::channel();
         let thread = std::thread::spawn(move || {
             let mut decoder = VideoDecoder::new();
-            let mut interval = Instant::now();
-            let mut count = 0;
             while let Ok((bytes, arrival)) = receiver.recv() {
                 if arrival.elapsed() > Duration::from_millis(150) {
+                    counters.late_skipped.fetch_add(1, Ordering::Relaxed);
                     decoder.waiting_key = true;
                     continue;
                 }
-                match decoder.decode(bytes) {
+                let previous_skips = decoder.skipped_packets;
+                let decoded = decoder.decode(bytes);
+                counters.keyframe_skipped.fetch_add(
+                    decoder.skipped_packets.saturating_sub(previous_skips),
+                    Ordering::Relaxed,
+                );
+                match decoded {
                     Ok(frames) => {
                         for frame in frames {
-                            counters
-                                .width
-                                .store(frame.pixels.width().into(), Ordering::Relaxed);
-                            counters
-                                .height
-                                .store(frame.pixels.height().into(), Ordering::Relaxed);
-                            counters.frames.fetch_add(1, Ordering::Relaxed);
-                            count += 1;
-                            *output.lock().unwrap() = Some(frame);
-                        }
-                        if interval.elapsed() >= Duration::from_secs(1) {
-                            counters.frames_per_second.store(
-                                (count as f64 / interval.elapsed().as_secs_f64()).round() as u64,
-                                Ordering::Relaxed,
-                            );
-                            interval = Instant::now();
-                            count = 0;
+                            counters.record_frame(frame.pixels.width(), frame.pixels.height());
+                            if output.lock().unwrap().replace(frame).is_some() {
+                                counters
+                                    .presentation_skipped
+                                    .fetch_add(1, Ordering::Relaxed);
+                            }
                         }
                     }
                     Err(error) => {
+                        counters.decode_errors.fetch_add(1, Ordering::Relaxed);
                         decoder = VideoDecoder::new();
                         eprintln!("video decode: {error:#}");
                         let _ = error_sender.send(
@@ -319,8 +300,14 @@ impl Player {
         }
     }
     pub fn submit(&self, bytes: Bytes) {
-        if let Some(sender) = &self.sender {
-            let _ = sender.try_send((bytes, Instant::now()));
+        self.stats.record_packet(bytes.len());
+        if let Some(sender) = &self.sender
+            && matches!(
+                sender.try_send((bytes, Instant::now())),
+                Err(mpsc::TrySendError::Full(_))
+            )
+        {
+            self.stats.queue_skipped.fetch_add(1, Ordering::Relaxed);
         }
     }
     pub fn take_latest(&self) -> Option<Arc<DecodedVideoFrame>> {
@@ -340,6 +327,23 @@ impl Drop for Player {
 mod tests {
     use super::*;
     #[test]
+    fn full_decoder_queue_counts_only_rejected_packets() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let (_, errors) = mpsc::channel();
+        let player = Player {
+            sender: Some(sender),
+            latest: Arc::new(Mutex::new(None)),
+            stats: Arc::new(StreamStatistics::default()),
+            errors,
+            thread: None,
+        };
+        player.submit(Bytes::from_static(b"first"));
+        player.submit(Bytes::from_static(b"second"));
+        assert_eq!(player.stats.queue_skipped.load(Ordering::Relaxed), 1);
+        assert_eq!(receiver.try_recv().unwrap().0, Bytes::from_static(b"first"));
+        assert!(receiver.try_recv().is_err());
+    }
+    #[test]
     fn maximum_sequence_does_not_overflow_decoder() {
         let mut decoder = VideoDecoder::new();
         decoder.session = Some(1);
@@ -357,6 +361,7 @@ mod tests {
         .unwrap();
         assert!(decoder.decode(packet).unwrap().is_empty());
         assert!(decoder.waiting_key);
+        assert_eq!(decoder.skipped_packets, 1);
     }
     #[test]
     fn video_packets_preserve_native_resolution_and_reject_bad_headers() {
@@ -500,6 +505,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let decoded = stats.frames.load(Ordering::Relaxed);
+        eprintln!("{}", stats.details(false));
         eprintln!(
             "4K60 P2P: {decoded}/180 frames; measured {} fps; {}×{}",
             stats.frames_per_second.load(Ordering::Relaxed),

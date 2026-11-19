@@ -19,6 +19,7 @@ mod panel_widths;
 mod screen;
 mod steam;
 mod storage;
+mod stream_statistics;
 mod talk_shortcut;
 mod ui_bits;
 mod video;

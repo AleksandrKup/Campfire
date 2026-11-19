@@ -1,0 +1,158 @@
+use std::{
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+struct RateMeter {
+    started: Instant,
+    frames: u64,
+    bytes: u64,
+    last_frame: Option<Instant>,
+    last_packet: Option<Instant>,
+    frames_per_second: u64,
+    bits_per_second: u64,
+}
+impl Default for RateMeter {
+    fn default() -> Self {
+        Self {
+            started: Instant::now(),
+            frames: 0,
+            bytes: 0,
+            last_frame: None,
+            last_packet: None,
+            frames_per_second: 0,
+            bits_per_second: 0,
+        }
+    }
+}
+impl RateMeter {
+    fn record(&mut self, frames: u64, bytes: u64, now: Instant) {
+        self.frames += frames;
+        self.bytes += bytes;
+        if frames > 0 {
+            self.last_frame = Some(now);
+        }
+        if bytes > 0 {
+            self.last_packet = Some(now);
+        }
+        let elapsed = now.saturating_duration_since(self.started);
+        if elapsed >= Duration::from_secs(1) {
+            self.frames_per_second = (self.frames as f64 / elapsed.as_secs_f64()).round() as u64;
+            self.bits_per_second = (self.bytes as f64 * 8.0 / elapsed.as_secs_f64()).round() as u64;
+            self.frames = 0;
+            self.bytes = 0;
+            self.started = now;
+        }
+        if self
+            .last_frame
+            .is_none_or(|time| now.saturating_duration_since(time) > Duration::from_millis(1500))
+        {
+            self.frames_per_second = 0;
+        }
+        if self
+            .last_packet
+            .is_none_or(|time| now.saturating_duration_since(time) > Duration::from_millis(1500))
+        {
+            self.bits_per_second = 0;
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct StreamStatistics {
+    pub frames: AtomicU64,
+    pub frames_per_second: AtomicU64,
+    pub width: AtomicU64,
+    pub height: AtomicU64,
+    bytes: AtomicU64,
+    bits_per_second: AtomicU64,
+    pub queue_skipped: AtomicU64,
+    pub late_skipped: AtomicU64,
+    pub keyframe_skipped: AtomicU64,
+    pub decode_errors: AtomicU64,
+    pub presentation_skipped: AtomicU64,
+    meter: Mutex<RateMeter>,
+}
+impl StreamStatistics {
+    fn record(&self, frames: u64, bytes: u64) {
+        let mut meter = self.meter.lock().unwrap();
+        meter.record(frames, bytes, Instant::now());
+        self.frames_per_second
+            .store(meter.frames_per_second, Ordering::Relaxed);
+        self.bits_per_second
+            .store(meter.bits_per_second, Ordering::Relaxed);
+    }
+    pub fn record_packet(&self, length: usize) {
+        self.bytes.fetch_add(length as u64, Ordering::Relaxed);
+        self.record(0, length as u64);
+    }
+    pub fn record_frame(&self, width: u32, height: u32) {
+        self.width.store(width.into(), Ordering::Relaxed);
+        self.height.store(height.into(), Ordering::Relaxed);
+        self.frames.fetch_add(1, Ordering::Relaxed);
+        self.record(1, 0);
+    }
+    pub fn label(&self) -> String {
+        self.record(0, 0);
+        format!(
+            "{}×{} · {} кадров/с · {:.1} Мбит/с",
+            self.width.load(Ordering::Relaxed),
+            self.height.load(Ordering::Relaxed),
+            self.frames_per_second.load(Ordering::Relaxed),
+            self.bits_per_second.load(Ordering::Relaxed) as f64 / 1_000_000.0
+        )
+    }
+    pub fn viewer_label(&self) -> String {
+        let skipped = self
+            .queue_skipped
+            .load(Ordering::Relaxed)
+            .saturating_add(self.late_skipped.load(Ordering::Relaxed))
+            .saturating_add(self.keyframe_skipped.load(Ordering::Relaxed));
+        format!(
+            "{}\nПропуски пакетов: {skipped} · не показано кадров: {}",
+            self.label(),
+            self.presentation_skipped.load(Ordering::Relaxed)
+        )
+    }
+    pub fn details(&self, sending: bool) -> String {
+        if sending {
+            format!(
+                "{}\nКадров подготовлено: {}\nВ очередь передано: {} байт\nБитрейт одного видеопотока с заголовками Campfire; не суммарный uplink. Пропуски до кодировщика не измеряются.",
+                self.label(),
+                self.frames.load(Ordering::Relaxed),
+                self.bytes.load(Ordering::Relaxed)
+            )
+        } else {
+            format!(
+                "{}\nДекодировано кадров: {}\nПолучено: {} байт\nПропущено из-за заполненной очереди: {}\nУстарело в очереди: {}\nПропущено в ожидании ключевого кадра: {}\nОшибок декодирования: {}\nЗаменено до показа: {}\nFPS измеряется после декодирования. Это локальные счётчики, не оценка всех сетевых потерь. Заменённые кадры не накапливаются в задержку.",
+                self.label(),
+                self.frames.load(Ordering::Relaxed),
+                self.bytes.load(Ordering::Relaxed),
+                self.queue_skipped.load(Ordering::Relaxed),
+                self.late_skipped.load(Ordering::Relaxed),
+                self.keyframe_skipped.load(Ordering::Relaxed),
+                self.decode_errors.load(Ordering::Relaxed),
+                self.presentation_skipped.load(Ordering::Relaxed)
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rates_use_elapsed_time_and_clear_after_an_idle_stream() {
+        let mut meter = RateMeter::default();
+        let started = meter.started;
+        meter.record(60, 1_000_000, started + Duration::from_secs(1));
+        assert_eq!(meter.frames_per_second, 60);
+        assert_eq!(meter.bits_per_second, 8_000_000);
+        meter.record(0, 0, started + Duration::from_secs(3));
+        assert_eq!(meter.frames_per_second, 0);
+        assert_eq!(meter.bits_per_second, 0);
+    }
+}
