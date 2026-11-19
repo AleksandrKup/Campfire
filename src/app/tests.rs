@@ -3,6 +3,16 @@ use super::{Settings, load_settings};
 #[test]
 #[ignore = "Explicit synthetic admission GUI fixture; loopback only, no microphone"]
 fn admission_controls_ui_fixture() -> anyhow::Result<()> {
+    run_admission_fixture(false)
+}
+
+#[test]
+#[ignore = "Explicit signed invitation GUI fixture; loopback only, no microphone"]
+fn expiring_invitations_ui_fixture() -> anyhow::Result<()> {
+    run_admission_fixture(true)
+}
+
+fn run_admission_fixture(require_new_invitation: bool) -> anyhow::Result<()> {
     use crate::networking::room::{self, Command, Event};
     use std::{
         sync::{
@@ -14,6 +24,7 @@ fn admission_controls_ui_fixture() -> anyhow::Result<()> {
     use winit::platform::windows::EventLoopBuilderExtWindows;
     crate::validate_ui_fixture_directory()?;
     let paths = crate::storage::DataPaths::initialize()?;
+    let profile_path = paths.settings.join("settings.json");
     let host = room::start(
         paths.settings.clone(),
         "Проверка создателя".into(),
@@ -39,7 +50,7 @@ fn admission_controls_ui_fixture() -> anyhow::Result<()> {
     let stopping = stop.clone();
     let guest_invite = invite.clone();
     let worker = std::thread::spawn(
-        move || -> anyhow::Result<(iroh::PublicKey, iroh::PublicKey, bool)> {
+        move || -> anyhow::Result<(iroh::PublicKey, iroh::PublicKey, bool, bool)> {
             let first = room::start(
                 guest_root.join("first"),
                 "Разрешить: проверка допуска".into(),
@@ -71,7 +82,15 @@ fn admission_controls_ui_fixture() -> anyhow::Result<()> {
             );
             let mut second_key = None;
             let mut rejected = false;
+            let mut invitation_updated = false;
             while !stopping.load(Ordering::Relaxed) {
+                while let Ok(event) = first.events.try_recv() {
+                    if let Event::InvitationUpdated(invite) = event
+                        && invite.validity.expires_at - invite.validity.issued_at == 3600
+                    {
+                        invitation_updated = true;
+                    }
+                }
                 match second.events.recv_timeout(Duration::from_millis(100)) {
                     Ok(Event::Ready { own_id, .. }) => {
                         second_key = Some(own_id.parse::<iroh::PublicKey>()?)
@@ -85,7 +104,12 @@ fn admission_controls_ui_fixture() -> anyhow::Result<()> {
                     _ => {}
                 }
             }
-            Ok((first_key.unwrap(), second_key.unwrap(), rejected))
+            Ok((
+                first_key.unwrap(),
+                second_key.unwrap(),
+                rejected,
+                invitation_updated,
+            ))
         },
     );
     let mut loaded = load_settings(&paths.settings)?;
@@ -122,13 +146,23 @@ fn admission_controls_ui_fixture() -> anyhow::Result<()> {
         .join()
         .map_err(|_| anyhow::anyhow!("Admission fixture worker failed"))?;
     result.map_err(|error| anyhow::anyhow!("Native fixture: {error}"))?;
-    let (first_key, second_key, rejected) = outcome?;
+    let (first_key, second_key, rejected, invitation_updated) = outcome?;
     let approved: std::collections::BTreeSet<iroh::PublicKey> =
         serde_json::from_slice(&std::fs::read(approved_path)?)?;
     anyhow::ensure!(
         approved.contains(&first_key) && !approved.contains(&second_key) && rejected,
         "Complete both approve and reject actions before closing"
     );
+    if require_new_invitation {
+        let settings: Settings = serde_json::from_slice(&std::fs::read(profile_path)?)?;
+        let invitation = room::Invite::parse(&settings.last_invite)?;
+        anyhow::ensure!(
+            invitation_updated
+                && !invitation.is_expired()
+                && invitation.validity.expires_at - invitation.validity.issued_at == 3600,
+            "Create a one-hour invitation and wait for its updated deadline before closing"
+        );
+    }
     Ok(())
 }
 

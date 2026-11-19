@@ -224,7 +224,6 @@ async fn discarded_link_does_not_emit_room_events() {
         .unwrap();
     let guest = loopback_endpoint_builder().unwrap().bind().await.unwrap();
     let hello = |endpoint: &Endpoint, name: &str| Handshake {
-        secret: "l".repeat(43),
         member: Member {
             structured_calls: true,
             name: name.into(),
@@ -243,12 +242,7 @@ async fn discarded_link_does_not_emit_room_events() {
         .join("target")
         .join(format!("discarded-admission-{}", random_id()));
     std::fs::create_dir_all(directory.join("RoomAdmission")).unwrap();
-    let invite = Invite {
-        version: 2,
-        host: host.addr(),
-        secret: "l".repeat(43),
-        name: "Test".into(),
-    };
+    let invite = Invite::create(host.addr(), "l".repeat(43), &host_key).unwrap();
     crate::storage::save_json(
         &directory
             .join("RoomAdmission")
@@ -257,7 +251,7 @@ async fn discarded_link_does_not_emit_room_events() {
     )
     .unwrap();
     let admission = std::sync::Arc::new(
-        super::admission::Admission::load(&directory, invite, host_key).unwrap(),
+        super::admission::Admission::load(&directory, invite.clone(), host_key).unwrap(),
     );
     let handshake = tokio::spawn(async move {
         let connection = host.accept().await.unwrap().await.unwrap();
@@ -271,7 +265,7 @@ async fn discarded_link_does_not_emit_room_events() {
     write_wire(
         &mut send_stream,
         &RoomMessage::SecureHello {
-            secret: guest_hello.secret,
+            invitation: Box::new(invite),
             member: guest_hello.member,
             permit: None,
             grant: None,

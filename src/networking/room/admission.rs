@@ -67,6 +67,7 @@ impl Permit {
 
 pub(super) struct Admission {
     invite: Invite,
+    current_invitation: Mutex<Invite>,
     identity: SecretKey,
     directory: PathBuf,
     approved: Mutex<BTreeSet<PublicKey>>,
@@ -99,6 +100,7 @@ impl Admission {
             .and_then(|bytes| serde_json::from_slice::<Permit>(&bytes).ok())
             .filter(|permit| permit.verify(&invite, identity.public()).is_ok());
         Ok(Self {
+            current_invitation: Mutex::new(invite.clone()),
             invite,
             identity,
             directory,
@@ -109,6 +111,42 @@ impl Admission {
 
     pub(super) fn own_permit(&self) -> Option<Permit> {
         self.own_permit.lock().unwrap().clone()
+    }
+
+    pub(super) fn invitation(&self) -> Invite {
+        self.current_invitation.lock().unwrap().clone()
+    }
+
+    pub(super) fn remember_invitation(&self, invitation: Invite) -> Result<bool> {
+        invitation.validate()?;
+        ensure!(
+            invitation.room_id() == self.invite.room_id(),
+            "Приглашение относится к другой комнате"
+        );
+        let mut current = self.current_invitation.lock().unwrap();
+        ensure!(
+            invitation.validity.issued_at >= current.validity.issued_at,
+            "Приглашение старее сохранённого"
+        );
+        let changed = current.validity != invitation.validity || current.host != invitation.host;
+        *current = invitation;
+        Ok(changed)
+    }
+
+    pub(super) fn create_invitation(
+        &self,
+        lifetime: super::InvitationLifetime,
+        address: iroh::EndpointAddr,
+    ) -> Result<Invite> {
+        ensure!(
+            self.identity.public() == self.invite.host.id,
+            "Новое приглашение может выдать только создатель комнаты"
+        );
+        let mut invitation = self.invitation();
+        invitation.host = address;
+        invitation.renew(&self.identity, lifetime)?;
+        self.remember_invitation(invitation.clone())?;
+        Ok(invitation)
     }
 
     pub(super) fn remember_permit(&self, permit: Permit) -> Result<()> {
@@ -127,8 +165,26 @@ impl Admission {
         &self,
         member: &Member,
         permit: Option<&Permit>,
+        invitation: &Invite,
         internal: &mpsc::Sender<InternalRoomEvent>,
     ) -> Result<Option<Permit>> {
+        self.authorize_with_clock(member, permit, invitation, internal, timestamp)
+            .await
+    }
+
+    async fn authorize_with_clock(
+        &self,
+        member: &Member,
+        permit: Option<&Permit>,
+        invitation: &Invite,
+        internal: &mpsc::Sender<InternalRoomEvent>,
+        clock: impl Fn() -> u64 + Send + Sync,
+    ) -> Result<Option<Permit>> {
+        invitation.validate()?;
+        ensure!(
+            invitation.room_id() == self.invite.room_id(),
+            "Приглашение относится к другой комнате"
+        );
         if member.address.id == self.invite.host.id {
             return Ok(None);
         }
@@ -140,6 +196,7 @@ impl Admission {
         }
         let known = self.approved.lock().unwrap().contains(&member.address.id);
         if !known {
+            invitation.ensure_unexpired_at(clock())?;
             let id = random_id();
             let (decision, response) = oneshot::channel();
             internal
@@ -157,6 +214,7 @@ impl Admission {
                 matches!(allowed, Ok(Ok(true))),
                 "Вход не подтверждён создателем комнаты"
             );
+            invitation.ensure_unexpired_at(clock())?;
             let mut approved = self.approved.lock().unwrap();
             let mut updated = approved.clone();
             updated.insert(member.address.id);
@@ -180,16 +238,60 @@ impl Admission {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn an_invitation_expiring_while_approval_is_pending_does_not_save_access() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        };
+        let host = SecretKey::generate();
+        let mut invite = Invite::create(host.public().into(), "a".repeat(43), &host).unwrap();
+        let issued = timestamp();
+        invite
+            .renew_at(&host, super::super::InvitationLifetime::OneHour, issued)
+            .unwrap();
+        let expires = invite.validity.expires_at;
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("invite-approval-boundary-{}", random_id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let approved_path = directory
+            .join("RoomAdmission")
+            .join(format!("{}.approved.json", invite.room_id()));
+        let admission = Arc::new(Admission::load(&directory, invite.clone(), host).unwrap());
+        let member = Member {
+            structured_calls: true,
+            name: "Guest".into(),
+            address: SecretKey::generate().public().into(),
+            presence: Default::default(),
+            contact: None,
+        };
+        let clock = Arc::new(AtomicU64::new(expires - 1));
+        let advancing_clock = clock.clone();
+        let (internal, mut events) = mpsc::channel(8);
+        let authorization = tokio::spawn(async move {
+            admission
+                .authorize_with_clock(&member, None, &invite, &internal, || {
+                    clock.load(Ordering::SeqCst)
+                })
+                .await
+        });
+        let Some(InternalRoomEvent::AdmissionRequested { decision, .. }) = events.recv().await
+        else {
+            panic!("Expected approval request");
+        };
+        advancing_clock.store(expires, Ordering::SeqCst);
+        decision.send(true).unwrap();
+        let error = authorization.await.unwrap().unwrap_err();
+        assert!(error.is::<super::super::invitations::ExpiredInvitation>());
+        assert!(!approved_path.exists());
+    }
+
     #[test]
     fn permits_bind_host_room_member_version_signature_and_expiration() {
         let host = SecretKey::generate();
         let member = SecretKey::generate().public();
-        let invite = Invite {
-            version: 2,
-            host: host.public().into(),
-            secret: "a".repeat(43),
-            name: "Test".into(),
-        };
+        let invite = Invite::create(host.public().into(), "a".repeat(43), &host).unwrap();
         let permit = Permit::issue(&invite, &host, member);
         permit.verify(&invite, member).unwrap();
         assert!(
