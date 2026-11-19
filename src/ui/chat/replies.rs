@@ -4,7 +4,7 @@ use eframe::egui::{self, RichText};
 pub fn reply_button(interface: &mut egui::Ui) -> bool {
     interface
         .add(
-            egui::Button::new(RichText::new("↶").color(theme::MUTED))
+            egui::Button::new(RichText::new("Ответить").color(theme::MUTED))
                 .small()
                 .frame_when_inactive(false),
         )
