@@ -1,4 +1,5 @@
 use crate::networking::room::ChatMessage;
+pub(crate) mod all_rooms;
 use crate::ui::controls::{self, Icon};
 use crate::ui::theme::{CONTROL_SURFACE, MUTED, RED, SURFACE};
 use eframe::egui::{self, Color32, RichText};
@@ -36,11 +37,7 @@ impl Query {
             + usize::from(self.files != FileFilter::All)
     }
 
-    fn find(
-        &self,
-        messages: &[ChatMessage],
-        time_zone: jiff::tz::TimeZone,
-    ) -> Result<Vec<usize>, String> {
+    fn predicate(&self, time_zone: jiff::tz::TimeZone) -> Result<SearchPredicate, String> {
         let parse_date = |text: &str| -> Result<Option<jiff::civil::Date>, String> {
             if text.trim().is_empty() {
                 Ok(None)
@@ -59,53 +56,83 @@ impl Query {
         {
             return Err("Начало периода должно быть не позже конца".into());
         }
-        let text = self.text.to_lowercase();
-        let terms: Vec<_> = text.split_whitespace().collect();
-        let author = self.author.trim().to_lowercase();
+        Ok(SearchPredicate {
+            terms: self
+                .text
+                .to_lowercase()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+            author: self.author.trim().to_lowercase(),
+            after,
+            before,
+            files: self.files,
+            time_zone,
+        })
+    }
+
+    fn find(
+        &self,
+        messages: &[ChatMessage],
+        time_zone: jiff::tz::TimeZone,
+    ) -> Result<Vec<usize>, String> {
+        let predicate = self.predicate(time_zone)?;
         Ok(messages
             .iter()
             .enumerate()
             .rev()
-            .filter_map(|(index, message)| {
-                if (self.files == FileFilter::WithFiles && message.attachment.is_none())
-                    || (self.files == FileFilter::WithoutFiles && message.attachment.is_some())
-                {
-                    return None;
-                }
-                if !author.is_empty()
-                    && !message.name.to_lowercase().contains(&author)
-                    && !message.author.to_lowercase().contains(&author)
-                {
-                    return None;
-                }
-                if after.is_some() || before.is_some() {
-                    let timestamp = i64::try_from(message.timestamp)
-                        .ok()
-                        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())?;
-                    let date = timestamp.to_zoned(time_zone.clone()).date();
-                    if after.is_some_and(|after| date < after)
-                        || before.is_some_and(|before| date > before)
-                    {
-                        return None;
-                    }
-                }
-                let attachment = message
-                    .attachment
-                    .as_ref()
-                    .map(|file| file.name.as_str())
-                    .unwrap_or("");
-                let media = message.media.as_ref().map_or("", |media| media.name());
-                let content = format!(
-                    "{}\n{}\n{}\n{}",
-                    message.text, message.name, attachment, media
-                )
-                .to_lowercase();
-                terms
-                    .iter()
-                    .all(|term| content.contains(term))
-                    .then_some(index)
-            })
+            .filter_map(|(index, message)| predicate.matches(message).then_some(index))
             .collect())
+    }
+}
+
+struct SearchPredicate {
+    terms: Vec<String>,
+    author: String,
+    after: Option<jiff::civil::Date>,
+    before: Option<jiff::civil::Date>,
+    files: FileFilter,
+    time_zone: jiff::tz::TimeZone,
+}
+
+impl SearchPredicate {
+    fn matches(&self, message: &ChatMessage) -> bool {
+        if (self.files == FileFilter::WithFiles && message.attachment.is_none())
+            || (self.files == FileFilter::WithoutFiles && message.attachment.is_some())
+        {
+            return false;
+        }
+        if !self.author.is_empty()
+            && !message.name.to_lowercase().contains(&self.author)
+            && !message.author.to_lowercase().contains(&self.author)
+        {
+            return false;
+        }
+        if self.after.is_some() || self.before.is_some() {
+            let Some(timestamp) = i64::try_from(message.timestamp)
+                .ok()
+                .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+            else {
+                return false;
+            };
+            let date = timestamp.to_zoned(self.time_zone.clone()).date();
+            if self.after.is_some_and(|after| date < after)
+                || self.before.is_some_and(|before| date > before)
+            {
+                return false;
+            }
+        }
+        let attachment = message
+            .attachment
+            .as_ref()
+            .map_or("", |file| file.name.as_str());
+        let media = message.media.as_ref().map_or("", |media| media.name());
+        let content = format!(
+            "{}\n{}\n{}\n{}",
+            message.text, message.name, attachment, media
+        )
+        .to_lowercase();
+        self.terms.iter().all(|term| content.contains(term))
     }
 }
 
@@ -266,7 +293,7 @@ impl ChatSearch {
                     }
                 });
                 if self.show_filters {
-                    self.draw_filters(interface);
+                    Self::draw_filters(interface, &mut self.query);
                 }
                 if self.query.text.trim().is_empty() && self.query.active_filters() == 0 {
                     return None;
@@ -292,7 +319,7 @@ impl ChatSearch {
         modal.inner.map(|message| (room_id.to_owned(), message))
     }
 
-    fn draw_filters(&mut self, interface: &mut egui::Ui) {
+    fn draw_filters(interface: &mut egui::Ui, query: &mut Query) {
         egui::Frame::new()
             .fill(CONTROL_SURFACE)
             .corner_radius(9)
@@ -300,13 +327,13 @@ impl ChatSearch {
             .show(interface, |interface| {
                 interface.horizontal(|interface| {
                     interface.add(
-                        egui::TextEdit::singleline(&mut self.query.author)
+                        egui::TextEdit::singleline(&mut query.author)
                             .char_limit(128)
                             .desired_width(170.0)
                             .hint_text("Имя автора или ID"),
                     );
                     egui::ComboBox::from_id_salt("search_file_filter")
-                        .selected_text(self.query.files.label())
+                        .selected_text(query.files.label())
                         .show_ui(interface, |interface| {
                             for filter in [
                                 FileFilter::All,
@@ -314,7 +341,7 @@ impl ChatSearch {
                                 FileFilter::WithoutFiles,
                             ] {
                                 interface.selectable_value(
-                                    &mut self.query.files,
+                                    &mut query.files,
                                     filter,
                                     filter.label(),
                                 );
@@ -324,25 +351,24 @@ impl ChatSearch {
                 interface.horizontal_wrapped(|interface| {
                     interface.label("С");
                     interface.add(
-                        egui::TextEdit::singleline(&mut self.query.after)
+                        egui::TextEdit::singleline(&mut query.after)
                             .char_limit(10)
                             .desired_width(101.0)
                             .hint_text("ГГГГ-ММ-ДД"),
                     );
                     interface.label("по");
                     interface.add(
-                        egui::TextEdit::singleline(&mut self.query.before)
+                        egui::TextEdit::singleline(&mut query.before)
                             .char_limit(10)
                             .desired_width(101.0)
                             .hint_text("ГГГГ-ММ-ДД"),
                     );
-                    if self.query.active_filters() > 0
-                        && interface.button("Сбросить фильтры").clicked()
+                    if query.active_filters() > 0 && interface.button("Сбросить фильтры").clicked()
                     {
-                        self.query.author.clear();
-                        self.query.after.clear();
-                        self.query.before.clear();
-                        self.query.files = FileFilter::All;
+                        query.author.clear();
+                        query.after.clear();
+                        query.before.clear();
+                        query.files = FileFilter::All;
                     }
                 });
             });

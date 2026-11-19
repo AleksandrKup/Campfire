@@ -10,6 +10,7 @@ const RIGHT_CONTROL_VIRTUAL_KEY: u16 = 0xa3;
 pub(crate) enum Shortcut {
     Settings,
     Search,
+    SearchAll,
     Mute,
     Deafen,
     Fullscreen,
@@ -19,9 +20,10 @@ pub(crate) enum Shortcut {
 }
 
 impl Shortcut {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Settings,
         Self::Search,
+        Self::SearchAll,
         Self::Mute,
         Self::Deafen,
         Self::Fullscreen,
@@ -35,6 +37,7 @@ impl Shortcut {
         match self {
             Self::Settings => KeyboardShortcut::new(Modifiers::CTRL, Key::Comma),
             Self::Search => KeyboardShortcut::new(Modifiers::CTRL, Key::F),
+            Self::SearchAll => KeyboardShortcut::new(Modifiers::CTRL | Modifiers::SHIFT, Key::F),
             Self::Mute => KeyboardShortcut::new(voice_modifiers, Key::M),
             Self::Deafen => KeyboardShortcut::new(voice_modifiers, Key::D),
             Self::Fullscreen => KeyboardShortcut::new(Modifiers::NONE, Key::F11),
@@ -48,6 +51,7 @@ impl Shortcut {
         match self {
             Self::Settings => "Открыть настройки",
             Self::Search => "Поиск в истории комнаты",
+            Self::SearchAll => "Поиск по всем комнатам",
             Self::Mute => "Включить или выключить микрофон",
             Self::Deafen => "Включить или выключить звук звонка",
             Self::Fullscreen => "Полноэкранный режим",
@@ -60,7 +64,7 @@ impl Shortcut {
     fn reserved_for_talk(self, talk: TalkShortcut, modifiers: Modifiers) -> bool {
         let overlaps = match (talk.virtual_key, self) {
             (RIGHT_CONTROL_VIRTUAL_KEY, _) => modifiers.ctrl,
-            (key, Self::Search) => key == u16::from(b'F'),
+            (key, Self::Search | Self::SearchAll) => key == u16::from(b'F'),
             (key, Self::Mute) => key == u16::from(b'M'),
             (key, Self::Deafen) => key == u16::from(b'D'),
             (key, Self::ZoomReset) => key == u16::from(b'0'),
@@ -153,6 +157,29 @@ pub(crate) fn show(interface: &mut egui::Ui, talk: Option<TalkShortcut>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn all_room_search_has_a_separate_chord_and_keeps_push_to_talk_priority() {
+        let mut input = egui::InputState::default();
+        input.focused = true;
+        input.events.push(key_press(
+            Key::F,
+            None,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            false,
+        ));
+        let talk = TalkShortcut {
+            virtual_key: u16::from(b'F'),
+            ..Default::default()
+        };
+        assert!(!Shortcut::SearchAll.take(&mut input, Some(talk)));
+        assert_eq!(input.events.len(), 1);
+        assert!(Shortcut::SearchAll.take(&mut input, None));
+        input
+            .events
+            .push(key_press(Key::F, None, Modifiers::CTRL, false));
+        assert!(!Shortcut::SearchAll.take(&mut input, None));
+        assert!(Shortcut::Search.take(&mut input, None));
+    }
 
     fn key_press(key: Key, physical_key: Option<Key>, modifiers: Modifiers, repeat: bool) -> Event {
         Event::Key {

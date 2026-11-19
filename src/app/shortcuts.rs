@@ -39,6 +39,13 @@ impl Campfire {
         {
             return;
         }
+        if self.all_history.is_open() {
+            return;
+        }
+        if interface.input_mut(|input| Shortcut::SearchAll.take(input, talk_shortcut)) {
+            self.open_all_history();
+            return;
+        }
         if self.room.id.is_some()
             && interface.input_mut(|input| Shortcut::Search.take(input, talk_shortcut))
         {
