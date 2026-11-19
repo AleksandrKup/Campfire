@@ -238,6 +238,7 @@ pub struct Campfire {
     file_drop: crate::file_drop::FileDrop,
     chat_media: crate::chat_media::ChatMediaPicker,
     chat_search: crate::chat_search::ChatSearch,
+    profile_card: Option<crate::profile_card::ProfileCard>,
     message_scroll_target: Option<String>,
     message_highlight: Option<(String, Instant)>,
     room_dialog: bool,
@@ -394,6 +395,7 @@ impl Campfire {
             file_drop: crate::file_drop::FileDrop::default(),
             chat_media,
             chat_search: crate::chat_search::ChatSearch::default(),
+            profile_card: None,
             message_scroll_target: None,
             message_highlight: None,
             room_dialog: false,
@@ -523,6 +525,7 @@ impl Campfire {
     fn leave_room(&mut self) {
         self.chat_media.reset_room();
         self.chat_search.reset_room();
+        self.profile_card = None;
         self.message_scroll_target = None;
         self.message_highlight = None;
         self.remember_draft();
@@ -1999,9 +2002,13 @@ impl Campfire {
             );
             interface.vertical(|interface| {
                 interface.spacing_mut().item_spacing.y = 1.0;
-                interface
-                    .add(egui::Label::new(RichText::new(&self.settings.name).strong()).truncate())
-                    .on_hover_text(&self.settings.name);
+                if crate::profile_card::name_button(interface, &self.settings.name) {
+                    self.profile_card = Some(crate::profile_card::ProfileCard::new(
+                        self.settings.name.clone(),
+                        self.own_id.parse().ok(),
+                        self.contact_address.as_ref().map(|address| address.id),
+                    ));
+                }
                 let presence = if self.in_voice {
                     "В голосовой"
                 } else if self.handle.is_some() {
@@ -2068,7 +2075,19 @@ impl Campfire {
                                 member.presence.speaking,
                             );
                             interface.vertical(|interface| {
-                                interface.label(&member.name);
+                                if crate::profile_card::name_button(interface, &member.name) {
+                                    let contact_identity = self
+                                        .contact_address
+                                        .as_ref()
+                                        .filter(|_| id == self.own_id)
+                                        .map(|address| address.id);
+                                    self.profile_card =
+                                        Some(crate::profile_card::ProfileCard::new(
+                                            member.name.clone(),
+                                            Some(member.address.id),
+                                            contact_identity,
+                                        ));
+                                }
                                 let status = if member.presence.sharing {
                                     "Демонстрирует экран"
                                 } else if member.presence.muted {
@@ -2709,7 +2728,13 @@ impl Campfire {
                         interface.horizontal(|interface| {
                             interface_components::avatar(interface, &friend.name, &friend_id, 42.0, false);
                             interface.vertical(|interface| {
-                                interface.label(RichText::new(&friend.name).strong());
+                                if crate::profile_card::name_button(interface, &friend.name) {
+                                    self.profile_card = Some(crate::profile_card::ProfileCard::new(
+                                        friend.name.clone(),
+                                        friend.room_peer.parse().ok(),
+                                        Some(friend.address.id),
+                                    ));
+                                }
                                 interface.label(RichText::new(status_text).color(status_color));
                             });
                             interface.with_layout(egui::Layout::right_to_left(egui::Align::Center), |interface| {
@@ -3219,6 +3244,7 @@ impl Campfire {
             self.actions.push(Action::ToggleFull);
         }
         if self.settings_dialog
+            || self.profile_card.is_some()
             || self.room_dialog
             || self.share_dialog
             || self.invite_dialog
@@ -3549,6 +3575,15 @@ impl Campfire {
     }
 
     fn dialogs(&mut self, context: &egui::Context) {
+        if self.incoming_call.is_none()
+            && self.friend_request.is_none()
+            && self
+                .profile_card
+                .as_ref()
+                .is_some_and(|profile| profile.show(context))
+        {
+            self.profile_card = None;
+        }
         self.incoming_dialogs(context);
         self.outgoing_call_dialog(context);
         if self.room_dialog {
@@ -3746,6 +3781,7 @@ impl eframe::App for Campfire {
         }
         if !self.settings_dialog
             && !self.room_dialog
+            && self.profile_card.is_none()
             && !self.chat_search.is_open()
             && interface.input(|input_state| input_state.key_pressed(egui::Key::Escape))
             && !self.chat_media.close_panel()
@@ -3785,6 +3821,7 @@ impl eframe::App for Campfire {
                 || interface.ctx().egui_wants_keyboard_input()
                 || self.share_dialog
                 || self.settings_dialog
+                || self.profile_card.is_some()
                 || self.invite_dialog
                 || self.room_dialog
                 || self.file_drop.pending.is_some()
