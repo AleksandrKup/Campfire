@@ -24,6 +24,7 @@ mod fullscreen_controls;
 mod interface_motion;
 mod message_time;
 mod microphone_check;
+mod missed_calls;
 mod network;
 mod notification_sounds;
 mod panel_widths;

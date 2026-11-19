@@ -71,6 +71,7 @@ pub(crate) struct Settings {
     favorite_friends: HashSet<String>,
     friend_filter: crate::friend_views::FriendFilter,
     friends: Vec<crate::contacts::Friend>,
+    missed_calls: crate::missed_calls::MissedCalls,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -104,6 +105,7 @@ impl Default for Settings {
             favorite_friends: HashSet::new(),
             friend_filter: crate::friend_views::FriendFilter::All,
             friends: vec![],
+            missed_calls: crate::missed_calls::MissedCalls::default(),
         }
     }
 }
@@ -136,6 +138,7 @@ pub(crate) fn load_settings(
         },
     )?;
     loaded.value.schema_version = 1;
+    loaded.value.missed_calls.truncate();
     Ok(loaded)
 }
 
@@ -263,6 +266,7 @@ pub struct Campfire {
     friend_request: Option<(String, crate::contacts::Friend)>,
     pending_friends: HashMap<String, String>,
     friends_page: bool,
+    missed_calls_dialog: bool,
     incoming_call: Option<IncomingCall>,
     ring_tick: Instant,
     pending_friend_call: Option<String>,
@@ -421,6 +425,7 @@ impl Campfire {
             friend_request: None,
             pending_friends: HashMap::new(),
             friends_page: false,
+            missed_calls_dialog: false,
             incoming_call: None,
             ring_tick: Instant::now() - Duration::from_secs(5),
             pending_friend_call: None,
@@ -540,6 +545,7 @@ impl Campfire {
         self.room_name.clear();
         self.invite_output.clear();
         self.last_presence = Presence::default();
+        self.missed_calls_dialog = false;
     }
     fn remove_view(&mut self, id: &str) {
         self.players.remove(id);
@@ -733,6 +739,9 @@ impl Campfire {
         let Some(call) = self.incoming_call.take() else {
             return Ok(());
         };
+        if outcome == CallOutcome::Expired {
+            self.record_missed_call(&call, crate::missed_calls::MissedReason::Expired);
+        }
         if let Some(audio) = &self.audio {
             audio.remove_peer("__ring");
         }
@@ -740,6 +749,7 @@ impl Campfire {
             self.status = error.to_string();
         }
         if outcome == CallOutcome::Accepted {
+            self.missed_calls_dialog = false;
             if let Some(invite) = call.invite
                 && self.room_id.as_ref() != Some(&invite.room_id())
             {
@@ -759,9 +769,10 @@ impl Campfire {
         call_id: Option<String>,
     ) {
         if let Some(id) = &call_id
-            && self
-                .cancelled_incoming
-                .contains(&target, id, Instant::now())
+            && (self.settings.missed_calls.contains(&target, id)
+                || self
+                    .cancelled_incoming
+                    .contains(&target, id, Instant::now()))
         {
             return;
         }
@@ -818,8 +829,14 @@ impl Campfire {
             );
             if self.incoming_call.as_ref().is_some_and(|call| {
                 call.target == target && call.call_id.as_ref() == Some(&signal.call_id)
-            }) {
-                self.incoming_call = None;
+            }) && let Some(call) = self.incoming_call.take()
+            {
+                let reason = if signal.outcome == CallOutcome::Cancelled {
+                    crate::missed_calls::MissedReason::CallerEnded
+                } else {
+                    crate::missed_calls::MissedReason::Expired
+                };
+                self.record_missed_call(&call, reason);
                 if let Some(audio) = &self.audio {
                     audio.remove_peer("__ring");
                 }
@@ -833,16 +850,31 @@ impl Campfire {
             .incoming_call
             .as_ref()
             .is_some_and(|call| &call.target == target)
+            && let Some(call) = self.incoming_call.take()
         {
-            if let Some(call) = self.incoming_call.take()
-                && let Some(call_id) = call.call_id
-            {
+            self.record_missed_call(&call, crate::missed_calls::MissedReason::Disconnected);
+            if let Some(call_id) = call.call_id {
                 self.cancelled_incoming
                     .remember(target.clone(), call_id, Instant::now());
             }
             if let Some(audio) = &self.audio {
                 audio.remove_peer("__ring");
             }
+        }
+    }
+    fn record_missed_call(
+        &mut self,
+        call: &IncomingCall,
+        reason: crate::missed_calls::MissedReason,
+    ) {
+        if self.settings.missed_calls.record(
+            &call.target,
+            call.call_id.as_deref(),
+            &call.name,
+            network::timestamp(),
+            reason,
+        ) {
+            self.settings_changed_at = Some(Instant::now());
         }
     }
     fn send_friend_invitation(&mut self, friend: &str) -> anyhow::Result<()> {
@@ -2739,7 +2771,15 @@ impl Campfire {
             .filter(|friend| self.friend_online.get(&friend.address.id.to_string()) == Some(&true))
             .count();
         egui::Frame::new().inner_margin(24).show(interface, |interface| {
-            interface.heading("Друзья");
+            interface.horizontal_wrapped(|interface| {
+                interface.heading("Друзья");
+                if interface
+                    .add(egui::Button::new("Пропущенные звонки").frame_when_inactive(false))
+                    .clicked()
+                {
+                    self.missed_calls_dialog = true;
+                }
+            });
             interface.label(RichText::new(format!("В сети: {online_count} · Всего: {}", self.settings.friends.len())).color(MUTED));
             interface.add(egui::TextEdit::singleline(&mut self.friend_search)
                 .hint_text("Найти друга").desired_width(320.0));
@@ -3301,6 +3341,7 @@ impl Campfire {
             || self.share_dialog
             || self.invite_dialog
             || self.file_drop.pending.is_some()
+            || self.missed_calls_dialog
             || self.incoming_call.is_some()
             || self.friend_request.is_some()
             || egui::Popup::is_any_open(interface.ctx())
@@ -3822,7 +3863,8 @@ impl eframe::App for Campfire {
         if let Some(status) = self.file_drop.receive(interface.ctx(), room) {
             self.status = status;
         }
-        if !self.settings_dialog
+        if !self.missed_calls_dialog
+            && !self.settings_dialog
             && !self.room_dialog
             && !self.chat_search.is_open()
             && interface.input(|input_state| input_state.key_pressed(egui::Key::Escape))
@@ -3950,6 +3992,13 @@ impl eframe::App for Campfire {
             } else {
                 self.status = "Комната сменилась. Файлы не отправлены".into();
             }
+        }
+        if self.missed_calls_dialog
+            && self.incoming_call.is_none()
+            && self.friend_request.is_none()
+            && self.settings.missed_calls.show(interface.ctx())
+        {
+            self.missed_calls_dialog = false;
         }
         self.apply_actions(interface.ctx());
     }
