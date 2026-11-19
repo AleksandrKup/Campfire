@@ -88,6 +88,8 @@ pub struct Presence {
     pub sharing: bool,
     pub speaking: bool,
     pub system_audio: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) stream_viewers: Vec<iroh::EndpointId>,
 }
 
 pub(crate) fn normalized_display_name(value: &str) -> Option<String> {

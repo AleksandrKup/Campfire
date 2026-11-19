@@ -10,6 +10,7 @@ impl Campfire {
         self.poll_history_retention();
         self.apply_audio_device_preferences();
         self.poll_pending_share();
+        self.retry_pending_unwatches();
         if let Some(receiver) = &self.source_loading
             && let Ok(result) = receiver.try_recv()
         {
@@ -342,6 +343,7 @@ impl Campfire {
                     && !self.call.deafened
                     && self.call.last_spoke.elapsed() < Duration::from_millis(180),
                 system_audio: self.desktop_audio.is_some(),
+                stream_viewers: Vec::new(),
             };
             if presence != self.room.last_presence
                 && let Some(handle) = &self.room.handle
