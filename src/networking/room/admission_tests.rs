@@ -1,0 +1,238 @@
+use super::tests::event_matching;
+use super::{Command, Event, Invite, Member, Presence, RoomHandle, RoomMessage, random_id};
+use std::{path::PathBuf, time::Duration};
+
+fn directory(label: &str) -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("admission-{label}-{}", random_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+fn ready(handle: &RoomHandle) -> (Invite, String) {
+    let Event::Ready { invite, own_id } =
+        event_matching(handle, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    (invite, own_id)
+}
+
+fn approve(host: &RoomHandle, key: &str) {
+    let Event::AdmissionRequested { id, member } = event_matching(host, |event| {
+        matches!(event, Event::AdmissionRequested { .. })
+    }) else {
+        unreachable!()
+    };
+    assert_eq!(member.address.id.to_string(), key);
+    host.commands
+        .blocking_send(Command::AdmissionDecision { id, allow: true })
+        .unwrap();
+}
+
+fn members(handle: &RoomHandle, expected: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        match handle.events.recv_timeout(Duration::from_millis(100)) {
+            Ok(Event::Members(members)) if members.len() == expected => return,
+            Ok(Event::AdmissionRequested { .. }) => {
+                panic!("A previously approved identity asked again")
+            }
+            Ok(Event::Status(status)) => eprintln!("admission: {status}"),
+            _ => {}
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Expected {expected} members"
+        );
+    }
+}
+
+#[test]
+fn approval_is_required_for_a_new_key_and_survives_host_and_guest_restart() {
+    let root = directory("restart");
+    let host_settings = root.join("host");
+    let guest_settings = root.join("guest");
+    let stranger_settings = root.join("stranger");
+    for path in [&host_settings, &guest_settings, &stranger_settings] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let host = super::start(host_settings.clone(), "Host".into(), None, true);
+    let (invite, _) = ready(&host);
+    assert_eq!(invite.version, 2);
+    assert_eq!(Invite::parse(&invite.encode().unwrap()).unwrap().version, 2);
+    let guest = super::start(
+        guest_settings.clone(),
+        "Same name".into(),
+        Some(invite.clone()),
+        true,
+    );
+    let (_, guest_key) = ready(&guest);
+    approve(&host, &guest_key);
+    members(&host, 2);
+    members(&guest, 2);
+    drop(guest);
+    members(&host, 1);
+    drop(host);
+    let host = super::start(host_settings, "Renamed host".into(), Some(invite), true);
+    let (invite, _) = ready(&host);
+    let guest = super::start(
+        guest_settings,
+        "Renamed guest".into(),
+        Some(invite.clone()),
+        true,
+    );
+    assert_eq!(ready(&guest).1, guest_key);
+    members(&host, 2);
+    members(&guest, 2);
+    let stranger = super::start(
+        stranger_settings,
+        "Renamed guest".into(),
+        Some(invite),
+        true,
+    );
+    let (_, stranger_key) = ready(&stranger);
+    assert_ne!(guest_key, stranger_key);
+    let Event::AdmissionRequested { id, member } = event_matching(&host, |event| {
+        matches!(event, Event::AdmissionRequested { .. })
+    }) else {
+        unreachable!()
+    };
+    assert_eq!(member.address.id.to_string(), stranger_key);
+    host.commands
+        .blocking_send(Command::AdmissionDecision { id, allow: false })
+        .unwrap();
+    event_matching(
+        &stranger,
+        |event| matches!(event, Event::Status(status) if status.contains("Вход не подтверждён")),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        let event = host.events.recv_timeout(Duration::from_millis(50));
+        assert!(
+            !matches!(event, Ok(Event::AdmissionRequested { .. })),
+            "A denied request must not repeat automatically"
+        );
+        if let Ok(Event::Members(roster)) = event {
+            assert!(
+                !roster
+                    .iter()
+                    .any(|member| member.address.id.to_string() == stranger_key)
+            );
+        }
+    }
+}
+
+#[test]
+fn signed_admission_forms_a_mesh_and_cannot_be_bypassed_via_a_neighbor() {
+    let root = directory("mesh");
+    let host_directory = root.join("host");
+    let first_directory = root.join("first");
+    let second_directory = root.join("second");
+    for path in [&host_directory, &first_directory, &second_directory] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let host = super::start(host_directory, "Host".into(), None, true);
+    let (invite, _) = ready(&host);
+    let first = super::start(
+        first_directory.clone(),
+        "First".into(),
+        Some(invite.clone()),
+        true,
+    );
+    let (_, first_key) = ready(&first);
+    approve(&host, &first_key);
+    members(&first, 2);
+    let second = super::start(
+        second_directory,
+        "Second".into(),
+        Some(invite.clone()),
+        true,
+    );
+    let (_, second_key) = ready(&second);
+    approve(&host, &second_key);
+    members(&host, 3);
+    let Event::Members(roster) = event_matching(
+        &first,
+        |event| matches!(event, Event::Members(roster) if roster.len() == 3),
+    ) else {
+        unreachable!()
+    };
+    members(&second, 3);
+    let first_address = roster
+        .into_iter()
+        .find(|member| member.address.id.to_string() == first_key)
+        .unwrap()
+        .address;
+    let bytes = std::fs::read(
+        first_directory
+            .join("RoomAdmission")
+            .join(format!("{}.permit.json", invite.room_id())),
+    )
+    .unwrap();
+    let copied_permit = serde_json::from_slice(&bytes).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let attacker = super::loopback_endpoint_builder()
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        // No downgrade: a v2 room never accepts the old ALPN.
+        assert!(
+            attacker
+                .connect(first_address.clone(), super::ALPN)
+                .await
+                .is_err()
+        );
+        for permit in [None, Some(copied_permit)] {
+            let connection = attacker
+                .connect(first_address.clone(), super::APPROVAL_ALPN)
+                .await
+                .unwrap();
+            let (mut send_stream, mut receive_stream) = connection.open_bi().await.unwrap();
+            super::protocol::write_wire(
+                &mut send_stream,
+                &RoomMessage::SecureHello {
+                    secret: invite.secret.clone(),
+                    member: Member {
+                        structured_calls: true,
+                        name: "First".into(),
+                        address: attacker.addr(),
+                        presence: Presence::default(),
+                        contact: None,
+                    },
+                    permit,
+                    grant: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(3),
+                    super::protocol::read_wire(&mut receive_stream)
+                )
+                .await
+                .unwrap(),
+                Ok(RoomMessage::AdmissionRejected)
+            ));
+        }
+        attacker.close().await;
+    });
+    drop(host);
+    // Admitted neighbors keep their direct chat after the creator leaves.
+    first
+        .commands
+        .blocking_send(Command::Text {
+            text: "signed mesh still works".into(),
+            media: None,
+            reply_to: None,
+        })
+        .unwrap();
+    event_matching(
+        &second,
+        |event| matches!(event, Event::Message(message) if message.text == "signed mesh still works"),
+    );
+}

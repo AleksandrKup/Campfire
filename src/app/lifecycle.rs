@@ -104,6 +104,7 @@ impl eframe::App for Campfire {
             && self.profile_card.is_none()
             && !self.chat.history_search.is_open()
             && !self.chat.attachments.is_open()
+            && self.room.admission_requests.is_empty()
             && interface.input(|input_state| input_state.key_pressed(egui::Key::Escape))
             && !self.chat.media_picker.close_panel()
             && self.chat.reply_to.take().is_none()
@@ -204,6 +205,19 @@ impl eframe::App for Campfire {
             }
         }
         self.dialogs(interface.ctx());
+        if !self.settings_dialog
+            && !self.room_dialog
+            && !self.invite_dialog
+            && !self.share_dialog
+            && self.call.incoming_call.is_none()
+            && self.friend_request.is_none()
+            && self.file_drop.pending.is_none()
+            && !self.chat.attachments.is_open()
+            && !self.chat.history_search.is_open()
+            && self.profile_card.is_none()
+        {
+            self.draw_admission_request(interface.ctx());
+        }
         if !self.settings_dialog
             && self.call.incoming_call.is_none()
             && self.friend_request.is_none()

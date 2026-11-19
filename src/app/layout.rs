@@ -1,4 +1,5 @@
 use super::{Action, Campfire};
+use crate::networking::room::Invite;
 use crate::ui::controls::{self, Icon};
 use crate::ui::theme::{BACKGROUND_COLOR, MUTED, SIDEBAR_COLOR};
 use eframe::egui::{self, Color32, RichText, Vec2};
@@ -197,6 +198,11 @@ impl Campfire {
                 .show(context, |interface| {
                     interface.label(format!("Комната «{}»", self.room.name));
                     interface.label("Отправь это приглашение своим друзьям");
+                    interface.label(if Invite::parse(&self.room.invite_output).is_ok_and(|invite| invite.version == 2) {
+                        "Новый ключ сможет войти после подтверждения создателя. Допуск для прямых соединений действует семь дней и обновляется при входе через создателя."
+                    } else {
+                        "Старая комната: приглашение даёт вход без подтверждения. Чтобы подтверждать новые ключи, создайте новую комнату."
+                    });
                     let mut code = self.room.invite_output.clone();
                     interface.add(
                         egui::TextEdit::multiline(&mut code)

@@ -6,6 +6,7 @@ use eframe::egui::{self, Color32, RichText};
 use std::{collections::HashMap, time::Instant};
 
 pub(super) struct RoomSession {
+    pub(super) admission_requests: Vec<(String, Member)>,
     pub(super) handle: Option<RoomHandle>,
     pub(super) members: Vec<Member>,
     pub(super) connection_status:
@@ -22,6 +23,7 @@ pub(super) struct RoomSession {
 impl RoomSession {
     pub(super) fn new() -> Self {
         Self {
+            admission_requests: vec![],
             handle: None,
             members: vec![],
             connection_status: HashMap::new(),
@@ -36,6 +38,7 @@ impl RoomSession {
     }
 
     fn disconnect(&mut self) {
+        self.admission_requests.clear();
         self.handle.take();
         self.members.clear();
         self.connection_status.clear();
@@ -47,6 +50,66 @@ impl RoomSession {
 }
 
 impl Campfire {
+    pub(super) fn draw_admission_request(&mut self, context: &egui::Context) {
+        let Some((request_id, member)) = self.room.admission_requests.first() else {
+            return;
+        };
+        let request_id = request_id.clone();
+        let decision =
+            egui::Modal::new(egui::Id::new("room_admission")).show(context, |interface| {
+                interface.set_width(430.0);
+                interface.heading("Запрос на вход в комнату");
+                interface.label(format!("{} хочет присоединиться", member.name));
+                interface.add_space(8.0);
+                interface.label("Ключ участника");
+                interface.add(
+                    egui::Label::new(
+                        egui::RichText::new(member.address.id.to_string()).monospace(),
+                    )
+                    .wrap(),
+                );
+                interface.label(
+                    "Имя можно изменить. Разрешение сохраняется для этого ключа и этой комнаты.",
+                );
+                interface.label("Запрос ожидает ответа до двух минут.");
+                interface.add_space(12.0);
+                interface
+                    .horizontal(|interface| {
+                        if interface
+                            .add(controls::primary_button("Разрешить вход"))
+                            .clicked()
+                        {
+                            Some(true)
+                        } else if interface.button("Отклонить").clicked() {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    })
+                    .inner
+            });
+        let decision = decision
+            .inner
+            .or_else(|| decision.should_close().then_some(false));
+        if let Some(allow) = decision {
+            let queued = self.room.handle.as_ref().is_some_and(|handle| {
+                handle
+                    .commands
+                    .try_send(room::Command::AdmissionDecision {
+                        id: request_id.clone(),
+                        allow,
+                    })
+                    .is_ok()
+            });
+            if queued {
+                self.room
+                    .admission_requests
+                    .retain(|(id, _)| id != &request_id);
+            } else {
+                self.status = "Не удалось передать решение. Попробуйте ещё раз".into();
+            }
+        }
+    }
     pub(super) fn connect(&mut self, invite: Option<Invite>, name: Option<String>) {
         self.leave_room();
         self.room.pending_name = name;
@@ -122,6 +185,7 @@ impl Campfire {
                                 .margin(egui::Margin::symmetric(12, 10))
                                 .hint_text("Например, Вечер у костра"),
                         );
+                        interface.label("Вход новых участников подтверждает создатель. Одобренные ключи запоминаются.");
                         (
                             field,
                             "Создать комнату",
@@ -137,6 +201,9 @@ impl Campfire {
                                 .margin(egui::Margin::symmetric(12, 10))
                                 .hint_text("Вставьте приглашение из Campfire"),
                         );
+                        if let Ok(invite) = Invite::parse(&self.invite_input) {
+                            interface.label(if invite.version == 2 { "Первый вход требует подтверждения создателя комнаты." } else { "Старая комната: любой владелец приглашения может войти без подтверждения." });
+                        }
                         (
                             field,
                             "Войти в комнату",

@@ -1,6 +1,138 @@
 use super::{Settings, load_settings};
 
 #[test]
+#[ignore = "Explicit synthetic admission GUI fixture; loopback only, no microphone"]
+fn admission_controls_ui_fixture() -> anyhow::Result<()> {
+    use crate::networking::room::{self, Command, Event};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    crate::validate_ui_fixture_directory()?;
+    let paths = crate::storage::DataPaths::initialize()?;
+    let host = room::start(
+        paths.settings.clone(),
+        "Проверка создателя".into(),
+        None,
+        true,
+    );
+    let (invite, own_id) = loop {
+        if let Event::Ready { invite, own_id } =
+            host.events.recv_timeout(Duration::from_secs(10))?
+        {
+            break (invite, own_id);
+        }
+    };
+    let room_id = invite.room_id();
+    let approved_path = paths
+        .settings
+        .join("RoomAdmission")
+        .join(format!("{room_id}.approved.json"));
+    let guest_root = paths.settings.join("AdmissionFixture");
+    std::fs::create_dir_all(guest_root.join("first"))?;
+    std::fs::create_dir_all(guest_root.join("second"))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = stop.clone();
+    let guest_invite = invite.clone();
+    let worker = std::thread::spawn(
+        move || -> anyhow::Result<(iroh::PublicKey, iroh::PublicKey, bool)> {
+            let first = room::start(
+                guest_root.join("first"),
+                "Разрешить: проверка допуска".into(),
+                Some(guest_invite.clone()),
+                true,
+            );
+            let mut first_key = None;
+            let mut joined = false;
+            while !stopping.load(Ordering::Relaxed) && !joined {
+                match first.events.recv_timeout(Duration::from_millis(100)) {
+                    Ok(Event::Ready { own_id, .. }) => {
+                        first_key = Some(own_id.parse::<iroh::PublicKey>()?)
+                    }
+                    Ok(Event::Members(members)) if members.len() == 2 => joined = true,
+                    _ => {}
+                }
+            }
+            anyhow::ensure!(joined, "Approve the first fixture identity before closing");
+            first.commands.blocking_send(Command::Text {
+                text: "Одобрение работает: сообщение от принятого участника".into(),
+                media: None,
+                reply_to: None,
+            })?;
+            let second = room::start(
+                guest_root.join("second"),
+                "Отклонить: проверка допуска".into(),
+                Some(guest_invite),
+                true,
+            );
+            let mut second_key = None;
+            let mut rejected = false;
+            while !stopping.load(Ordering::Relaxed) {
+                match second.events.recv_timeout(Duration::from_millis(100)) {
+                    Ok(Event::Ready { own_id, .. }) => {
+                        second_key = Some(own_id.parse::<iroh::PublicKey>()?)
+                    }
+                    Ok(Event::Status(status)) if status.contains("Вход не подтверждён") => {
+                        rejected = true
+                    }
+                    Ok(Event::Members(members)) if members.len() > 1 => {
+                        anyhow::bail!("The second fixture identity must be rejected")
+                    }
+                    _ => {}
+                }
+            }
+            Ok((first_key.unwrap(), second_key.unwrap(), rejected))
+        },
+    );
+    let mut loaded = load_settings(&paths.settings)?;
+    loaded.value.last_invite.clear();
+    loaded.value.close_to_tray = false;
+    let preferences = crate::ui::window_preferences::WindowPreferences::load(&paths.settings)?;
+    let options = eframe::NativeOptions {
+        persist_window: false,
+        persistence_path: Some(paths.settings.join("interface.ron")),
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("Campfire — проверка допуска")
+            .with_inner_size([1380.0, 900.0]),
+        event_loop_builder: Some(Box::new(|builder| {
+            builder.with_any_thread(true);
+        })),
+        ..Default::default()
+    };
+    let result = eframe::run_native(
+        "Campfire",
+        options,
+        Box::new(move |creation_context| {
+            let mut app = super::Campfire::new(creation_context, paths, loaded, preferences);
+            app.room.handle = Some(host);
+            app.room.id = Some(room_id);
+            app.room.own_id = own_id;
+            app.room.name = "Проверка допуска".into();
+            app.room.invite_output = invite.encode().unwrap();
+            app.friends_page = false;
+            Ok(Box::new(app))
+        }),
+    );
+    stop.store(true, Ordering::Relaxed);
+    let outcome = worker
+        .join()
+        .map_err(|_| anyhow::anyhow!("Admission fixture worker failed"))?;
+    result.map_err(|error| anyhow::anyhow!("Native fixture: {error}"))?;
+    let (first_key, second_key, rejected) = outcome?;
+    let approved: std::collections::BTreeSet<iroh::PublicKey> =
+        serde_json::from_slice(&std::fs::read(approved_path)?)?;
+    anyhow::ensure!(
+        approved.contains(&first_key) && !approved.contains(&second_key) && rejected,
+        "Complete both approve and reject actions before closing"
+    );
+    Ok(())
+}
+
+#[test]
 fn future_profile_with_changed_field_type_is_never_replaced() {
     let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target")

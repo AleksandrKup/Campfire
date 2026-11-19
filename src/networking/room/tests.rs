@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 
 use super::connections::establish_room_connection;
 use super::protocol::{read_wire, write_wire};
+use super::start_legacy as start;
 use super::*;
 
 fn text_command(text: impl Into<String>) -> Command {
@@ -197,7 +198,7 @@ fn a_reply_keeps_the_original_author_and_message_id_across_local_peers() {
     assert!(!reference.points_to(&reply.author, &original.id));
     assert_eq!(reply.reply_to, Some(reference));
 }
-fn event_matching(handle: &RoomHandle, predicate: impl Fn(&Event) -> bool) -> Event {
+pub(super) fn event_matching(handle: &RoomHandle, predicate: impl Fn(&Event) -> bool) -> Event {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         assert!(

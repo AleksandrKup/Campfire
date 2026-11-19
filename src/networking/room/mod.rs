@@ -8,6 +8,9 @@ use iroh::{
 };
 use std::{collections::HashMap, path::PathBuf, sync::mpsc as standard_channel};
 use tokio::sync::mpsc;
+mod admission;
+#[cfg(test)]
+mod admission_tests;
 mod connections;
 mod protocol;
 mod runtime;
@@ -16,6 +19,7 @@ mod tests;
 use protocol::RoomMessage;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
 const ALPN: &[u8] = b"campfire/room/3";
+const APPROVAL_ALPN: &[u8] = b"campfire/room/4";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -26,6 +30,10 @@ pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
 }
 
 pub enum Command {
+    AdmissionDecision {
+        id: String,
+        allow: bool,
+    },
     Text {
         text: String,
         media: Option<crate::chat::media::ChatMedia>,
@@ -64,6 +72,11 @@ pub enum Command {
     Stop,
 }
 pub enum Event {
+    AdmissionRequested {
+        id: String,
+        member: Member,
+    },
+    AdmissionFinished(String),
     Ready {
         invite: Invite,
         own_id: String,
@@ -125,6 +138,13 @@ impl Drop for RoomHandle {
     }
 }
 enum InternalRoomEvent {
+    AdmissionRejected(String),
+    AdmissionRequested {
+        id: String,
+        member: Member,
+        decision: tokio::sync::oneshot::Sender<bool>,
+    },
+    AdmissionFinished(String),
     Connected {
         member: Member,
         connection: Connection,
@@ -147,6 +167,24 @@ struct RoomChannels {
     screen_events: standard_channel::SyncSender<(String, Bytes)>,
 }
 pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: bool) -> RoomHandle {
+    start_with_version(settings, name, invite, local, 2)
+}
+#[cfg(test)]
+pub(crate) fn start_legacy(
+    settings: PathBuf,
+    name: String,
+    invite: Option<Invite>,
+    local: bool,
+) -> RoomHandle {
+    start_with_version(settings, name, invite, local, 1)
+}
+fn start_with_version(
+    settings: PathBuf,
+    name: String,
+    invite: Option<Invite>,
+    local: bool,
+    creation_version: u8,
+) -> RoomHandle {
     let (commands, receiver) = mpsc::channel(64);
     let (events, event_receiver) = standard_channel::channel();
     let (audio, audio_receiver) = mpsc::channel(8);
@@ -166,6 +204,7 @@ pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: boo
                 name,
                 invite,
                 local,
+                creation_version,
                 RoomChannels {
                     commands: receiver,
                     events: events.clone(),

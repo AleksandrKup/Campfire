@@ -18,6 +18,7 @@ impl Campfire {
             || self.profile_card.is_some()
             || self.chat.attachments.is_open()
             || self.room_dialog
+            || !self.room.admission_requests.is_empty()
             || self.share_dialog
             || self.invite_dialog
             || self.file_drop.pending.is_some()

@@ -99,6 +99,14 @@ impl Campfire {
             .and_then(|network_handle| network_handle.events.try_recv().ok())
         {
             match event {
+                Event::AdmissionRequested { id, member } => {
+                    self.room.admission_requests.push((id, member));
+                }
+                Event::AdmissionFinished(id) => {
+                    self.room
+                        .admission_requests
+                        .retain(|(request_id, _)| request_id != &id);
+                }
                 Event::Ready { mut invite, own_id } => {
                     self.room.own_id = own_id;
                     if let Some(address) = &self.contact_address

@@ -302,7 +302,7 @@ fn local_two_process_voice_probe() {
         .join("target/probe-local")
         .join(&run);
     std::fs::create_dir_all(directory.join("Host")).unwrap();
-    let host = room::start(directory.join("Host"), "Probe host".into(), None, true);
+    let host = room::start_legacy(directory.join("Host"), "Probe host".into(), None, true);
     let invite = loop {
         if let room::Event::Ready { invite, .. } =
             host.events.recv_timeout(Duration::from_secs(10)).unwrap()

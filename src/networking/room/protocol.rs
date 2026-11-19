@@ -34,7 +34,7 @@ impl Invite {
             .context("Нужно приглашение campfire1:…")?;
         let invite: Self = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(raw)?)?;
         ensure!(
-            invite.version == 1 && invite.secret.len() == 43,
+            matches!(invite.version, 1 | 2) && invite.secret.len() == 43,
             "Неизвестный формат приглашения"
         );
         Ok(invite)
@@ -86,7 +86,17 @@ pub struct ChatMessage {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum RoomMessage {
-    Hello { secret: String, member: Member },
+    AdmissionRejected,
+    SecureHello {
+        secret: String,
+        member: Member,
+        permit: Option<super::admission::Permit>,
+        grant: Option<super::admission::Permit>,
+    },
+    Hello {
+        secret: String,
+        member: Member,
+    },
     Roster(Vec<Member>),
     Text(ChatMessage),
     Watch(bool),
