@@ -2,6 +2,7 @@ use iroh::endpoint::{ConnectError, ConnectWithOptsError, ConnectingError, Connec
 
 // TLS alert no_application_protocol, carried in the QUIC crypto-error range.
 const NO_APPLICATION_PROTOCOL: u64 = 0x100 + 120;
+const CONNECTION_REFUSED: u64 = 0x02;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConnectionFailure {
@@ -16,6 +17,7 @@ pub(crate) enum ConnectionFailure {
     Protocol,
     LocalNetworkUnavailable,
     PermissionDenied,
+    OperationFailed,
     Unavailable,
 }
 
@@ -51,6 +53,9 @@ impl ConnectionFailure {
             Self::PermissionDenied => {
                 "Windows запретила доступ к сети или данным Campfire. Проверьте права приложения и папки DataCampfire."
             }
+            Self::OperationFailed => {
+                "Операция подключения не выполнена. Повторите попытку; если ошибка сохраняется, перезапустите Campfire."
+            }
             Self::Unavailable => {
                 "Не удалось установить соединение. Проверьте доступность участника и повторите попытку."
             }
@@ -61,6 +66,8 @@ impl ConnectionFailure {
 pub(crate) fn classify(error: &anyhow::Error) -> Option<ConnectionFailure> {
     let mut connection_error = false;
     let mut bind_error = false;
+    let mut stream_error = false;
+    let mut io_error = false;
     for cause in error.chain() {
         if let Some(error) = cause.downcast_ref::<ConnectionError>() {
             return Some(match error {
@@ -75,7 +82,9 @@ pub(crate) fn classify(error: &anyhow::Error) -> Option<ConnectionFailure> {
                 {
                     ConnectionFailure::IncompatibleVersion
                 }
-                ConnectionError::ConnectionClosed(error) if u64::from(error.error_code) == 2 => {
+                ConnectionError::ConnectionClosed(error)
+                    if u64::from(error.error_code) == CONNECTION_REFUSED =>
+                {
                     ConnectionFailure::Refused
                 }
                 ConnectionError::TimedOut => ConnectionFailure::TimedOut,
@@ -132,7 +141,19 @@ pub(crate) fn classify(error: &anyhow::Error) -> Option<ConnectionFailure> {
         if cause.downcast_ref::<iroh::endpoint::BindError>().is_some() {
             bind_error = true;
         }
+        if cause.downcast_ref::<iroh::endpoint::ReadError>().is_some()
+            || cause
+                .downcast_ref::<iroh::endpoint::ReadExactError>()
+                .is_some()
+            || cause.downcast_ref::<iroh::endpoint::WriteError>().is_some()
+            || cause
+                .downcast_ref::<iroh::endpoint::ClosedStream>()
+                .is_some()
+        {
+            stream_error = true;
+        }
         if let Some(error) = cause.downcast_ref::<std::io::Error>() {
+            io_error = true;
             match error.kind() {
                 std::io::ErrorKind::PermissionDenied => {
                     return Some(ConnectionFailure::PermissionDenied);
@@ -151,6 +172,10 @@ pub(crate) fn classify(error: &anyhow::Error) -> Option<ConnectionFailure> {
     }
     if bind_error {
         Some(ConnectionFailure::LocalNetworkUnavailable)
+    } else if stream_error {
+        Some(ConnectionFailure::Protocol)
+    } else if io_error {
+        Some(ConnectionFailure::OperationFailed)
     } else {
         connection_error.then_some(ConnectionFailure::Unavailable)
     }
@@ -166,12 +191,137 @@ pub(crate) fn message(error: &anyhow::Error) -> String {
 mod tests {
     use super::*;
 
+    async fn incompatible_peer() -> (
+        iroh::EndpointAddr,
+        iroh::SecretKey,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let identity = iroh::SecretKey::generate();
+        let server = crate::networking::room::loopback_endpoint_builder()
+            .unwrap()
+            .secret_key(identity.clone())
+            .alpns(vec![b"campfire/test/incompatible".to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let address = server.addr();
+        let (stop, mut stopping) = tokio::sync::oneshot::channel();
+        let serving = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    incoming = server.accept() => {
+                        let Some(incoming) = incoming else { break; };
+                        tokio::spawn(async move { let _ = incoming.await; });
+                    }
+                    _ = &mut stopping => break,
+                }
+            }
+            server.close().await;
+        });
+        (address, identity, stop, serving)
+    }
+
+    #[tokio::test]
+    async fn room_status_explains_a_mismatched_application_protocol() {
+        use crate::networking::room::{self, Event, Invite};
+        let (address, identity, stop, serving) = incompatible_peer().await;
+        let invite = Invite::create(address, "a".repeat(43), &identity).unwrap();
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("room-version-error-{}", room::random_id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let room = room::start(directory, "Synthetic guest".into(), Some(invite), true);
+        tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                if let Ok(Event::Status(status)) = room
+                    .events
+                    .recv_timeout(std::time::Duration::from_millis(100))
+                    && status.contains("Несовместимая версия протокола")
+                {
+                    return;
+                }
+            }
+            panic!("Room did not report the version mismatch");
+        })
+        .await
+        .unwrap();
+        stop.send(()).unwrap();
+        serving.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_explicit_friend_call_reports_the_version_mismatch() {
+        use crate::networking::{contacts, room};
+        let (address, identity, stop, serving) = incompatible_peer().await;
+        let invite = room::Invite::create(address.clone(), "a".repeat(43), &identity).unwrap();
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("call-version-error-{}", room::random_id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let friend_id = address.id.to_string();
+        let service = contacts::start(
+            directory,
+            "Synthetic caller".into(),
+            vec![contacts::Friend {
+                name: "Synthetic friend".into(),
+                address,
+                room_peer: String::new(),
+                token: "a".repeat(43),
+            }],
+            true,
+        );
+        service
+            .commands
+            .send(contacts::Command::Call {
+                friend: friend_id,
+                invite,
+                call_id: Some(room::random_id()),
+            })
+            .await
+            .unwrap();
+        tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut failed = false;
+            let mut explained = false;
+            while std::time::Instant::now() < deadline {
+                match service
+                    .events
+                    .recv_timeout(std::time::Duration::from_millis(100))
+                {
+                    Ok(contacts::Event::Status(status)) => {
+                        explained |= status.contains("Несовместимая версия протокола");
+                    }
+                    Ok(contacts::Event::CallFailed { .. }) => failed = true,
+                    _ => {}
+                }
+                if failed && explained {
+                    return;
+                }
+            }
+            panic!("Friend call did not report both failure and its cause");
+        })
+        .await
+        .unwrap();
+        stop.send(()).unwrap();
+        serving.await.unwrap();
+    }
+
     #[test]
     fn causes_survive_context_and_remote_reasons_are_not_shown() {
         let timeout =
             anyhow::Error::new(ConnectionError::TimedOut).context("private address 192.0.2.1:5000");
         assert_eq!(classify(&timeout), Some(ConnectionFailure::TimedOut));
         assert!(!message(&timeout).contains("192.0.2.1"));
+        let unexpected_io = anyhow::Error::new(std::io::Error::other(
+            "private path and remote address 192.0.2.1",
+        ));
+        assert_eq!(
+            classify(&unexpected_io),
+            Some(ConnectionFailure::OperationFailed)
+        );
+        assert!(!message(&unexpected_io).contains("192.0.2.1"));
         let mismatch = anyhow::Error::new(ConnectionError::VersionMismatch);
         assert_eq!(
             classify(&mismatch),
