@@ -43,6 +43,7 @@ pub(crate) struct Settings {
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
     close_to_tray: bool,
+    reduced_motion: bool,
     chat_density: crate::chat_layout::ChatDensity,
     panel_widths: crate::panel_widths::PanelWidths,
     notification_sounds: crate::notification_sounds::NotificationPreferences,
@@ -50,6 +51,7 @@ pub(crate) struct Settings {
     input_device: String,
     output_device: String,
     microphone_gain_percent: u16,
+    voice_activation: crate::voice_activation::VoiceActivation,
     push_to_talk: bool,
     talk_shortcut: crate::talk_shortcut::TalkShortcut,
     last_invite: String,
@@ -59,6 +61,8 @@ pub(crate) struct Settings {
     screen_megabits_per_second: u32,
     share_audio: bool,
     rooms: Vec<SavedRoom>,
+    favorite_rooms: HashSet<String>,
+    room_filter: crate::room_views::RoomFilter,
     only_streams: bool,
     show_members: bool,
     stream_volumes: HashMap<String, StreamVolume>,
@@ -74,6 +78,7 @@ impl Default for Settings {
             schema_version: 1,
             extra: HashMap::new(),
             close_to_tray: false,
+            reduced_motion: false,
             chat_density: crate::chat_layout::ChatDensity::default(),
             panel_widths: crate::panel_widths::PanelWidths::default(),
             notification_sounds: crate::notification_sounds::NotificationPreferences::default(),
@@ -81,6 +86,7 @@ impl Default for Settings {
             input_device: String::new(),
             output_device: String::new(),
             microphone_gain_percent: 100,
+            voice_activation: crate::voice_activation::VoiceActivation::default(),
             push_to_talk: false,
             talk_shortcut: crate::talk_shortcut::TalkShortcut::default(),
             last_invite: String::new(),
@@ -88,6 +94,8 @@ impl Default for Settings {
             screen_megabits_per_second: 40,
             share_audio: true,
             rooms: vec![],
+            favorite_rooms: HashSet::new(),
+            room_filter: crate::room_views::RoomFilter::All,
             only_streams: false,
             show_members: true,
             stream_volumes: HashMap::new(),
@@ -149,6 +157,7 @@ enum Action {
     StreamVolume(String),
     VoiceVolume(String),
     ToggleFavorite(String),
+    ToggleFavoriteRoom(String),
     Focus(String),
     ToggleFull,
     Attach,
@@ -276,6 +285,7 @@ impl Campfire {
         interface_components::apply_theme(&creation_context.egui_ctx);
         let chat_media = crate::chat_media::ChatMediaPicker::new(paths.root.join("Media"));
         let mut settings = loaded_settings.value;
+        crate::interface_motion::apply(&creation_context.egui_ctx, settings.reduced_motion);
         let status = [loaded_settings.notice, window_preferences.take_notice()]
             .into_iter()
             .flatten()
@@ -283,6 +293,7 @@ impl Campfire {
             .join(" ");
         settings.talk_shortcut.normalize();
         settings.microphone_gain_percent = settings.microphone_gain_percent.min(200);
+        settings.voice_activation.normalize();
         settings.panel_widths.normalize();
         settings.notification_sounds.volume_percent =
             settings.notification_sounds.volume_percent.min(100);
@@ -461,6 +472,7 @@ impl Campfire {
         }
         if let Some(audio) = &self.audio {
             audio.microphone_gain(self.settings.microphone_gain_percent);
+            audio.set_voice_activation(self.effective_voice_activation());
         }
         Ok(())
     }
@@ -1028,10 +1040,13 @@ impl Campfire {
             );
             audio.deafened.store(self.deafened, Ordering::Relaxed);
             audio.microphone_gain(self.settings.microphone_gain_percent);
+            audio.set_voice_activation(self.effective_voice_activation());
             if audio.input_clipped.swap(false, Ordering::Relaxed) {
                 self.last_microphone_clip = Some(Instant::now());
             }
-            if f32::from_bits(audio.level.load(Ordering::Relaxed)) > 0.025 {
+            if audio.transmitting.load(Ordering::Relaxed)
+                && f32::from_bits(audio.level.load(Ordering::Relaxed)) > 0.025
+            {
                 self.last_spoke = Instant::now();
             }
             while let Ok(error) = audio.errors.try_recv() {
@@ -1429,6 +1444,12 @@ impl Campfire {
                         }
                         self.settings_changed_at = Some(Instant::now());
                     }
+                    Action::ToggleFavoriteRoom(id) => {
+                        if !self.settings.favorite_rooms.remove(&id) {
+                            self.settings.favorite_rooms.insert(id);
+                        }
+                        self.settings_changed_at = Some(Instant::now());
+                    }
                     Action::Focus(id) => {
                         if self.focus.as_deref() == Some(&id) {
                             self.focus = None;
@@ -1581,9 +1602,20 @@ impl Campfire {
                 }
                 interface.add_space(8.0);
                 interface.separator();
-                let rooms = self.settings.rooms.clone();
-                for (index, room) in rooms.iter().enumerate() {
-                    let active = self.room_id.as_ref() == Some(&room.id);
+                let rooms = crate::room_views::visible_rooms(
+                    self.settings.rooms.iter().enumerate().map(|(index, room)| {
+                        crate::room_views::RoomSummary {
+                            index,
+                            id: &room.id,
+                            name: &room.name,
+                        }
+                    }),
+                    &self.settings.favorite_rooms,
+                    "",
+                    crate::room_views::RoomFilter::All,
+                );
+                for room in rooms {
+                    let active = self.room_id.as_deref() == Some(room.id);
                     let (rect, response) =
                         interface.allocate_exact_size(Vec2::splat(46.0), egui::Sense::click());
                     interface.painter().rect_filled(
@@ -1603,8 +1635,32 @@ impl Campfire {
                         egui::FontId::proportional(19.0),
                         if active { SIDEBAR_COLOR } else { TEXT },
                     );
-                    if response.on_hover_text(&room.name).clicked() && !active {
-                        self.actions.push(Action::SelectRoom(index));
+                    let favorite = self.settings.favorite_rooms.contains(room.id);
+                    if favorite {
+                        interface.painter().text(
+                            rect.right_bottom() - egui::vec2(8.0, 8.0),
+                            egui::Align2::CENTER_CENTER,
+                            "★",
+                            egui::FontId::proportional(12.0),
+                            TEXT,
+                        );
+                    }
+                    response.context_menu(|interface| {
+                        if interface
+                            .button(if favorite {
+                                "Убрать из избранного"
+                            } else {
+                                "В избранное"
+                            })
+                            .clicked()
+                        {
+                            self.actions
+                                .push(Action::ToggleFavoriteRoom(room.id.into()));
+                            interface.close();
+                        }
+                    });
+                    if response.on_hover_text(room.name).clicked() && !active {
+                        self.actions.push(Action::SelectRoom(room.index));
                     }
                 }
                 interface.add_space(8.0);
@@ -1807,31 +1863,70 @@ impl Campfire {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|interface| {
                 interface.label(RichText::new("Комнаты").strong());
-                if self.settings.rooms.len() > 3 {
-                    interface.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("Найти комнату")
-                            .desired_width(f32::INFINITY),
-                    );
-                }
-                let search = self.search.trim().to_lowercase();
+                interface.horizontal(|interface| {
+                    for (filter, label) in [
+                        (crate::room_views::RoomFilter::All, "Все"),
+                        (crate::room_views::RoomFilter::Favorites, "Избранные"),
+                    ] {
+                        if interface
+                            .selectable_value(&mut self.settings.room_filter, filter, label)
+                            .changed()
+                        {
+                            self.settings_changed_at = Some(Instant::now());
+                        }
+                    }
+                });
+                interface.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text("Найти комнату")
+                        .desired_width(f32::INFINITY),
+                );
+                let rooms = crate::room_views::visible_rooms(
+                    self.settings.rooms.iter().enumerate().map(|(index, room)| {
+                        crate::room_views::RoomSummary {
+                            index,
+                            id: &room.id,
+                            name: &room.name,
+                        }
+                    }),
+                    &self.settings.favorite_rooms,
+                    &self.search,
+                    self.settings.room_filter,
+                );
                 egui::ScrollArea::vertical()
                     .max_height(245.0)
                     .show(interface, |interface| {
-                        for (index, room) in self.settings.rooms.iter().enumerate() {
-                            if room.name.to_lowercase().contains(&search)
-                                && interface_components::navigation_row(
+                        if rooms.is_empty() {
+                            interface.small("Комнаты не найдены");
+                        }
+                        for room in rooms {
+                            interface.horizontal(|interface| {
+                                let favorite = self.settings.favorite_rooms.contains(room.id);
+                                if interface
+                                    .small_button(if favorite { "★" } else { "☆" })
+                                    .on_hover_text(if favorite {
+                                        "Убрать из избранного"
+                                    } else {
+                                        "В избранное"
+                                    })
+                                    .clicked()
+                                {
+                                    self.actions
+                                        .push(Action::ToggleFavoriteRoom(room.id.into()));
+                                }
+                                if interface_components::navigation_row(
                                     interface,
-                                    &room.name,
+                                    room.name,
                                     Some(Icon::Chat),
-                                    self.room_id.as_ref() == Some(&room.id),
+                                    self.room_id.as_deref() == Some(room.id),
                                 )
                                 .clicked()
-                            {
-                                self.actions.push(Action::SelectRoom(index));
-                                self.search.clear();
-                                interface.close();
-                            }
+                                {
+                                    self.actions.push(Action::SelectRoom(room.index));
+                                    self.search.clear();
+                                    interface.close();
+                                }
+                            });
                         }
                     });
                 if interface_components::navigation_row(
@@ -2933,7 +3028,15 @@ impl Campfire {
             interface.colored_label(RED, "Перегрузка микрофона — уменьшите усиление");
         }
     }
+    fn effective_voice_activation(&self) -> crate::voice_activation::VoiceActivation {
+        let mut activation = self.settings.voice_activation;
+        activation.enabled &= !self.settings.push_to_talk;
+        activation
+    }
     fn draw_microphone_check(&mut self, interface: &mut egui::Ui) {
+        if let Some(check) = &self.microphone_check {
+            check.set_voice_activation(self.effective_voice_activation());
+        }
         let running = self.microphone_check.is_some();
         let hint = if self.in_voice {
             "Сначала выйдите из голосового канала."
@@ -2966,6 +3069,7 @@ impl Campfire {
                     &self.settings.input_device,
                     &self.settings.output_device,
                     self.settings.microphone_gain_percent,
+                    self.effective_voice_activation(),
                 ));
             }
         }
@@ -3019,6 +3123,23 @@ impl Campfire {
     }
 
     fn draw_application_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(interface, "Анимации", |interface| {
+            if settings_ui::row(
+                interface,
+                "Отключить анимации",
+                "Мгновенные переходы и прокрутка.",
+                |interface, _| {
+                    settings_ui::toggle(
+                        interface,
+                        "Отключить анимации",
+                        &mut self.settings.reduced_motion,
+                    )
+                },
+            ) {
+                crate::interface_motion::apply(interface.ctx(), self.settings.reduced_motion);
+                self.settings_changed_at = Some(Instant::now());
+            }
+        });
         settings_ui::section(interface, "Отображение чата", |interface| {
             if settings_ui::row(
                 interface,
@@ -3096,6 +3217,15 @@ impl Campfire {
     }
 
     fn draw_voice_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(interface, "Активация голоса", |interface| {
+            if crate::voice_activation::controls(
+                interface,
+                &mut self.settings.voice_activation,
+                self.settings.push_to_talk,
+            ) {
+                self.settings_changed_at = Some(Instant::now());
+            }
+        });
         settings_ui::section(interface, "Устройства", |interface| {
             settings_ui::row(interface, "Микрофон", "", |interface, width| {
                 device_picker(
