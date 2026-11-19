@@ -184,6 +184,7 @@ pub struct Campfire {
     messages: Vec<ChatMessage>,
     seen: HashSet<String>,
     downloaded: HashMap<String, std::path::PathBuf>,
+    downloads: HashMap<String, Arc<crate::file_transfer::TransferProgress>>,
     own_id: String,
     room_id: Option<String>,
     room_name: String,
@@ -338,6 +339,7 @@ impl Campfire {
             messages: vec![],
             seen: HashSet::new(),
             downloaded: HashMap::new(),
+            downloads: HashMap::new(),
             own_id: String::new(),
             room_id: None,
             room_name: String::new(),
@@ -428,6 +430,7 @@ impl Campfire {
         self.messages.clear();
         self.seen.clear();
         self.downloaded.clear();
+        self.downloads.clear();
         self.save_settings();
         self.handle = Some(network::start(
             self.paths.settings.clone(),
@@ -1241,6 +1244,9 @@ impl Campfire {
                 Event::FileSaved { id, path } => {
                     self.downloaded.insert(id, path);
                     self.status = "Файл скачан".into();
+                }
+                Event::DownloadStarted { id, progress } => {
+                    self.downloads.insert(id, progress);
                 }
                 Event::FriendRequest { peer, profile } => {
                     if !self
@@ -2534,8 +2540,10 @@ impl Campfire {
                                                     }
                                                 } else if message.author == self.own_id {
                                                     interface.small("Отправленный файл");
-                                                } else if interface.button("Скачать").clicked()
-                                                    && let Some(handle) = &self.handle
+                                                } else if crate::file_transfer::download_button(
+                                                    interface,
+                                                    self.downloads.get(&file.id),
+                                                ) && let Some(handle) = &self.handle
                                                 {
                                                     let _ = handle.commands.try_send(
                                                         Command::Download {
