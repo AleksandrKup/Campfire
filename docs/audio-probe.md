@@ -44,13 +44,20 @@ settings.json, в котором уже сохранено приглашени�
 На втором ПК:
 
 ```powershell
-./tools/run-voice-probe.ps1 -Role responder -RunId cfvoice19a -SettingsPath 'C:\Apps\Campfire\DataCampfire\Settings\settings.json'
+./tools/run-voice-probe.ps1 -Role responder -RunId cfvoice19b -SettingsPath 'C:\Apps\Campfire\DataCampfire\Settings\settings.json'
 ```
 
 На первом ПК — та же команда с -Role initiator и своим SettingsPath.
 Каталог может быть любым; это пример. При необходимости параметр
 -TargetDirectory позволяет использовать существующий Cargo target, чтобы
-не компилировать зависимости заново. Процесс ждёт второго тестового
+не компилировать зависимости заново.
+
+Скрипт пересобирает release-артефакты только пакета campfire, сохраняя кэш
+зависимостей, проверяет наличие нужного теста в EXE и свежий результат с
+правильными RunId, ролью и коммитом. Это важно при общем target нескольких
+рабочих деревьев. Не указывай каталог приложения или корень диска как target.
+
+Процесс ждёт второго тестового
 участника не более часа, затем завершает проверку; сам обмен занимает секунды.
 Не запускай две копии одной роли с одинаковым RunId одновременно.
 
