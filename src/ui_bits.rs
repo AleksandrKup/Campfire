@@ -12,12 +12,17 @@ pub const ACCENT: Color32 = Color32::from_rgb(255, 191, 119);
 pub const GREEN: Color32 = Color32::from_rgb(132, 199, 168);
 pub const RED: Color32 = Color32::from_rgb(255, 136, 128);
 
+pub(crate) fn bold_font_family() -> egui::FontFamily {
+    egui::FontFamily::Name("Segoe UI Bold".into())
+}
+
 pub fn apply_theme(context: &egui::Context) {
-    if let Some(system_directory) = std::env::var_os("SystemRoot")
-        && let Ok(font) =
-            std::fs::read(std::path::PathBuf::from(system_directory).join("Fonts/segoeui.ttf"))
+    let mut fonts = egui::FontDefinitions::default();
+    let system_fonts = std::env::var_os("SystemRoot")
+        .map(|directory| std::path::PathBuf::from(directory).join("Fonts"));
+    if let Some(directory) = &system_fonts
+        && let Ok(font) = std::fs::read(directory.join("segoeui.ttf"))
     {
-        let mut fonts = egui::FontDefinitions::default();
         let name = "Windows UI".to_owned();
         fonts
             .font_data
@@ -27,8 +32,19 @@ pub fn apply_theme(context: &egui::Context) {
             .entry(egui::FontFamily::Proportional)
             .or_default()
             .insert(0, name);
-        context.set_fonts(fonts);
     }
+    let mut bold_fonts = fonts.families[&egui::FontFamily::Proportional].clone();
+    if let Some(directory) = &system_fonts
+        && let Ok(font) = std::fs::read(directory.join("segoeuib.ttf"))
+    {
+        let name = "Windows UI Bold".to_owned();
+        fonts
+            .font_data
+            .insert(name.clone(), egui::FontData::from_owned(font).into());
+        bold_fonts.insert(0, name);
+    }
+    fonts.families.insert(bold_font_family(), bold_fonts);
+    context.set_fonts(fonts);
     context.set_visuals(egui::Visuals::dark());
     let mut style = (*context.style_of(egui::Theme::Dark)).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 7.0);
