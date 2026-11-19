@@ -302,6 +302,17 @@ impl Campfire {
                     self.chat.file_verifications.insert(id, status);
                 }
                 Event::FriendRequest { peer, profile } => {
+                    if self
+                        .settings
+                        .blocked_contacts
+                        .contains_key(&profile.address.id.to_string())
+                        || self.settings.blocks_room_peer(&peer)
+                    {
+                        if let Some(handle) = &self.room.handle {
+                            let _ = handle.commands.try_send(Command::FriendDeclined { peer });
+                        }
+                        continue;
+                    }
                     if !self
                         .settings
                         .friends

@@ -99,6 +99,7 @@ impl eframe::App for Campfire {
             self.status = status;
         }
         if !self.missed_calls_dialog
+            && self.contact_removal.is_none()
             && !self.settings_dialog
             && !self.room_dialog
             && self.profile_card.is_none()
@@ -152,7 +153,8 @@ impl eframe::App for Campfire {
                 || self.all_history.is_open()
                 || self.chat.attachments.is_open()
                 || self.call.incoming_call.is_some()
-                || self.friend_request.is_some();
+                || self.friend_request.is_some()
+                || self.contact_removal.is_some();
             let controls_visible =
                 self.fullscreen_controls
                     .visible(Instant::now(), activity, keep_visible);

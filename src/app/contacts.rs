@@ -20,6 +20,14 @@ impl Campfire {
     }
 
     pub(super) fn store_friend(&mut self, friend: crate::networking::contacts::Friend) {
+        if self
+            .settings
+            .blocked_contacts
+            .contains_key(&friend.address.id.to_string())
+            || self.settings.blocks_room_peer(&friend.room_peer)
+        {
+            return;
+        }
         if let Some(saved) = self
             .settings
             .friends
@@ -31,15 +39,21 @@ impl Campfire {
             self.settings.friends.push(friend);
         }
         self.save_settings();
-        let _ = self
-            .contacts
-            .commands
-            .try_send(crate::networking::contacts::Command::Friends(
-                self.settings.friends.clone(),
-            ));
+        self.contact_list_dirty = true;
     }
 
     pub(super) fn poll_contacts(&mut self) {
+        if self.contact_list_dirty
+            && self
+                .contacts
+                .commands
+                .try_send(crate::networking::contacts::Command::Friends(
+                    self.settings.friends.clone(),
+                ))
+                .is_ok()
+        {
+            self.contact_list_dirty = false;
+        }
         while let Ok(event) = self.contacts.events.try_recv() {
             match event {
                 crate::networking::contacts::Event::Ready(address) => {
@@ -54,6 +68,9 @@ impl Campfire {
                     name,
                     address,
                 } => {
+                    if !self.settings.accepts_contact(&id) {
+                        continue;
+                    }
                     self.friend_online.insert(id.clone(), online);
                     if !online {
                         self.clear_disconnected_incoming(&CallTarget::Contact(id.clone()));

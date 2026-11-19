@@ -90,6 +90,92 @@ fn ready(service: &Service) -> EndpointAddr {
     }
 }
 #[test]
+fn removing_a_friend_revokes_the_saved_token_and_stops_presence_updates() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!(
+            "contact-removal-test-{}",
+            crate::networking::room::random_id()
+        ));
+    std::fs::create_dir_all(&root).unwrap();
+    let service = start(root, "Receiver".into(), vec![], true);
+    let address = ready(&service);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let endpoint = crate::networking::room::loopback_endpoint_builder()
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let recipient = Friend {
+            name: "Receiver".into(),
+            address,
+            room_peer: "receiver-room".into(),
+            token: "old-token".into(),
+        };
+        service
+            .commands
+            .send(Command::Friends(vec![Friend {
+                name: "Sender".into(),
+                address: endpoint.addr(),
+                room_peer: "sender-room".into(),
+                token: recipient.token.clone(),
+            }]))
+            .await
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if exchange_contact_message(&endpoint, &recipient, ContactMessage::Ping)
+                .await
+                .is_ok()
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "Friend list was not applied");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        matching_event(&service, |event| {
+            matches!(event, Event::Online { online: true, .. })
+        });
+        service
+            .commands
+            .send(Command::Friends(vec![]))
+            .await
+            .unwrap();
+        // Wait for the command to be processed, rather than assuming its enqueue is an acknowledgement.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if exchange_contact_message(&endpoint, &recipient, ContactMessage::Ping)
+                .await
+                .is_err()
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "Removed key remained authorized");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        while service.events.try_recv().is_ok() {}
+        let creator = SecretKey::generate();
+        let invite = crate::networking::room::Invite::create(
+            creator.public().into(),
+            "x".repeat(43),
+            &creator,
+        )
+        .unwrap();
+        assert!(
+            exchange_contact_message(&endpoint, &recipient, ContactMessage::Call(invite))
+                .await
+                .is_err()
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!service.events.try_iter().any(|event| matches!(
+            event,
+            Event::Call { .. } | Event::Online { online: true, .. }
+        )));
+        endpoint.close().await;
+    });
+}
+#[test]
 fn friends_presence_is_authenticated_and_survives_outside_rooms() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target")

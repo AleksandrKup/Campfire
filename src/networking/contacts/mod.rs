@@ -176,7 +176,11 @@ async fn run_contact_service(
     loop {
         tokio::select! {
             command=commands.recv() => match command {
-                Some(Command::Friends(list)) => *friends.write().await = list,
+                Some(Command::Friends(list)) => {
+                    last_seen.retain(|identity, _| list.iter().any(|friend| friend.address.id.to_string() == *identity));
+                    online.retain(|identity, _| list.iter().any(|friend| friend.address.id.to_string() == *identity));
+                    *friends.write().await = list;
+                }
                 Some(Command::Name(name)) => {
                     *profile.write().await = name.chars().take(40).collect()
                 }
@@ -314,6 +318,7 @@ async fn run_contact_service(
                 });
             }
             Some(Update::Seen{ id,name,address } )=updates.recv() => {
+                if !friends.read().await.iter().any(|friend| friend.address.id.to_string() == id) { continue; }
                 last_seen.insert(id.clone(), Instant::now());
                 let changed = online.insert(id.clone(), true) != Some(true);
                 if changed || address.is_some() {

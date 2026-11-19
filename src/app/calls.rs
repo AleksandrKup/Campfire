@@ -229,6 +229,13 @@ impl Campfire {
         invite: Option<Invite>,
         call_id: Option<String>,
     ) {
+        let denied = match &target {
+            CallTarget::Contact(identity) => !self.settings.accepts_contact(identity),
+            CallTarget::RoomPeer(peer) => self.settings.blocks_room_peer(peer),
+        };
+        if denied {
+            return;
+        }
         if let Some(id) = &call_id
             && (self.settings.missed_calls.contains(&target, id)
                 || self

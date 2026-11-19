@@ -164,6 +164,8 @@ impl Campfire {
                                     {
                                         interface
                                             .label(RichText::new("Друг").size(10.0).color(GREEN));
+                                    } else if self.settings.blocks_room_peer(&id) {
+                                        interface.small("Контакт заблокирован");
                                     } else if self.pending_friends.contains_key(&id) {
                                         interface.small("Запрос отправлен");
                                     } else if interface
@@ -215,6 +217,21 @@ impl Campfire {
                     self.missed_calls_dialog = true;
                 }
             });
+            if !self.settings.blocked_contacts.is_empty() {
+                interface.collapsing(format!("Заблокированные · {}", self.settings.blocked_contacts.len()), |interface| {
+                    interface.label("Разблокировка разрешает новые заявки, но не восстанавливает дружбу автоматически.");
+                    let mut contacts: Vec<_> = self.settings.blocked_contacts.iter().collect();
+                    contacts.sort_by_key(|(identity, blocked)| (blocked.name.to_lowercase(), *identity));
+                    for (identity, blocked) in contacts {
+                        interface.horizontal(|interface| {
+                            interface.label(&blocked.name);
+                            if interface.button("Разблокировать").clicked() {
+                                self.actions.push(Action::UnblockContact(identity.clone()));
+                            }
+                        });
+                    }
+                });
+            }
             interface.label(RichText::new(format!("В сети: {online_count} · Всего: {}", self.settings.friends.len())).color(MUTED));
             interface.add(egui::TextEdit::singleline(&mut self.friend_search)
                 .hint_text("Найти друга").desired_width(320.0));
@@ -261,6 +278,14 @@ impl Campfire {
                                 interface.label(RichText::new(status_text).color(status_color));
                             });
                             interface.with_layout(egui::Layout::right_to_left(egui::Align::Center), |interface| {
+                                interface.menu_button("Ещё", |interface| {
+                                    for (label, block) in [("Удалить из друзей", false), ("Заблокировать", true)] {
+                                        if interface.button(label).clicked() {
+                                            self.actions.push(Action::ConfirmContactRemoval { id: friend_id.clone(), block });
+                                            interface.close();
+                                        }
+                                    }
+                                });
                                 if interface.small_button(if is_favorite { "★" } else { "☆" })
                                     .on_hover_text(if is_favorite { "Убрать из избранного" } else { "В избранное" }).clicked() {
                                     self.actions.push(Action::ToggleFavorite(friend.address.id.to_string()));
