@@ -159,6 +159,7 @@ enum Action {
     CallFriend(String),
     CancelInvitation(CallTarget),
     DismissInvitation(CallTarget),
+    JumpToMessage { room_id: String, message_id: String },
     AcceptCall,
     DeclineCall,
 }
@@ -214,6 +215,9 @@ pub struct Campfire {
     output_devices: crate::audio::DeviceList,
     actions: Vec<Action>,
     file_drop: crate::file_drop::FileDrop,
+    chat_search: crate::chat_search::ChatSearch,
+    message_scroll_target: Option<String>,
+    message_highlight: Option<(String, Instant)>,
     room_dialog: bool,
     settings_dialog: bool,
     invite_dialog: bool,
@@ -369,6 +373,9 @@ impl Campfire {
             output_devices,
             actions: vec![],
             file_drop: crate::file_drop::FileDrop::default(),
+            chat_search: crate::chat_search::ChatSearch::default(),
+            message_scroll_target: None,
+            message_highlight: None,
             room_dialog: false,
             settings_dialog: false,
             invite_dialog: false,
@@ -488,6 +495,9 @@ impl Campfire {
         self.voice_page = false;
     }
     fn leave_room(&mut self) {
+        self.chat_search.reset_room();
+        self.message_scroll_target = None;
+        self.message_highlight = None;
         self.remember_draft();
         self.draft.clear();
         self.end_call();
@@ -1387,6 +1397,21 @@ impl Campfire {
                             self.focus = None;
                         } else {
                             self.focus = Some(id);
+                        }
+                    }
+                    Action::JumpToMessage {
+                        room_id,
+                        message_id,
+                    } => {
+                        if self.room_id.as_ref() == Some(&room_id) {
+                            if self.fullscreen {
+                                self.fullscreen = false;
+                                context.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                            }
+                            self.friends_page = false;
+                            self.voice_page = false;
+                            self.message_scroll_target = Some(message_id.clone());
+                            self.message_highlight = Some((message_id, Instant::now()));
                         }
                     }
                     Action::ToggleFull => {
@@ -2422,7 +2447,7 @@ impl Campfire {
                     });
             });
         egui::ScrollArea::vertical()
-            .stick_to_bottom(true)
+            .stick_to_bottom(self.message_scroll_target.is_none())
             .auto_shrink([false, false])
             .show(interface, |interface| {
                 if self.messages.is_empty() {
@@ -2438,67 +2463,96 @@ impl Campfire {
                 }
                 for message in &self.messages {
                     interface.add_space(6.0);
-                    interface.horizontal_top(|interface| {
-                        interface_components::avatar(
-                            interface,
-                            &message.name,
-                            &message.author,
-                            36.0,
-                            false,
-                        );
-                        interface.vertical(|interface| {
-                            interface.horizontal(|interface| {
-                                interface.label(RichText::new(&message.name).strong());
-                                let time = crate::message_time::format_message_time(
-                                    message.timestamp,
-                                    jiff::tz::TimeZone::system(),
-                                );
-                                interface.label(RichText::new(time).size(11.0).color(MUTED));
-                            });
-                            if !message.text.is_empty() {
-                                interface.label(&message.text);
-                            }
-                            if let Some(file) = &message.attachment {
-                                egui::Frame::new()
-                                    .fill(Color32::from_rgb(35, 36, 42))
-                                    .stroke(Stroke::new(1.0, Color32::from_rgb(52, 53, 60)))
-                                    .corner_radius(7)
-                                    .inner_margin(12)
-                                    .show(interface, |interface| {
-                                        interface.label(
-                                            RichText::new(&file.name)
-                                                .color(Color32::from_rgb(121, 173, 242)),
-                                        );
-                                        let size = if file.size < 1024 {
-                                            format!("{} Б", file.size)
-                                        } else if file.size < 1_048_576 {
-                                            format!("{:.1} КБ", file.size as f64 / 1024.0)
-                                        } else if file.size < 1_073_741_824 {
-                                            format!("{:.2} МБ", file.size as f64 / 1_048_576.0)
-                                        } else {
-                                            format!("{:.2} ГБ", file.size as f64 / 1_073_741_824.0)
-                                        };
-                                        interface
-                                            .label(RichText::new(size).size(11.0).color(MUTED));
-                                        if let Some(path) = self.downloaded.get(&file.id) {
-                                            if interface.small_button("Показать в папке").clicked()
-                                            {
-                                                self.actions.push(Action::Reveal(path.clone()));
-                                            }
-                                        } else if message.author == self.own_id {
-                                            interface.small("Отправленный файл");
-                                        } else if interface.button("Скачать").clicked()
-                                            && let Some(handle) = &self.handle
-                                        {
-                                            let _ = handle.commands.try_send(Command::Download {
-                                                peer: message.author.clone(),
-                                                attachment: file.clone(),
-                                            });
-                                        }
-                                    });
-                            }
-                        });
+                    let highlight = self.message_highlight.as_ref().is_some_and(|(id, time)| {
+                        id == &message.id && time.elapsed() < Duration::from_secs(6)
                     });
+                    let row = egui::Frame::new()
+                        .fill(if highlight {
+                            Color32::from_rgb(59, 48, 31)
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .inner_margin(4)
+                        .show(interface, |interface| {
+                            interface.horizontal_top(|interface| {
+                                interface_components::avatar(
+                                    interface,
+                                    &message.name,
+                                    &message.author,
+                                    36.0,
+                                    false,
+                                );
+                                interface.vertical(|interface| {
+                                    interface.horizontal(|interface| {
+                                        interface.label(RichText::new(&message.name).strong());
+                                        let time = crate::message_time::format_message_time(
+                                            message.timestamp,
+                                            jiff::tz::TimeZone::system(),
+                                        );
+                                        interface
+                                            .label(RichText::new(time).size(11.0).color(MUTED));
+                                    });
+                                    if !message.text.is_empty() {
+                                        interface.label(&message.text);
+                                    }
+                                    if let Some(file) = &message.attachment {
+                                        egui::Frame::new()
+                                            .fill(Color32::from_rgb(35, 36, 42))
+                                            .stroke(Stroke::new(1.0, Color32::from_rgb(52, 53, 60)))
+                                            .corner_radius(7)
+                                            .inner_margin(12)
+                                            .show(interface, |interface| {
+                                                interface.label(
+                                                    RichText::new(&file.name)
+                                                        .color(Color32::from_rgb(121, 173, 242)),
+                                                );
+                                                let size = if file.size < 1024 {
+                                                    format!("{} Б", file.size)
+                                                } else if file.size < 1_048_576 {
+                                                    format!("{:.1} КБ", file.size as f64 / 1024.0)
+                                                } else if file.size < 1_073_741_824 {
+                                                    format!(
+                                                        "{:.2} МБ",
+                                                        file.size as f64 / 1_048_576.0
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "{:.2} ГБ",
+                                                        file.size as f64 / 1_073_741_824.0
+                                                    )
+                                                };
+                                                interface.label(
+                                                    RichText::new(size).size(11.0).color(MUTED),
+                                                );
+                                                if let Some(path) = self.downloaded.get(&file.id) {
+                                                    if interface
+                                                        .small_button("Показать в папке")
+                                                        .clicked()
+                                                    {
+                                                        self.actions
+                                                            .push(Action::Reveal(path.clone()));
+                                                    }
+                                                } else if message.author == self.own_id {
+                                                    interface.small("Отправленный файл");
+                                                } else if interface.button("Скачать").clicked()
+                                                    && let Some(handle) = &self.handle
+                                                {
+                                                    let _ = handle.commands.try_send(
+                                                        Command::Download {
+                                                            peer: message.author.clone(),
+                                                            attachment: file.clone(),
+                                                        },
+                                                    );
+                                                }
+                                            });
+                                    }
+                                });
+                            });
+                        });
+                    if self.message_scroll_target.as_ref() == Some(&message.id) {
+                        row.response.scroll_to_me(Some(egui::Align::Center));
+                        self.message_scroll_target = None;
+                    }
                 }
             });
     }
@@ -2721,6 +2775,14 @@ impl Campfire {
                                         && interface.button("Позвонить").clicked()
                                     {
                                         self.actions.push(Action::CallRoom);
+                                    }
+                                    if self.room_id.is_some()
+                                        && interface
+                                            .button("Поиск")
+                                            .on_hover_text("Поиск в истории · Ctrl+F")
+                                            .clicked()
+                                    {
+                                        self.chat_search.open();
                                     }
                                 },
                             );
@@ -3212,6 +3274,11 @@ impl eframe::App for Campfire {
         ));
     }
     fn ui(&mut self, interface: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if interface.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F))
+            && self.room_id.is_some()
+        {
+            self.chat_search.open();
+        }
         let room = self
             .room_id
             .as_deref()
@@ -3222,7 +3289,9 @@ impl eframe::App for Campfire {
             self.status = status;
         }
         if interface.input(|input_state| input_state.key_pressed(egui::Key::Escape)) {
-            if self.fullscreen {
+            if self.chat_search.is_open() {
+                self.chat_search.close();
+            } else if self.fullscreen {
                 self.actions.push(Action::ToggleFull);
             } else {
                 self.focus = None;
@@ -3265,6 +3334,7 @@ impl eframe::App for Campfire {
                 || self.invite_dialog
                 || self.room_dialog
                 || self.file_drop.pending.is_some()
+                || self.chat_search.is_open()
                 || self.incoming_call.is_some()
                 || self.friend_request.is_some();
             let controls_visible =
@@ -3320,6 +3390,18 @@ impl eframe::App for Campfire {
             }
         }
         self.dialogs(interface.ctx());
+        if let Some((room_id, message_id)) = self.chat_search.show(
+            interface.ctx(),
+            self.room_id
+                .as_deref()
+                .map(|room_id| (room_id, self.room_name.as_str())),
+            &self.messages,
+        ) {
+            self.actions.push(Action::JumpToMessage {
+                room_id,
+                message_id,
+            });
+        }
         if let Some(pending) = self.file_drop.show(interface.ctx(), room_open) {
             if self.room_id.as_ref() == Some(&pending.room_id)
                 && let Some(handle) = &self.handle
