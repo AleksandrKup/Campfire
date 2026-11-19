@@ -5,7 +5,9 @@ use serde_json::value::RawValue;
 use std::{fs, io::Read, path::Path};
 use zeroize::{Zeroize, Zeroizing};
 
-const MAX_PROFILE_BYTES: u64 = 16 * 1024 * 1024;
+use crate::profile_backup::{
+    MAX_PROFILE_CIPHERTEXT_BYTES, MAX_PROFILE_PLAINTEXT_BYTES, MAX_SCRYPT_WORK_FACTOR,
+};
 const PENDING_PROFILE: &str = "profile-import.pending.json";
 
 #[derive(Deserialize)]
@@ -55,7 +57,7 @@ impl PreparedProfile {
 
 fn decode(payload: &str) -> Result<Payload<'_>> {
     ensure!(
-        payload.len() as u64 <= MAX_PROFILE_BYTES,
+        payload.len() as u64 <= MAX_PROFILE_PLAINTEXT_BYTES,
         "Профиль слишком большой"
     );
     let decoded: Payload<'_> =
@@ -73,7 +75,10 @@ fn decode(payload: &str) -> Result<Payload<'_>> {
 
 /// Decrypt and authenticate the entire stream before exposing a preview.
 pub(crate) fn inspect(path: &Path, password: SecretString) -> Result<PreparedProfile> {
-    let ciphertext = read_bounded(fs::File::open(path).context("Не удалось открыть копию")?)?;
+    let ciphertext = read_bounded(
+        fs::File::open(path).context("Не удалось открыть копию")?,
+        MAX_PROFILE_CIPHERTEXT_BYTES,
+    )?;
     let decryptor =
         age::Decryptor::new(&ciphertext[..]).context("Не удалось прочитать зашифрованную копию")?;
     ensure!(
@@ -81,11 +86,18 @@ pub(crate) fn inspect(path: &Path, password: SecretString) -> Result<PreparedPro
         "Для этой копии требуется пароль Campfire"
     );
     let mut identity = age::scrypt::Identity::new(password);
-    identity.set_max_work_factor(20);
-    let reader = decryptor
-        .decrypt(std::iter::once(&identity as &dyn age::Identity))
-        .context("Неверный пароль или повреждённая копия")?;
-    let mut plaintext = read_bounded(reader).context("Не удалось проверить целостность копии")?;
+    identity.set_max_work_factor(MAX_SCRYPT_WORK_FACTOR);
+    let reader = match decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)) {
+        Ok(reader) => reader,
+        Err(age::DecryptError::ExcessiveWork { required, .. }) => {
+            anyhow::bail!(
+                "Сложность шифрования этой копии превышает поддерживаемый предел ({required} вместо максимум {MAX_SCRYPT_WORK_FACTOR}). Пароль не проверялся; профиль не изменён"
+            );
+        }
+        Err(error) => return Err(error).context("Неверный пароль или повреждённая копия"),
+    };
+    let mut plaintext = read_bounded(reader, MAX_PROFILE_PLAINTEXT_BYTES)
+        .context("Не удалось проверить целостность копии")?;
     let text = match String::from_utf8(std::mem::take(&mut *plaintext)) {
         Ok(text) => Zeroizing::new(text),
         Err(error) => {
@@ -96,11 +108,11 @@ pub(crate) fn inspect(path: &Path, password: SecretString) -> Result<PreparedPro
     PreparedProfile::validate(text)
 }
 
-fn read_bounded(reader: impl Read) -> Result<Zeroizing<Vec<u8>>> {
+fn read_bounded(reader: impl Read, maximum_bytes: u64) -> Result<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(Vec::new());
-    reader.take(MAX_PROFILE_BYTES + 1).read_to_end(&mut bytes)?;
+    reader.take(maximum_bytes + 1).read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() as u64 <= MAX_PROFILE_BYTES,
+        bytes.len() as u64 <= maximum_bytes,
         "Профиль слишком большой"
     );
     Ok(bytes)
@@ -150,7 +162,7 @@ pub(crate) fn apply_pending(directory: &Path) -> Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error).context("Журнал восстановления недоступен"),
     };
-    let bytes = read_bounded(file)?;
+    let bytes = read_bounded(file, MAX_PROFILE_PLAINTEXT_BYTES)?;
     let text = std::str::from_utf8(&bytes).context("Журнал восстановления повреждён")?;
     let payload = decode(text)?;
     crate::app::validate_import_settings(payload.settings.get())?;
@@ -250,6 +262,18 @@ mod tests {
         let damaged_path = paths.root.join("damaged.age");
         fs::write(&damaged_path, damaged)?;
         assert!(inspect(&damaged_path, password()).is_err());
+        let mut excessive_work = fs::read(&backup)?;
+        let factor = excessive_work
+            .windows(4)
+            .position(|bytes| bytes == b" 18\n")
+            .context("Missing export work factor")?;
+        excessive_work[factor + 1..factor + 3].copy_from_slice(b"21");
+        let expensive_path = paths.root.join("excessive-work.age");
+        fs::write(&expensive_path, excessive_work)?;
+        let failure = inspect(&expensive_path, password())
+            .err()
+            .context("Expected work factor rejection")?;
+        assert!(failure.to_string().contains("Сложность шифрования"));
         assert!(!paths.settings.join(PENDING_PROFILE).exists());
         let prepared = inspect(&backup, password())?;
         assert_eq!(prepared.name, "Восстановленный профиль");
