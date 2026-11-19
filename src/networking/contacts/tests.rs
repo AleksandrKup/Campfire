@@ -70,7 +70,7 @@ fn readable_address_name_preserves_contact_wire_format() {
     let restored: ContactReply = serde_json::from_value(serialized).unwrap();
     assert_eq!(restored.address, address);
 }
-fn matching_event(service: &Service, predicate: impl Fn(&Event) -> bool) -> Event {
+pub(super) fn matching_event(service: &Service, predicate: impl Fn(&Event) -> bool) -> Event {
     let deadline = Instant::now() + Duration::from_secs(6);
     while Instant::now() < deadline {
         if let Ok(event) = service.events.recv_timeout(Duration::from_millis(100))
@@ -81,7 +81,7 @@ fn matching_event(service: &Service, predicate: impl Fn(&Event) -> bool) -> Even
     }
     panic!("Expected contact event did not arrive");
 }
-fn ready(service: &Service) -> EndpointAddr {
+pub(super) fn ready(service: &Service) -> EndpointAddr {
     loop {
         if let Event::Ready(address) = service
             .events

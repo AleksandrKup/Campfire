@@ -193,7 +193,13 @@ struct RoomChannels {
     screen: mpsc::Receiver<Bytes>,
     screen_events: standard_channel::SyncSender<(String, Bytes)>,
 }
-pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: bool) -> RoomHandle {
+pub fn start(
+    settings: PathBuf,
+    name: String,
+    invite: Option<Invite>,
+    mode: impl Into<crate::networking::mode::EndpointMode>,
+) -> RoomHandle {
+    let mode = mode.into();
     let (commands, receiver) = mpsc::channel(64);
     let (events, event_receiver) = standard_channel::channel();
     let (audio, audio_receiver) = mpsc::channel(8);
@@ -212,7 +218,7 @@ pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: boo
                 settings,
                 name,
                 invite,
-                local,
+                mode,
                 RoomChannels {
                     commands: receiver,
                     events: events.clone(),

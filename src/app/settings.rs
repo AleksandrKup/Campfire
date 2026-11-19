@@ -151,6 +151,7 @@ impl Campfire {
             );
             self.set_interface_scale(interface.ctx(), scale);
         });
+        self.draw_network_settings(interface);
         settings_ui::section(interface, "Диагностика", |interface| {
             interface.label("Версия приложения, настройки медиа и счётчики текущего сеанса.");
             if interface.button("Сохранить отчёт").clicked() {
