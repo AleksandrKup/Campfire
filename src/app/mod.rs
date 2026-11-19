@@ -21,6 +21,7 @@ mod settings;
 mod share_preview;
 mod sharing;
 mod shortcuts;
+mod stream_viewers;
 mod unread_messages;
 mod voice_settings;
 
