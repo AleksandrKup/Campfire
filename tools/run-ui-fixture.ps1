@@ -1,6 +1,7 @@
 param(
     [ValidatePattern('^[A-Za-z0-9_-]{1,32}$')][string]$FixtureName = 'smoke',
     [string]$TargetDirectory,
+    [ValidateSet('debug', 'release')][string]$BuildProfile = 'debug',
     [ValidateSet('standard', 'attachments', 'gallery', 'admission', 'invitations', 'tiles', 'history', 'import', 'people', 'retention')][string]$Scenario = 'standard',
     [switch]$Wait
 )
@@ -19,10 +20,16 @@ if ($running) { throw 'This GUI test profile is already open' }
 Push-Location -LiteralPath $projectRoot
 try {
     # Rebuild only this package; keep dependency caches and every profile.
-    cargo clean --package campfire --release --target-dir $buildTarget
+    $cleanupArguments = @('clean', '--package', 'campfire', '--target-dir', $buildTarget)
+    if ($BuildProfile -eq 'release') { $cleanupArguments += '--release' }
+    cargo @cleanupArguments
     if ($LASTEXITCODE -ne 0) { throw 'Package cleanup failed' }
-    $messages = @(cargo test --release --locked --no-run --message-format=json --target-dir $buildTarget)
+    $buildArguments = @('test', '--locked', '--no-run', '--message-format=json', '--target-dir', $buildTarget)
+    if ($BuildProfile -eq 'release') { $buildArguments += '--release' }
+    $buildTimer = [Diagnostics.Stopwatch]::StartNew()
+    $messages = @(cargo @buildArguments)
     if ($LASTEXITCODE -ne 0) { throw 'GUI fixture compilation failed' }
+    $buildTimer.Stop()
     $artifacts = @(
         foreach ($line in $messages) {
             $artifact = $line | ConvertFrom-Json
@@ -59,5 +66,5 @@ try {
     if ($Wait) { $parameters.Wait = $true }
     $process = Start-Process @parameters
     if ($Wait -and $process.ExitCode -ne 0) { throw 'GUI fixture failed; inspect DataCampfire/Settings/Diagnostics' }
-    [pscustomobject]@{ProcessId=$process.Id;Executable=$runner;DataDirectory=(Join-Path $fixture 'DataCampfire')}
+    [pscustomobject]@{ProcessId=$process.Id;Executable=$runner;DataDirectory=(Join-Path $fixture 'DataCampfire');BuildProfile=$BuildProfile;BuildSeconds=[Math]::Round($buildTimer.Elapsed.TotalSeconds,2)}
 } finally { Pop-Location }
