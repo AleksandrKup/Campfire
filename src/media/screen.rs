@@ -168,7 +168,7 @@ impl Sharing {
             })();
             if let Err(error) = result {
                 eprintln!("capture: {error:#}");
-                let _ = error_sender.send(format!("Не удалось продолжить трансляцию: {error}"));
+                let _ = error_sender.send(error.to_string());
             }
         });
         PendingSharing {

@@ -120,7 +120,12 @@ impl Campfire {
             return;
         };
         if let Some(error) = error {
-            self.status = error;
+            let message = if self.sharing.is_some() {
+                "Не удалось сменить источник. Прежний источник продолжает работать."
+            } else {
+                "Не удалось начать трансляцию."
+            };
+            self.status = format!("{message} {error}");
             return;
         }
         let replacing = self.sharing.is_some();

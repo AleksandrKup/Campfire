@@ -86,7 +86,7 @@ impl Campfire {
         if let Some(sharing) = &self.sharing
             && let Ok(error) = sharing.errors.try_recv()
         {
-            self.status = error;
+            self.status = format!("Трансляция прервана. {error}");
             self.stop_share();
         }
         if let Some(capture) = &self.desktop_audio
