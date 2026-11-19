@@ -163,7 +163,7 @@ async fn run_contact_service(
         Err(error) => return Err(error.into()),
     };
     let builder = if local {
-        Endpoint::builder(presets::Minimal)
+        crate::network::loopback_endpoint_builder()?
     } else {
         Endpoint::builder(presets::N0)
     };

@@ -3,8 +3,7 @@
 /Data/
 /DataCampfire/
 **/DataCampfire/
-/dist/*.exe
-/dist/DataCampfire/
+/dist/
 /downloads/
 /logs/
 .env
