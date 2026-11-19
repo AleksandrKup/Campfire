@@ -140,6 +140,7 @@ pub(crate) fn load_settings(
 }
 
 enum Action {
+    ExportDiagnostics,
     Create,
     Join,
     SelectRoom(usize),
@@ -197,6 +198,7 @@ enum Tile {
 }
 pub struct Campfire {
     paths: DataPaths,
+    diagnostic_report: Option<std::path::PathBuf>,
     settings: Settings,
     handle: Option<RoomHandle>,
     members: Vec<Member>,
@@ -350,6 +352,7 @@ impl Campfire {
             exiting: false,
             talk_gate: crate::talk_shortcut::TalkGate::default(),
             paths,
+            diagnostic_report: None,
             settings,
             handle: None,
             members: vec![],
@@ -1378,6 +1381,59 @@ impl Campfire {
         for action in std::mem::take(&mut self.actions) {
             let result = (|| -> anyhow::Result<()> {
                 match action {
+                    Action::ExportDiagnostics => {
+                        let activation = self.effective_voice_activation();
+                        let report = crate::diagnostics::DiagnosticReport::new(
+                            crate::diagnostics::SessionSnapshot {
+                                room_connected: self.room_id.is_some(),
+                                saved_rooms_count: self.settings.rooms.len(),
+                                saved_friends_count: self.settings.friends.len(),
+                                online_friends_count: self
+                                    .friend_online
+                                    .values()
+                                    .filter(|online| **online)
+                                    .count(),
+                                room_members_count: self.members.len(),
+                                voice_members_count: self
+                                    .members
+                                    .iter()
+                                    .filter(|member| member.presence.voice)
+                                    .count(),
+                                loaded_messages_count: self.messages.len(),
+                                active_downloads_count: self
+                                    .downloads
+                                    .values()
+                                    .filter(|progress| progress.snapshot().phase.active())
+                                    .count(),
+                                video_players_count: self.players.len(),
+                            },
+                            crate::diagnostics::AudioSnapshot {
+                                voice_connected: self.in_voice,
+                                microphone_muted: self.muted,
+                                output_muted: self.deafened,
+                                input_gain_percent: self.settings.microphone_gain_percent,
+                                custom_input_device: !self.settings.input_device.is_empty(),
+                                custom_output_device: !self.settings.output_device.is_empty(),
+                                push_to_talk: self.settings.push_to_talk,
+                                voice_activation_effective: activation.enabled,
+                                activation_threshold_decibels: activation.threshold_decibels,
+                                activation_release_milliseconds: activation.release_milliseconds,
+                                local_microphone_check_active: self.microphone_check.is_some(),
+                            },
+                            crate::diagnostics::ScreenSnapshot {
+                                sharing: self.sharing.is_some(),
+                                system_audio_active: self.desktop_audio.is_some(),
+                                configured_frames_per_second: self
+                                    .settings
+                                    .screen_frames_per_second,
+                                configured_megabits_per_second: self
+                                    .settings
+                                    .screen_megabits_per_second,
+                            },
+                        );
+                        self.diagnostic_report = Some(report.save(&self.paths.settings)?);
+                        self.status = "Диагностика сохранена".into();
+                    }
                     Action::Create => {
                         let name = self
                             .new_room_name
@@ -3123,6 +3179,17 @@ impl Campfire {
     }
 
     fn draw_application_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(interface, "Диагностика", |interface| {
+            interface.label("Версия приложения, настройки медиа и счётчики текущего сеанса.");
+            if interface.button("Сохранить отчёт").clicked() {
+                self.actions.push(Action::ExportDiagnostics);
+            }
+            if let Some(path) = &self.diagnostic_report
+                && interface.button("Показать отчёт в папке").clicked()
+            {
+                self.actions.push(Action::Reveal(path.clone()));
+            }
+        });
         settings_ui::section(interface, "Анимации", |interface| {
             if settings_ui::row(
                 interface,

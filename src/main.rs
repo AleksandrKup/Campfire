@@ -15,6 +15,7 @@ mod connection_status;
 mod contacts;
 mod desktop_audio;
 mod desktop_integration;
+mod diagnostics;
 mod file_drop;
 mod file_transfer;
 mod files;
