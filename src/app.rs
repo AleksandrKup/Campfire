@@ -768,6 +768,12 @@ impl Campfire {
                     if !self.seen.insert(message.id.clone()) {
                         continue;
                     }
+                    if message.author == self.own_id
+                        && message.attachment.is_some()
+                        && self.status == "Подготовка файла…"
+                    {
+                        self.status.clear();
+                    }
                     if let Some(room) = &self.room_id {
                         let result = (|| -> anyhow::Result<()> {
                             let mut file = OpenOptions::new()
