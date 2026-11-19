@@ -53,6 +53,7 @@ impl Campfire {
         }
         if close || page != SettingsPage::Profile {
             self.profile_backup.form.clear();
+            self.profile_import.clear();
         }
     }
 
@@ -76,6 +77,7 @@ impl Campfire {
             }
         });
         self.draw_profile_backup(interface);
+        self.draw_profile_import(interface);
     }
 
     fn draw_application_settings(&mut self, interface: &mut egui::Ui) {
