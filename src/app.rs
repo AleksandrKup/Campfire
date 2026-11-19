@@ -42,6 +42,7 @@ pub(crate) struct Settings {
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
     close_to_tray: bool,
+    reduced_motion: bool,
     panel_widths: crate::panel_widths::PanelWidths,
     notification_sounds: crate::notification_sounds::NotificationPreferences,
     name: String,
@@ -72,6 +73,7 @@ impl Default for Settings {
             schema_version: 1,
             extra: HashMap::new(),
             close_to_tray: false,
+            reduced_motion: false,
             panel_widths: crate::panel_widths::PanelWidths::default(),
             notification_sounds: crate::notification_sounds::NotificationPreferences::default(),
             name: String::new(),
@@ -269,6 +271,7 @@ impl Campfire {
             .egui_ctx
             .set_style_of(egui::Theme::Dark, style);
         let mut settings = loaded_settings.value;
+        crate::interface_motion::apply(&creation_context.egui_ctx, settings.reduced_motion);
         let status = [loaded_settings.notice, window_preferences.take_notice()]
             .into_iter()
             .flatten()
@@ -3035,6 +3038,17 @@ impl Campfire {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(context, |interface| {
                     interface.heading("Профиль");
+                    if interface
+                        .checkbox(
+                            &mut self.settings.reduced_motion,
+                            "Отключить анимации интерфейса",
+                        )
+                        .on_hover_text("Переходы и прокрутка без плавного движения")
+                        .changed()
+                    {
+                        crate::interface_motion::apply(context, self.settings.reduced_motion);
+                        self.settings_changed_at = Some(Instant::now());
+                    }
                     let mut startup = crate::desktop_integration::startup_enabled();
                     if interface
                         .checkbox(&mut startup, "Запускать Campfire с Windows")

@@ -12,6 +12,7 @@ mod file_drop;
 mod files;
 mod friend_views;
 mod fullscreen_controls;
+mod interface_motion;
 mod message_time;
 mod microphone_check;
 mod network;
