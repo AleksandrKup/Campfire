@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod call_states;
 mod chat_drafts;
+mod chat_search;
 mod contacts;
 mod desktop_audio;
 mod desktop_integration;
