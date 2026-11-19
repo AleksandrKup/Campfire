@@ -233,15 +233,17 @@ mod tests {
             })
             .collect();
         let own_id = members[0].address.id.to_string();
-        let mut settings = super::super::Settings::default();
-        settings.friends = (6..=10)
-            .map(|index| Friend {
-                name: "Одинаковое имя".into(),
-                address: address(index),
-                room_peer: "old-room-key".into(),
-                token: "synthetic-token".into(),
-            })
-            .collect();
+        let mut settings = super::super::Settings {
+            friends: (6..=10)
+                .map(|index| Friend {
+                    name: "Одинаковое имя".into(),
+                    address: address(index),
+                    room_peer: "old-room-key".into(),
+                    token: "synthetic-token".into(),
+                })
+                .collect(),
+            ..Default::default()
+        };
         for (identity, peer) in [
             (address(8).id.to_string(), "unused".into()),
             (
