@@ -62,6 +62,54 @@ pub fn show(interface: &mut egui::Ui, status: Option<ConnectionStatus>) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "Requires a reachable relay; uses two synthetic endpoints on this PC"]
+    async fn selected_relay_path_is_reported_when_ip_is_disabled() -> anyhow::Result<()> {
+        use anyhow::Context;
+        use iroh::{Endpoint, endpoint::presets};
+
+        const PROTOCOL: &[u8] = b"campfire/route-test/1";
+        let host = Endpoint::builder(presets::N0)
+            .clear_ip_transports()
+            .alpns(vec![PROTOCOL.to_vec()])
+            .bind()
+            .await?;
+        let guest = Endpoint::builder(presets::N0)
+            .clear_ip_transports()
+            .bind()
+            .await?;
+        let result = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(host.online(), guest.online());
+            let accepting = async {
+                host.accept()
+                    .await
+                    .context("Relay host closed")?
+                    .await
+                    .map_err(anyhow::Error::from)
+            };
+            let (accepted, connected) =
+                tokio::join!(accepting, guest.connect(host.addr(), PROTOCOL));
+            let accepted = accepted?;
+            let connected = connected?;
+            for connection in [&accepted, &connected] {
+                let status = ConnectionStatus::sample(connection);
+                anyhow::ensure!(
+                    status.route == Route::Relay,
+                    "Selected path was not a relay"
+                );
+                anyhow::ensure!(
+                    status.round_trip.is_some(),
+                    "Selected path has no RTT estimate"
+                );
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+        .await;
+        host.close().await;
+        guest.close().await;
+        result.context("Synthetic relay connection timed out")?
+    }
+
     #[test]
     fn stale_route_and_submillisecond_measurement_are_not_misleading() {
         let now = Instant::now();
