@@ -43,6 +43,7 @@ pub(crate) struct Settings {
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
     close_to_tray: bool,
+    reduced_motion: bool,
     chat_density: crate::chat_layout::ChatDensity,
     panel_widths: crate::panel_widths::PanelWidths,
     notification_sounds: crate::notification_sounds::NotificationPreferences,
@@ -76,6 +77,7 @@ impl Default for Settings {
             schema_version: 1,
             extra: HashMap::new(),
             close_to_tray: false,
+            reduced_motion: false,
             chat_density: crate::chat_layout::ChatDensity::default(),
             panel_widths: crate::panel_widths::PanelWidths::default(),
             notification_sounds: crate::notification_sounds::NotificationPreferences::default(),
@@ -280,6 +282,7 @@ impl Campfire {
         interface_components::apply_theme(&creation_context.egui_ctx);
         let chat_media = crate::chat_media::ChatMediaPicker::new(paths.root.join("Media"));
         let mut settings = loaded_settings.value;
+        crate::interface_motion::apply(&creation_context.egui_ctx, settings.reduced_motion);
         let status = [loaded_settings.notice, window_preferences.take_notice()]
             .into_iter()
             .flatten()
@@ -3093,6 +3096,23 @@ impl Campfire {
     }
 
     fn draw_application_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(interface, "Анимации", |interface| {
+            if settings_ui::row(
+                interface,
+                "Отключить анимации",
+                "Мгновенные переходы и прокрутка.",
+                |interface, _| {
+                    settings_ui::toggle(
+                        interface,
+                        "Отключить анимации",
+                        &mut self.settings.reduced_motion,
+                    )
+                },
+            ) {
+                crate::interface_motion::apply(interface.ctx(), self.settings.reduced_motion);
+                self.settings_changed_at = Some(Instant::now());
+            }
+        });
         settings_ui::section(interface, "Отображение чата", |interface| {
             if settings_ui::row(
                 interface,
