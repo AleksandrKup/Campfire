@@ -366,6 +366,15 @@ pub(super) fn run_mesh_scenario(peer_count: usize) {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    println!(
+        "All {peer_count} node transport checks completed before final cleanup in {:.2}s",
+        started.elapsed().as_secs_f64()
+    );
+    // Stop the remaining test nodes together. Otherwise still-running peers
+    // keep retrying the cached addresses of nodes being shut down serially.
+    for handle in &handles {
+        let _ = handle.commands.blocking_send(Command::Stop);
+    }
     for handle in &handles {
         handle.stop_and_wait().unwrap();
     }

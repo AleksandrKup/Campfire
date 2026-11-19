@@ -103,7 +103,7 @@ pub(crate) async fn bind_profile_endpoint(
         match builder.bind().await {
             Ok(endpoint) => break Ok(endpoint),
             Err(error) => {
-                if saved.is_none() || attempt == 10 {
+                if saved.is_none() || attempt == 50 {
                     break Err(error);
                 }
                 attempt += 1;

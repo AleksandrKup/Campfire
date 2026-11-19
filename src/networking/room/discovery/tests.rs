@@ -1,0 +1,173 @@
+use super::*;
+use iroh::SecretKey;
+
+struct Fixture {
+    root: PathBuf,
+    room: String,
+    own: PublicKey,
+}
+impl Fixture {
+    fn new() -> Self {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!(
+                "peer-discovery-{}",
+                crate::networking::room::random_id()
+            ));
+        std::fs::create_dir_all(&root).unwrap();
+        Self {
+            root,
+            room: "a".repeat(64),
+            own: SecretKey::generate().public(),
+        }
+    }
+    fn directory(&self) -> PeerDirectory {
+        PeerDirectory::load(&self.root, self.room.clone(), self.own).unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        assert!(
+            self.root
+                .starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"))
+        );
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+fn route() -> EndpointAddr {
+    EndpointAddr::new(SecretKey::generate().public())
+        .with_ip_addr("127.0.0.1:43210".parse().unwrap())
+}
+
+#[test]
+fn only_authenticated_routes_are_persisted_and_cache_cannot_cross_rooms_or_future_versions() {
+    let fixture = Fixture::new();
+    let mut directory = fixture.directory();
+    let advertised = route();
+    let confirmed = route();
+    directory.observe_roster([advertised.clone()]);
+    directory.flush().unwrap();
+    assert!(!directory.path.exists());
+    directory.remember_authenticated(confirmed.clone());
+    directory.flush().unwrap();
+    let loaded = fixture.directory();
+    assert!(loaded.confirmed.contains_key(&confirmed.id));
+    assert!(!loaded.confirmed.contains_key(&advertised.id));
+    for (version, room) in [(2, fixture.room.clone()), (1, "b".repeat(64))] {
+        let saved = SavedDirectory {
+            schema_version: version,
+            room_id: room,
+            routes: vec![ConfirmedRoute {
+                address: confirmed.clone(),
+                confirmed_at: super::super::timestamp(),
+            }],
+        };
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        std::fs::write(&directory.path, &bytes).unwrap();
+        let mut invalid = fixture.directory();
+        assert!(invalid.confirmed.is_empty());
+        assert!(invalid.notice().is_some());
+        invalid.remember_authenticated(route());
+        invalid.flush().unwrap();
+        assert_eq!(std::fs::read(&directory.path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn retries_use_backoff_and_give_untried_candidates_a_turn_without_dialing_self() {
+    let fixture = Fixture::new();
+    let mut directory = fixture.directory();
+    let candidates: Vec<_> = (0..12).map(|_| route()).collect();
+    directory.observe_roster(candidates.clone());
+    directory.observe_roster([
+        EndpointAddr::new(fixture.own).with_ip_addr("127.0.0.1:12345".parse().unwrap())
+    ]);
+    let start = Instant::now();
+    let first = directory.pending_at(|_| true, 8, start);
+    let second = directory.pending_at(|_| true, 8, start);
+    assert_eq!(first.len(), 8);
+    assert_eq!(second.len(), 4);
+    assert!(
+        !second
+            .iter()
+            .any(|route| first.iter().any(|previous| previous.id == route.id))
+    );
+    assert!(
+        directory
+            .pending_at(|_| true, 8, start + Duration::from_secs(3))
+            .is_empty()
+    );
+    assert_eq!(
+        directory
+            .pending_at(|_| true, 12, start + Duration::from_secs(4))
+            .len(),
+        12
+    );
+    assert!(
+        directory
+            .pending_at(|_| true, 8, start + Duration::from_secs(11))
+            .is_empty()
+    );
+    assert_eq!(
+        directory
+            .pending_at(
+                |key| *key == candidates[0].id,
+                8,
+                start + Duration::from_secs(12)
+            )
+            .len(),
+        1
+    );
+    directory.remember_authenticated(candidates[0].clone());
+    assert_eq!(
+        directory
+            .pending_at(
+                |key| *key == candidates[0].id,
+                8,
+                start + Duration::from_secs(12)
+            )
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn stale_and_oversized_caches_are_bounded_and_do_not_replace_future_data() {
+    let fixture = Fixture::new();
+    let mut directory = fixture.directory();
+    let now = super::super::timestamp();
+    directory.remember_at(route(), now - CACHE_LIFETIME_SECONDS);
+    directory.trim(now);
+    assert!(directory.confirmed.is_empty());
+    directory.remember_at(route(), now);
+    directory.flush().unwrap();
+    let oversized = vec![b'x'; MAX_CACHE_BYTES as usize + 1];
+    std::fs::write(&directory.path, &oversized).unwrap();
+    let mut loaded = fixture.directory();
+    assert!(loaded.notice().is_some());
+    assert!(loaded.confirmed.is_empty());
+    loaded.remember_authenticated(route());
+    loaded.flush().unwrap();
+    assert_eq!(std::fs::read(&directory.path).unwrap(), oversized);
+}
+
+#[test]
+fn large_confirmed_route_sets_are_saved_within_the_readable_file_budget() {
+    let fixture = Fixture::new();
+    let mut directory = fixture.directory();
+    let relay: iroh::RelayUrl = format!("https://relay.invalid/{}/", "x".repeat(3500))
+        .parse()
+        .unwrap();
+    for _ in 0..256 {
+        directory.remember_authenticated(
+            EndpointAddr::new(SecretKey::generate().public()).with_relay_url(relay.clone()),
+        );
+    }
+    assert_eq!(directory.confirmed.len(), 256);
+    directory.flush().unwrap();
+    assert!(std::fs::metadata(&directory.path).unwrap().len() <= MAX_CACHE_BYTES);
+    let loaded = fixture.directory();
+    assert!(loaded.notice().is_none());
+    assert!(!loaded.confirmed.is_empty());
+    assert!(loaded.confirmed.len() < 256);
+}
