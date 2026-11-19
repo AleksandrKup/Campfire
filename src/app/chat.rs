@@ -11,6 +11,9 @@ use std::{
 
 pub(super) struct ChatState {
     pub(super) history_room: Option<String>,
+    pub(super) history_own_id: String,
+    pub(super) read_suspended_until: Option<Instant>,
+    pub(super) read_markers_need_reconcile: bool,
     pub(super) messages: Vec<ChatMessage>,
     pub(super) seen: HashSet<String>,
     pub(super) received_at: HashMap<crate::history::MessageKey, u64>,
@@ -29,6 +32,7 @@ pub(super) struct ChatState {
 
 impl ChatState {
     pub(super) fn discard_old_history(&mut self, cutoff: u64) {
+        self.read_markers_need_reconcile = true;
         let received_at = &self.received_at;
         self.messages.retain(|message| {
             received_at
@@ -78,6 +82,9 @@ impl ChatState {
     pub(super) fn new(media_directory: std::path::PathBuf) -> Self {
         Self {
             history_room: None,
+            history_own_id: String::new(),
+            read_suspended_until: None,
+            read_markers_need_reconcile: false,
             messages: vec![],
             seen: HashSet::new(),
             received_at: HashMap::new(),
@@ -96,6 +103,9 @@ impl ChatState {
 
     pub(super) fn clear_history(&mut self) {
         self.history_room = None;
+        self.history_own_id.clear();
+        self.read_suspended_until = None;
+        self.read_markers_need_reconcile = false;
         self.messages.clear();
         self.seen.clear();
         self.received_at.clear();
@@ -255,7 +265,16 @@ impl Campfire {
                         });
                     });
             });
-        egui::ScrollArea::vertical()
+        self.draw_unread_banner(interface);
+        let first_unread = self
+            .chat
+            .history_room
+            .as_ref()
+            .and_then(|room_id| self.settings.read_markers.first(room_id))
+            .cloned();
+        let had_scroll_target = self.chat.message_scroll_target.is_some();
+        let scroll = egui::ScrollArea::vertical()
+            .id_salt(("room_messages", self.chat.history_room.as_deref()))
             .stick_to_bottom(self.chat.message_scroll_target.is_none())
             .auto_shrink([false, false])
             .show(interface, |interface| {
@@ -278,6 +297,10 @@ impl Campfire {
                     }));
                 }
                 for message in &self.chat.messages {
+                    if first_unread.as_ref().is_some_and(|key| key.matches(message)) {
+                        interface.separator();
+                        interface.colored_label(theme::RED, "Новые сообщения");
+                    }
                     interface.add_space(self.settings.chat_density.message_gap());
                     let highlight = self.chat.message_highlight.as_ref().is_some_and(|(id, time)| {
                         id == &message.id && time.elapsed() < Duration::from_secs(6)
@@ -376,9 +399,26 @@ impl Campfire {
                     }
                     if self.chat.message_scroll_target.as_ref() == Some(&message.id) {
                         row.response.scroll_to_me(Some(egui::Align::Center));
+                        let animation = interface.style().scroll_animation.duration.max.clamp(0.0, 1.0);
+                        self.chat.read_suspended_until = Some(Instant::now() + Duration::from_secs_f32(animation + 0.1));
                         self.chat.message_scroll_target = None;
                     }
                 }
             });
+        let at_bottom =
+            scroll.state.offset.y + scroll.inner_rect.height() >= scroll.content_size.y - 2.0;
+        let scrolling = had_scroll_target
+            || self
+                .chat
+                .read_suspended_until
+                .is_some_and(|until| Instant::now() < until);
+        if at_bottom
+            && !scrolling
+            && scroll.inner_rect.height() > 24.0
+            && self.can_read_chat(interface)
+            && let Some(room_id) = self.chat.history_room.clone()
+        {
+            self.mark_room_read(&room_id);
+        }
     }
 }

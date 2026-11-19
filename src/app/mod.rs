@@ -22,6 +22,7 @@ mod share_preview;
 mod sharing;
 mod shortcuts;
 mod stream_viewers;
+mod unread_messages;
 mod voice_settings;
 
 mod network_settings;
@@ -109,6 +110,7 @@ pub(crate) struct Settings {
     friend_requests: friend_requests::FriendRequests,
     blocked_contacts: HashMap<String, contact_controls::BlockedContact>,
     missed_calls: crate::missed_calls::MissedCalls,
+    read_markers: crate::read_markers::ReadMarkers,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -155,6 +157,7 @@ impl Default for Settings {
             friend_requests: friend_requests::FriendRequests::default(),
             blocked_contacts: HashMap::new(),
             missed_calls: crate::missed_calls::MissedCalls::default(),
+            read_markers: crate::read_markers::ReadMarkers::default(),
         }
     }
 }
@@ -250,6 +253,7 @@ enum Action {
     ToggleFull,
     Attach,
     Send,
+    MarkRoomRead(String),
     ReplyTo(crate::chat::replies::ReplyReference),
     Reveal(std::path::PathBuf),
     SteamName,
