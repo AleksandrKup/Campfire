@@ -1,0 +1,459 @@
+use super::people::voice_volume_controls;
+use super::{Action, Campfire, Tile};
+use crate::call_states::CallPhase;
+use crate::ui_bits::{self as interface_components, GREEN, Icon, MUTED, RED, TEXT};
+use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
+
+impl Campfire {
+    pub(super) fn call_controls(&mut self, interface: &mut egui::Ui) {
+        interface.horizontal(|interface| {
+            interface.add_space(((interface.available_width() - 400.0) * 0.5).max(0.0));
+            if interface_components::icon_button(
+                interface,
+                Icon::Microphone,
+                self.muted,
+                "Включить / выключить микрофон",
+            )
+            .clicked()
+            {
+                self.actions.push(Action::ToggleMute);
+            }
+            if interface_components::icon_button(
+                interface,
+                Icon::Sound,
+                self.deafened,
+                "Включить / выключить весь звук",
+            )
+            .clicked()
+            {
+                self.actions.push(Action::ToggleDeafen);
+            }
+            if interface_components::icon_button(
+                interface,
+                Icon::Share,
+                self.sharing.is_some(),
+                "Демонстрация экрана",
+            )
+            .clicked()
+            {
+                self.actions.push(if self.sharing.is_some() {
+                    Action::StopShare
+                } else {
+                    Action::ShowShare
+                });
+            }
+            if interface_components::icon_button(
+                interface,
+                Icon::Hangup,
+                true,
+                "Отключиться от звонка",
+            )
+            .clicked()
+            {
+                self.actions.push(Action::EndCall);
+            }
+            interface.separator();
+            interface.checkbox(&mut self.settings.only_streams, "Только трансляции");
+            if interface_components::icon_button(
+                interface,
+                Icon::Fullscreen,
+                false,
+                if self.fullscreen {
+                    "Выйти из полноэкранного режима"
+                } else {
+                    "На весь экран"
+                },
+            )
+            .clicked()
+            {
+                self.actions.push(Action::ToggleFull);
+            }
+            if self.focus.is_some() && interface.button("Показать все").clicked() {
+                self.focus = None;
+            }
+        });
+    }
+
+    pub(super) fn draw_call_stage(&mut self, interface: &mut egui::Ui, size: Vec2) {
+        let members = self.members.clone();
+        let mut tiles = vec![];
+        for member in &members {
+            if member.presence.sharing
+                || member.address.id.to_string() == self.own_id && self.sharing.is_some()
+            {
+                tiles.push(Tile::Stream(member.clone()));
+            }
+        }
+        if !self.settings.only_streams {
+            for member in &members {
+                if member.presence.voice {
+                    tiles.push(Tile::Person(member.clone()));
+                }
+            }
+        }
+        if let Some(focus) = &self.focus {
+            tiles.retain(
+                |tile| matches!(tile,Tile::Stream(member)if member.address.id.to_string()==*focus),
+            );
+        }
+        let count = tiles.len();
+        let size = egui::vec2(size.x.max(1.0), size.y.max(1.0));
+        let (rect, _) = interface.allocate_exact_size(size, egui::Sense::hover());
+        interface
+            .painter()
+            .rect_filled(rect, 0.0, Color32::from_rgb(5, 5, 7));
+        if tiles.is_empty() {
+            interface.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(rect.shrink(20.0))
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
+                |interface| {
+                    interface.add_space((size.y * 0.27).max(8.0));
+                    interface.label(
+                        RichText::new(if self.settings.only_streams {
+                            "Сейчас нет трансляций"
+                        } else {
+                            "Голосовая комната"
+                        })
+                        .size(21.0),
+                    );
+                    if !self.in_voice
+                        && self.handle.is_some()
+                        && interface.button("Подключиться к голосовой").clicked()
+                    {
+                        self.actions.push(Action::JoinVoice);
+                    }
+                    interface.label(
+                        RichText::new("Можно общаться, играть и показывать экран друзьям")
+                            .color(MUTED),
+                    );
+                },
+            );
+            interface.advance_cursor_after_rect(rect);
+            return;
+        }
+        let gap = 8.0;
+        let mut best = (1usize, 0.0f32, 0.0f32);
+        for column_count in 1..=count {
+            let rows = count.div_ceil(column_count);
+            let tile_width = ((size.x - gap * (column_count - 1) as f32) / column_count as f32)
+                .min((size.y - gap * (rows - 1) as f32) / rows as f32 * 16.0 / 9.0);
+            if tile_width > best.1 {
+                best = (column_count, tile_width, tile_width * 9.0 / 16.0);
+            }
+        }
+        let (column_count, tile_width, tile_height) = best;
+        let rows = count.div_ceil(column_count);
+        let top =
+            rect.top() + (size.y - (tile_height * rows as f32 + gap * (rows - 1) as f32)) * 0.5;
+        for (index, tile) in tiles.into_iter().enumerate() {
+            let row = index / column_count;
+            let column_index = index % column_count;
+            let total = (count - row * column_count).min(column_count);
+            let x = rect.left()
+                + (size.x - (tile_width * total as f32 + gap * total.saturating_sub(1) as f32))
+                    * 0.5
+                + column_index as f32 * (tile_width + gap);
+            self.draw_call_tile(
+                interface,
+                tile,
+                egui::Rect::from_min_size(
+                    egui::pos2(x, top + row as f32 * (tile_height + gap)),
+                    egui::vec2(tile_width, tile_height),
+                ),
+            );
+        }
+        interface.advance_cursor_after_rect(rect);
+    }
+
+    fn draw_call_tile(&mut self, interface: &mut egui::Ui, tile: Tile, rect: egui::Rect) {
+        let (is_stream, member) = match tile {
+            Tile::Stream(member) => (true, member),
+            Tile::Person(member) => (false, member),
+        };
+        let id = member.address.id.to_string();
+        let own = id == self.own_id;
+        let response = interface.interact(
+            rect,
+            egui::Id::new(("calltile", &id, is_stream)),
+            egui::Sense::click(),
+        );
+        if !is_stream && !own {
+            response.context_menu(|interface| {
+                if voice_volume_controls(interface, &mut self.settings.voice_volumes, &id) {
+                    self.actions.push(Action::VoiceVolume(id.clone()));
+                }
+            });
+        }
+        interface
+            .painter()
+            .rect_filled(rect, 7.0, Color32::from_rgb(37, 39, 46));
+        if is_stream && let Some(frame) = self.frames.get(&id) {
+            let native = egui::vec2(frame.pixels.width() as f32, frame.pixels.height() as f32);
+            let scale = (rect.width() / native.x).min(rect.height() / native.y);
+            let area = egui::Rect::from_center_size(rect.center(), native * scale);
+            interface.scope_builder(egui::UiBuilder::new().max_rect(area), |interface| {
+                if let Some(renderer) = self.renderers.get(&id) {
+                    renderer.show(interface, frame.clone(), area.size());
+                }
+            });
+        } else {
+            interface_components::avatar_at(
+                interface.painter(),
+                rect.center(),
+                &member.name,
+                &id,
+                (rect.height() * 0.3).clamp(32.0, 90.0),
+                member.presence.speaking,
+            );
+        }
+        if member.presence.speaking && !is_stream {
+            interface.painter().rect_stroke(
+                rect,
+                7.0,
+                Stroke::new(2.0, GREEN),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let name = if own {
+            format!("{} (ты)", member.name)
+        } else {
+            member.name.clone()
+        };
+        let label = egui::Rect::from_min_size(
+            rect.left_bottom() + egui::vec2(8.0, -30.0),
+            egui::vec2(
+                (name.chars().count() as f32 * 7.0 + 22.0).min(rect.width() - 16.0),
+                23.0,
+            ),
+        );
+        interface_components::badge(
+            interface.painter(),
+            label,
+            &name,
+            Color32::from_black_alpha(170),
+        );
+        if is_stream {
+            interface_components::badge(
+                interface.painter(),
+                egui::Rect::from_min_size(
+                    rect.right_top() + egui::vec2(-78.0, 8.0),
+                    egui::vec2(70.0, 18.0),
+                ),
+                "В ЭФИРЕ",
+                RED,
+            );
+            let statistics = if own {
+                self.sharing.as_ref().map(|sharing| &sharing.stats)
+            } else {
+                self.players.get(&id).map(|player| &player.stats)
+            };
+            if let Some(statistics) = statistics {
+                let area = egui::Rect::from_min_size(
+                    rect.left_top() + egui::vec2(8.0, 8.0),
+                    egui::vec2(
+                        (rect.width() - 100.0).max(1.0),
+                        if own { 22.0 } else { 38.0 },
+                    ),
+                );
+                let painter = interface.painter().with_clip_rect(area);
+                painter.rect_filled(area, 4.0, Color32::from_black_alpha(170));
+                painter.text(
+                    area.left_top() + egui::vec2(4.0, 3.0),
+                    egui::Align2::LEFT_TOP,
+                    if own {
+                        statistics.label()
+                    } else {
+                        statistics.viewer_label()
+                    },
+                    egui::FontId::proportional(10.0),
+                    TEXT,
+                );
+                interface
+                    .interact(
+                        area,
+                        egui::Id::new(("stream_statistics", &id)),
+                        egui::Sense::hover(),
+                    )
+                    .on_hover_ui(|interface| {
+                        interface.label(statistics.details(own));
+                    });
+            }
+            if !self.players.contains_key(&id) {
+                interface.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_center_size(
+                            rect.center() + egui::vec2(0.0, 45.0),
+                            egui::vec2(150.0, 28.0),
+                        ))
+                        .layout(egui::Layout::top_down(egui::Align::Center)),
+                    |interface| {
+                        if interface.button("Смотреть трансляцию").clicked() {
+                            self.actions.push(Action::Watch(id.clone()));
+                        }
+                    },
+                );
+            } else if !self.frames.contains_key(&id) {
+                interface.painter().text(
+                    rect.center() + egui::vec2(0.0, 55.0),
+                    egui::Align2::CENTER_CENTER,
+                    "Подключение…",
+                    egui::FontId::proportional(12.0),
+                    TEXT,
+                );
+            }
+            if !own && self.players.contains_key(&id) {
+                let muted = self
+                    .settings
+                    .stream_volumes
+                    .get(&id)
+                    .is_some_and(|volume_settings| volume_settings.muted);
+                interface.scope_builder(
+                    egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                        rect.right_bottom() + egui::vec2(-44.0, -42.0),
+                        Vec2::splat(34.0),
+                    )),
+                    |interface| {
+                        let button = interface_components::icon_button(
+                            interface,
+                            Icon::Sound,
+                            muted,
+                            "Звук трансляции · правая кнопка для громкости",
+                        );
+                        if button.clicked() {
+                            self.actions.push(Action::StreamMute(id.clone()));
+                        }
+                        button.context_menu(|interface| {
+                            let volume =
+                                self.settings.stream_volumes.entry(id.clone()).or_default();
+                            if interface.checkbox(&mut volume.muted, "Без звука").changed()
+                                || interface
+                                    .add(
+                                        egui::Slider::new(&mut volume.volume, 0.0..=2.0)
+                                            .text("Громкость"),
+                                    )
+                                    .changed()
+                            {
+                                self.actions.push(Action::StreamVolume(id.clone()));
+                            }
+                        });
+                    },
+                );
+            }
+            if response.double_clicked() {
+                self.actions.push(Action::Focus(id.clone()));
+            }
+            response.context_menu(|interface| {
+                if interface.button("Увеличить трансляцию").clicked() {
+                    self.actions.push(Action::Focus(id.clone()));
+                    interface.close();
+                }
+                if !own
+                    && self.players.contains_key(&id)
+                    && interface.button("Прекратить просмотр").clicked()
+                {
+                    self.actions.push(Action::StopWatch(id.clone()));
+                    interface.close();
+                }
+            });
+        }
+    }
+
+    pub(super) fn outgoing_call_dialog(&mut self, context: &egui::Context) {
+        if self.outgoing_calls.entries.is_empty() {
+            return;
+        }
+        egui::Window::new("Приглашения в звонок")
+            .default_width(290.0)
+            .anchor(egui::Align2::RIGHT_TOP, [-18.0, 70.0])
+            .resizable(false)
+            .show(context, |interface| {
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(interface, |interface| {
+                        for (target, call) in &self.outgoing_calls.entries {
+                            interface.label(RichText::new(&call.name).strong());
+                            interface.label(RichText::new(call.phase.label()).color(
+                                match call.phase {
+                                    CallPhase::Accepted => GREEN,
+                                    CallPhase::Unreachable => RED,
+                                    _ => TEXT,
+                                },
+                            ));
+                            if call.phase.active() {
+                                if interface.small_button("Отменить приглашение").clicked()
+                                {
+                                    self.actions.push(Action::CancelInvitation(target.clone()));
+                                }
+                            } else if interface.small_button("Скрыть").clicked() {
+                                self.actions.push(Action::DismissInvitation(target.clone()));
+                            }
+                            interface.separator();
+                        }
+                    });
+            });
+    }
+
+    pub(super) fn incoming_dialogs(&mut self, context: &egui::Context) {
+        if let Some((_, profile)) = &self.friend_request {
+            let name = profile.name.clone();
+            let mut open = true;
+            egui::Window::new("Запрос в друзья")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_width(370.0)
+                .show(context, |interface| {
+                    interface.label(format!("{name} хочет добавить тебя в друзья"));
+                    interface.add_space(12.0);
+                    interface.horizontal(|interface| {
+                        if interface.button("Принять").clicked() {
+                            self.actions.push(Action::AcceptFriend);
+                        }
+                        if interface.button("Отклонить").clicked() {
+                            self.actions.push(Action::DeclineFriend);
+                        }
+                    });
+                });
+            if !open {
+                self.actions.push(Action::DeclineFriend);
+            }
+        }
+        if let Some(call) = &self.incoming_call {
+            let name = call.name.clone();
+            let room = call
+                .invite
+                .as_ref()
+                .map(|source_index| source_index.name.clone())
+                .unwrap_or_else(|| self.room_name.clone());
+            egui::Window::new("Входящий звонок")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_width(380.0)
+                .show(context, |interface| {
+                    interface.vertical_centered(|interface| {
+                        interface_components::avatar(interface, &name, &name, 72.0, false);
+                        interface.heading(&name);
+                        interface.label(format!("Зовёт в комнату «{room}»"));
+                        interface.add_space(14.0);
+                        interface.horizontal(|interface| {
+                            if interface
+                                .add(egui::Button::new("Принять").fill(GREEN))
+                                .clicked()
+                            {
+                                self.actions.push(Action::AcceptCall);
+                            }
+                            if interface
+                                .add(egui::Button::new("Отклонить").fill(RED))
+                                .clicked()
+                            {
+                                self.actions.push(Action::DeclineCall);
+                            }
+                        });
+                    });
+                });
+        }
+    }
+}

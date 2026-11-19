@@ -1,0 +1,252 @@
+use super::{Action, Campfire};
+use crate::ui_bits::{self as interface_components, Icon};
+use eframe::egui::{self, Color32, Vec2};
+use std::time::{Duration, Instant};
+
+impl eframe::App for Campfire {
+    fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
+        if !self.settings_dialog
+            || self.in_voice
+            || context.input(|input| input.viewport().close_requested())
+            || self.microphone_check.as_ref().is_some_and(|check| {
+                !check.uses_devices(&self.settings.input_device, &self.settings.output_device)
+            })
+        {
+            self.microphone_check.take();
+        }
+        if let Some(check) = &mut self.microphone_check {
+            if check.take_clipped() {
+                self.last_microphone_clip = Some(Instant::now());
+            }
+            match check.poll() {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.microphone_check.take();
+                    self.status = "Проверка микрофона завершена".into();
+                }
+                Err(error) => {
+                    self.microphone_check.take();
+                    self.status = format!("Проверка микрофона: {error:#}");
+                }
+            }
+        }
+        let desktop_actions = self
+            .desktop
+            .as_ref()
+            .map(|desktop| desktop.actions())
+            .unwrap_or_default();
+        for action in desktop_actions {
+            match action {
+                crate::desktop_integration::DesktopAction::Show => {
+                    context.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    context.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    context.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                crate::desktop_integration::DesktopAction::Exit => {
+                    self.exiting = true;
+                    context.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                crate::desktop_integration::DesktopAction::ToggleStartup => {
+                    if let Err(error) = crate::desktop_integration::set_startup(
+                        !crate::desktop_integration::startup_enabled(),
+                    ) {
+                        self.status = format!("Не удалось изменить автозапуск: {error:#}");
+                    }
+                }
+            }
+        }
+        if context.input(|input| input.viewport().close_requested())
+            && !self.exiting
+            && self.settings.close_to_tray
+            && self.desktop.is_some()
+        {
+            context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            context.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.window_preferences.flush();
+            self.save_settings();
+        }
+        if !self.window_preferences.restore_mode(context) {
+            self.window_preferences.observe(frame, self.fullscreen);
+        }
+        if self
+            .settings_changed_at
+            .is_some_and(|changed| changed.elapsed() >= Duration::from_millis(500))
+        {
+            self.settings_changed_at = None;
+            self.save_settings();
+        }
+        self.poll_events();
+        context.request_repaint_after(Duration::from_millis(
+            if !self.players.is_empty() || self.sharing.is_some() {
+                8
+            } else if self.in_voice || self.microphone_check.is_some() {
+                10
+            } else {
+                100
+            },
+        ));
+    }
+    fn ui(&mut self, interface: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.handle_application_shortcuts(interface);
+        let room = self
+            .room_id
+            .as_deref()
+            .filter(|_| self.handle.is_some())
+            .map(|room_id| (room_id, self.room_name.as_str()));
+        let room_open = room.is_some();
+        if let Some(status) = self.file_drop.receive(interface.ctx(), room) {
+            self.status = status;
+        }
+        if !self.missed_calls_dialog
+            && !self.settings_dialog
+            && !self.room_dialog
+            && self.profile_card.is_none()
+            && !self.chat_search.is_open()
+            && interface.input(|input_state| input_state.key_pressed(egui::Key::Escape))
+            && !self.chat_media.close_panel()
+            && self.reply_to.take().is_none()
+        {
+            if self.fullscreen {
+                self.actions.push(Action::ToggleFull);
+            } else {
+                self.focus = None;
+                self.share_dialog = false;
+                self.invite_dialog = false;
+            }
+        }
+        if self.fullscreen {
+            let (activity, hovering_toolbar, pointer_held) = interface.input(|input| {
+                (
+                    input.pointer.delta() != Vec2::ZERO
+                        || input.pointer.any_pressed()
+                        || input.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key { pressed: true, .. }
+                                    | egui::Event::Text(_)
+                                    | egui::Event::MouseWheel { .. }
+                            )
+                        }),
+                    input.pointer.hover_pos().is_some_and(|position| {
+                        self.fullscreen_controls
+                            .toolbar_rectangle
+                            .is_some_and(|rectangle| rectangle.contains(position))
+                    }),
+                    input.pointer.any_down(),
+                )
+            });
+            let keep_visible = hovering_toolbar
+                || pointer_held
+                || egui::Popup::is_any_open(interface.ctx())
+                || interface.ctx().egui_wants_keyboard_input()
+                || self.share_dialog
+                || self.settings_dialog
+                || self.profile_card.is_some()
+                || self.invite_dialog
+                || self.room_dialog
+                || self.file_drop.pending.is_some()
+                || self.chat_search.is_open()
+                || self.incoming_call.is_some()
+                || self.friend_request.is_some();
+            let controls_visible =
+                self.fullscreen_controls
+                    .visible(Instant::now(), activity, keep_visible);
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(10))
+                .show(interface, |interface| {
+                    self.draw_call_stage(interface, interface.available_size());
+                });
+            if controls_visible {
+                let toolbar = egui::Area::new(egui::Id::new("full_controls"))
+                    .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
+                    .order(egui::Order::Foreground)
+                    .movable(false)
+                    .show(interface.ctx(), |interface| {
+                        egui::Frame::new()
+                            .fill(Color32::from_black_alpha(225))
+                            .corner_radius(10)
+                            .inner_margin(10)
+                            .show(interface, |interface| {
+                                interface.set_width(720.0);
+                                interface.horizontal(|interface| {
+                                    if interface_components::icon_button(
+                                        interface,
+                                        Icon::Back,
+                                        false,
+                                        "Вернуться к переписке",
+                                    )
+                                    .clicked()
+                                    {
+                                        self.actions.push(Action::ToggleFull);
+                                    }
+                                    self.call_controls(interface);
+                                });
+                            });
+                    });
+                self.fullscreen_controls.toolbar_rectangle = Some(toolbar.response.rect);
+            } else if interface.input(|input| input.pointer.hover_pos().is_some()) {
+                interface.ctx().set_cursor_icon(egui::CursorIcon::None);
+            }
+        } else {
+            self.draw_room_rail(interface);
+            let show_members =
+                self.settings.show_members && self.room_id.is_some() && !self.friends_page;
+            let (channel_rectangle, channel_maximum) =
+                self.draw_channel_sidebar(interface, show_members);
+            let members = show_members.then(|| self.member_list(interface));
+            self.main_content(interface);
+            self.resize_sidebar(interface, channel_rectangle, channel_maximum, true);
+            if let Some((rectangle, maximum)) = members {
+                self.resize_sidebar(interface, rectangle, maximum, false);
+            }
+        }
+        self.dialogs(interface.ctx());
+        if let Some((room_id, message_id)) = self.chat_search.show(
+            interface.ctx(),
+            self.room_id
+                .as_deref()
+                .map(|room_id| (room_id, self.room_name.as_str())),
+            &self.messages,
+        ) {
+            self.actions.push(Action::JumpToMessage {
+                room_id,
+                message_id,
+            });
+        }
+        if let Some(pending) = self.file_drop.show(interface.ctx(), room_open) {
+            if self.room_id.as_ref() == Some(&pending.room_id)
+                && let Some(handle) = &self.handle
+            {
+                let (queued, unsent) = pending.enqueue(&handle.commands);
+                self.status = if unsent.is_some() {
+                    format!(
+                        "В очередь добавлено файлов: {queued}. Очередь недоступна; оставшиеся файлы можно отправить повторно"
+                    )
+                } else {
+                    format!("В очередь добавлено файлов: {queued}")
+                };
+                self.file_drop.pending = unsent;
+            } else {
+                self.status = "Комната сменилась. Файлы не отправлены".into();
+            }
+        }
+        if self.missed_calls_dialog
+            && self.incoming_call.is_none()
+            && self.friend_request.is_none()
+            && self.settings.missed_calls.show(interface.ctx())
+        {
+            self.missed_calls_dialog = false;
+        }
+        self.apply_actions(interface.ctx());
+    }
+    fn on_exit(&mut self, graphics_context: Option<&eframe::glow::Context>) {
+        self.window_preferences.flush();
+        self.leave_room();
+        if let Some(graphics_context) = graphics_context {
+            for (_, mut renderer) in self.renderers.drain() {
+                renderer.destroy(graphics_context);
+            }
+        }
+        self.save_settings();
+    }
+}
