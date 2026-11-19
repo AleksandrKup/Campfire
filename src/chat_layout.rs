@@ -1,4 +1,4 @@
-use crate::{network::ChatMessage, ui_bits};
+use crate::{chat_formatting, network::ChatMessage, ui_bits};
 use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
 
@@ -49,7 +49,7 @@ pub fn show_message(
                         header(interface, &message.name, &time);
                     });
                     if let Some(text) = text {
-                        interface.label(text);
+                        chat_formatting::show(interface, text);
                     }
                     draw_attachments(interface);
                 });
@@ -60,10 +60,13 @@ pub fn show_message(
                 interface.spacing_mut().item_spacing.y = 2.0;
                 interface.horizontal_wrapped(|interface| {
                     header(interface, &message.name, &time);
-                    if let Some(text) = text {
-                        interface.label(text);
+                    if let Some(inline_text) = text.filter(|text| !text.contains('\n')) {
+                        chat_formatting::show(interface, inline_text);
                     }
                 });
+                if let Some(multiline_text) = text.filter(|text| text.contains('\n')) {
+                    chat_formatting::show(interface, multiline_text);
+                }
                 draw_attachments(interface);
             });
         }

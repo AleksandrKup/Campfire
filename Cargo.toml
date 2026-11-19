@@ -22,6 +22,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 moq-video = { version = "=0.1.23", default-features = false, features = ["capture"] }
 moq-net = "=0.3.23"
 moq-mux = "=0.10.24"
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
