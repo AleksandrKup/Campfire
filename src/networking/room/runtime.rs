@@ -25,6 +25,30 @@ struct ActiveDownload {
 }
 type ConnectedPeers = BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)>;
 
+fn event_uses_active_connection(event: &InternalRoomEvent, peers: &ConnectedPeers) -> bool {
+    match event {
+        InternalRoomEvent::Received(id, connection_id, _) => peers
+            .get(id)
+            .is_some_and(|(_, connection, _)| connection.stable_id() == *connection_id),
+        _ => true,
+    }
+}
+
+fn acknowledge_candidate(
+    candidate: &Connection,
+    current: Option<&Connection>,
+    accepted: tokio::sync::oneshot::Sender<()>,
+) -> bool {
+    if accepted.send(()).is_err() {
+        candidate.close(0u32.into(), b"setup cancelled");
+        return false;
+    }
+    if let Some(current) = current {
+        current.close(0u32.into(), b"preferred link available");
+    }
+    true
+}
+
 struct DiscoveryConnector<'a> {
     endpoint: &'a Endpoint,
     own: &'a Member,
@@ -489,11 +513,12 @@ pub(super) async fn run_room_service(
                 });
             }
             Some(event) = incoming.recv() => match event {
+                event if !event_uses_active_connection(&event, &peers) => continue,
                 InternalRoomEvent::InvitationUpdated(updated) => {
                     invite = updated;
                     let _ = events.send(Event::InvitationUpdated(invite.clone()));
                 }
-                InternalRoomEvent::Received(id, RoomMessage::InvitationUpdated(updated))
+                InternalRoomEvent::Received(id, _, RoomMessage::InvitationUpdated(updated))
                     if id == invite.host.id.to_string() && !is_host => {
                     if admission.remember_invitation(updated.clone()).is_ok_and(|changed| changed) {
                         invite = updated;
@@ -522,16 +547,13 @@ pub(super) async fn run_room_service(
                 } => {
                     let id = member.address.id.to_string();
                     connecting.remove(&id);
-                    if let Some((_, current, _)) = peers.get(&id) {
-                        if !prefer_replacement(&own_id, &id, current.side(), connection.side()) {
-                            connection.close(0u32.into(), b"duplicate");
-                            continue;
-                        }
-                        current.close(0u32.into(), b"preferred link available");
+                    if let Some((_, current, _)) = peers.get(&id)
+                        && !prefer_replacement(&own_id, &id, current.side(), connection.side()) {
+                        connection.close(0u32.into(), b"duplicate");
+                        continue;
                     }
                     // Start reading control messages only for the connection kept in the roster.
-                    if accepted.send(()).is_err() {
-                        connection.close(0u32.into(), b"setup cancelled");
+                    if !acknowledge_candidate(&connection, peers.get(&id).map(|(_, current, _)| current), accepted) {
                         continue;
                     }
                     crate::networking::files::serve(connection.clone(), registry.clone());
@@ -577,7 +599,7 @@ pub(super) async fn run_room_service(
                         broadcast_roster(&peers, &members);
                     }
                 }
-                InternalRoomEvent::Received(id, RoomMessage::Text(mut message)) => {
+                InternalRoomEvent::Received(id, _, RoomMessage::Text(mut message)) => {
                     if let Some((member, _, _)) = peers.get(&id)
                         && message.text.len() <= MAX_CHAT_MESSAGE_BYTES
                         && message.id.len() <= 64
@@ -615,14 +637,14 @@ pub(super) async fn run_room_service(
                     }
                     let _ = events.send(Event::Message(message));
                 }
-                InternalRoomEvent::Received(id, RoomMessage::Watch(watch)) => {
+                InternalRoomEvent::Received(id, _, RoomMessage::Watch(watch)) => {
                     if watch {
                         viewers.insert(id);
                     } else {
                         viewers.remove(&id);
                     }
                 }
-                InternalRoomEvent::Received(id, RoomMessage::Presence(mut presence)) => {
+                InternalRoomEvent::Received(id, _, RoomMessage::Presence(mut presence)) => {
                     presence.profile = presence.profile.in_shared_room();
                     if let Some((member, _, _)) = peers.get_mut(&id) {
                         presence.display_name = presence.display_name.as_deref().and_then(super::normalized_display_name);
@@ -635,7 +657,7 @@ pub(super) async fn run_room_service(
                     members.extend(peers.values().map(|(member, _, _)| member.clone()));
                     let _ = events.send(Event::Members(members));
                 }
-                InternalRoomEvent::Received(id, RoomMessage::Contact(address)) => {
+                InternalRoomEvent::Received(id, _, RoomMessage::Contact(address)) => {
                     if let Some((member, _, _)) = peers.get_mut(&id) {
                         member.contact = Some(address);
                     }
@@ -643,7 +665,7 @@ pub(super) async fn run_room_service(
                     members.extend(peers.values().map(|(member, _, _)| member.clone()));
                     let _ = events.send(Event::Members(members));
                 }
-                InternalRoomEvent::Received(id, RoomMessage::FriendRequest(mut profile)) => {
+                InternalRoomEvent::Received(id, _, RoomMessage::FriendRequest(mut profile)) => {
                     if let Some((member, _, _)) = peers.get(&id)
                         && profile.token.len() == 43
                         && member
@@ -656,7 +678,7 @@ pub(super) async fn run_room_service(
                         let _ = events.send(Event::FriendRequest { peer: id, profile });
                     }
                 }
-                InternalRoomEvent::Received(id, RoomMessage::FriendAccepted { request_token, mut profile }) => {
+                InternalRoomEvent::Received(id, _, RoomMessage::FriendAccepted { request_token, mut profile }) => {
                     if let Some((member, _, _)) = peers.get(&id)
                         && profile.token.len() == 43
                         && request_token.len() == 43
@@ -670,7 +692,7 @@ pub(super) async fn run_room_service(
                         let _ = events.send(Event::FriendAccepted { peer: id, request_token, profile });
                     }
                 }
-                InternalRoomEvent::Received(id, RoomMessage::Ring) => {
+                InternalRoomEvent::Received(id, _, RoomMessage::Ring) => {
                     if let Some((member, _, _)) = peers.get(&id) {
                         let _ = events.send(Event::Ring {
                             peer: id,
@@ -679,7 +701,7 @@ pub(super) async fn run_room_service(
                         });
                     }
                 }
-                InternalRoomEvent::Received(id, RoomMessage::CallSignal(signal)) => {
+                InternalRoomEvent::Received(id, _, RoomMessage::CallSignal(signal)) => {
                     if signal.is_valid() && let Some((member, _, _)) = peers.get(&id) {
                         let event = if signal.outcome == CallOutcome::Ringing {
                             Event::Ring { peer: id, name: member.name.clone(), call_id: Some(signal.call_id) }
@@ -687,22 +709,22 @@ pub(super) async fn run_room_service(
                         let _ = events.send(event);
                     }
                 }
-                InternalRoomEvent::Received(id, RoomMessage::FriendDeclined(request_token)) => {
+                InternalRoomEvent::Received(id, _, RoomMessage::FriendDeclined(request_token)) => {
                     if request_token.len() == 43 {
                         let _ = events.send(Event::FriendDeclined { peer: id, request_token });
                     }
                 }
-                InternalRoomEvent::Received(id, RoomMessage::FriendCancelled(request_token)) => {
+                InternalRoomEvent::Received(id, _, RoomMessage::FriendCancelled(request_token)) => {
                     if request_token.len() == 43 {
                         let _ = events.send(Event::FriendCancelled { peer: id, request_token });
                     }
                 }
-                InternalRoomEvent::Received(id, RoomMessage::FriendDecisionAck(request_token)) => {
+                InternalRoomEvent::Received(id, _, RoomMessage::FriendDecisionAck(request_token)) => {
                     if request_token.len() == 43 {
                         let _ = events.send(Event::FriendDecisionAck { peer: id, request_token });
                     }
                 }
-                InternalRoomEvent::Received(id, RoomMessage::Roster(members))
+                InternalRoomEvent::Received(id, _, RoomMessage::Roster(members))
                     if peers.contains_key(&id) =>
                 {
                     directory.observe_roster(members.into_iter().map(|member| member.address));
@@ -806,6 +828,116 @@ impl WriteKey for std::fs::File {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelled_candidate_preserves_live_link_and_old_events_are_rejected() -> Result<()> {
+        let host = super::super::loopback_endpoint_builder()?
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await?;
+        let guest = super::super::loopback_endpoint_builder()?.bind().await?;
+        let replacement = super::super::loopback_endpoint_builder()?.bind().await?;
+        let scenario = tokio::time::timeout(Duration::from_secs(8), async {
+            let (incoming, outgoing) = tokio::join!(
+                async { host.accept().await.unwrap().await.unwrap() },
+                guest.connect(host.addr(), ALPN)
+            );
+            let outgoing = outgoing?;
+            let (candidate, replacement_outgoing) = tokio::join!(
+                async { host.accept().await.unwrap().await.unwrap() },
+                replacement.connect(host.addr(), ALPN)
+            );
+            let replacement_outgoing = replacement_outgoing?;
+            let (accepted, receiver) = tokio::sync::oneshot::channel();
+            drop(receiver);
+            assert!(!acknowledge_candidate(
+                &candidate,
+                Some(&incoming),
+                accepted
+            ));
+            assert!(incoming.close_reason().is_none());
+            assert!(outgoing.close_reason().is_none());
+            let (written, received) = tokio::join!(
+                async {
+                    let mut stream = outgoing.open_uni().await?;
+                    stream.write_all(b"original link still works").await?;
+                    stream.finish()?;
+                    Ok::<_, anyhow::Error>(())
+                },
+                async {
+                    let mut stream = incoming.accept_uni().await?;
+                    assert_eq!(stream.read_to_end(64).await?, b"original link still works");
+                    Ok::<_, anyhow::Error>(())
+                }
+            );
+            written?;
+            received?;
+
+            // Activate a different live connection, then deliver queued state
+            // events from the old reader. Every control message uses this gate.
+            let (new_incoming, new_outgoing) = tokio::join!(
+                async { host.accept().await.unwrap().await.unwrap() },
+                replacement.connect(host.addr(), ALPN)
+            );
+            let new_outgoing = new_outgoing?;
+            let (accepted, receiver) = tokio::sync::oneshot::channel();
+            assert!(acknowledge_candidate(
+                &new_incoming,
+                Some(&incoming),
+                accepted
+            ));
+            receiver.await?;
+            assert!(incoming.close_reason().is_some());
+            let member = Member {
+                structured_calls: true,
+                name: "Fixture".into(),
+                address: replacement.addr(),
+                presence: Presence::default(),
+                contact: None,
+            };
+            let id = member.address.id.to_string();
+            let (sender, _receiver) = mpsc::channel(8);
+            let mut peers = ConnectedPeers::new();
+            peers.insert(id.clone(), (member, new_incoming.clone(), sender));
+            for message in [
+                RoomMessage::Watch(false),
+                RoomMessage::Presence(Presence::default()),
+                RoomMessage::Roster(Vec::new()),
+            ] {
+                let stale =
+                    InternalRoomEvent::Received(id.clone(), incoming.stable_id(), message.clone());
+                assert!(!event_uses_active_connection(&stale, &peers));
+                let active =
+                    InternalRoomEvent::Received(id.clone(), new_incoming.stable_id(), message);
+                assert!(event_uses_active_connection(&active, &peers));
+                peers.clear();
+                assert!(!event_uses_active_connection(&active, &peers));
+                // Restore the current connection for the next message type.
+                let (sender, _receiver) = mpsc::channel(8);
+                peers.insert(
+                    id.clone(),
+                    (
+                        Member {
+                            structured_calls: true,
+                            name: "Fixture".into(),
+                            address: replacement.addr(),
+                            presence: Presence::default(),
+                            contact: None,
+                        },
+                        new_incoming.clone(),
+                        sender,
+                    ),
+                );
+            }
+            drop((outgoing, replacement_outgoing, new_outgoing));
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        tokio::join!(host.close(), guest.close(), replacement.close());
+        scenario??;
+        Ok(())
+    }
+
     #[test]
     fn crossed_dials_choose_the_same_connection_at_both_ends() {
         let opposite = |side| match side {

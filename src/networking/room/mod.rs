@@ -201,7 +201,7 @@ enum InternalRoomEvent {
         sender: mpsc::Sender<RoomMessage>,
         accepted: tokio::sync::oneshot::Sender<()>,
     },
-    Received(String, RoomMessage),
+    Received(String, usize, RoomMessage),
     Disconnected(String, usize),
     Failed(String, String),
     Prepared(crate::networking::files::Attachment),
