@@ -31,9 +31,10 @@ jobs:
       - name: Prepare Rust
         id: rust
         run: |
-          rustup update stable --no-self-update
-          if ($LASTEXITCODE -ne 0) { throw 'Rust update failed' }
-          rustup default stable
+          $toolchain = (Get-Content -LiteralPath tools/rust-version.txt -Raw).Trim()
+          rustup toolchain install $toolchain --profile minimal --component rustfmt clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed' }
+          rustup default $toolchain
           if ($LASTEXITCODE -ne 0) { throw 'Rust selection failed' }
           rustup component add rustfmt clippy
           if ($LASTEXITCODE -ne 0) { throw 'Rust components failed' }
@@ -77,7 +78,9 @@ jobs:
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: Campfire-windows-x64-${{ github.sha }}
-          path: dist/Campfire.exe
+          path: |
+            dist/Campfire.exe
+            dist/Campfire.manifest.json
           if-no-files-found: error
           retention-days: 14
           compression-level: 0

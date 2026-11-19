@@ -4,6 +4,7 @@ mod app;
 mod application_shortcuts;
 #[cfg(test)]
 mod attachment_fixture;
+mod build_info;
 mod call_states;
 mod chat;
 mod chat_drafts;
