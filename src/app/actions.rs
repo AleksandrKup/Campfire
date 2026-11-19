@@ -10,6 +10,15 @@ impl Campfire {
         for action in std::mem::take(&mut self.actions) {
             let result = (|| -> anyhow::Result<()> {
                 match action {
+                    Action::ConfirmContactRemoval { id, block } => {
+                        self.contact_removal = Some((id, block))
+                    }
+                    Action::RemoveContact { id, block } => self.remove_contact(&id, block),
+                    Action::UnblockContact(id) => {
+                        self.settings.blocked_contacts.remove(&id);
+                        self.status = "Контакт разблокирован. Для дружбы нужна новая заявка".into();
+                        self.save_settings();
+                    }
                     Action::ExportDiagnostics => {
                         let activation = self.effective_voice_activation();
                         let report = crate::diagnostics::DiagnosticReport::new(
@@ -202,6 +211,10 @@ impl Campfire {
                         self.save_settings();
                     }
                     Action::AddFriend(peer) => {
+                        anyhow::ensure!(
+                            !self.settings.blocks_room_peer(&peer),
+                            "Сначала разблокируйте контакт в списке друзей"
+                        );
                         use base64::Engine;
                         let token = base64::engine::general_purpose::URL_SAFE_NO_PAD
                             .encode(rand::random::<[u8; 32]>());
@@ -217,6 +230,14 @@ impl Campfire {
                     }
                     Action::AcceptFriend => {
                         if let Some((peer, profile)) = self.friend_request.take() {
+                            anyhow::ensure!(
+                                !self
+                                    .settings
+                                    .blocked_contacts
+                                    .contains_key(&profile.address.id.to_string())
+                                    && !self.settings.blocks_room_peer(&peer),
+                                "Контакт заблокирован"
+                            );
                             let own = self.own_contact(profile.token.clone())?;
                             if let Some(handle) = &self.room.handle {
                                 handle

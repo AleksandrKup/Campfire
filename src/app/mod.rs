@@ -3,6 +3,7 @@ mod call_layout;
 mod call_view;
 mod calls;
 mod chat;
+mod contact_controls;
 mod contacts;
 mod events;
 mod invitations;
@@ -94,6 +95,7 @@ pub(crate) struct Settings {
     favorite_friends: HashSet<String>,
     friend_filter: crate::ui::friend_views::FriendFilter,
     friends: Vec<crate::networking::contacts::Friend>,
+    blocked_contacts: HashMap<String, contact_controls::BlockedContact>,
     missed_calls: crate::missed_calls::MissedCalls,
 }
 impl Default for Settings {
@@ -134,6 +136,7 @@ impl Default for Settings {
             favorite_friends: HashSet::new(),
             friend_filter: crate::ui::friend_views::FriendFilter::All,
             friends: vec![],
+            blocked_contacts: HashMap::new(),
             missed_calls: crate::missed_calls::MissedCalls::default(),
         }
     }
@@ -178,6 +181,12 @@ pub(crate) fn load_settings(
     )?;
     loaded.value.schema_version = 1;
     loaded.value.missed_calls.truncate();
+    loaded.value.friends.retain(|friend| {
+        !loaded
+            .value
+            .blocked_contacts
+            .contains_key(&friend.address.id.to_string())
+    });
     Ok(loaded)
 }
 
@@ -220,6 +229,9 @@ enum Action {
     AddFriend(String),
     AcceptFriend,
     DeclineFriend,
+    ConfirmContactRemoval { id: String, block: bool },
+    RemoveContact { id: String, block: bool },
+    UnblockContact(String),
     CallRoom,
     CallFriend(String),
     CancelInvitation(CallTarget),
@@ -296,6 +308,8 @@ pub struct Campfire {
     friend_online: HashMap<String, bool>,
     friend_request: Option<(String, crate::networking::contacts::Friend)>,
     pending_friends: HashMap<String, String>,
+    contact_removal: Option<(String, bool)>,
+    contact_list_dirty: bool,
     friends_page: bool,
     missed_calls_dialog: bool,
     settings_changed_at: Option<Instant>,
@@ -431,6 +445,8 @@ impl Campfire {
             friend_online: HashMap::new(),
             friend_request: None,
             pending_friends: HashMap::new(),
+            contact_removal: None,
+            contact_list_dirty: false,
             friends_page: false,
             missed_calls_dialog: false,
             settings_changed_at: None,

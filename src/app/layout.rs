@@ -207,6 +207,7 @@ impl Campfire {
     }
 
     pub(super) fn dialogs(&mut self, context: &egui::Context) {
+        self.draw_contact_removal(context);
         if self.call.incoming_call.is_none()
             && self.friend_request.is_none()
             && self

@@ -34,6 +34,7 @@ impl Campfire {
             || self.missed_calls_dialog
             || self.call.incoming_call.is_some()
             || self.friend_request.is_some()
+            || self.contact_removal.is_some()
             || egui::Popup::is_any_open(interface.ctx())
         {
             return;
