@@ -10,6 +10,7 @@ mod chat_drafts;
 mod chat_formatting;
 mod chat_layout;
 mod chat_media;
+mod chat_replies;
 mod chat_search;
 mod connection_status;
 mod contacts;

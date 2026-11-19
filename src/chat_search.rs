@@ -445,6 +445,7 @@ mod tests {
                 sha256: String::new(),
             }),
             media: None,
+            reply_to: None,
         }];
         let mut query = Query {
             text: "ёжик отчёт".into(),
