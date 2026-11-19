@@ -1,0 +1,383 @@
+use super::{Action, Campfire, RoomEntry};
+use crate::ui_bits::{
+    self as interface_components, ACCENT, Icon, MUTED, RAIL_COLOR, RED, SIDEBAR_COLOR, SURFACE,
+    TEXT,
+};
+use eframe::egui::{self, RichText, Vec2};
+use std::time::Instant;
+
+impl Campfire {
+    pub(super) fn draw_room_rail(&mut self, interface: &mut egui::Ui) {
+        egui::Panel::left("rail")
+            .exact_size(64.0)
+            .frame(egui::Frame::new().fill(RAIL_COLOR).inner_margin(8))
+            .show(interface, |interface| {
+                interface.add_space(4.0);
+                if interface
+                    .add(
+                        egui::Button::image(
+                            egui::Image::new(&self.brand).fit_to_exact_size(Vec2::splat(46.0)),
+                        )
+                        .frame(false),
+                    )
+                    .on_hover_text("Campfire")
+                    .clicked()
+                {
+                    self.voice_page = false;
+                    self.friends_page = true;
+                }
+                interface.add_space(8.0);
+                interface.separator();
+                let rooms = crate::room_views::visible_rooms(
+                    self.settings.rooms.iter().enumerate().map(|(index, room)| {
+                        crate::room_views::RoomSummary {
+                            index,
+                            id: &room.id,
+                            name: &room.name,
+                        }
+                    }),
+                    &self.settings.favorite_rooms,
+                    "",
+                    crate::room_views::RoomFilter::All,
+                );
+                for room in rooms {
+                    let active = self.room_id.as_deref() == Some(room.id);
+                    let (rect, response) =
+                        interface.allocate_exact_size(Vec2::splat(46.0), egui::Sense::click());
+                    interface.painter().rect_filled(
+                        rect,
+                        12.0,
+                        if active { ACCENT } else { SURFACE },
+                    );
+                    interface.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        room.name
+                            .chars()
+                            .next()
+                            .unwrap_or('К')
+                            .to_uppercase()
+                            .to_string(),
+                        egui::FontId::proportional(19.0),
+                        if active { SIDEBAR_COLOR } else { TEXT },
+                    );
+                    let favorite = self.settings.favorite_rooms.contains(room.id);
+                    if favorite {
+                        interface.painter().text(
+                            rect.right_bottom() - egui::vec2(8.0, 8.0),
+                            egui::Align2::CENTER_CENTER,
+                            "★",
+                            egui::FontId::proportional(12.0),
+                            TEXT,
+                        );
+                    }
+                    response.context_menu(|interface| {
+                        if interface
+                            .button(if favorite {
+                                "Убрать из избранного"
+                            } else {
+                                "В избранное"
+                            })
+                            .clicked()
+                        {
+                            self.actions
+                                .push(Action::ToggleFavoriteRoom(room.id.into()));
+                            interface.close();
+                        }
+                    });
+                    if response.on_hover_text(room.name).clicked() && !active {
+                        self.actions.push(Action::SelectRoom(room.index));
+                    }
+                }
+                interface.add_space(8.0);
+                if interface_components::icon_button(
+                    interface,
+                    Icon::Plus,
+                    false,
+                    "Создать комнату или присоединиться",
+                )
+                .clicked()
+                {
+                    self.room_dialog = true;
+                }
+            });
+    }
+
+    pub(super) fn resize_sidebar(
+        &mut self,
+        interface: &mut egui::Ui,
+        rectangle: egui::Rect,
+        maximum: f32,
+        channels: bool,
+    ) {
+        let edge = if channels {
+            rectangle.right()
+        } else {
+            rectangle.left()
+        };
+        let handle = egui::Rect::from_min_max(
+            egui::pos2(edge - 4.0, rectangle.top()),
+            egui::pos2(edge + 4.0, rectangle.bottom()),
+        );
+        let response = interface
+            .interact(
+                handle,
+                egui::Id::new(if channels {
+                    "resize_channels"
+                } else {
+                    "resize_members"
+                }),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+            .on_hover_text("Потяни для изменения ширины. Двойной щелчок — стандартная ширина.");
+        if response.hovered() || response.dragged() {
+            interface
+                .painter()
+                .vline(edge, rectangle.y_range(), egui::Stroke::new(1.0, ACCENT));
+        }
+        let press_origin = interface.input(|input| input.pointer.press_origin());
+        if interface.input(|input| input.pointer.primary_pressed())
+            && let Some(origin) = press_origin
+            && handle.contains(origin)
+            && interface.ctx().layer_id_at(origin) == Some(interface.layer_id())
+        {
+            // Input may contain press and motion in the same frame. Use the
+            // press position rather than requiring a prior hover at the edge.
+            if interface.input(|input| input.pointer.primary_down()) {
+                interface.ctx().set_dragged_id(response.id);
+            }
+        }
+        let saved = if channels {
+            &mut self.settings.panel_widths.channels
+        } else {
+            &mut self.settings.panel_widths.members
+        };
+        if response.double_clicked() {
+            *saved = if channels { 250.0 } else { 205.0 };
+            self.settings_changed_at = Some(Instant::now());
+        } else if (interface.ctx().is_being_dragged(response.id) || response.drag_stopped())
+            && let Some(pointer) = interface.input(|input| input.pointer.interact_pos())
+        {
+            let minimum = if channels { 190.0 } else { 160.0 };
+            let width = if channels {
+                pointer.x - rectangle.left()
+            } else {
+                rectangle.right() - pointer.x
+            }
+            .clamp(minimum, maximum);
+            if (*saved - width).abs() > 0.5 {
+                *saved = width;
+                self.settings_changed_at = Some(Instant::now());
+            }
+        }
+    }
+
+    pub(super) fn draw_channel_sidebar(
+        &mut self,
+        interface: &mut egui::Ui,
+        show_members: bool,
+    ) -> (egui::Rect, f32) {
+        let maximum = self
+            .settings
+            .panel_widths
+            .channel_maximum(interface.available_width(), show_members);
+        let panel = egui::Panel::left("channels")
+            .exact_size(self.settings.panel_widths.channels.min(maximum))
+            .resizable(false)
+            .frame(egui::Frame::new().fill(SIDEBAR_COLOR).inner_margin(11))
+            .show(interface, |interface| {
+                self.draw_sidebar_header(interface);
+                egui::Panel::bottom("profile")
+                    .frame(
+                        egui::Frame::new()
+                            .fill(SURFACE)
+                            .corner_radius(12)
+                            .inner_margin(9),
+                    )
+                    .show(interface, |interface| self.draw_profile_dock(interface));
+                egui::ScrollArea::vertical()
+                    .id_salt("room_navigation")
+                    .show(interface, |interface| {
+                        interface.spacing_mut().item_spacing.y = 3.0;
+                        if interface_components::navigation_row(
+                            interface,
+                            "Друзья",
+                            Some(Icon::People),
+                            self.friends_page,
+                        )
+                        .clicked()
+                        {
+                            self.friends_page = true;
+                            self.voice_page = false;
+                        }
+                        if self.handle.is_some() {
+                            interface.add_space(16.0);
+                            interface
+                                .label(RichText::new("Каналы").color(MUTED).size(12.0).strong());
+                            let chat_selected = !self.voice_page && !self.friends_page;
+                            if interface_components::navigation_row(
+                                interface,
+                                "#   Общий",
+                                None,
+                                chat_selected,
+                            )
+                            .clicked()
+                            {
+                                self.voice_page = false;
+                                self.friends_page = false;
+                            }
+                            if interface_components::navigation_row(
+                                interface,
+                                "Голосовая",
+                                Some(Icon::Sound),
+                                self.voice_page && !self.friends_page,
+                            )
+                            .clicked()
+                            {
+                                self.voice_page = true;
+                                self.friends_page = false;
+                                if !self.in_voice {
+                                    self.actions.push(Action::JoinVoice);
+                                }
+                            }
+                            for member in self.members.iter().filter(|member| member.presence.voice)
+                            {
+                                interface.horizontal(|interface| {
+                                    interface.add_space(31.0);
+                                    interface_components::avatar(
+                                        interface,
+                                        &member.name,
+                                        &member.address.id.to_string(),
+                                        21.0,
+                                        member.presence.speaking,
+                                    );
+                                    let color = if member.presence.muted { MUTED } else { TEXT };
+                                    interface
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(&member.name).color(color),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&member.name);
+                                });
+                            }
+                        }
+                    });
+            });
+        (panel.response.rect, maximum)
+    }
+
+    fn draw_sidebar_header(&mut self, interface: &mut egui::Ui) {
+        let title = if self.room_name.is_empty() {
+            "Campfire"
+        } else {
+            &self.room_name
+        };
+        let menu = interface
+            .horizontal(|interface| {
+                interface
+                    .add_sized(
+                        egui::vec2((interface.available_width() - 42.0).max(70.0), 38.0),
+                        egui::Label::new(RichText::new(title).strong().size(17.0)).truncate(),
+                    )
+                    .on_hover_text(title);
+                interface_components::toolbar_icon(interface, Icon::More, false, false, "Комнаты")
+            })
+            .inner;
+        egui::Popup::menu(&menu)
+            .width(236.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|interface| {
+                interface.label(RichText::new("Комнаты").strong());
+                interface.horizontal(|interface| {
+                    for (filter, label) in [
+                        (crate::room_views::RoomFilter::All, "Все"),
+                        (crate::room_views::RoomFilter::Favorites, "Избранные"),
+                    ] {
+                        if interface
+                            .selectable_value(&mut self.settings.room_filter, filter, label)
+                            .changed()
+                        {
+                            self.settings_changed_at = Some(Instant::now());
+                        }
+                    }
+                });
+                interface.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text("Найти комнату")
+                        .desired_width(f32::INFINITY),
+                );
+                let rooms = crate::room_views::visible_rooms(
+                    self.settings.rooms.iter().enumerate().map(|(index, room)| {
+                        crate::room_views::RoomSummary {
+                            index,
+                            id: &room.id,
+                            name: &room.name,
+                        }
+                    }),
+                    &self.settings.favorite_rooms,
+                    &self.search,
+                    self.settings.room_filter,
+                );
+                egui::ScrollArea::vertical()
+                    .max_height(245.0)
+                    .show(interface, |interface| {
+                        if rooms.is_empty() {
+                            interface.small("Комнаты не найдены");
+                        }
+                        for room in rooms {
+                            interface.horizontal(|interface| {
+                                let favorite = self.settings.favorite_rooms.contains(room.id);
+                                if interface
+                                    .small_button(if favorite { "★" } else { "☆" })
+                                    .on_hover_text(if favorite {
+                                        "Убрать из избранного"
+                                    } else {
+                                        "В избранное"
+                                    })
+                                    .clicked()
+                                {
+                                    self.actions
+                                        .push(Action::ToggleFavoriteRoom(room.id.into()));
+                                }
+                                if interface_components::navigation_row(
+                                    interface,
+                                    room.name,
+                                    Some(Icon::Chat),
+                                    self.room_id.as_deref() == Some(room.id),
+                                )
+                                .clicked()
+                                {
+                                    self.actions.push(Action::SelectRoom(room.index));
+                                    self.search.clear();
+                                    interface.close();
+                                }
+                            });
+                        }
+                    });
+                if interface_components::navigation_row(
+                    interface,
+                    "Добавить комнату",
+                    Some(Icon::Plus),
+                    false,
+                )
+                .clicked()
+                {
+                    self.room_dialog = true;
+                    self.room_entry = RoomEntry::Create;
+                    interface.close();
+                }
+                if self.handle.is_some()
+                    && interface
+                        .button(RichText::new("Выйти из комнаты").color(RED))
+                        .clicked()
+                {
+                    self.actions.push(Action::LeaveRoom);
+                    interface.close();
+                }
+            });
+        interface.add_space(9.0);
+    }
+}

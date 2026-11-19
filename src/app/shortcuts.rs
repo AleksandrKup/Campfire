@@ -1,0 +1,51 @@
+use super::{Action, Campfire};
+use eframe::egui;
+
+impl Campfire {
+    pub(super) fn active_talk_shortcut(&self) -> Option<crate::talk_shortcut::TalkShortcut> {
+        self.settings
+            .push_to_talk
+            .then_some(self.settings.talk_shortcut)
+    }
+
+    pub(super) fn handle_application_shortcuts(&mut self, interface: &mut egui::Ui) {
+        use crate::application_shortcuts::Shortcut;
+
+        if interface.input_mut(|input| Shortcut::Fullscreen.take(input, None)) {
+            self.actions.push(Action::ToggleFull);
+        }
+        if self.settings_dialog
+            || self.profile_card.is_some()
+            || self.room_dialog
+            || self.share_dialog
+            || self.invite_dialog
+            || self.file_drop.pending.is_some()
+            || self.missed_calls_dialog
+            || self.incoming_call.is_some()
+            || self.friend_request.is_some()
+            || egui::Popup::is_any_open(interface.ctx())
+        {
+            return;
+        }
+        let talk_shortcut = self.active_talk_shortcut();
+        if self.room_id.is_some()
+            && interface.input_mut(|input| Shortcut::Search.take(input, talk_shortcut))
+        {
+            self.chat_search.open();
+        }
+        if self.chat_search.is_open() {
+            return;
+        }
+        if interface.input_mut(|input| Shortcut::Settings.take(input, talk_shortcut)) {
+            self.settings_dialog = true;
+        }
+        for (shortcut, action) in [
+            (Shortcut::Mute, Action::ToggleMute),
+            (Shortcut::Deafen, Action::ToggleDeafen),
+        ] {
+            if interface.input_mut(|input| shortcut.take(input, talk_shortcut)) {
+                self.actions.push(action);
+            }
+        }
+    }
+}
