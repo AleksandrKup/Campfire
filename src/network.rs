@@ -94,6 +94,8 @@ pub struct ChatMessage {
     pub timestamp: u64,
     #[serde(default)]
     pub attachment: Option<crate::files::Attachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<crate::chat_media::ChatMedia>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 enum RoomMessage {
@@ -110,7 +112,7 @@ enum RoomMessage {
     CallSignal(CallSignal),
 }
 pub enum Command {
-    Text(String),
+    Text(String, Option<crate::chat_media::ChatMedia>),
     Offer(PathBuf),
     Watch {
         peer: String,
@@ -387,13 +389,14 @@ async fn run_room_service(
                 }
             }
             command = commands.recv() => match command {
-                Some(Command::Text(text)) => {
+                Some(Command::Text(mut text, media)) => {
                     if text.len() > MAX_CHAT_MESSAGE_BYTES {
                         let _ = events.send(Event::Status("Сообщение слишком длинное".into()));
                         continue;
                     }
                     if text.trim().is_empty() {
-                        continue;
+                        let Some(media) = &media else { continue };
+                        text = media.fallback();
                     }
                     let message = ChatMessage {
                         id: random_id(),
@@ -402,6 +405,7 @@ async fn run_room_service(
                         text,
                         timestamp: timestamp(),
                         attachment: None,
+                        media,
                     };
                     for (_, _, sender) in peers.values() {
                         if sender.try_send(RoomMessage::Text(message.clone())).is_err() {
@@ -614,7 +618,7 @@ async fn run_room_service(
                 }
                 InternalRoomEvent::Received(id, RoomMessage::Text(mut message)) => {
                     if let Some((member, _, _)) = peers.get(&id)
-                        && message.text.len() <= 16_384
+                        && message.text.len() <= MAX_CHAT_MESSAGE_BYTES
                         && message.id.len() <= 64
                         && message.attachment.as_ref().is_none_or(|attachment| {
                             crate::files::valid_id(&attachment.id)
@@ -622,6 +626,9 @@ async fn run_room_service(
                                 && attachment.sha256.len() == 64
                         })
                     {
+                        if message.media.as_ref().is_some_and(|media| !media.has_valid_metadata()) {
+                            message.media = None;
+                        }
                         message.author = id;
                         message.name = member.name.clone();
                         let _ = events.send(Event::Message(message));
@@ -635,6 +642,7 @@ async fn run_room_service(
                         text: String::new(),
                         timestamp: timestamp(),
                         attachment: Some(attachment),
+                        media: None,
                     };
                     for (_, _, sender) in peers.values() {
                         let _ = sender.try_send(RoomMessage::Text(message.clone()));
@@ -944,6 +952,49 @@ mod tests {
         assert!(!legacy.structured_calls);
     }
     #[test]
+    fn sticker_reaches_a_second_peer_without_installing_the_pack() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("sticker-room-test-{}", random_id()));
+        let host_directory = root.join("host");
+        let guest_directory = root.join("guest");
+        std::fs::create_dir_all(&host_directory).unwrap();
+        std::fs::create_dir_all(&guest_directory).unwrap();
+        let host = start(host_directory, "Host".into(), None, true);
+        let Event::Ready { invite, .. } =
+            event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        let guest = start(guest_directory, "Guest".into(), Some(invite), true);
+        event_matching(
+            &host,
+            |event| matches!(event, Event::Members(members) if members.len() == 2),
+        );
+        let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/media/Stickers/Костёр/Огонёк с маршмеллоу.png");
+        let sticker =
+            crate::chat_media::ChatMedia::from_path(&png, crate::chat_media::MediaKind::Sticker)
+                .unwrap();
+        let fallback = sticker.fallback();
+        host.commands
+            .blocking_send(Command::Text(String::new(), Some(sticker.clone())))
+            .unwrap();
+        let Event::Message(received) = event_matching(
+            &guest,
+            |event| matches!(event, Event::Message(message) if message.text == fallback),
+        ) else {
+            unreachable!()
+        };
+        assert_eq!(received.media.as_ref(), Some(&sticker));
+        let mut legacy = serde_json::to_value(received).unwrap();
+        legacy.as_object_mut().unwrap().remove("media");
+        let legacy = serde_json::from_value::<ChatMessage>(legacy).unwrap();
+        assert_eq!(legacy.text, fallback);
+        assert!(legacy.media.is_none());
+    }
+
+    #[test]
     fn oversized_message_does_not_disconnect_room() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
@@ -968,7 +1019,7 @@ mod tests {
             |event| matches!(event, Event::Members(members) if members.len() == 2),
         );
         host.commands
-            .blocking_send(Command::Text("x".repeat(16_385)))
+            .blocking_send(Command::Text("x".repeat(16_385), None))
             .unwrap();
         event_matching(
             &host,
@@ -976,14 +1027,14 @@ mod tests {
         );
         guest
             .commands
-            .blocking_send(Command::Text("still connected".into()))
+            .blocking_send(Command::Text("still connected".into(), None))
             .unwrap();
         event_matching(
             &host,
             |event| matches!(event, Event::Message(message) if message.text == "still connected"),
         );
         host.commands
-            .blocking_send(Command::Text("reply after rejection".into()))
+            .blocking_send(Command::Text("reply after rejection".into(), None))
             .unwrap();
         event_matching(
             &guest,
@@ -1104,7 +1155,7 @@ mod tests {
         assert_eq!(rejoining_id, own_id);
         first
             .commands
-            .blocking_send(Command::Text("first link".into()))
+            .blocking_send(Command::Text("first link".into(), None))
             .unwrap();
         event_matching(&host, |event| match event {
             Event::Message(message) => message.author == own_id && message.text == "first link",
@@ -1128,7 +1179,7 @@ mod tests {
             })
         });
         host.commands
-            .blocking_send(Command::Text("host sees returning link".into()))
+            .blocking_send(Command::Text("host sees returning link".into(), None))
             .unwrap();
         event_matching(
             &reconnecting,
@@ -1136,7 +1187,7 @@ mod tests {
         );
         reconnecting
             .commands
-            .blocking_send(Command::Text("returning link".into()))
+            .blocking_send(Command::Text("returning link".into(), None))
             .unwrap();
         event_matching(
             &host,
@@ -1409,7 +1460,7 @@ mod tests {
         for (peer_index, handle) in handles.iter().enumerate() {
             handle
                 .commands
-                .blocking_send(Command::Text(format!("hello-{peer_index}")))
+                .blocking_send(Command::Text(format!("hello-{peer_index}"), None))
                 .unwrap();
         }
         let mut messages = vec![HashSet::new(); handles.len()];
@@ -1578,7 +1629,7 @@ mod tests {
         drop(handles.remove(0));
         handles[0]
             .commands
-            .blocking_send(Command::Text("host-left".into()))
+            .blocking_send(Command::Text("host-left".into(), None))
             .unwrap();
         let mut received = vec![false; handles.len()];
         let deadline = std::time::Instant::now() + Duration::from_secs(8);

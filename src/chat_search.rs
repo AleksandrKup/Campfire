@@ -1,5 +1,8 @@
 use crate::network::ChatMessage;
-use eframe::egui::{self, RichText};
+use crate::ui_bits::{self, CONTROL_SURFACE, Icon, MUTED, RED, SURFACE};
+use eframe::egui::{self, Color32, RichText};
+
+const RESULTS_PER_PAGE: usize = 50;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum FileFilter {
@@ -26,6 +29,12 @@ struct Query {
     files: FileFilter,
 }
 impl Query {
+    fn active_filters(&self) -> usize {
+        usize::from(!self.author.trim().is_empty())
+            + usize::from(!self.after.trim().is_empty() || !self.before.trim().is_empty())
+            + usize::from(self.files != FileFilter::All)
+    }
+
     fn find(
         &self,
         messages: &[ChatMessage],
@@ -84,8 +93,12 @@ impl Query {
                     .as_ref()
                     .map(|file| file.name.as_str())
                     .unwrap_or("");
-                let content =
-                    format!("{}\n{}\n{}", message.text, message.name, attachment).to_lowercase();
+                let media = message.media.as_ref().map_or("", |media| media.name());
+                let content = format!(
+                    "{}\n{}\n{}\n{}",
+                    message.text, message.name, attachment, media
+                )
+                .to_lowercase();
                 terms
                     .iter()
                     .all(|term| content.contains(term))
@@ -99,6 +112,7 @@ impl Query {
 pub struct ChatSearch {
     open: bool,
     focus_query: bool,
+    show_filters: bool,
     query: Query,
     cache: Option<SearchCacheKey>,
     matches: Vec<usize>,
@@ -152,7 +166,9 @@ impl ChatSearch {
                 self.error = Some(error);
             }
         }
-        self.page = self.page.min(self.matches.len().saturating_sub(1) / 50);
+        self.page = self
+            .page
+            .min(self.matches.len().saturating_sub(1) / RESULTS_PER_PAGE);
         self.cache = Some(key);
     }
 
@@ -169,60 +185,242 @@ impl ChatSearch {
             self.close();
             return None;
         };
-        let mut open = true;
-        let mut selected = None;
-        egui::Window::new("Поиск в истории")
-            .open(&mut open).default_width(560.0).default_height(540.0)
-            .collapsible(false).resizable(true)
+        let width = (context.content_rect().width() - 52.0).clamp(416.0, 610.0);
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("history_search"))
+            .backdrop_color(Color32::from_black_alpha(145))
+            .frame(
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .corner_radius(16)
+                    .inner_margin(20),
+            )
             .show(context, |interface| {
-                interface.label(format!("Комната: {room_name}"));
-                let query = interface.add(egui::TextEdit::singleline(&mut self.query.text).char_limit(256)
-                    .hint_text("Слова в сообщении, имени автора или названии файла")
-                    .desired_width(f32::INFINITY));
-                if self.focus_query { query.request_focus(); self.focus_query = false; }
+                interface.set_width(width);
+                interface.spacing_mut().item_spacing.y = 10.0;
                 interface.horizontal(|interface| {
-                    interface.label("Автор");
-                    interface.add(egui::TextEdit::singleline(&mut self.query.author).char_limit(128).hint_text("Имя или ID").desired_width(180.0));
+                    interface.label(RichText::new("Поиск в истории").strong().size(21.0));
+                    interface.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |interface| {
+                            close = interface.button("Закрыть").on_hover_text("Esc").clicked();
+                        },
+                    );
+                });
+                let filter_count = self.query.active_filters();
+                let mut submit_first = false;
+                interface.horizontal(|interface| {
+                    let filter_width = 104.0;
+                    let query_width = (interface.available_width() - filter_width - 8.0).max(220.0);
+                    let field = egui::Frame::new()
+                        .fill(CONTROL_SURFACE)
+                        .corner_radius(9)
+                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .show(interface, |interface| {
+                            interface
+                                .horizontal(|interface| {
+                                    let (icon, _) = interface.allocate_exact_size(
+                                        egui::Vec2::splat(23.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui_bits::paint_icon(
+                                        interface.painter(),
+                                        icon.center(),
+                                        Icon::Search,
+                                        MUTED,
+                                    );
+                                    interface.add(
+                                        egui::TextEdit::singleline(&mut self.query.text)
+                                            .char_limit(256)
+                                            .frame(egui::Frame::NONE)
+                                            .margin(egui::Margin::symmetric(0, 7))
+                                            .desired_width(query_width - 47.0)
+                                            .hint_text(format!("Поиск в «{room_name}»")),
+                                    )
+                                })
+                                .inner
+                        })
+                        .inner;
+                    if self.focus_query {
+                        field.request_focus();
+                        self.focus_query = false;
+                    }
+                    submit_first = field.lost_focus()
+                        && interface.input(|input| input.key_pressed(egui::Key::Enter));
+                    let label = if filter_count == 0 {
+                        "Фильтры".to_owned()
+                    } else {
+                        format!("Фильтры · {filter_count}")
+                    };
+                    if interface
+                        .add(
+                            egui::Button::new(label)
+                                .selected(self.show_filters)
+                                .corner_radius(9)
+                                .min_size(egui::vec2(filter_width, 36.0)),
+                        )
+                        .clicked()
+                    {
+                        self.show_filters = !self.show_filters;
+                    }
+                });
+                if self.show_filters {
+                    self.draw_filters(interface);
+                }
+                if self.query.text.trim().is_empty() && self.query.active_filters() == 0 {
+                    return None;
+                }
+                self.refresh(room_id, messages);
+                if let Some(error) = &self.error {
+                    interface.colored_label(RED, error);
+                    return None;
+                }
+                if self.matches.is_empty() {
+                    interface.label(RichText::new("Ничего не найдено").color(MUTED));
+                    return None;
+                }
+                if submit_first && let Some(index) = self.matches.get(self.page * RESULTS_PER_PAGE)
+                {
+                    return Some(messages[*index].id.clone());
+                }
+                self.draw_results(interface, messages)
+            });
+        if close || modal.inner.is_some() || modal.should_close() {
+            self.close();
+        }
+        modal.inner.map(|message| (room_id.to_owned(), message))
+    }
+
+    fn draw_filters(&mut self, interface: &mut egui::Ui) {
+        egui::Frame::new()
+            .fill(CONTROL_SURFACE)
+            .corner_radius(9)
+            .inner_margin(10)
+            .show(interface, |interface| {
+                interface.horizontal(|interface| {
+                    interface.add(
+                        egui::TextEdit::singleline(&mut self.query.author)
+                            .char_limit(128)
+                            .desired_width(170.0)
+                            .hint_text("Имя автора или ID"),
+                    );
                     egui::ComboBox::from_id_salt("search_file_filter")
-                        .selected_text(self.query.files.label()).show_ui(interface, |interface| {
-                            for filter in [FileFilter::All, FileFilter::WithFiles, FileFilter::WithoutFiles] {
-                                interface.selectable_value(&mut self.query.files, filter, filter.label());
+                        .selected_text(self.query.files.label())
+                        .show_ui(interface, |interface| {
+                            for filter in [
+                                FileFilter::All,
+                                FileFilter::WithFiles,
+                                FileFilter::WithoutFiles,
+                            ] {
+                                interface.selectable_value(
+                                    &mut self.query.files,
+                                    filter,
+                                    filter.label(),
+                                );
                             }
                         });
                 });
-                interface.horizontal(|interface| {
+                interface.horizontal_wrapped(|interface| {
                     interface.label("С");
-                    interface.add(egui::TextEdit::singleline(&mut self.query.after).char_limit(10).hint_text("ГГГГ-ММ-ДД").desired_width(110.0));
-                    interface.label("По");
-                    interface.add(egui::TextEdit::singleline(&mut self.query.before).char_limit(10).hint_text("ГГГГ-ММ-ДД").desired_width(110.0));
-                    if interface.small_button("Сбросить").clicked() { self.query = Query::default(); }
-                });
-                interface.small("По локальной истории текущей комнаты. Все слова должны совпасть; даты включительно, часовой пояс Windows.");
-                self.refresh(room_id, messages);
-                if let Some(error) = &self.error { interface.colored_label(egui::Color32::LIGHT_RED, error); }
-                interface.label(format!("Найдено: {}", self.matches.len()));
-                interface.horizontal(|interface| {
-                    if interface.add_enabled(self.page > 0, egui::Button::new("Новее")).clicked() { self.page -= 1; }
-                    interface.label(format!("Страница {}", self.page + 1));
-                    if interface.add_enabled((self.page + 1) * 50 < self.matches.len(), egui::Button::new("Старее")).clicked() { self.page += 1; }
-                });
-                egui::ScrollArea::vertical().id_salt("message_search_results").max_height(380.0).show(interface, |interface| {
-                    for &index in self.matches.iter().skip(self.page * 50).take(50) {
-                        let message = &messages[index];
-                        interface.separator();
-                        interface.label(RichText::new(&message.name).strong());
-                        if let Some(timestamp) = i64::try_from(message.timestamp).ok()
-                            .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok()) {
-                            interface.small(timestamp.to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string());
-                        }
-                        interface.label(message.text.chars().take(220).map(|character| if character.is_whitespace() { ' ' } else { character }).collect::<String>());
-                        if let Some(file) = &message.attachment { interface.label(format!("Файл: {}", file.name)); }
-                        if interface.small_button("Перейти к сообщению").clicked() { selected = Some((room_id.into(), message.id.clone())); }
+                    interface.add(
+                        egui::TextEdit::singleline(&mut self.query.after)
+                            .char_limit(10)
+                            .desired_width(101.0)
+                            .hint_text("ГГГГ-ММ-ДД"),
+                    );
+                    interface.label("по");
+                    interface.add(
+                        egui::TextEdit::singleline(&mut self.query.before)
+                            .char_limit(10)
+                            .desired_width(101.0)
+                            .hint_text("ГГГГ-ММ-ДД"),
+                    );
+                    if self.query.active_filters() > 0
+                        && interface.button("Сбросить фильтры").clicked()
+                    {
+                        self.query.author.clear();
+                        self.query.after.clear();
+                        self.query.before.clear();
+                        self.query.files = FileFilter::All;
                     }
                 });
             });
-        self.open = open && selected.is_none();
-        selected
+    }
+
+    fn draw_results(
+        &mut self,
+        interface: &mut egui::Ui,
+        messages: &[ChatMessage],
+    ) -> Option<String> {
+        let mut chosen = None;
+        let window_height = interface.ctx().content_rect().height();
+        let results_height =
+            (window_height - if self.show_filters { 340.0 } else { 240.0 }).clamp(110.0, 384.0);
+        egui::ScrollArea::vertical()
+            .id_salt(("message_search_results", self.page))
+            .max_height(results_height)
+            .show(interface, |interface| {
+                for &index in self
+                    .matches
+                    .iter()
+                    .skip(self.page * RESULTS_PER_PAGE)
+                    .take(RESULTS_PER_PAGE)
+                {
+                    let message = &messages[index];
+                    let timestamp = crate::message_time::format_message_time(
+                        message.timestamp,
+                        jiff::tz::TimeZone::system(),
+                    );
+                    let snippet: String = message
+                        .text
+                        .chars()
+                        .take(140)
+                        .map(|character| {
+                            if character.is_whitespace() {
+                                ' '
+                            } else {
+                                character
+                            }
+                        })
+                        .collect();
+                    let visible_text = if snippet.is_empty() {
+                        message
+                            .attachment
+                            .as_ref()
+                            .map_or("Сообщение", |file| file.name.as_str())
+                    } else {
+                        &snippet
+                    };
+                    let label = format!("{}  ·  {}     {}", message.name, timestamp, visible_text);
+                    if ui_bits::navigation_row(interface, &label, Some(Icon::Chat), false)
+                        .on_hover_text(&label)
+                        .clicked()
+                    {
+                        chosen = Some(message.id.clone());
+                    }
+                }
+            });
+        let pages = self.matches.len().div_ceil(RESULTS_PER_PAGE);
+        if pages > 1 {
+            interface.horizontal(|interface| {
+                if interface
+                    .add_enabled(self.page > 0, egui::Button::new("‹"))
+                    .on_hover_text("Новее")
+                    .clicked()
+                {
+                    self.page -= 1;
+                }
+                interface.label(RichText::new(format!("{} / {pages}", self.page + 1)).color(MUTED));
+                if interface
+                    .add_enabled(self.page + 1 < pages, egui::Button::new("›"))
+                    .on_hover_text("Старее")
+                    .clicked()
+                {
+                    self.page += 1;
+                }
+            });
+        }
+        chosen
     }
 }
 
@@ -246,6 +444,7 @@ mod tests {
                 size: 1,
                 sha256: String::new(),
             }),
+            media: None,
         }];
         let mut query = Query {
             text: "ёжик отчёт".into(),

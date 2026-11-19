@@ -1,10 +1,11 @@
 use crate::call_states::{CallOutcome, CallPhase, CallSignal, CallTarget};
+use crate::settings_ui::{self, SettingsPage};
 use crate::{
     network::{self, ChatMessage, Command, Event, Invite, Member, Presence, RoomHandle},
     storage::DataPaths,
     ui_bits::{
-        self as interface_components, ACCENT, BACKGROUND_COLOR, GREEN, Icon, MUTED, RED,
-        SIDEBAR_COLOR, TEXT,
+        self as interface_components, ACCENT, BACKGROUND_COLOR, GREEN, Icon, MUTED, RAIL_COLOR,
+        RED, SIDEBAR_COLOR, SURFACE, TEXT,
     },
 };
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
@@ -163,6 +164,13 @@ enum Action {
     AcceptCall,
     DeclineCall,
 }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum RoomEntry {
+    #[default]
+    Create,
+    Join,
+}
 struct IncomingCall {
     name: String,
     invite: Option<Invite>,
@@ -215,11 +223,15 @@ pub struct Campfire {
     output_devices: crate::audio::DeviceList,
     actions: Vec<Action>,
     file_drop: crate::file_drop::FileDrop,
+    chat_media: crate::chat_media::ChatMediaPicker,
     chat_search: crate::chat_search::ChatSearch,
     message_scroll_target: Option<String>,
     message_highlight: Option<(String, Instant)>,
     room_dialog: bool,
+    room_entry: RoomEntry,
+    invalid_room_invite: bool,
     settings_dialog: bool,
+    settings_page: SettingsPage,
     invite_dialog: bool,
     share_dialog: bool,
     new_room_name: String,
@@ -256,18 +268,8 @@ impl Campfire {
         loaded_settings: crate::storage::LoadedJson<Settings>,
         mut window_preferences: crate::window_preferences::WindowPreferences,
     ) -> Self {
-        creation_context.egui_ctx.set_visuals(egui::Visuals::dark());
-        let mut style = (*creation_context.egui_ctx.style_of(egui::Theme::Dark)).clone();
-        style.spacing.item_spacing = egui::vec2(8.0, 7.0);
-        style.visuals.panel_fill = BACKGROUND_COLOR;
-        style.visuals.window_fill = Color32::from_rgb(30, 31, 36);
-        style.visuals.override_text_color = Some(TEXT);
-        style.visuals.selection.bg_fill = Color32::from_rgb(87, 58, 47);
-        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(39, 40, 46);
-        style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(54, 55, 63);
-        creation_context
-            .egui_ctx
-            .set_style_of(egui::Theme::Dark, style);
+        interface_components::apply_theme(&creation_context.egui_ctx);
+        let chat_media = crate::chat_media::ChatMediaPicker::new(paths.root.join("Media"));
         let mut settings = loaded_settings.value;
         let status = [loaded_settings.notice, window_preferences.take_notice()]
             .into_iter()
@@ -373,11 +375,15 @@ impl Campfire {
             output_devices,
             actions: vec![],
             file_drop: crate::file_drop::FileDrop::default(),
+            chat_media,
             chat_search: crate::chat_search::ChatSearch::default(),
             message_scroll_target: None,
             message_highlight: None,
             room_dialog: false,
+            room_entry: RoomEntry::default(),
+            invalid_room_invite: false,
             settings_dialog: false,
+            settings_page: SettingsPage::default(),
             invite_dialog: false,
             share_dialog: false,
             new_room_name: "Своя компания".into(),
@@ -495,6 +501,7 @@ impl Campfire {
         self.voice_page = false;
     }
     fn leave_room(&mut self) {
+        self.chat_media.reset_room();
         self.chat_search.reset_room();
         self.message_scroll_target = None;
         self.message_highlight = None;
@@ -587,7 +594,7 @@ impl Campfire {
         Ok(())
     }
     fn send_message(&mut self) {
-        if self.draft.trim().is_empty() {
+        if self.draft.trim().is_empty() && self.chat_media.selected().is_none() {
             return;
         }
         if self.draft.trim_end().len() > network::MAX_CHAT_MESSAGE_BYTES {
@@ -595,12 +602,14 @@ impl Campfire {
             return;
         }
         if let Some(handle) = &self.handle {
-            match handle
-                .commands
-                .try_send(Command::Text(self.draft.trim_end().to_owned()))
-            {
+            match handle.commands.try_send(Command::Text(
+                self.draft.trim_end().to_owned(),
+                self.chat_media.selected().cloned(),
+            )) {
                 Ok(()) => {
                     self.draft.clear();
+                    self.chat_media.clear_selection();
+                    self.chat_media.close_panel();
                     self.remember_draft();
                 }
                 Err(_) => self.status = "Сообщение не отправлено. Проверь соединение".into(),
@@ -1526,11 +1535,7 @@ impl Campfire {
     fn draw_room_rail(&mut self, interface: &mut egui::Ui) {
         egui::Panel::left("rail")
             .exact_size(64.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(13, 13, 15))
-                    .inner_margin(8),
-            )
+            .frame(egui::Frame::new().fill(RAIL_COLOR).inner_margin(8))
             .show(interface, |interface| {
                 interface.add_space(4.0);
                 if interface
@@ -1555,12 +1560,8 @@ impl Campfire {
                         interface.allocate_exact_size(Vec2::splat(46.0), egui::Sense::click());
                     interface.painter().rect_filled(
                         rect,
-                        if active { 14.0 } else { 23.0 },
-                        if active {
-                            ACCENT
-                        } else {
-                            Color32::from_rgb(42, 43, 49)
-                        },
+                        12.0,
+                        if active { ACCENT } else { SURFACE },
                     );
                     interface.painter().text(
                         rect.center(),
@@ -1660,164 +1661,67 @@ impl Campfire {
             }
         }
     }
-    fn draw_channel_sidebar(&mut self, interface: &mut egui::Ui) -> (egui::Rect, f32) {
+    fn draw_channel_sidebar(
+        &mut self,
+        interface: &mut egui::Ui,
+        show_members: bool,
+    ) -> (egui::Rect, f32) {
         let maximum = self
             .settings
             .panel_widths
-            .channel_maximum(interface.available_width(), self.settings.show_members);
+            .channel_maximum(interface.available_width(), show_members);
         let panel = egui::Panel::left("channels")
             .exact_size(self.settings.panel_widths.channels.min(maximum))
             .resizable(false)
-            .frame(egui::Frame::new().fill(SIDEBAR_COLOR).inner_margin(10))
+            .frame(egui::Frame::new().fill(SIDEBAR_COLOR).inner_margin(11))
             .show(interface, |interface| {
-                interface.add_space(4.0);
-                interface.label(
-                    RichText::new(if self.room_name.is_empty() {
-                        "Campfire"
-                    } else {
-                        &self.room_name
-                    })
-                    .strong()
-                    .size(17.0),
-                );
-                interface.add_space(8.0);
-                interface.separator();
+                self.draw_sidebar_header(interface);
                 egui::Panel::bottom("profile")
                     .frame(
                         egui::Frame::new()
-                            .fill(Color32::from_rgb(24, 25, 29))
-                            .inner_margin(7),
+                            .fill(SURFACE)
+                            .corner_radius(12)
+                            .inner_margin(9),
                     )
+                    .show(interface, |interface| self.draw_profile_dock(interface));
+                egui::ScrollArea::vertical()
+                    .id_salt("room_navigation")
                     .show(interface, |interface| {
-                        if self.in_voice || self.sharing.is_some() || !self.players.is_empty() {
-                            interface.colored_label(
-                                GREEN,
-                                if self.in_voice {
-                                    "Голосовая связь подключена"
-                                } else {
-                                    "Просмотр трансляций"
-                                },
-                            );
-                            interface.small(&self.room_name);
-                            interface.horizontal(|interface| {
-                                if interface_components::icon_button(
-                                    interface,
-                                    Icon::Share,
-                                    self.sharing.is_some(),
-                                    "Демонстрация экрана",
-                                )
-                                .clicked()
-                                {
-                                    self.actions.push(if self.sharing.is_some() {
-                                        Action::StopShare
-                                    } else {
-                                        Action::ShowShare
-                                    });
-                                }
-                                if interface_components::icon_button(
-                                    interface,
-                                    Icon::Hangup,
-                                    true,
-                                    "Выйти из звонка",
-                                )
-                                .clicked()
-                                {
-                                    self.actions.push(Action::EndCall);
-                                }
-                            });
-                            interface.separator();
-                        }
-                        interface.horizontal(|interface| {
-                            interface_components::avatar(
-                                interface,
-                                &self.settings.name,
-                                &self.own_id,
-                                30.0,
-                                self.last_presence.speaking,
-                            );
-                            interface.vertical(|interface| {
-                                interface.label(RichText::new(&self.settings.name).strong());
-                                interface.label(
-                                    RichText::new(if self.in_voice {
-                                        "В голосовой комнате"
-                                    } else if self.handle.is_some() {
-                                        "В сети"
-                                    } else {
-                                        "Не в комнате"
-                                    })
-                                    .size(10.0)
-                                    .color(MUTED),
-                                );
-                            });
-                        });
-                        interface.horizontal(|interface| {
-                            if interface_components::icon_button(
-                                interface,
-                                Icon::Microphone,
-                                self.muted,
-                                "Микрофон",
-                            )
-                            .clicked()
-                            {
-                                self.actions.push(Action::ToggleMute);
-                            }
-                            if interface_components::icon_button(
-                                interface,
-                                Icon::Sound,
-                                self.deafened,
-                                "Звук",
-                            )
-                            .clicked()
-                            {
-                                self.actions.push(Action::ToggleDeafen);
-                            }
-                            if interface_components::icon_button(
-                                interface,
-                                Icon::Settings,
-                                false,
-                                "Настройки",
-                            )
-                            .clicked()
-                            {
-                                self.settings_dialog = true;
-                            }
-                        });
-                    });
-                egui::ScrollArea::vertical().show(interface, |interface| {
-                    if interface
-                        .selectable_label(self.friends_page, "Друзья")
+                        interface.spacing_mut().item_spacing.y = 3.0;
+                        if interface_components::navigation_row(
+                            interface,
+                            "Друзья",
+                            Some(Icon::People),
+                            self.friends_page,
+                        )
                         .clicked()
-                    {
-                        self.friends_page = true;
-                    }
-                    interface.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("Найти комнату")
-                            .desired_width(f32::INFINITY),
-                    );
-                    interface.add_space(12.0);
-                    if self.handle.is_some() {
-                        interface.label(RichText::new("ТЕКСТОВЫЕ КАНАЛЫ").size(10.0).color(MUTED));
-                        if interface
-                            .selectable_label(!self.voice_page, "#   общий")
-                            .clicked()
                         {
+                            self.friends_page = true;
                             self.voice_page = false;
-                            self.friends_page = false;
                         }
-                        interface.add_space(16.0);
-                        interface.label(RichText::new("ГОЛОСОВЫЕ КАНАЛЫ").size(10.0).color(MUTED));
-                        interface.horizontal(|interface| {
-                            interface_components::paint_icon(
-                                interface.painter(),
-                                interface.cursor().min + egui::vec2(10.0, 11.0),
-                                Icon::Sound,
-                                MUTED,
-                            );
-                            interface.add_space(23.0);
-                            if interface
-                                .selectable_label(self.voice_page, "Голосовая")
-                                .clicked()
+                        if self.handle.is_some() {
+                            interface.add_space(16.0);
+                            interface
+                                .label(RichText::new("Каналы").color(MUTED).size(12.0).strong());
+                            let chat_selected = !self.voice_page && !self.friends_page;
+                            if interface_components::navigation_row(
+                                interface,
+                                "#   Общий",
+                                None,
+                                chat_selected,
+                            )
+                            .clicked()
+                            {
+                                self.voice_page = false;
+                                self.friends_page = false;
+                            }
+                            if interface_components::navigation_row(
+                                interface,
+                                "Голосовая",
+                                Some(Icon::Sound),
+                                self.voice_page && !self.friends_page,
+                            )
+                            .clicked()
                             {
                                 self.voice_page = true;
                                 self.friends_page = false;
@@ -1825,133 +1729,203 @@ impl Campfire {
                                     self.actions.push(Action::JoinVoice);
                                 }
                             }
-                        });
-                        for member in self.members.iter().filter(|member| member.presence.voice) {
-                            interface.horizontal(|interface| {
-                                interface.add_space(20.0);
-                                interface_components::avatar(
-                                    interface,
-                                    &member.name,
-                                    &member.address.id.to_string(),
-                                    22.0,
-                                    member.presence.speaking,
-                                );
-                                interface.label(
-                                    RichText::new(&member.name).color(if member.presence.muted {
-                                        MUTED
-                                    } else {
-                                        TEXT
-                                    }),
-                                );
-                            });
+                            for member in self.members.iter().filter(|member| member.presence.voice)
+                            {
+                                interface.horizontal(|interface| {
+                                    interface.add_space(31.0);
+                                    interface_components::avatar(
+                                        interface,
+                                        &member.name,
+                                        &member.address.id.to_string(),
+                                        21.0,
+                                        member.presence.speaking,
+                                    );
+                                    let color = if member.presence.muted { MUTED } else { TEXT };
+                                    interface
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(&member.name).color(color),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&member.name);
+                                });
+                            }
                         }
-                        interface.add_space(16.0);
-                        if interface.button("Пригласить друзей").clicked() {
-                            self.invite_dialog = true;
-                        }
-                        if interface.small_button("Выйти из комнаты").clicked() {
-                            self.actions.push(Action::LeaveRoom);
-                        }
-                        interface.add_space(22.0);
-                    }
-                    interface.label(RichText::new("КОМНАТЫ").size(10.0).color(MUTED));
-                    for (index, room) in self.settings.rooms.iter().enumerate() {
-                        if !self.search.is_empty()
-                            && !room
-                                .name
-                                .to_lowercase()
-                                .contains(&self.search.to_lowercase())
-                        {
-                            continue;
-                        }
-                        if interface
-                            .selectable_label(self.room_id.as_ref() == Some(&room.id), &room.name)
-                            .clicked()
-                        {
-                            self.actions.push(Action::SelectRoom(index));
-                        }
-                    }
-                    if interface.button("+  Добавить комнату").clicked() {
-                        self.room_dialog = true;
-                    }
-                    self.draw_friend_sidebar(interface);
-                });
+                    });
             });
         (panel.response.rect, maximum)
     }
-    fn draw_friend_sidebar(&mut self, interface: &mut egui::Ui) {
-        interface.add_space(16.0);
-        interface.separator();
-        let friends = crate::friend_views::visible_friends(
-            &self.settings.friends,
-            &self.friend_online,
-            &self.settings.favorite_friends,
-            "",
-            crate::friend_views::FriendFilter::All,
-        );
-        let online_count = friends
-            .iter()
-            .filter(|friend| self.friend_online.get(&friend.address.id.to_string()) == Some(&true))
-            .count();
-        interface.label(
-            RichText::new(format!("ДРУЗЬЯ · В СЕТИ {online_count}"))
-                .size(10.0)
-                .color(MUTED),
-        );
-        if friends.is_empty() {
-            interface.small("Сохранённых друзей пока нет");
-        }
-        for friend in friends {
-            let online = self.friend_online.get(&friend.address.id.to_string()) == Some(&true);
-            let label = format!("{} {}", if online { "●" } else { "○" }, friend.name);
-            let response = interface.add(
-                egui::Button::new(RichText::new(label).color(if online { GREEN } else { MUTED }))
-                    .frame(false),
-            );
-            if response.clicked() {
-                self.friends_page = true;
-                self.voice_page = false;
-            }
-            response
-                .on_hover_text(if online {
-                    "В сети · ПКМ: звонок и громкость"
-                } else {
-                    "Не в сети · ПКМ: громкость"
-                })
-                .context_menu(|interface| {
-                    let favorite = self
-                        .settings
-                        .favorite_friends
-                        .contains(&friend.address.id.to_string());
-                    if interface
-                        .button(if favorite {
-                            "Убрать из избранного"
-                        } else {
-                            "В избранное"
-                        })
+
+    fn draw_sidebar_header(&mut self, interface: &mut egui::Ui) {
+        let title = if self.room_name.is_empty() {
+            "Campfire"
+        } else {
+            &self.room_name
+        };
+        let menu = interface
+            .horizontal(|interface| {
+                interface
+                    .add_sized(
+                        egui::vec2((interface.available_width() - 42.0).max(70.0), 38.0),
+                        egui::Label::new(RichText::new(title).strong().size(17.0)).truncate(),
+                    )
+                    .on_hover_text(title);
+                interface_components::toolbar_icon(interface, Icon::More, false, false, "Комнаты")
+            })
+            .inner;
+        egui::Popup::menu(&menu)
+            .width(236.0)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|interface| {
+                interface.label(RichText::new("Комнаты").strong());
+                if self.settings.rooms.len() > 3 {
+                    interface.add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .hint_text("Найти комнату")
+                            .desired_width(f32::INFINITY),
+                    );
+                }
+                let search = self.search.trim().to_lowercase();
+                egui::ScrollArea::vertical()
+                    .max_height(245.0)
+                    .show(interface, |interface| {
+                        for (index, room) in self.settings.rooms.iter().enumerate() {
+                            if room.name.to_lowercase().contains(&search)
+                                && interface_components::navigation_row(
+                                    interface,
+                                    &room.name,
+                                    Some(Icon::Chat),
+                                    self.room_id.as_ref() == Some(&room.id),
+                                )
+                                .clicked()
+                            {
+                                self.actions.push(Action::SelectRoom(index));
+                                self.search.clear();
+                                interface.close();
+                            }
+                        }
+                    });
+                if interface_components::navigation_row(
+                    interface,
+                    "Добавить комнату",
+                    Some(Icon::Plus),
+                    false,
+                )
+                .clicked()
+                {
+                    self.room_dialog = true;
+                    self.room_entry = RoomEntry::Create;
+                    interface.close();
+                }
+                if self.handle.is_some()
+                    && interface
+                        .button(RichText::new("Выйти из комнаты").color(RED))
                         .clicked()
-                    {
-                        self.actions
-                            .push(Action::ToggleFavorite(friend.address.id.to_string()));
-                    }
-                    if interface
-                        .add_enabled(online, egui::Button::new("Позвонить"))
-                        .clicked()
-                    {
-                        self.actions
-                            .push(Action::CallFriend(friend.address.id.to_string()));
-                        interface.close();
-                    }
-                    if voice_volume_controls(
-                        interface,
-                        &mut self.settings.voice_volumes,
-                        &friend.room_peer,
-                    ) {
-                        self.actions.push(Action::VoiceVolume(friend.room_peer));
-                    }
-                });
-        }
+                {
+                    self.actions.push(Action::LeaveRoom);
+                    interface.close();
+                }
+            });
+        interface.add_space(9.0);
     }
+
+    fn draw_profile_dock(&mut self, interface: &mut egui::Ui) {
+        if self.in_voice || self.sharing.is_some() || !self.players.is_empty() {
+            interface.horizontal(|interface| {
+                interface.colored_label(
+                    GREEN,
+                    if self.in_voice {
+                        "Голос подключён"
+                    } else {
+                        "Трансляция"
+                    },
+                );
+                interface.with_layout(
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |interface| {
+                        if interface_components::icon_button(
+                            interface,
+                            Icon::Hangup,
+                            true,
+                            "Выйти из звонка",
+                        )
+                        .clicked()
+                        {
+                            self.actions.push(Action::EndCall);
+                        }
+                        if interface_components::icon_button(
+                            interface,
+                            Icon::Share,
+                            self.sharing.is_some(),
+                            "Демонстрация экрана",
+                        )
+                        .clicked()
+                        {
+                            self.actions.push(if self.sharing.is_some() {
+                                Action::StopShare
+                            } else {
+                                Action::ShowShare
+                            });
+                        }
+                    },
+                );
+            });
+            interface.add_space(3.0);
+        }
+        interface.horizontal(|interface| {
+            interface_components::avatar(
+                interface,
+                &self.settings.name,
+                &self.own_id,
+                32.0,
+                self.last_presence.speaking,
+            );
+            interface.vertical(|interface| {
+                interface.spacing_mut().item_spacing.y = 1.0;
+                interface
+                    .add(egui::Label::new(RichText::new(&self.settings.name).strong()).truncate())
+                    .on_hover_text(&self.settings.name);
+                let presence = if self.in_voice {
+                    "В голосовой"
+                } else if self.handle.is_some() {
+                    "В сети"
+                } else {
+                    "Не в комнате"
+                };
+                interface.label(RichText::new(presence).size(12.0).color(MUTED));
+            });
+        });
+        interface.horizontal(|interface| {
+            if interface_components::icon_button(
+                interface,
+                Icon::Microphone,
+                self.muted,
+                "Микрофон",
+            )
+            .clicked()
+            {
+                self.actions.push(Action::ToggleMute);
+            }
+            if interface_components::icon_button(interface, Icon::Sound, self.deafened, "Звук")
+                .clicked()
+            {
+                self.actions.push(Action::ToggleDeafen);
+            }
+            if interface_components::toolbar_icon(
+                interface,
+                Icon::Settings,
+                self.settings_dialog,
+                false,
+                "Настройки",
+            )
+            .clicked()
+            {
+                self.settings_dialog = true;
+            }
+        });
+    }
+
     fn member_list(&mut self, interface: &mut egui::Ui) -> (egui::Rect, f32) {
         let maximum = crate::panel_widths::PanelWidths::member_maximum(interface.available_width());
         let panel = egui::Panel::right("members")
@@ -1961,8 +1935,8 @@ impl Campfire {
             .show(interface, |interface| {
                 interface.add_space(15.0);
                 interface.label(
-                    RichText::new(format!("УЧАСТНИКИ — {}", self.members.len()))
-                        .size(11.0)
+                    RichText::new(format!("Участники · {}", self.members.len()))
+                        .size(13.0)
                         .color(MUTED),
                 );
                 interface.add_space(12.0);
@@ -2389,56 +2363,81 @@ impl Campfire {
     }
     fn draw_chat(&mut self, interface: &mut egui::Ui) {
         egui::Panel::bottom("composer")
-            .frame(egui::Frame::new().fill(BACKGROUND_COLOR).inner_margin(10))
+            .frame(egui::Frame::new().fill(BACKGROUND_COLOR).inner_margin(9))
             .show(interface, |interface| {
+                let room_ready = self.room_id.is_some();
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(43, 44, 50))
-                    .corner_radius(8)
+                    .fill(interface_components::CONTROL_SURFACE)
+                    .corner_radius(13)
                     .inner_margin(6)
                     .show(interface, |interface| {
+                        self.chat_media.show_selection(interface);
                         interface.horizontal(|interface| {
-                            if interface_components::icon_button(
-                                interface,
-                                Icon::Plus,
-                                false,
-                                "Прикрепить файл",
-                            )
-                            .clicked()
+                            if interface
+                                .add_enabled_ui(room_ready, |interface| {
+                                    interface_components::toolbar_icon(
+                                        interface,
+                                        Icon::Plus,
+                                        false,
+                                        false,
+                                        "Прикрепить файл",
+                                    )
+                                    .clicked()
+                                })
+                                .inner
                             {
                                 self.actions.push(Action::Attach);
                             }
-                            let width = (interface.available_width() - 43.0).max(40.0);
-                            let response = interface.add_enabled(
-                                self.room_id.is_some(),
-                                egui::TextEdit::multiline(&mut self.draft)
-                                    .frame(egui::Frame::NONE)
-                                    .desired_width(width)
-                                    .desired_rows(2)
-                                    .char_limit(16_384)
-                                    .hint_text("Написать в #общий")
-                                    .return_key(Some(egui::KeyboardShortcut::new(
-                                        egui::Modifiers::SHIFT,
-                                        egui::Key::Enter,
-                                    ))),
-                            );
+                            let tools_width = 3.0 * (34.0 + interface.spacing().item_spacing.x);
+                            let editor_width =
+                                (interface.available_width() - tools_width).max(80.0);
+                            let response = interface
+                                .add_enabled_ui(room_ready, |interface| {
+                                    interface.add(interface_components::message_editor(
+                                        &mut self.draft,
+                                        editor_width,
+                                    ))
+                                })
+                                .inner;
                             if response.changed() {
                                 self.remember_draft();
                             }
-                            if response.has_focus()
-                                && interface.input(|source_index| {
-                                    source_index.key_pressed(egui::Key::Enter)
-                                        && !source_index.modifiers.shift
+                            let can_send = room_ready
+                                && (!self.draft.trim().is_empty()
+                                    || self.chat_media.selected().is_some());
+                            if can_send
+                                && response.has_focus()
+                                && interface.input(|input| {
+                                    input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
                                 })
                             {
                                 self.actions.push(Action::Send);
                             }
-                            if interface_components::icon_button(
-                                interface,
-                                Icon::Send,
-                                false,
-                                "Отправить сообщение",
-                            )
-                            .clicked()
+                            if let Some(emoji) = interface
+                                .add_enabled_ui(room_ready, |interface| {
+                                    self.chat_media.show_toolbar(interface)
+                                })
+                                .inner
+                            {
+                                if self.draft.len() + emoji.len() <= network::MAX_CHAT_MESSAGE_BYTES
+                                {
+                                    self.draft.push_str(emoji);
+                                    self.remember_draft();
+                                }
+                                response.request_focus();
+                            }
+                            if interface
+                                .add_enabled_ui(can_send, |interface| {
+                                    interface_components::toolbar_icon(
+                                        interface,
+                                        Icon::Send,
+                                        false,
+                                        true,
+                                        "Отправить · Enter",
+                                    )
+                                    .clicked()
+                                })
+                                .inner
                             {
                                 self.actions.push(Action::Send);
                                 response.request_focus();
@@ -2492,20 +2491,25 @@ impl Campfire {
                                         interface
                                             .label(RichText::new(time).size(11.0).color(MUTED));
                                     });
-                                    if !message.text.is_empty() {
+                                    if !message.text.is_empty()
+                                        && message
+                                            .media
+                                            .as_ref()
+                                            .is_none_or(|media| message.text != media.fallback())
+                                    {
                                         interface.label(&message.text);
+                                    }
+                                    if let Some(media) = &message.media {
+                                        self.chat_media.show_message(interface, &message.id, media);
                                     }
                                     if let Some(file) = &message.attachment {
                                         egui::Frame::new()
-                                            .fill(Color32::from_rgb(35, 36, 42))
-                                            .stroke(Stroke::new(1.0, Color32::from_rgb(52, 53, 60)))
-                                            .corner_radius(7)
+                                            .fill(SURFACE)
+                                            .corner_radius(10)
                                             .inner_margin(12)
                                             .show(interface, |interface| {
-                                                interface.label(
-                                                    RichText::new(&file.name)
-                                                        .color(Color32::from_rgb(121, 173, 242)),
-                                                );
+                                                interface
+                                                    .label(RichText::new(&file.name).color(ACCENT));
                                                 let size = if file.size < 1024 {
                                                     format!("{} Б", file.size)
                                                 } else if file.size < 1_048_576 {
@@ -2581,7 +2585,10 @@ impl Campfire {
                 interface.label("Пока нет добавленных друзей");
                 let instructions = "Войди в общую комнату и нажми «В друзья» у участника. После принятия запроса друг останется здесь.";
                 interface.label(RichText::new(instructions).color(MUTED));
-                if interface.button("Войти в комнату").clicked() { self.room_dialog = true; }
+                if interface.button("Войти в комнату").clicked() {
+                    self.room_entry = RoomEntry::Join;
+                    self.room_dialog = true;
+                }
             }
             let friends = visible_friends(&self.settings.friends, &self.friend_online,
                 &self.settings.favorite_friends, &self.friend_search, self.settings.friend_filter);
@@ -2724,8 +2731,8 @@ impl Campfire {
             .frame(egui::Frame::new().fill(BACKGROUND_COLOR).inner_margin(0))
             .show(interface, |interface| {
                 egui::Panel::top("chat_header")
-                    .exact_size(48.0)
-                    .frame(egui::Frame::new().fill(BACKGROUND_COLOR).inner_margin(8))
+                    .exact_size(58.0)
+                    .frame(egui::Frame::new().fill(SIDEBAR_COLOR).inner_margin(8))
                     .show(interface, |interface| {
                         interface.horizontal(|interface| {
                             interface_components::paint_icon(
@@ -2735,52 +2742,72 @@ impl Campfire {
                                 MUTED,
                             );
                             interface.add_space(32.0);
-                            interface.label(
-                                RichText::new(if self.friends_page {
+                            interface.vertical(|interface| {
+                                interface.spacing_mut().item_spacing.y = 1.0;
+                                let title = if self.friends_page {
                                     "Друзья"
+                                } else if self.room_id.is_none() {
+                                    "Главная"
                                 } else {
-                                    "общий"
-                                })
-                                .strong()
-                                .size(16.0),
-                            );
-                            interface.separator();
-                            interface.label(
-                                RichText::new(if self.room_name.is_empty() {
-                                    "Своя компания"
-                                } else {
-                                    &self.room_name
-                                })
-                                .color(MUTED),
-                            );
+                                    "# общий"
+                                };
+                                interface.label(RichText::new(title).strong().size(18.0));
+                                if !self.friends_page && !self.room_name.is_empty() {
+                                    interface
+                                        .label(
+                                            RichText::new(
+                                                self.room_name.chars().take(20).collect::<String>(),
+                                            )
+                                            .color(MUTED)
+                                            .size(12.0),
+                                        )
+                                        .on_hover_text(&self.room_name);
+                                }
+                            });
                             interface.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |interface| {
-                                    if interface_components::icon_button(
-                                        interface,
-                                        Icon::People,
-                                        false,
-                                        "Показать / скрыть участников",
-                                    )
-                                    .clicked()
+                                    if self.room_id.is_some()
+                                        && !self.friends_page
+                                        && interface_components::toolbar_icon(
+                                            interface,
+                                            Icon::People,
+                                            self.settings.show_members,
+                                            false,
+                                            "Показать / скрыть участников",
+                                        )
+                                        .clicked()
                                     {
                                         self.settings.show_members = !self.settings.show_members;
                                     }
                                     if self.handle.is_some()
-                                        && interface.button("Пригласить").clicked()
+                                        && interface_components::toolbar_icon(
+                                            interface,
+                                            Icon::Invite,
+                                            false,
+                                            false,
+                                            "Пригласить друга",
+                                        )
+                                        .clicked()
                                     {
                                         self.invite_dialog = true;
                                     }
-                                    if self.handle.is_some()
-                                        && interface.button("Позвонить").clicked()
+                                    if self.room_id.is_some()
+                                        && interface
+                                            .add(interface_components::primary_button("Позвонить"))
+                                            .clicked()
                                     {
                                         self.actions.push(Action::CallRoom);
                                     }
                                     if self.room_id.is_some()
-                                        && interface
-                                            .button("Поиск")
-                                            .on_hover_text("Поиск в истории · Ctrl+F")
-                                            .clicked()
+                                        && interface_components::toolbar_icon(
+                                            interface,
+                                            Icon::Search,
+                                            self.chat_search.is_open(),
+                                            false,
+                                            "Поиск в истории · Ctrl+F",
+                                        )
+                                        .clicked()
                                     {
                                         self.chat_search.open();
                                     }
@@ -2806,14 +2833,25 @@ impl Campfire {
                     return;
                 }
                 if self.handle.is_none() {
-                    interface.centered_and_justified(|interface| {
-                        interface.vertical_centered(|interface| {
-                            interface.heading("Собирайтесь у костра");
-                            interface.label("Создай комнату или войди по приглашению друзей");
-                            if interface.button("Добавить комнату").clicked() {
-                                self.room_dialog = true;
-                            }
-                        });
+                    let offset = ((interface.available_height() - 200.0) * 0.44).max(16.0);
+                    interface.add_space(offset);
+                    interface.vertical_centered(|interface| {
+                        interface.add(
+                            egui::Image::new(&self.brand).fit_to_exact_size(Vec2::splat(48.0)),
+                        );
+                        interface.add_space(6.0);
+                        interface.label(RichText::new("Собирайтесь у костра").strong().size(32.0));
+                        interface.label(
+                            RichText::new("Создайте комнату или войдите по приглашению.")
+                                .color(MUTED),
+                        );
+                        interface.add_space(6.0);
+                        if interface
+                            .add(interface_components::primary_button("Добавить комнату"))
+                            .clicked()
+                        {
+                            self.room_dialog = true;
+                        }
                     });
                     return;
                 }
@@ -2849,10 +2887,15 @@ impl Campfire {
             });
     }
     fn draw_microphone_gain(&mut self, interface: &mut egui::Ui) {
-        let slider = egui::Slider::new(&mut self.settings.microphone_gain_percent, 0..=200)
-            .text("Усиление микрофона")
-            .suffix("%");
-        if interface.add(slider).changed() {
+        if settings_ui::row(interface, "Усиление", "", |interface, width| {
+            interface.spacing_mut().slider_width = (width - 52.0).max(45.0);
+            interface
+                .add(
+                    egui::Slider::new(&mut self.settings.microphone_gain_percent, 0..=200)
+                        .suffix("%"),
+                )
+                .changed()
+        }) {
             self.settings_changed_at = Some(Instant::now());
             if let Some(check) = &self.microphone_check {
                 check.set_gain(self.settings.microphone_gain_percent);
@@ -2872,9 +2915,41 @@ impl Campfire {
         }
     }
     fn draw_microphone_check(&mut self, interface: &mut egui::Ui) {
-        interface.add_space(10.0);
-        interface.label("Проверка микрофона");
-        interface.small("Наденьте наушники: локальное прослушивание на 25%, до 30 секунд. Друзья этот звук не получают.");
+        let running = self.microphone_check.is_some();
+        let hint = if self.in_voice {
+            "Сначала выйдите из голосового канала."
+        } else {
+            "В наушниках вы услышите себя. Проверка длится до 30 секунд."
+        };
+        let clicked = settings_ui::row(
+            interface,
+            "Локальное прослушивание",
+            hint,
+            |interface, _| {
+                interface
+                    .add_enabled(
+                        !self.in_voice,
+                        egui::Button::new(if running {
+                            "Остановить"
+                        } else {
+                            "Проверить"
+                        })
+                        .min_size(egui::vec2(108.0, 32.0)),
+                    )
+                    .clicked()
+            },
+        );
+        if clicked {
+            if running {
+                self.microphone_check.take();
+            } else {
+                self.microphone_check = Some(crate::microphone_check::MicrophoneCheck::start(
+                    &self.settings.input_device,
+                    &self.settings.output_device,
+                    self.settings.microphone_gain_percent,
+                ));
+            }
+        }
         if let Some(check) = &self.microphone_check {
             let text = if check.ready() {
                 "Уровень микрофона"
@@ -2882,59 +2957,387 @@ impl Campfire {
                 "Подключаем устройство…"
             };
             interface.add(egui::ProgressBar::new(check.level()).text(text));
-            if interface.button("Остановить проверку").clicked() {
-                self.microphone_check.take();
-            }
-        } else if interface
-            .add_enabled(!self.in_voice, egui::Button::new("Проверить микрофон"))
-            .clicked()
-        {
-            self.microphone_check = Some(crate::microphone_check::MicrophoneCheck::start(
-                &self.settings.input_device,
-                &self.settings.output_device,
-                self.settings.microphone_gain_percent,
-            ));
-        }
-        if self.in_voice {
-            interface.small("Для локальной проверки сначала выйдите из голосового канала.");
         }
     }
+    fn draw_settings(&mut self, context: &egui::Context) {
+        let (page, close) =
+            settings_ui::show(context, self.settings_page, |interface, page| match page {
+                SettingsPage::Profile => self.draw_profile_settings(interface),
+                SettingsPage::Application => self.draw_application_settings(interface),
+                SettingsPage::Voice => self.draw_voice_settings(interface),
+                SettingsPage::Notifications => self.draw_notification_settings(interface),
+            });
+        self.settings_page = page;
+        if close {
+            self.settings_dialog = false;
+            self.settings_changed_at = None;
+            self.save_settings();
+        }
+        if close || page != SettingsPage::Voice {
+            self.microphone_check.take();
+        }
+    }
+
+    fn draw_profile_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(interface, "Имя в Campfire", |interface| {
+            interface.add(
+                egui::TextEdit::singleline(&mut self.settings.name)
+                    .char_limit(40)
+                    .desired_width(interface.available_width())
+                    .hint_text("Введите имя"),
+            );
+            if self.handle.is_some() {
+                interface.label(
+                    RichText::new("Участники увидят новое имя при следующем входе в комнату.")
+                        .color(MUTED)
+                        .size(13.0),
+                );
+            }
+            if interface.button("Взять ник из Steam").clicked() {
+                self.actions.push(Action::SteamName);
+            }
+        });
+    }
+
+    fn draw_application_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(interface, "Запуск и закрытие", |interface| {
+            let mut startup = crate::desktop_integration::startup_enabled();
+            let startup_changed = settings_ui::row(
+                interface,
+                "Автозапуск",
+                "Открывать Campfire при входе в Windows.",
+                |interface, _| settings_ui::toggle(interface, "Автозапуск Campfire", &mut startup),
+            );
+            if startup_changed && let Err(error) = crate::desktop_integration::set_startup(startup)
+            {
+                self.status = format!("Не удалось изменить автозапуск: {error:#}");
+            }
+            interface.separator();
+            if settings_ui::row(
+                interface,
+                "Сворачивать в трей",
+                "Закрытие окна сохраняет активный звонок.",
+                |interface, _| {
+                    interface
+                        .add_enabled_ui(self.desktop.is_some(), |interface| {
+                            settings_ui::toggle(
+                                interface,
+                                "Сворачивать в трей",
+                                &mut self.settings.close_to_tray,
+                            )
+                        })
+                        .inner
+                },
+            ) {
+                self.settings_changed_at = Some(Instant::now());
+            }
+        });
+        settings_ui::section(interface, "Завершение работы", |interface| {
+            if interface
+                .button(RichText::new("Выйти из Campfire").color(RED))
+                .clicked()
+            {
+                self.exiting = true;
+                interface
+                    .ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    }
+
+    fn draw_voice_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(interface, "Устройства", |interface| {
+            settings_ui::row(interface, "Микрофон", "", |interface, width| {
+                device_picker(
+                    interface,
+                    "input",
+                    width,
+                    &mut self.settings.input_device,
+                    &self.input_devices,
+                );
+            });
+            interface.separator();
+            settings_ui::row(
+                interface,
+                "Наушники или колонки",
+                "",
+                |interface, width| {
+                    device_picker(
+                        interface,
+                        "output",
+                        width,
+                        &mut self.settings.output_device,
+                        &self.output_devices,
+                    );
+                },
+            );
+            interface.separator();
+            self.draw_microphone_gain(interface);
+            if self.in_voice {
+                interface.label(
+                    RichText::new("Устройства обновятся при следующем входе в голосовой канал.")
+                        .color(MUTED)
+                        .size(13.0),
+                );
+            }
+        });
+        settings_ui::section(
+            interface,
+            "Режим передачи голоса",
+            |interface| {
+                let previous_shortcut = self.settings.talk_shortcut;
+                let previous_mode = self.settings.push_to_talk;
+                interface.horizontal_wrapped(|interface| {
+                    interface.selectable_value(
+                        &mut self.settings.push_to_talk,
+                        false,
+                        "Открытый микрофон",
+                    );
+                    interface.selectable_value(&mut self.settings.push_to_talk, true, "По клавише");
+                });
+                if self.settings.push_to_talk {
+                    interface.separator();
+                    settings_ui::row(
+                        interface,
+                        "Клавиша",
+                        "Сочетание работает и при фокусе на игре.",
+                        |interface, width| {
+                            egui::ComboBox::from_id_salt("talk_key")
+                                .width(width)
+                                .selected_text(self.settings.talk_shortcut.label())
+                                .show_ui(interface, |interface| {
+                                    for (key, label) in crate::talk_shortcut::available_keys() {
+                                        interface.selectable_value(
+                                            &mut self.settings.talk_shortcut.virtual_key,
+                                            key,
+                                            label,
+                                        );
+                                    }
+                                });
+                        },
+                    );
+                    settings_ui::row(interface, "Модификаторы", "", |interface, _| {
+                        interface.horizontal_wrapped(|interface| {
+                            interface.checkbox(&mut self.settings.talk_shortcut.control, "Ctrl");
+                            interface.checkbox(&mut self.settings.talk_shortcut.alt, "Alt");
+                            interface.checkbox(&mut self.settings.talk_shortcut.shift, "Shift");
+                        });
+                    });
+                    settings_ui::row(
+                        interface,
+                        "Задержка отпускания",
+                        "",
+                        |interface, width| {
+                            interface.spacing_mut().slider_width = (width - 58.0).max(45.0);
+                            interface.add(
+                                egui::Slider::new(
+                                    &mut self.settings.talk_shortcut.release_delay_milliseconds,
+                                    0..=500,
+                                )
+                                .suffix(" мс"),
+                            );
+                        },
+                    );
+                }
+                self.settings.talk_shortcut.normalize();
+                if previous_shortcut != self.settings.talk_shortcut
+                    || previous_mode != self.settings.push_to_talk
+                {
+                    self.settings_changed_at = Some(Instant::now());
+                }
+            },
+        );
+        settings_ui::section(
+            interface,
+            "Проверка микрофона",
+            |interface| {
+                self.draw_microphone_check(interface);
+            },
+        );
+    }
+
+    fn draw_notification_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(
+            interface,
+            "Звуковые уведомления",
+            |interface| {
+                let previous = self.settings.notification_sounds;
+                let preferences = &mut self.settings.notification_sounds;
+                settings_ui::row(
+                    interface,
+                    "Входящий вызов",
+                    "",
+                    |interface, _| {
+                        settings_ui::toggle(
+                            interface,
+                            "Звук входящего вызова",
+                            &mut preferences.ringtone,
+                        );
+                    },
+                );
+                interface.separator();
+                settings_ui::row(
+                    interface,
+                    "Вход и выход участников",
+                    "",
+                    |interface, _| {
+                        settings_ui::toggle(
+                            interface,
+                            "Звук входа и выхода участников",
+                            &mut preferences.participant_activity,
+                        );
+                    },
+                );
+                interface.separator();
+                settings_ui::row(interface, "Громкость", "", |interface, width| {
+                    interface.spacing_mut().slider_width = (width - 52.0).max(45.0);
+                    interface.add(
+                        egui::Slider::new(&mut preferences.volume_percent, 0..=100).suffix("%"),
+                    );
+                });
+                if previous != *preferences {
+                    self.settings_changed_at = Some(Instant::now());
+                    if let Some(audio) = &self.audio {
+                        audio.notification_volume(preferences.volume_percent);
+                        if !preferences.ringtone {
+                            audio.remove_peer("__ring");
+                        }
+                        if !preferences.participant_activity {
+                            audio.remove_peer("__activity");
+                        }
+                    }
+                }
+                if interface.button("Прослушать пример").clicked() {
+                    if let Err(error) = self.ensure_audio_output() {
+                        self.status = error.to_string();
+                    } else if let Some(audio) = &self.audio {
+                        audio.participant_sound(
+                            crate::notification_sounds::ActivitySound::Joined,
+                            self.settings.notification_sounds.volume_percent,
+                        );
+                    }
+                }
+            },
+        );
+    }
+    fn draw_room_entry(&mut self, context: &egui::Context) {
+        let modal = egui::Modal::new(egui::Id::new("room_entry"))
+            .backdrop_color(Color32::from_black_alpha(156))
+            .frame(
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .corner_radius(16)
+                    .inner_margin(24),
+            )
+            .show(context, |interface| {
+                interface.set_width(424.0);
+                interface.spacing_mut().item_spacing.y = 12.0;
+                interface.label(RichText::new("Добавить комнату").strong().size(24.0));
+                egui::Frame::new()
+                    .fill(interface_components::CONTROL_SURFACE)
+                    .corner_radius(10)
+                    .inner_margin(3)
+                    .show(interface, |interface| {
+                        interface.horizontal(|interface| {
+                            for (entry, title) in [
+                                (RoomEntry::Create, "Создать"),
+                                (RoomEntry::Join, "По приглашению"),
+                            ] {
+                                let selected = self.room_entry == entry;
+                                let button =
+                                    egui::Button::new(RichText::new(title).color(if selected {
+                                        ACCENT
+                                    } else {
+                                        MUTED
+                                    }))
+                                    .selected(selected)
+                                    .corner_radius(7)
+                                    .min_size(egui::vec2(116.0, 34.0));
+                                if interface.add(button).clicked() {
+                                    self.room_entry = entry;
+                                    self.invalid_room_invite = false;
+                                }
+                            }
+                        });
+                    });
+                let (field, primary, enabled) = match self.room_entry {
+                    RoomEntry::Create => {
+                        interface.label(RichText::new("Название комнаты").strong());
+                        let field = interface.add(
+                            egui::TextEdit::singleline(&mut self.new_room_name)
+                                .char_limit(60)
+                                .desired_width(f32::INFINITY)
+                                .margin(egui::Margin::symmetric(12, 10))
+                                .hint_text("Например, Вечер у костра"),
+                        );
+                        (
+                            field,
+                            "Создать комнату",
+                            !self.new_room_name.trim().is_empty(),
+                        )
+                    }
+                    RoomEntry::Join => {
+                        interface.label(RichText::new("Приглашение").strong());
+                        let field = interface.add(
+                            egui::TextEdit::multiline(&mut self.invite_input)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY)
+                                .margin(egui::Margin::symmetric(12, 10))
+                                .hint_text("Вставьте приглашение из Campfire"),
+                        );
+                        (
+                            field,
+                            "Войти в комнату",
+                            !self.invite_input.trim().is_empty(),
+                        )
+                    }
+                };
+                if field.changed() {
+                    self.invalid_room_invite = false;
+                }
+                if self.invalid_room_invite && self.room_entry == RoomEntry::Join {
+                    interface.colored_label(
+                        RED,
+                        "Приглашение не распознано. Проверьте, что скопировали его целиком.",
+                    );
+                }
+                let enter = self.room_entry == RoomEntry::Create
+                    && field.lost_focus()
+                    && interface.input(|input| input.key_pressed(egui::Key::Enter));
+                interface
+                    .with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |interface| {
+                            let submit = interface
+                                .add_enabled(enabled, interface_components::primary_button(primary))
+                                .clicked();
+                            if enabled && (submit || enter) {
+                                match self.room_entry {
+                                    RoomEntry::Create => self.actions.push(Action::Create),
+                                    RoomEntry::Join
+                                        if Invite::parse(&self.invite_input).is_ok() =>
+                                    {
+                                        self.actions.push(Action::Join);
+                                    }
+                                    RoomEntry::Join => self.invalid_room_invite = true,
+                                }
+                            }
+                            interface.button("Отмена").clicked()
+                        },
+                    )
+                    .inner
+            });
+        if modal.inner || modal.should_close() {
+            self.room_dialog = false;
+            self.invalid_room_invite = false;
+        }
+    }
+
     fn dialogs(&mut self, context: &egui::Context) {
         self.incoming_dialogs(context);
         self.outgoing_call_dialog(context);
         if self.room_dialog {
-            let mut open = true;
-            egui::Window::new("Добавить комнату")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(440.0)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(context, |interface| {
-                    interface.heading("Собственная компания друзей");
-                    interface.label("Название новой комнаты");
-                    interface.add(
-                        egui::TextEdit::singleline(&mut self.new_room_name)
-                            .char_limit(60)
-                            .desired_width(f32::INFINITY),
-                    );
-                    if interface.button("Создать комнату").clicked() {
-                        self.actions.push(Action::Create);
-                    }
-                    interface.add_space(15.0);
-                    interface.separator();
-                    interface.heading("Есть приглашение?");
-                    interface.add(
-                        egui::TextEdit::multiline(&mut self.invite_input)
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Вставь приглашение друга"),
-                    );
-                    if interface.button("Присоединиться").clicked() {
-                        self.actions.push(Action::Join);
-                    }
-                });
-            self.room_dialog &= open;
+            self.draw_room_entry(context);
         }
         if self.invite_dialog {
             let mut open = true;
@@ -3025,165 +3428,7 @@ impl Campfire {
             self.share_dialog &= open;
         }
         if self.settings_dialog {
-            let mut open = true;
-            egui::Window::new("Настройки Campfire")
-                .vscroll(true)
-                .default_height(650.0)
-                .open(&mut open)
-                .collapsible(false)
-                .default_width(450.0)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(context, |interface| {
-                    interface.heading("Профиль");
-                    let mut startup = crate::desktop_integration::startup_enabled();
-                    if interface
-                        .checkbox(&mut startup, "Запускать Campfire с Windows")
-                        .changed()
-                        && let Err(error) = crate::desktop_integration::set_startup(startup)
-                    {
-                        self.status = format!("Не удалось изменить автозапуск: {error:#}");
-                    }
-                    interface.small("После перемещения EXE включи автозапуск заново.");
-                    if interface
-                        .add_enabled(
-                            self.desktop.is_some(),
-                            egui::Checkbox::new(
-                                &mut self.settings.close_to_tray,
-                                "Закрывать в трей, сохраняя звонок",
-                            ),
-                        )
-                        .changed()
-                    {
-                        self.settings_changed_at = Some(Instant::now());
-                    }
-                    if interface.button("Выйти из Campfire").clicked() {
-                        self.exiting = true;
-                        context.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                    interface.separator();
-                    interface.label("Твоё имя");
-                    interface.add(
-                        egui::TextEdit::singleline(&mut self.settings.name)
-                            .char_limit(40)
-                            .desired_width(f32::INFINITY),
-                    );
-                    if interface.button("Взять ник Steam").clicked() {
-                        self.actions.push(Action::SteamName);
-                    }
-                    if self.handle.is_some() {
-                        interface.small("Новое имя будет видно после следующего входа в комнату");
-                    }
-                    interface.add_space(12.0);
-                    interface.separator();
-                    interface.heading("Голос и звук");
-                    self.draw_microphone_gain(interface);
-                    device_picker(
-                        interface,
-                        "input",
-                        "Микрофон",
-                        &mut self.settings.input_device,
-                        &self.input_devices,
-                    );
-                    device_picker(
-                        interface,
-                        "output",
-                        "Наушники или колонки",
-                        &mut self.settings.output_device,
-                        &self.output_devices,
-                    );
-                    let previous_shortcut = self.settings.talk_shortcut;
-                    let previous_mode = self.settings.push_to_talk;
-                    interface.checkbox(
-                        &mut self.settings.push_to_talk,
-                        "Говорить при удержании клавиши",
-                    );
-                    egui::ComboBox::from_id_salt("talk_key")
-                        .selected_text(self.settings.talk_shortcut.label())
-                        .show_ui(interface, |interface| {
-                            for (key, label) in crate::talk_shortcut::available_keys() {
-                                interface.selectable_value(
-                                    &mut self.settings.talk_shortcut.virtual_key,
-                                    key,
-                                    label,
-                                );
-                            }
-                        });
-                    interface.horizontal(|interface| {
-                        interface.checkbox(&mut self.settings.talk_shortcut.control, "Ctrl");
-                        interface.checkbox(&mut self.settings.talk_shortcut.alt, "Alt");
-                        interface.checkbox(&mut self.settings.talk_shortcut.shift, "Shift");
-                    });
-                    interface.add(
-                        egui::Slider::new(
-                            &mut self.settings.talk_shortcut.release_delay_milliseconds,
-                            0..=500,
-                        )
-                        .text("Задержка отпускания, мс"),
-                    );
-                    self.settings.talk_shortcut.normalize();
-                    if previous_shortcut != self.settings.talk_shortcut
-                        || previous_mode != self.settings.push_to_talk
-                    {
-                        self.settings_changed_at = Some(Instant::now());
-                    }
-                    interface
-                        .small("Работает и при фокусе на игре. F11 занят полноэкранным режимом.");
-                    interface.small("Устройства меняются после переподключения к звонку");
-                    self.draw_microphone_check(interface);
-                    interface.separator();
-                    interface.heading("Звуки уведомлений");
-                    let previous_notifications = self.settings.notification_sounds;
-                    interface.checkbox(
-                        &mut self.settings.notification_sounds.ringtone,
-                        "Звук входящего вызова",
-                    );
-                    interface.checkbox(
-                        &mut self.settings.notification_sounds.participant_activity,
-                        "Звуки входа и выхода участников",
-                    );
-                    interface.add(
-                        egui::Slider::new(
-                            &mut self.settings.notification_sounds.volume_percent,
-                            0..=100,
-                        )
-                        .suffix("%")
-                        .text("Громкость уведомлений"),
-                    );
-                    if previous_notifications != self.settings.notification_sounds {
-                        self.settings_changed_at = Some(Instant::now());
-                        if let Some(audio) = &self.audio {
-                            audio.notification_volume(
-                                self.settings.notification_sounds.volume_percent,
-                            );
-                            if !self.settings.notification_sounds.ringtone {
-                                audio.remove_peer("__ring");
-                            }
-                            if !self.settings.notification_sounds.participant_activity {
-                                audio.remove_peer("__activity");
-                            }
-                        }
-                    }
-                    if interface.button("Проверить звук уведомления").clicked()
-                    {
-                        if let Err(error) = self.ensure_audio_output() {
-                            self.status = error.to_string();
-                        } else if let Some(audio) = &self.audio {
-                            audio.participant_sound(
-                                crate::notification_sounds::ActivitySound::Joined,
-                                self.settings.notification_sounds.volume_percent,
-                            );
-                        }
-                    }
-                    interface.add_space(12.0);
-                    if interface.button("Готово").clicked() {
-                        self.save_settings();
-                        self.settings_dialog = false;
-                    }
-                });
-            if !open {
-                self.settings_dialog = false;
-                self.save_settings();
-            }
+            self.draw_settings(context);
         }
         if !self.settings_dialog {
             self.microphone_check.take();
@@ -3274,7 +3519,9 @@ impl eframe::App for Campfire {
         ));
     }
     fn ui(&mut self, interface: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if interface.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F))
+        if !self.settings_dialog
+            && !self.room_dialog
+            && interface.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F))
             && self.room_id.is_some()
         {
             self.chat_search.open();
@@ -3288,17 +3535,18 @@ impl eframe::App for Campfire {
         if let Some(status) = self.file_drop.receive(interface.ctx(), room) {
             self.status = status;
         }
-        if interface.input(|input_state| input_state.key_pressed(egui::Key::Escape)) {
-            if self.chat_search.is_open() {
-                self.chat_search.close();
-            } else if self.fullscreen {
+        if !self.settings_dialog
+            && !self.room_dialog
+            && !self.chat_search.is_open()
+            && interface.input(|input_state| input_state.key_pressed(egui::Key::Escape))
+            && !self.chat_media.close_panel()
+        {
+            if self.fullscreen {
                 self.actions.push(Action::ToggleFull);
             } else {
                 self.focus = None;
-                self.room_dialog = false;
                 self.share_dialog = false;
                 self.invite_dialog = false;
-                self.settings_dialog = false;
             }
         }
         if interface.input(|input_state| input_state.key_pressed(egui::Key::F11)) {
@@ -3378,11 +3626,11 @@ impl eframe::App for Campfire {
             }
         } else {
             self.draw_room_rail(interface);
-            let (channel_rectangle, channel_maximum) = self.draw_channel_sidebar(interface);
-            let members = self
-                .settings
-                .show_members
-                .then(|| self.member_list(interface));
+            let show_members =
+                self.settings.show_members && self.room_id.is_some() && !self.friends_page;
+            let (channel_rectangle, channel_maximum) =
+                self.draw_channel_sidebar(interface, show_members);
+            let members = show_members.then(|| self.member_list(interface));
             self.main_content(interface);
             self.resize_sidebar(interface, channel_rectangle, channel_maximum, true);
             if let Some((rectangle, maximum)) = members {
@@ -3435,18 +3683,18 @@ impl eframe::App for Campfire {
 fn device_picker(
     interface: &mut egui::Ui,
     id: &str,
-    label: &str,
+    width: f32,
     selected: &mut String,
     devices: &crate::audio::DeviceList,
 ) {
-    interface.label(label);
     let name = devices
         .iter()
         .find(|(id, _)| id == selected)
         .map(|(_, name)| name.as_str())
         .unwrap_or("По умолчанию");
     egui::ComboBox::from_id_salt(id)
-        .width(390.0)
+        .width(width)
+        .truncate()
         .selected_text(name)
         .show_ui(interface, |interface| {
             interface.selectable_value(selected, String::new(), "По умолчанию");
