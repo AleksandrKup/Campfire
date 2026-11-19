@@ -36,7 +36,10 @@ impl Default for StreamVolume {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
-struct Settings {
+pub(crate) struct Settings {
+    schema_version: u32,
+    #[serde(flatten)]
+    extra: HashMap<String, serde_json::Value>,
     close_to_tray: bool,
     name: String,
     input_device: String,
@@ -61,6 +64,8 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            schema_version: 1,
+            extra: HashMap::new(),
             close_to_tray: false,
             name: String::new(),
             input_device: String::new(),
@@ -82,6 +87,38 @@ impl Default for Settings {
         }
     }
 }
+pub(crate) fn load_settings(
+    directory: &std::path::Path,
+) -> anyhow::Result<crate::storage::LoadedJson<Settings>> {
+    // Check the version before decoding fields whose types a future release may
+    // change. Otherwise an unsupported profile could be mistaken for corruption.
+    for filename in ["settings.json", "settings.backup.json"] {
+        if let Ok(bytes) = std::fs::read(directory.join(filename))
+            && let Ok(header) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            && let Some(version) = header
+                .get("schema_version")
+                .and_then(|value| value.as_u64())
+        {
+            anyhow::ensure!(
+                version <= 1,
+                "Профиль создан более новой версией Campfire. Обновите приложение; настройки сохранены без изменений."
+            );
+        }
+    }
+    let mut loaded = crate::storage::load_json_recover::<Settings>(
+        &directory.join("settings.json"),
+        |settings| {
+            anyhow::ensure!(
+                settings.schema_version <= 1,
+                "Профиль создан более новой версией Campfire. Обновите приложение; настройки сохранены без изменений."
+            );
+            Ok(())
+        },
+    )?;
+    loaded.value.schema_version = 1;
+    Ok(loaded)
+}
+
 enum Action {
     Create,
     Join,
@@ -189,7 +226,12 @@ pub struct Campfire {
     exiting: bool,
 }
 impl Campfire {
-    pub fn new(creation_context: &eframe::CreationContext<'_>, paths: DataPaths) -> Self {
+    pub fn new(
+        creation_context: &eframe::CreationContext<'_>,
+        paths: DataPaths,
+        loaded_settings: crate::storage::LoadedJson<Settings>,
+        mut window_preferences: crate::window_preferences::WindowPreferences,
+    ) -> Self {
         creation_context.egui_ctx.set_visuals(egui::Visuals::dark());
         let mut style = (*creation_context.egui_ctx.style_of(egui::Theme::Dark)).clone();
         style.spacing.item_spacing = egui::vec2(8.0, 7.0);
@@ -202,10 +244,12 @@ impl Campfire {
         creation_context
             .egui_ctx
             .set_style_of(egui::Theme::Dark, style);
-        let mut settings: Settings = std::fs::read(paths.settings.join("settings.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let mut settings = loaded_settings.value;
+        let status = [loaded_settings.notice, window_preferences.take_notice()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
         if settings.name.trim().is_empty() {
             settings.name = crate::steam::nickname().unwrap_or_else(|| "Друг".into());
         }
@@ -246,8 +290,6 @@ impl Campfire {
             ),
             egui::TextureOptions::LINEAR,
         );
-        let window_preferences =
-            crate::window_preferences::WindowPreferences::load(&paths.settings);
         window_preferences.restore(creation_context);
         let (desktop, desktop_status) = match crate::desktop_integration::DesktopIntegration::new(
             creation_context,
@@ -273,7 +315,11 @@ impl Campfire {
             invite_output: String::new(),
             invite_input: String::new(),
             draft: String::new(),
-            status: desktop_status,
+            status: [status, desktop_status]
+                .into_iter()
+                .filter(|message| !message.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
             search: String::new(),
             audio: None,
             in_voice: false,
@@ -2653,6 +2699,39 @@ fn voice_volume_controls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn future_profile_with_changed_field_type_is_never_replaced() {
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("future-profile-{}", crate::network::random_id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("settings.json");
+        let original = br#"{"schema_version":2,"name":{"changed":"type"}}"#;
+        std::fs::write(&path, original).unwrap();
+        assert!(load_settings(&directory).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(!directory.join("Recovery").exists());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn legacy_profile_keeps_unknown_fields_when_saved() {
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("legacy-profile-{}", crate::network::random_id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("settings.json");
+        std::fs::write(&path, br#"{"name":"Legacy","extension":{"enabled":true}}"#).unwrap();
+        let loaded = load_settings(&directory).unwrap();
+        assert_eq!(loaded.value.schema_version, 1);
+        assert_eq!(loaded.value.name, "Legacy");
+        crate::storage::save_json(&path, &loaded.value).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(value["extension"]["enabled"], true);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn background_calls_require_an_explicit_profile_setting() {

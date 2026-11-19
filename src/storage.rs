@@ -46,34 +46,239 @@ impl DataPaths {
     }
 }
 
-pub fn save_json(path: &std::path::Path, value: &impl serde::Serialize) -> anyhow::Result<()> {
+pub fn save_json<T: serde::Serialize + serde::de::DeserializeOwned>(
+    path: &std::path::Path,
+    value: &T,
+) -> anyhow::Result<()> {
+    let bytes = serde_json::to_vec_pretty(value)?;
+    // A serializer must not produce a profile that its own type cannot read.
+    let _: T = serde_json::from_slice(&bytes)?;
+    // Never overwrite a known-good backup with a corrupt or incompatible file.
+    if path.is_file() {
+        let previous = fs::read(path)?;
+        if serde_json::from_slice::<T>(&previous).is_ok() {
+            write_atomically(&path.with_extension("backup.json"), &previous)?;
+        }
+    }
+    write_atomically(path, &bytes)?;
+    write_atomically(&path.with_extension("backup.json"), &bytes)
+}
+
+fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
     let temporary = path.with_extension(format!("{}.tmp", crate::network::random_id()));
+    let result = (|| -> anyhow::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+pub struct LoadedJson<T> {
+    pub value: T,
+    pub notice: Option<String>,
+}
+
+pub fn load_json_recover<T>(
+    path: &std::path::Path,
+    validate: impl Fn(&T) -> anyhow::Result<()>,
+) -> anyhow::Result<LoadedJson<T>>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + Default,
+{
+    let bytes = match fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(bytes) = &bytes {
+        if let Ok(value) = serde_json::from_slice(bytes) {
+            validate(&value)?;
+            return Ok(LoadedJson {
+                value,
+                notice: None,
+            });
+        }
+        archive_corrupt_file(path, bytes)?;
+    }
+    let backup_path = path.with_extension("backup.json");
+    let mut corrupt_backup = false;
+    let backup = match fs::read(&backup_path) {
+        Ok(bytes) => match serde_json::from_slice::<T>(&bytes) {
+            Ok(value) => {
+                validate(&value)?;
+                Some(value)
+            }
+            Err(_) => {
+                archive_corrupt_file(&backup_path, &bytes)?;
+                corrupt_backup = true;
+                None
+            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let (value, notice) = match backup {
+        Some(value) => (value, "Настройки восстановлены из резервной копии."),
+        None if bytes.is_none() && !corrupt_backup => {
+            return Ok(LoadedJson {
+                value: T::default(),
+                notice: None,
+            });
+        }
+        None => (
+            T::default(),
+            "Настройки повреждены. Исходный файл сохранён в Settings/Recovery; загружены начальные настройки.",
+        ),
+    };
+    validate(&value)?;
+    save_json(path, &value)?;
+    Ok(LoadedJson {
+        value,
+        notice: Some(notice.into()),
+    })
+}
+
+fn archive_corrupt_file(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write;
+    let directory = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Не найдена папка настроек"))?
+        .join("Recovery");
+    fs::create_dir_all(&directory)?;
+    let filename = path
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("Не найдено имя файла настроек"))?;
+    let archive = directory.join(format!(
+        "{}-{}.corrupt",
+        filename.to_string_lossy(),
+        crate::network::random_id()
+    ));
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&temporary)?;
-    let result = (|| -> anyhow::Result<()> {
-        serde_json::to_writer_pretty(&mut file, value)?;
-        file.flush()?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    drop(file);
-    if let Err(error) = result {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
-    }
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error.into());
-    }
+        .open(archive)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[derive(Default, serde::Serialize, serde::Deserialize)]
+    struct TestSettings {
+        name: String,
+    }
+    #[test]
+    fn missing_primary_recovers_latest_backup() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("missing-primary-{}", crate::network::random_id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.json");
+        save_json(
+            &path,
+            &TestSettings {
+                name: "retained".into(),
+            },
+        )
+        .unwrap();
+        fs::remove_file(&path).unwrap();
+        let loaded = load_json_recover::<TestSettings>(&path, |_| Ok(())).unwrap();
+        assert_eq!(loaded.value.name, "retained");
+        assert!(loaded.notice.is_some());
+        assert!(path.is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn corrupt_profile_without_backup_is_archived_before_defaults() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("no-backup-{}", crate::network::random_id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.json");
+        fs::write(&path, b"broken").unwrap();
+        let loaded = load_json_recover::<TestSettings>(&path, |_| Ok(())).unwrap();
+        assert!(loaded.value.name.is_empty());
+        assert!(loaded.notice.is_some());
+        let archive = fs::read_dir(root.join("Recovery"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read(archive).unwrap(), b"broken");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn corrupt_settings_restore_backup_and_preserve_original_bytes() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("recovery-test-{}", crate::network::random_id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.json");
+        save_json(
+            &path,
+            &TestSettings {
+                name: "previous".into(),
+            },
+        )
+        .unwrap();
+        save_json(
+            &path,
+            &TestSettings {
+                name: "latest".into(),
+            },
+        )
+        .unwrap();
+        fs::write(&path, b"{broken settings").unwrap();
+        let loaded = load_json_recover::<TestSettings>(&path, |_| Ok(())).unwrap();
+        assert_eq!(loaded.value.name, "latest");
+        assert!(loaded.notice.is_some());
+        let archive = fs::read_dir(root.join("Recovery"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read(archive).unwrap(), b"{broken settings");
+        assert_eq!(
+            load_json_recover::<TestSettings>(&path, |_| Ok(()))
+                .unwrap()
+                .value
+                .name,
+            "latest"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn failed_archive_does_not_reset_profile() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!(
+                "archive-failure-test-{}",
+                crate::network::random_id()
+            ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.json");
+        fs::write(&path, b"{keep this corrupt profile").unwrap();
+        fs::write(root.join("Recovery"), b"directory is blocked").unwrap();
+        assert!(load_json_recover::<TestSettings>(&path, |_| Ok(())).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"{keep this corrupt profile");
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn one_instance_per_directory_allows_separate_portable_profiles() {
         let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
