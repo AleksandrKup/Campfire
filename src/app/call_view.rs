@@ -92,6 +92,15 @@ impl Campfire {
                 |tile| matches!(tile,Tile::Stream(member)if member.address.id.to_string()==*focus),
             );
         }
+        if let Some(layout) = self
+            .room
+            .id
+            .as_ref()
+            .and_then(|room_id| self.settings.call_layouts.get(room_id))
+        {
+            layout.arrange(&mut tiles, Tile::key);
+        }
+        let visible_tiles: Vec<_> = tiles.iter().map(Tile::key).collect();
         let count = tiles.len();
         let size = egui::vec2(size.x.max(1.0), size.y.max(1.0));
         let (rect, _) = interface.allocate_exact_size(size, egui::Sense::hover());
@@ -153,6 +162,7 @@ impl Campfire {
             self.draw_call_tile(
                 interface,
                 tile,
+                &visible_tiles,
                 egui::Rect::from_min_size(
                     egui::pos2(x, top + row as f32 * (tile_height + gap)),
                     egui::vec2(tile_width, tile_height),
@@ -162,7 +172,14 @@ impl Campfire {
         interface.advance_cursor_after_rect(rect);
     }
 
-    fn draw_call_tile(&mut self, interface: &mut egui::Ui, tile: Tile, rect: egui::Rect) {
+    fn draw_call_tile(
+        &mut self,
+        interface: &mut egui::Ui,
+        tile: Tile,
+        visible_tiles: &[super::call_layout::TileKey],
+        rect: egui::Rect,
+    ) {
+        let tile_key = tile.key();
         let (is_stream, member) = match tile {
             Tile::Stream(member) => (true, member),
             Tile::Person(member) => (false, member),
@@ -174,13 +191,29 @@ impl Campfire {
             egui::Id::new(("calltile", &id, is_stream)),
             egui::Sense::click(),
         );
-        if !is_stream && !own {
-            response.context_menu(|interface| {
+        response.context_menu(|interface| {
+            self.call_tile_menu(interface, &tile_key, visible_tiles);
+            if !is_stream && !own {
+                interface.separator();
                 if voice_volume_controls(interface, &mut self.settings.voice_volumes, &id) {
                     self.actions.push(Action::VoiceVolume(id.clone()));
                 }
-            });
-        }
+            }
+            if is_stream {
+                interface.separator();
+                if interface.button("Увеличить трансляцию").clicked() {
+                    self.actions.push(Action::Focus(id.clone()));
+                    interface.close();
+                }
+                if !own
+                    && self.players.contains_key(&id)
+                    && interface.button("Прекратить просмотр").clicked()
+                {
+                    self.actions.push(Action::StopWatch(id.clone()));
+                    interface.close();
+                }
+            }
+        });
         interface
             .painter()
             .rect_filled(rect, 7.0, Color32::from_rgb(37, 39, 46));
@@ -229,6 +262,23 @@ impl Campfire {
             &name,
             Color32::from_black_alpha(170),
         );
+        if self
+            .room
+            .id
+            .as_ref()
+            .and_then(|room_id| self.settings.call_layouts.get(room_id))
+            .is_some_and(|layout| layout.is_pinned(&tile_key))
+        {
+            controls::badge(
+                interface.painter(),
+                egui::Rect::from_min_size(
+                    rect.left_bottom() + egui::vec2(8.0, -55.0),
+                    egui::vec2(88.0, 20.0),
+                ),
+                "Закреплено",
+                Color32::from_black_alpha(170),
+            );
+        }
         if is_stream {
             controls::badge(
                 interface.painter(),
@@ -339,19 +389,64 @@ impl Campfire {
             if response.double_clicked() {
                 self.actions.push(Action::Focus(id.clone()));
             }
-            response.context_menu(|interface| {
-                if interface.button("Увеличить трансляцию").clicked() {
-                    self.actions.push(Action::Focus(id.clone()));
-                    interface.close();
-                }
-                if !own
-                    && self.players.contains_key(&id)
-                    && interface.button("Прекратить просмотр").clicked()
+        }
+    }
+
+    fn call_tile_menu(
+        &mut self,
+        interface: &mut egui::Ui,
+        key: &super::call_layout::TileKey,
+        visible: &[super::call_layout::TileKey],
+    ) {
+        let Some(room_id) = &self.room.id else {
+            return;
+        };
+        let layout = self
+            .settings
+            .call_layouts
+            .entry(room_id.clone())
+            .or_default();
+        let pinned = layout.is_pinned(key);
+        let mut changed = false;
+        if interface
+            .button(if pinned {
+                "Открепить плитку"
+            } else {
+                "Закрепить плитку"
+            })
+            .clicked()
+        {
+            layout.toggle_pin(key.clone(), visible);
+            changed = true;
+        }
+        if let Some(position) = visible.iter().position(|candidate| candidate == key) {
+            for (label, neighbour) in [
+                (
+                    "Переместить раньше",
+                    position.checked_sub(1).and_then(|index| visible.get(index)),
+                ),
+                ("Переместить позже", visible.get(position + 1)),
+            ] {
+                let neighbour = neighbour.filter(|neighbour| layout.is_pinned(neighbour) == pinned);
+                if interface
+                    .add_enabled(neighbour.is_some(), egui::Button::new(label))
+                    .clicked()
+                    && let Some(neighbour) = neighbour
                 {
-                    self.actions.push(Action::StopWatch(id.clone()));
-                    interface.close();
+                    changed |= layout.move_relative(key, neighbour, visible);
                 }
-            });
+            }
+        }
+        if interface
+            .button("Сбросить порядок плиток комнаты")
+            .clicked()
+        {
+            self.settings.call_layouts.remove(room_id);
+            changed = true;
+        }
+        if changed {
+            self.settings_changed_at = Some(std::time::Instant::now());
+            interface.close();
         }
     }
 
