@@ -3,11 +3,14 @@ use crate::media::video::{
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
+use moq_video::Size;
 use std::sync::{Arc, atomic::Ordering, mpsc};
 use tokio::sync::{oneshot, watch};
 
 mod preview;
+mod quality;
 pub use preview::PreviewCapture;
+pub use quality::{ShareQuality, ShareResolution};
 
 pub type Source = moq_video::capture::Source;
 pub fn sources() -> Result<Vec<(String, Source)>> {
@@ -89,8 +92,7 @@ impl Sharing {
     pub fn prepare(
         source: Source,
         sender: tokio::sync::mpsc::Sender<Bytes>,
-        frames_per_second: u32,
-        megabits_per_second: u32,
+        quality: ShareQuality,
     ) -> PendingSharing {
         let (stop, mut stopped) = watch::channel(false);
         let (report_ready, ready) = oneshot::channel();
@@ -110,23 +112,27 @@ impl Sharing {
                     });
                     let mut config = moq_video::capture::Config::default();
                     config.source = source;
-                    config.framerate = Some(moq_video::Rate::new(frames_per_second, 1)?);
-                    // No width/height override: capture and encode the source at its native size.
+                    config.framerate = Some(moq_video::Rate::new(quality.frames_per_second, 1)?);
                     loop {
                         let mut capture = tokio::select! {
                             _=stopped.changed() => return Ok(()),
                             capture=moq_video::capture::open(&config) => capture?,
                         };
-                        let (width, height) = (capture.width(), capture.height());
-                        validate_dimensions(width, height)?;
+                        let source_size = Size::new(capture.width(), capture.height());
+                        validate_dimensions(source_size.width, source_size.height)?;
+                        let encoded_size = quality.resolution.encoded_size(source_size);
                         let mut encoder = Some(VideoEncoder::new(
-                            width,
-                            height,
-                            frames_per_second,
-                            megabits_per_second,
+                            encoded_size.width,
+                            encoded_size.height,
+                            quality.frames_per_second,
+                            quality.megabits_per_second,
                         )?);
-                        counters.width.store(width.into(), Ordering::Relaxed);
-                        counters.height.store(height.into(), Ordering::Relaxed);
+                        counters
+                            .width
+                            .store(encoded_size.width.into(), Ordering::Relaxed);
+                        counters
+                            .height
+                            .store(encoded_size.height.into(), Ordering::Relaxed);
                         while let Some(mut active_encoder) = encoder.take() {
                             let frame = tokio::select! {
                                 _=stopped.changed() => return Ok(()),
@@ -134,9 +140,10 @@ impl Sharing {
                             };
                             let packets = if let Some(frame) = frame {
                                 anyhow::ensure!(
-                                    frame.size().width == width && frame.size().height == height,
+                                    frame.size() == source_size,
                                     "Размер источника изменился"
                                 );
+                                let frame = quality::resize_frame(frame, encoded_size)?;
                                 let packets = active_encoder.encode(&frame)?;
                                 encoder = Some(active_encoder);
                                 packets
@@ -163,7 +170,7 @@ impl Sharing {
                                     }
                                 }
                                 counters.record_packet(length);
-                                counters.record_frame(width, height);
+                                counters.record_frame(encoded_size.width, encoded_size.height);
                             }
                         }
                         // A resized source is reopened at its new native geometry.

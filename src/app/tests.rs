@@ -330,12 +330,25 @@ fn saved_audio_gains_survive_profile_reload_and_rename() {
 fn readable_setting_names_preserve_existing_profile_keys() {
     let legacy = serde_json::json!({"name": "Test", "screen_fps": 30, "screen_mbps": 25});
     let settings: Settings = serde_json::from_value(legacy).unwrap();
+    assert_eq!(settings.screen_resolution, super::ShareResolution::Original);
     assert_eq!(settings.screen_frames_per_second, 30);
     assert_eq!(settings.screen_megabits_per_second, 25);
     let serialized = serde_json::to_value(settings).unwrap();
     assert_eq!(serialized["screen_fps"], 30);
     assert_eq!(serialized["screen_mbps"], 25);
     assert!(serialized.get("screen_frames_per_second").is_none());
+}
+
+#[test]
+fn screen_resolution_is_saved_in_the_profile() {
+    let settings = Settings {
+        screen_resolution: super::ShareResolution::FullHd,
+        ..Settings::default()
+    };
+    let serialized = serde_json::to_value(settings).unwrap();
+    assert_eq!(serialized["screen_resolution"], "full_hd");
+    let restored: Settings = serde_json::from_value(serialized).unwrap();
+    assert_eq!(restored.screen_resolution, super::ShareResolution::FullHd);
 }
 
 #[test]
