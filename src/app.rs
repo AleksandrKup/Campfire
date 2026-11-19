@@ -3009,7 +3009,11 @@ impl Campfire {
                 "Отключить анимации",
                 "Мгновенные переходы и прокрутка.",
                 |interface, _| {
-                    settings_ui::toggle(interface, "Отключить анимации", &mut self.settings.reduced_motion)
+                    settings_ui::toggle(
+                        interface,
+                        "Отключить анимации",
+                        &mut self.settings.reduced_motion,
+                    )
                 },
             ) {
                 crate::interface_motion::apply(interface.ctx(), self.settings.reduced_motion);
