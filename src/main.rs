@@ -2,9 +2,11 @@
 
 mod app;
 mod audio;
+mod chat_drafts;
 mod contacts;
 mod desktop_audio;
 mod files;
+mod friend_views;
 mod message_time;
 mod network;
 mod screen;
