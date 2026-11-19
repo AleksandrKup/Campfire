@@ -20,28 +20,46 @@ impl Campfire {
                                 MUTED,
                             );
                             interface.add_space(32.0);
-                            interface.vertical(|interface| {
-                                interface.spacing_mut().item_spacing.y = 1.0;
-                                let title = if self.friends_page {
-                                    "Друзья"
-                                } else if self.room.id.is_none() {
-                                    "Главная"
-                                } else {
-                                    "# общий"
-                                };
-                                interface.label(RichText::new(title).strong().size(18.0));
-                                if !self.friends_page && !self.room.name.is_empty() {
-                                    interface
-                                        .label(
-                                            RichText::new(
-                                                self.room.name.chars().take(20).collect::<String>(),
+                            let compact_toolbar = interface.available_width() < 560.0;
+                            let toolbar_width = if self.room.id.is_some() {
+                                if compact_toolbar { 168.0 } else { 320.0 }
+                            } else if self.room.handle.is_some() {
+                                42.0
+                            } else {
+                                0.0
+                            };
+                            let title_width =
+                                (interface.available_width() - toolbar_width - 8.0).max(40.0);
+                            interface.allocate_ui_with_layout(
+                                egui::vec2(title_width, 42.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |interface| {
+                                    interface.spacing_mut().item_spacing.y = 1.0;
+                                    let title = if self.friends_page {
+                                        "Друзья"
+                                    } else if self.room.id.is_none() {
+                                        "Главная"
+                                    } else {
+                                        "# общий"
+                                    };
+                                    interface.add(
+                                        egui::Label::new(RichText::new(title).strong().size(18.0))
+                                            .truncate(),
+                                    );
+                                    if !self.friends_page && !self.room.name.is_empty() {
+                                        interface
+                                            .add(
+                                                egui::Label::new(
+                                                    RichText::new(&self.room.name)
+                                                        .color(MUTED)
+                                                        .size(12.0),
+                                                )
+                                                .truncate(),
                                             )
-                                            .color(MUTED)
-                                            .size(12.0),
-                                        )
-                                        .on_hover_text(&self.room.name);
-                                }
-                            });
+                                            .on_hover_text(&self.room.name);
+                                    }
+                                },
+                            );
                             interface.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |interface| {
@@ -70,7 +88,30 @@ impl Campfire {
                                     {
                                         self.invite_dialog = true;
                                     }
+                                    if self.room.id.is_some() && compact_toolbar {
+                                        let menu = controls::toolbar_icon(
+                                            interface,
+                                            Icon::More,
+                                            false,
+                                            false,
+                                            "Звонок и вложения",
+                                        );
+                                        egui::Popup::menu(&menu).show(|interface| {
+                                            if interface.button("Позвонить в комнате").clicked()
+                                            {
+                                                self.actions.push(Action::CallRoom);
+                                                interface.close();
+                                            }
+                                            if !self.friends_page
+                                                && interface.button("Вложения комнаты").clicked()
+                                            {
+                                                self.chat.attachments.open();
+                                                interface.close();
+                                            }
+                                        });
+                                    }
                                     if self.room.id.is_some()
+                                        && !compact_toolbar
                                         && interface
                                             .add(controls::primary_button("Позвонить"))
                                             .clicked()
@@ -78,6 +119,7 @@ impl Campfire {
                                         self.actions.push(Action::CallRoom);
                                     }
                                     if self.room.id.is_some()
+                                        && !compact_toolbar
                                         && !self.friends_page
                                         && interface.button("Вложения").clicked()
                                     {
@@ -99,18 +141,10 @@ impl Campfire {
                             );
                         });
                     });
-                if !self.status.is_empty() {
-                    egui::Frame::new()
-                        .fill(Color32::from_rgb(67, 49, 35))
-                        .inner_margin(8)
-                        .show(interface, |interface| {
-                            interface.horizontal(|interface| {
-                                interface.label(&self.status);
-                                if interface.small_button("Закрыть").clicked() {
-                                    self.status.clear();
-                                }
-                            });
-                        });
+                if !self.status.is_empty()
+                    && crate::ui::status_banner::show(interface, &self.status)
+                {
+                    self.status.clear();
                 }
                 if self.friends_page {
                     self.draw_friend_list(interface);
@@ -188,28 +222,7 @@ impl Campfire {
             self.draw_room_entry(context);
         }
         if self.invite_dialog {
-            let mut open = true;
-            egui::Window::new("Пригласить друзей")
-                .open(&mut open)
-                .collapsible(false)
-                .default_width(440.0)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(context, |interface| {
-                    interface.label(format!("Комната «{}»", self.room.name));
-                    interface.label("Отправь это приглашение своим друзьям");
-                    interface.label("Новый ключ сможет войти после подтверждения создателя. Допуск для прямых соединений действует семь дней и обновляется при входе через создателя.");
-                    let mut code = self.room.invite_output.clone();
-                    interface.add(
-                        egui::TextEdit::multiline(&mut code)
-                            .desired_rows(4)
-                            .desired_width(f32::INFINITY),
-                    );
-                    if interface.button("Скопировать приглашение").clicked() {
-                        context.copy_text(self.room.invite_output.clone());
-                        self.status = "Приглашение скопировано".into();
-                    }
-                });
-            self.invite_dialog &= open;
+            self.draw_invitation_dialog(context);
         }
         if self.share_dialog {
             let mut open = true;

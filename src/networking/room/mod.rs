@@ -12,13 +12,17 @@ mod admission;
 #[cfg(test)]
 mod admission_tests;
 mod connections;
+#[cfg(test)]
+mod invitation_tests;
+mod invitations;
 mod protocol;
 mod runtime;
 #[cfg(test)]
 mod tests;
+pub use invitations::InvitationLifetime;
 use protocol::RoomMessage;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
-const ALPN: &[u8] = b"campfire/room/4";
+const ALPN: &[u8] = b"campfire/room/5";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -29,6 +33,7 @@ pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
 }
 
 pub enum Command {
+    CreateInvitation(InvitationLifetime),
     AdmissionDecision {
         id: String,
         allow: bool,
@@ -71,6 +76,7 @@ pub enum Command {
     Stop,
 }
 pub enum Event {
+    InvitationUpdated(Invite),
     AdmissionRequested {
         id: String,
         member: Member,
@@ -137,6 +143,7 @@ impl Drop for RoomHandle {
     }
 }
 enum InternalRoomEvent {
+    InvitationUpdated(Invite),
     AdmissionRejected(String),
     AdmissionRequested {
         id: String,

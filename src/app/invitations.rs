@@ -1,0 +1,90 @@
+use super::Campfire;
+use crate::networking::room::{Command, InvitationLifetime, Invite};
+use crate::ui::{message_time, theme::RED};
+use eframe::egui;
+
+impl Campfire {
+    pub(super) fn draw_invitation_dialog(&mut self, context: &egui::Context) {
+        let mut open = true;
+        egui::Window::new("Пригласить друзей")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(440.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(context, |interface| {
+                interface.label(format!("Комната «{}»", self.room.name));
+                interface.label("Отправь это приглашение своим друзьям");
+                interface.label("Первый вход подтверждает создатель. Одобренные участники сохраняют доступ после истечения приглашения.");
+                let expired = self.draw_invitation_options(interface);
+                let mut code = self.room.invite_output.clone();
+                egui::ScrollArea::vertical()
+                    .id_salt("room_invitation_code")
+                    .max_height(120.0)
+                    .show(interface, |interface| {
+                        interface.add(
+                            egui::TextEdit::multiline(&mut code)
+                                .desired_rows(4)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                if interface
+                    .add_enabled(!expired, egui::Button::new("Скопировать приглашение"))
+                    .clicked()
+                {
+                    context.copy_text(self.room.invite_output.clone());
+                    self.status = "Приглашение скопировано".into();
+                }
+            });
+        self.invite_dialog &= open;
+    }
+
+    fn draw_invitation_options(&mut self, interface: &mut egui::Ui) -> bool {
+        let Ok(invite) = Invite::parse(&self.room.invite_output) else {
+            return true;
+        };
+        let expired = invite.is_expired();
+        if expired {
+            interface.colored_label(RED, "Срок приглашения истёк");
+        } else {
+            let deadline = message_time::format_local_date_time(
+                invite.validity.expires_at,
+                jiff::tz::TimeZone::system(),
+            );
+            interface.label(format!("Действует до {deadline}"));
+        }
+        if invite.host.id.to_string() != self.room.own_id {
+            interface.label("Новое приглашение может выдать создатель комнаты.");
+            return expired;
+        }
+        interface.horizontal(|interface| {
+            interface.label("Срок нового приглашения");
+            egui::ComboBox::from_id_salt("invitation_lifetime")
+                .selected_text(self.room.invitation_lifetime.label())
+                .show_ui(interface, |interface| {
+                    for lifetime in InvitationLifetime::ALL {
+                        interface.selectable_value(
+                            &mut self.room.invitation_lifetime,
+                            lifetime,
+                            lifetime.label(),
+                        );
+                    }
+                });
+        });
+        if interface.button("Выдать новое приглашение").clicked() {
+            let queued = self.room.handle.as_ref().is_some_and(|handle| {
+                handle
+                    .commands
+                    .try_send(Command::CreateInvitation(self.room.invitation_lifetime))
+                    .is_ok()
+            });
+            self.status = if queued {
+                "Создаём приглашение…"
+            } else {
+                "Не удалось создать приглашение. Попробуйте ещё раз"
+            }
+            .into();
+        }
+        interface.label("Ранее выданные приглашения работают до своего срока.");
+        expired
+    }
+}
