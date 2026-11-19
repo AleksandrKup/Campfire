@@ -40,7 +40,7 @@ impl Player {
                 match decoded {
                     Ok(frames) => {
                         for frame in frames {
-                            counters.record_frame(frame.pixels.width(), frame.pixels.height());
+                            counters.record_frame(frame.surface.width(), frame.surface.height());
                             if output.lock().unwrap().replace(frame).is_some() {
                                 counters
                                     .presentation_skipped

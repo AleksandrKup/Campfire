@@ -1,0 +1,232 @@
+use super::{HasContext, I420, Resources, Surface, egui, glow};
+use crate::media::video::{DecodedVideoFrame, VideoDecoder, VideoEncoder};
+use anyhow::{Context, Result, ensure};
+use moq_video::{Frame, Size};
+use std::{
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+use winit::platform::windows::EventLoopBuilderExtWindows;
+
+#[test]
+#[ignore = "Requires a GPU with Windows hardware H.264 and Direct3D/OpenGL texture sharing"]
+fn native_4k_video_presentation() -> Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    let result = Arc::new(Mutex::new(None));
+    let report = result.clone();
+    let options = eframe::NativeOptions {
+        persist_window: false,
+        viewport: egui::ViewportBuilder::default()
+            .with_visible(false)
+            .with_inner_size([64.0, 64.0]),
+        event_loop_builder: Some(Box::new(|builder| {
+            builder.with_any_thread(true);
+        })),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Campfire — аппаратный вывод тестового кадра",
+        options,
+        Box::new(move |creation| {
+            let checked = creation
+                .gl
+                .as_ref()
+                .context("No OpenGL context")
+                .and_then(|gl| verify_native_presentation(gl));
+            *report.lock().unwrap() = Some(checked);
+            Ok(Box::new(HiddenFixture))
+        }),
+    )
+    .map_err(|error| anyhow::anyhow!("Native fixture: {error}"))?;
+    result
+        .lock()
+        .unwrap()
+        .take()
+        .context("Native presentation check did not run")?
+}
+
+struct HiddenFixture;
+
+impl eframe::App for HiddenFixture {
+    fn ui(&mut self, interface: &mut egui::Ui, _: &mut eframe::Frame) {
+        interface
+            .ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+fn verify_native_presentation(gl: &glow::Context) -> Result<()> {
+    let size = Size::new(3840, 2160);
+    thread::scope(|workers| {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let decoder = workers.spawn(move || produce_test_frames(size, sender));
+        let rendered = present_test_frames(gl, size, receiver);
+        let decoded = decoder
+            .join()
+            .map_err(|_| anyhow::anyhow!("The test decoder thread panicked"))?;
+        decoded?;
+        rendered
+    })
+}
+
+fn gray_test_frame(size: Size, top: u8, bottom: u8) -> Result<Frame> {
+    let mut pixels = vec![128; I420::len(size)?];
+    let luma_count = (size.width * size.height) as usize;
+    pixels[..luma_count / 2].fill(top);
+    pixels[luma_count / 2..luma_count].fill(bottom);
+    Ok(Frame::new(
+        Surface::I420(I420::new(size, pixels)?),
+        moq_net::Timestamp::ZERO,
+    ))
+}
+
+fn produce_test_frames(size: Size, sender: mpsc::SyncSender<Arc<DecodedVideoFrame>>) -> Result<()> {
+    let mut dark_top = gray_test_frame(size, 80, 168)?;
+    let mut light_top = gray_test_frame(size, 168, 80)?;
+    let mut encoder = VideoEncoder::new(size.width, size.height, 60, 24)?;
+    let mut decoder = VideoDecoder::new();
+    let mut decode_packets = |packets| -> Result<bool> {
+        for packet in packets {
+            for decoded in decoder.decode(packet)? {
+                if sender.send(decoded).is_err() {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    };
+    for frame_index in 0..60 {
+        let input = if frame_index < 30 {
+            &mut dark_top
+        } else {
+            &mut light_top
+        };
+        input.timestamp = moq_net::Timestamp::from_micros(frame_index * 1_000_000 / 60)?;
+        if !decode_packets(encoder.encode(input)?)? {
+            return Ok(());
+        }
+    }
+    decode_packets(encoder.flush()?)?;
+    Ok(())
+}
+
+fn present_test_frames(
+    gl: &glow::Context,
+    size: Size,
+    frames: mpsc::Receiver<Arc<DecodedVideoFrame>>,
+) -> Result<()> {
+    let width = size.width as i32;
+    let height = size.height as i32;
+    let mut renderer = Resources::new(gl).map_err(anyhow::Error::msg)?;
+    let framebuffer = unsafe { gl.create_framebuffer() }.map_err(anyhow::Error::msg)?;
+    let render_target = unsafe { gl.create_texture() }.map_err(anyhow::Error::msg)?;
+    unsafe {
+        gl.bind_texture(glow::TEXTURE_2D, Some(render_target));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA8 as i32,
+            width,
+            height,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(None),
+        );
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+        gl.framebuffer_texture_2d(
+            glow::FRAMEBUFFER,
+            glow::COLOR_ATTACHMENT0,
+            glow::TEXTURE_2D,
+            Some(render_target),
+            0,
+        );
+        ensure!(
+            gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE,
+            "The test framebuffer is incomplete"
+        );
+        gl.disable(glow::SCISSOR_TEST);
+        gl.viewport(0, 0, width, height);
+        gl.clear_color(1.0, 0.0, 1.0, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT);
+    }
+    let mut presented_frames = 0;
+    let mut presentation_time = Duration::ZERO;
+    let mut last_frame = None;
+    for decoded in frames {
+        ensure!(
+            decoded.size() == size && matches!(decoded.surface, Surface::Texture(_)),
+            "Expected a 4K D3D11 surface from the decoder"
+        );
+        let started = Instant::now();
+        renderer.paint(gl, &decoded);
+        unsafe { gl.finish() };
+        if presented_frames > 0 {
+            presentation_time += started.elapsed();
+        } else {
+            let top = read_pixel(gl, width / 2, height * 3 / 4);
+            ensure!(
+                top[0].abs_diff(75) < 8,
+                "First frame was not drawn correctly: {top:?}"
+            );
+        }
+        presented_frames += 1;
+        ensure!(
+            renderer.native.is_some() && renderer.downloaded.is_none(),
+            "Rendering fell back to system-memory pixels"
+        );
+        last_frame = Some(decoded);
+    }
+    ensure!(
+        presented_frames >= 55,
+        "Only {presented_frames} rendered frames"
+    );
+    let top = read_pixel(gl, width / 2, height * 3 / 4);
+    let bottom = read_pixel(gl, width / 2, height / 4);
+    ensure!(
+        top[0].abs_diff(177) < 8 && bottom[0].abs_diff(75) < 8,
+        "Unexpected GPU colors or picture orientation. Top {top:?}, bottom {bottom:?}"
+    );
+
+    let mut fallback = Resources::new(gl).map_err(anyhow::Error::msg)?;
+    fallback.use_native = false;
+    let last_frame = last_frame.context("The decoder returned no frames")?;
+    fallback.paint(gl, &last_frame);
+    let fallback_top = read_pixel(gl, width / 2, height * 3 / 4);
+    let fallback_bottom = read_pixel(gl, width / 2, height / 4);
+    ensure!(
+        fallback_top[0].abs_diff(top[0]) < 5 && fallback_bottom[0].abs_diff(bottom[0]) < 5,
+        "Fallback colors disagree with GPU output"
+    );
+
+    eprintln!(
+        "{presented_frames} synthetic 4K frames, mean GPU presentation incl. synchronization {:.2} ms",
+        1000.0 * presentation_time.as_secs_f64() / (presented_frames - 1) as f64
+    );
+    fallback.destroy(gl);
+    renderer.destroy(gl);
+    unsafe {
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        gl.delete_texture(render_target);
+        gl.delete_framebuffer(framebuffer);
+        ensure!(gl.get_error() == glow::NO_ERROR, "OpenGL reported an error");
+    }
+    Ok(())
+}
+
+fn read_pixel(gl: &glow::Context, column: i32, row: i32) -> [u8; 4] {
+    let mut pixel = [0; 4];
+    unsafe {
+        gl.read_pixels(
+            column,
+            row,
+            1,
+            1,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelPackData::Slice(Some(&mut pixel)),
+        );
+    }
+    pixel
+}
