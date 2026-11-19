@@ -5,6 +5,7 @@ mod audio;
 mod chat_drafts;
 mod contacts;
 mod desktop_audio;
+mod desktop_integration;
 mod files;
 mod friend_views;
 mod message_time;
@@ -33,6 +34,9 @@ fn main() {
 }
 
 fn launch() -> anyhow::Result<()> {
+    let Some(_session_instance) = desktop_integration::InstanceGuard::acquire()? else {
+        return Ok(());
+    };
     let paths = storage::DataPaths::initialize()?;
     let _instance_lock = paths.lock_instance()?;
     let options = eframe::NativeOptions {
