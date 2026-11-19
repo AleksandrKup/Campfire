@@ -24,6 +24,7 @@ mod invitations;
 mod load_tests;
 mod protocol;
 mod runtime;
+mod stream_viewers;
 #[cfg(test)]
 mod tests;
 pub use invitations::InvitationLifetime;

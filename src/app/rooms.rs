@@ -3,7 +3,10 @@ use crate::networking::room::{self, Invite, Member, Presence, RoomHandle};
 use crate::ui::controls;
 use crate::ui::theme::{self, ACCENT, MUTED, RED, SURFACE};
 use eframe::egui::{self, Color32, RichText};
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 pub(super) struct RoomSession {
     pub(super) invitation_lifetime: room::InvitationLifetime,
@@ -18,6 +21,7 @@ pub(super) struct RoomSession {
     pub(super) pending_name: Option<String>,
     pub(super) invite_output: String,
     pub(super) last_presence: Presence,
+    pub(super) pending_unwatches: HashSet<String>,
     pub(super) presence_tick: Instant,
 }
 
@@ -35,6 +39,7 @@ impl RoomSession {
             pending_name: None,
             invite_output: String::new(),
             last_presence: Presence::default(),
+            pending_unwatches: HashSet::new(),
             presence_tick: Instant::now(),
         }
     }
@@ -48,6 +53,7 @@ impl RoomSession {
         self.name.clear();
         self.invite_output.clear();
         self.last_presence = Presence::default();
+        self.pending_unwatches.clear();
     }
 }
 

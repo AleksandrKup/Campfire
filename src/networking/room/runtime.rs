@@ -18,6 +18,36 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc;
+
+type ConnectedPeers = BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)>;
+
+fn room_members(own: &Member, peers: &ConnectedPeers) -> Vec<Member> {
+    std::iter::once(own)
+        .chain(peers.values().map(|(member, _, _)| member))
+        .cloned()
+        .collect()
+}
+
+fn send_own_presence(own: &Member, peers: &ConnectedPeers) -> bool {
+    let mut retry = false;
+    for (_, _, sender) in peers.values() {
+        retry |= matches!(
+            sender.try_send(RoomMessage::Presence(own.presence.clone())),
+            Err(mpsc::error::TrySendError::Full(_))
+        );
+    }
+    retry
+}
+
+fn watch_update_needs_retry(peers: &ConnectedPeers, peer: &str, enabled: bool) -> bool {
+    peers.get(peer).is_some_and(|(_, _, sender)| {
+        matches!(
+            sender.try_send(RoomMessage::Watch(enabled)),
+            Err(mpsc::error::TrySendError::Full(_))
+        )
+    })
+}
+
 struct ActiveDownload {
     progress: std::sync::Arc<crate::networking::files::progress::TransferProgress>,
     worker: tokio::task::JoinHandle<()>,
@@ -107,12 +137,13 @@ pub(super) async fn run_room_service(
         member: own.clone(),
     };
     let (internal, mut incoming) = mpsc::channel(256);
-    let mut peers: BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)> =
-        BTreeMap::new();
+    let mut peers = ConnectedPeers::new();
     let mut connecting = HashSet::new();
     let mut rejected = HashSet::new();
     let registry = crate::networking::files::Registry::default();
-    let mut viewers = HashSet::new();
+    let mut viewers = BTreeMap::new();
+    let mut pending_watch_updates = BTreeMap::<String, bool>::new();
+    let mut presence_needs_retry = false;
     let mut video_links = std::collections::HashMap::new();
     let mut downloads: std::collections::HashMap<String, ActiveDownload> =
         std::collections::HashMap::new();
@@ -150,20 +181,26 @@ pub(super) async fn run_room_service(
     loop {
         tokio::select! {
             _ = connection_status_tick.tick() => {
+                pending_watch_updates.retain(|peer, enabled| {
+                    watch_update_needs_retry(&peers, peer, *enabled)
+                });
+                if presence_needs_retry {
+                    presence_needs_retry = send_own_presence(&own, &peers);
+                }
                 let status = peers.iter().map(|(id, (_, connection, _))| {
                     (id.clone(), crate::networking::connection_status::ConnectionStatus::sample(connection))
                 }).collect();
                 let _ = events.send(Event::ConnectionStatus(status));
             }
             Some(packet)=system_audio.recv() => {
-                for id in &viewers {
+                for id in viewers.keys() {
                     if let Some((_, connection, _)) = peers.get(id) {
                         let _ = connection.send_datagram(packet.clone());
                     }
                 }
             }
             Some(frame)=screen.recv() => {
-                for id in &viewers {
+                for id in viewers.keys() {
                     if let Some(sender) = video_links.get(id) {
                         let _ =
                             tokio::sync::broadcast::Sender::<Bytes>::send(sender, frame.clone());
@@ -236,8 +273,10 @@ pub(super) async fn run_room_service(
                     });
                 }
                 Some(Command::Watch { peer, enabled }) => {
-                    if let Some((_, _, sender)) = peers.get(&peer) {
-                        let _ = sender.try_send(RoomMessage::Watch(enabled));
+                    if watch_update_needs_retry(&peers, &peer, enabled) {
+                        pending_watch_updates.insert(peer, enabled);
+                    } else {
+                        pending_watch_updates.remove(&peer);
                     }
                 }
                 Some(Command::Presence(mut presence)) => {
@@ -246,13 +285,13 @@ pub(super) async fn run_room_service(
                     if let Some(name) = &presence.display_name {
                         own.name.clone_from(name);
                     }
-                    own.presence = presence.clone();
-                    for (_, _, sender) in peers.values() {
-                        let _ = sender.try_send(RoomMessage::Presence(presence.clone()));
+                    if own.presence.sharing && !presence.sharing {
+                        viewers.clear();
                     }
-                    let mut members = vec![own.clone()];
-                    members.extend(peers.values().map(|(member, _, _)| member.clone()));
-                    let _ = events.send(Event::Members(members));
+                    presence.update_stream_viewers(viewers.values().copied());
+                    own.presence = presence;
+                    presence_needs_retry = send_own_presence(&own, &peers);
+                    let _ = events.send(Event::Members(room_members(&own, &peers)));
                 }
                 Some(Command::Contact(address)) => {
                     own.contact = Some(address.clone());
@@ -439,12 +478,13 @@ pub(super) async fn run_room_service(
                     let _ = events.send(Event::AdmissionFinished(id));
                 }
                 InternalRoomEvent::Connected {
-                    member,
+                    mut member,
                     connection,
                     sender,
                     accepted,
                 } => {
                     let id = member.address.id.to_string();
+                    member.presence.normalize_stream_viewers(member.address.id);
                     connecting.remove(&id);
                     if peers.contains_key(&id) {
                         connection.close(0u32.into(), b"duplicate");
@@ -534,24 +574,30 @@ pub(super) async fn run_room_service(
                     let _ = events.send(Event::Message(message));
                 }
                 InternalRoomEvent::Received(id, RoomMessage::Watch(watch)) => {
+                    let Some((viewer, _, _)) = peers.get(&id) else {
+                        continue;
+                    };
                     if watch {
-                        viewers.insert(id);
+                        viewers.insert(id, viewer.address.id);
                     } else {
                         viewers.remove(&id);
+                    }
+                    if own.presence.update_stream_viewers(viewers.values().copied()) {
+                        presence_needs_retry = send_own_presence(&own, &peers);
+                        let _ = events.send(Event::Members(room_members(&own, &peers)));
                     }
                 }
                 InternalRoomEvent::Received(id, RoomMessage::Presence(mut presence)) => {
                     presence.profile = presence.profile.in_shared_room();
                     if let Some((member, _, _)) = peers.get_mut(&id) {
+                        presence.normalize_stream_viewers(member.address.id);
                         presence.display_name = presence.display_name.as_deref().and_then(super::normalized_display_name);
                         if let Some(name) = &presence.display_name {
                             member.name.clone_from(name);
                         }
                         member.presence = presence;
                     }
-                    let mut members = vec![own.clone()];
-                    members.extend(peers.values().map(|(member, _, _)| member.clone()));
-                    let _ = events.send(Event::Members(members));
+                    let _ = events.send(Event::Members(room_members(&own, &peers)));
                 }
                 InternalRoomEvent::Received(id, RoomMessage::Contact(address)) => {
                     if let Some((member, _, _)) = peers.get_mut(&id) {
@@ -649,10 +695,13 @@ pub(super) async fn run_room_service(
                         continue;
                     }
                     viewers.remove(&id);
+                    pending_watch_updates.remove(&id);
                     video_links.remove(&id);
                     if peers.remove(&id).is_some() {
-                        let mut members = vec![own.clone()];
-                        members.extend(peers.values().map(|(member, _, _)| member.clone()));
+                        if own.presence.update_stream_viewers(viewers.values().copied()) {
+                            presence_needs_retry = send_own_presence(&own, &peers);
+                        }
+                        let members = room_members(&own, &peers);
                         let _ = events.send(Event::Members(members.clone()));
                         if is_host {
                             broadcast_roster(&peers, &members);

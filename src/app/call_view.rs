@@ -214,6 +214,7 @@ impl Campfire {
             }
             if is_stream {
                 interface.separator();
+                self.stream_viewers_menu(interface, &member);
                 if interface.button("Увеличить трансляцию").clicked() {
                     self.actions.push(Action::Focus(id.clone()));
                     interface.close();
@@ -302,6 +303,19 @@ impl Campfire {
                 "В ЭФИРЕ",
                 RED,
             );
+            if rect.width() >= 160.0 && rect.height() >= 84.0 {
+                let menu_area = egui::Rect::from_min_size(
+                    rect.right_top() + egui::vec2(-102.0, 31.0),
+                    egui::vec2(94.0, 22.0),
+                );
+                interface.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt(("stream_viewers", &id))
+                        .max_rect(menu_area)
+                        .layout(egui::Layout::top_down(egui::Align::RIGHT)),
+                    |interface| self.stream_viewers_menu(interface, &member),
+                );
+            }
             let statistics = if own {
                 self.sharing.as_ref().map(|sharing| &sharing.stats)
             } else {
