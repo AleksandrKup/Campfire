@@ -17,6 +17,7 @@ mod admission;
 #[cfg(test)]
 mod admission_tests;
 mod connections;
+mod discovery;
 #[cfg(test)]
 mod invitation_tests;
 mod invitations;

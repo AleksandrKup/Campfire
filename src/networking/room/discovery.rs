@@ -1,0 +1,245 @@
+use anyhow::{Context, Result, ensure};
+use iroh::{EndpointAddr, PublicKey};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+const CACHE_LIFETIME_SECONDS: u64 = 7 * 86_400;
+const MAX_CACHED_ROUTES: usize = 512;
+const MAX_DISCOVERED_ROUTES: usize = 4096;
+const MAX_CACHE_BYTES: u64 = 512 * 1024;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ConfirmedRoute {
+    address: EndpointAddr,
+    confirmed_at: u64,
+}
+#[derive(Serialize, Deserialize)]
+struct SavedDirectory {
+    schema_version: u32,
+    room_id: String,
+    routes: Vec<ConfirmedRoute>,
+}
+struct Attempt {
+    last: Instant,
+    count: u8,
+}
+
+/// Addresses are hints, never admission credentials. Only successfully
+/// authenticated connections are persisted; rosters are bounded RAM hints.
+pub(super) struct PeerDirectory {
+    path: PathBuf,
+    room_id: String,
+    own_id: PublicKey,
+    confirmed: BTreeMap<PublicKey, ConfirmedRoute>,
+    advertised: BTreeMap<PublicKey, EndpointAddr>,
+    attempts: BTreeMap<PublicKey, Attempt>,
+    dirty: bool,
+    read_only: bool,
+}
+
+impl PeerDirectory {
+    pub(super) fn load(settings: &Path, room_id: String, own_id: PublicKey) -> Result<Self> {
+        ensure!(
+            room_id.len() == 64
+                && room_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+            "Invalid room cache identifier"
+        );
+        let path = settings.join("RoomPeers").join(format!("{room_id}.json"));
+        let mut directory = Self {
+            path,
+            room_id,
+            own_id,
+            confirmed: BTreeMap::new(),
+            advertised: BTreeMap::new(),
+            attempts: BTreeMap::new(),
+            dirty: false,
+            read_only: false,
+        };
+        match directory.read() {
+            Ok(Some(saved)) => {
+                let now = super::timestamp();
+                for route in saved.routes {
+                    if route.address.id != own_id
+                        && valid_address(&route.address)
+                        && route.confirmed_at <= now.saturating_add(300)
+                        && route.confirmed_at.saturating_add(CACHE_LIFETIME_SECONDS) > now
+                    {
+                        directory.confirmed.insert(route.address.id, route);
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(_) => directory.read_only = true,
+        }
+        Ok(directory)
+    }
+
+    fn read(&self) -> Result<Option<SavedDirectory>> {
+        let file = match std::fs::File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_CACHE_BYTES + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= MAX_CACHE_BYTES,
+            "Room discovery cache is too large"
+        );
+        let saved: SavedDirectory = serde_json::from_slice(&bytes)?;
+        ensure!(
+            saved.schema_version == 1
+                && saved.room_id == self.room_id
+                && saved.routes.len() <= MAX_CACHED_ROUTES,
+            "Unsupported room discovery cache"
+        );
+        Ok(Some(saved))
+    }
+
+    pub(super) fn notice(&self) -> Option<&'static str> {
+        self.read_only.then_some("Сохранённые адреса комнаты не прочитаны. Сеть работает без этого кеша; файл не изменён.")
+    }
+
+    pub(super) fn remember_authenticated(&mut self, address: EndpointAddr) {
+        self.remember_at(address, super::timestamp());
+    }
+    fn remember_at(&mut self, address: EndpointAddr, now: u64) {
+        if address.id == self.own_id || !valid_address(&address) {
+            return;
+        }
+        self.attempts.remove(&address.id);
+        self.advertised.remove(&address.id);
+        if self.confirmed.get(&address.id).is_some_and(|route| {
+            route.address == address && now.saturating_sub(route.confirmed_at) < 3600
+        }) {
+            return;
+        }
+        self.confirmed.insert(
+            address.id,
+            ConfirmedRoute {
+                address,
+                confirmed_at: now,
+            },
+        );
+        self.trim(now);
+        self.dirty = true;
+    }
+
+    pub(super) fn observe_roster(&mut self, addresses: impl IntoIterator<Item = EndpointAddr>) {
+        for address in addresses {
+            if address.id != self.own_id
+                && valid_address(&address)
+                && (self.advertised.contains_key(&address.id)
+                    || self.advertised.len() < MAX_DISCOVERED_ROUTES)
+            {
+                self.advertised.insert(address.id, address);
+            }
+        }
+    }
+
+    pub(super) fn pending(
+        &mut self,
+        eligible: impl Fn(&PublicKey) -> bool,
+        slots: usize,
+    ) -> Vec<EndpointAddr> {
+        self.pending_at(eligible, slots, Instant::now())
+    }
+    fn pending_at(
+        &mut self,
+        eligible: impl Fn(&PublicKey) -> bool,
+        slots: usize,
+        now: Instant,
+    ) -> Vec<EndpointAddr> {
+        self.trim(super::timestamp());
+        let mut routes: BTreeMap<_, _> = self
+            .confirmed
+            .iter()
+            .map(|(key, route)| (*key, route.address.clone()))
+            .collect();
+        for (key, address) in &self.advertised {
+            let combined = routes
+                .entry(*key)
+                .or_insert_with(|| EndpointAddr::new(*key));
+            for address in &address.addrs {
+                if combined.addrs.len() < 32 {
+                    combined.addrs.insert(address.clone());
+                }
+            }
+        }
+        let mut candidates: Vec<_> = routes
+            .into_iter()
+            .filter(|(key, _)| eligible(key))
+            .filter(|(key, _)| {
+                self.attempts.get(key).is_none_or(|attempt| {
+                    now.saturating_duration_since(attempt.last)
+                        >= Duration::from_secs(4u64 << attempt.count.saturating_sub(1).min(4))
+                })
+            })
+            .collect();
+        candidates.sort_by_key(|(key, _)| self.attempts.get(key).map(|attempt| attempt.last));
+        candidates
+            .into_iter()
+            .take(slots)
+            .map(|(key, address)| {
+                let count = self
+                    .attempts
+                    .get(&key)
+                    .map_or(1, |attempt| attempt.count.saturating_add(1));
+                self.attempts.insert(key, Attempt { last: now, count });
+                address
+            })
+            .collect()
+    }
+
+    fn trim(&mut self, now: u64) {
+        let before = self.confirmed.len();
+        self.confirmed
+            .retain(|_, route| route.confirmed_at.saturating_add(CACHE_LIFETIME_SECONDS) > now);
+        while self.confirmed.len() > MAX_CACHED_ROUTES {
+            let oldest = self
+                .confirmed
+                .iter()
+                .min_by_key(|(_, route)| route.confirmed_at)
+                .map(|(key, _)| *key)
+                .unwrap();
+            self.confirmed.remove(&oldest);
+        }
+        self.dirty |= before != self.confirmed.len();
+        self.attempts
+            .retain(|key, _| self.confirmed.contains_key(key) || self.advertised.contains_key(key));
+    }
+
+    pub(super) fn flush(&mut self) -> Result<()> {
+        if !self.dirty || self.read_only {
+            return Ok(());
+        }
+        let saved = SavedDirectory {
+            schema_version: 1,
+            room_id: self.room_id.clone(),
+            routes: self.confirmed.values().cloned().collect(),
+        };
+        let bytes = serde_json::to_vec(&saved)?;
+        ensure!(
+            bytes.len() as u64 <= MAX_CACHE_BYTES,
+            "Room discovery cache is too large"
+        );
+        std::fs::create_dir_all(self.path.parent().context("Missing room cache directory")?)?;
+        crate::storage::write_atomically(&self.path, &bytes)?;
+        self.dirty = false;
+        Ok(())
+    }
+}
+
+fn valid_address(address: &EndpointAddr) -> bool {
+    !address.addrs.is_empty() && address.addrs.len() <= 32
+}
+
+#[cfg(test)]
+mod tests;
