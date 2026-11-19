@@ -10,6 +10,7 @@ mod files;
 mod friend_views;
 mod message_time;
 mod network;
+mod notification_sounds;
 mod panel_widths;
 mod screen;
 mod steam;

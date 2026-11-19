@@ -304,33 +304,51 @@ impl Audio {
             mixer.remove(&format!("screen:{peer}"));
         }
     }
-    pub fn ringtone(&self) {
+    pub fn ringtone(&self, volume_percent: u16) {
+        self.play_notification(
+            "__ring",
+            crate::notification_sounds::ringtone_samples(),
+            volume_percent,
+        );
+    }
+    pub fn participant_sound(
+        &self,
+        kind: crate::notification_sounds::ActivitySound,
+        volume_percent: u16,
+    ) {
+        self.play_notification(
+            "__activity",
+            crate::notification_sounds::activity_samples(kind),
+            volume_percent,
+        );
+    }
+    fn play_notification(&self, channel: &str, samples: Vec<[f32; 2]>, volume_percent: u16) {
+        if volume_percent == 0 {
+            self.remove_peer(channel);
+            return;
+        }
         if let Ok(mut mixer) = self.mixer.lock() {
-            let samples = (0..57_600)
-                .map(|sample_index| {
-                    let elapsed_seconds = sample_index as f32 / 48_000.0;
-                    let pulse = if elapsed_seconds < 0.35 || (0.55..0.9).contains(&elapsed_seconds)
-                    {
-                        1.0
-                    } else {
-                        0.0
-                    };
-                    let value = ((elapsed_seconds * 440.0 * std::f32::consts::TAU).sin()
-                        + (elapsed_seconds * 480.0 * std::f32::consts::TAU).sin())
-                        * 0.07
-                        * pulse;
-                    [value, value]
-                })
-                .collect();
             mixer.insert(
-                "__ring".into(),
+                channel.into(),
                 PlaybackChannel {
-                    samples,
+                    samples: samples.into(),
+                    gain: f32::from(volume_percent.min(100)) / 100.0,
                     rate: 48_000,
                     ..Default::default()
                 },
             );
         }
+    }
+    pub fn notification_volume(&self, volume_percent: u16) {
+        if let Ok(mut channels) = self.mixer.lock() {
+            set_notification_gains(&mut channels, volume_percent);
+        }
+    }
+}
+fn set_notification_gains(channels: &mut HashMap<String, PlaybackChannel>, volume_percent: u16) {
+    let gain = f32::from(volume_percent.min(100)) / 100.0;
+    for key in ["__ring", "__activity"] {
+        channels.entry(key.into()).or_default().set_gain(gain);
     }
 }
 struct MicrophonePacketizer {
@@ -476,6 +494,41 @@ pub fn devices() -> (DeviceList, DeviceList) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notification_mute_preserves_voice_and_screen_output() {
+        let channels = [
+            ("voice", 0.2),
+            ("screen:friend", 0.1),
+            ("__ring", 0.3),
+            ("__activity", 0.3),
+        ]
+        .map(|(key, value)| {
+            (
+                key.to_owned(),
+                PlaybackChannel {
+                    samples: std::iter::repeat_n([value; 2], 64).collect(),
+                    gain: if key == "voice" { 2.0 } else { 1.0 },
+                    ..Default::default()
+                },
+            )
+        });
+        let mixer: Mixer = Arc::new(Mutex::new(HashMap::from(channels)));
+        set_notification_gains(&mut mixer.lock().unwrap(), 0);
+        let mut playback = OutputMixer {
+            mixer: mixer.clone(),
+            deafened: Arc::new(AtomicBool::new(false)),
+            output_rate: VOICE_SAMPLE_RATE,
+            channels: 2,
+        };
+        let mut output = [0.0; 16];
+        playback.render_output(&mut output, |sample| sample);
+        assert!(output.iter().all(|sample| (*sample - 0.5).abs() < 1e-6));
+        set_notification_gains(&mut mixer.lock().unwrap(), 200);
+        let channels = mixer.lock().unwrap();
+        assert_eq!(channels["voice"].gain, 2.0);
+        assert_eq!(channels["screen:friend"].gain, 1.0);
+        assert_eq!(channels["__ring"].gain, 1.0);
+    }
     #[test]
     fn output_mixer_drains_voice_buffer_in_order_and_mute_clears_it() {
         let mut buffer = crate::voice_buffer::VoiceBuffer::default();

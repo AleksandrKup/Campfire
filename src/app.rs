@@ -42,6 +42,7 @@ pub(crate) struct Settings {
     extra: HashMap<String, serde_json::Value>,
     close_to_tray: bool,
     panel_widths: crate::panel_widths::PanelWidths,
+    notification_sounds: crate::notification_sounds::NotificationPreferences,
     name: String,
     input_device: String,
     output_device: String,
@@ -70,6 +71,7 @@ impl Default for Settings {
             extra: HashMap::new(),
             close_to_tray: false,
             panel_widths: crate::panel_widths::PanelWidths::default(),
+            notification_sounds: crate::notification_sounds::NotificationPreferences::default(),
             name: String::new(),
             input_device: String::new(),
             output_device: String::new(),
@@ -257,6 +259,8 @@ impl Campfire {
             .join(" ");
         settings.talk_shortcut.normalize();
         settings.panel_widths.normalize();
+        settings.notification_sounds.volume_percent =
+            settings.notification_sounds.volume_percent.min(100);
         if settings.name.trim().is_empty() {
             settings.name = crate::steam::nickname().unwrap_or_else(|| "Друг".into());
         }
@@ -719,10 +723,12 @@ impl Campfire {
             let _ = self.answer_call(false);
         }
         if self.incoming_call.is_some() && self.ring_tick.elapsed() > Duration::from_secs(3) {
-            if self.ensure_audio_output().is_ok()
+            if self.settings.notification_sounds.ringtone
+                && self.settings.notification_sounds.volume_percent > 0
+                && self.ensure_audio_output().is_ok()
                 && let Some(audio) = &self.audio
             {
-                audio.ringtone();
+                audio.ringtone(self.settings.notification_sounds.volume_percent);
             }
             self.ring_tick = Instant::now();
         }
@@ -910,6 +916,21 @@ impl Campfire {
                         .collect::<Vec<_>>();
                     for id in ended {
                         self.remove_view(&id);
+                    }
+                    if self.in_voice
+                        && self.settings.notification_sounds.participant_activity
+                        && self.settings.notification_sounds.volume_percent > 0
+                        && let Some(sound) = crate::notification_sounds::voice_activity_sound(
+                            &self.members,
+                            &members,
+                            &self.own_id,
+                        )
+                        && let Some(audio) = &self.audio
+                    {
+                        audio.participant_sound(
+                            sound,
+                            self.settings.notification_sounds.volume_percent,
+                        );
                     }
                     self.members = members;
                 }
@@ -2650,6 +2671,50 @@ impl Campfire {
                     interface
                         .small("Работает и при фокусе на игре. F11 занят полноэкранным режимом.");
                     interface.small("Устройства меняются после переподключения к звонку");
+                    interface.separator();
+                    interface.heading("Звуки уведомлений");
+                    let previous_notifications = self.settings.notification_sounds;
+                    interface.checkbox(
+                        &mut self.settings.notification_sounds.ringtone,
+                        "Звук входящего вызова",
+                    );
+                    interface.checkbox(
+                        &mut self.settings.notification_sounds.participant_activity,
+                        "Звуки входа и выхода участников",
+                    );
+                    interface.add(
+                        egui::Slider::new(
+                            &mut self.settings.notification_sounds.volume_percent,
+                            0..=100,
+                        )
+                        .suffix("%")
+                        .text("Громкость уведомлений"),
+                    );
+                    if previous_notifications != self.settings.notification_sounds {
+                        self.settings_changed_at = Some(Instant::now());
+                        if let Some(audio) = &self.audio {
+                            audio.notification_volume(
+                                self.settings.notification_sounds.volume_percent,
+                            );
+                            if !self.settings.notification_sounds.ringtone {
+                                audio.remove_peer("__ring");
+                            }
+                            if !self.settings.notification_sounds.participant_activity {
+                                audio.remove_peer("__activity");
+                            }
+                        }
+                    }
+                    if interface.button("Проверить звук уведомления").clicked()
+                    {
+                        if let Err(error) = self.ensure_audio_output() {
+                            self.status = error.to_string();
+                        } else if let Some(audio) = &self.audio {
+                            audio.participant_sound(
+                                crate::notification_sounds::ActivitySound::Joined,
+                                self.settings.notification_sounds.volume_percent,
+                            );
+                        }
+                    }
                     interface.add_space(12.0);
                     if interface.button("Готово").clicked() {
                         self.save_settings();
