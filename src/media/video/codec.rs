@@ -48,6 +48,12 @@ impl VideoEncoder {
         let output = self.inner.encode(frame)?;
         self.pack(output)
     }
+    pub(crate) fn set_bitrate(&mut self, megabits_per_second: u32) -> Result<()> {
+        self.inner.set_bitrate(moq_net::bandwidth::Rate::from_bps(
+            u64::from(megabits_per_second) * 1_000_000,
+        ))?;
+        Ok(())
+    }
     fn pack(&mut self, frames: Vec<encode::Encoded>) -> Result<Vec<Bytes>> {
         frames
             .into_iter()

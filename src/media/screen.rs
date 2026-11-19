@@ -1,14 +1,18 @@
 use crate::media::video::{
     EncodedVideoPacket, StreamStatistics, VideoEncoder, validate_dimensions,
 };
+use crate::media::video_wire::VideoSendPressure;
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use moq_video::Size;
 use std::sync::{Arc, atomic::Ordering, mpsc};
+use std::time::Instant;
 use tokio::sync::{oneshot, watch};
 
+mod bitrate;
 mod preview;
 mod quality;
+use bitrate::AdaptiveBitrate;
 pub use preview::PreviewCapture;
 pub use quality::{ShareQuality, ShareResolution};
 
@@ -89,10 +93,11 @@ impl AwaitingActivation {
 }
 
 impl Sharing {
-    pub fn prepare(
+    pub(crate) fn prepare(
         source: Source,
         sender: tokio::sync::mpsc::Sender<Bytes>,
         quality: ShareQuality,
+        send_pressure: Arc<VideoSendPressure>,
     ) -> PendingSharing {
         let (stop, mut stopped) = watch::channel(false);
         let (report_ready, ready) = oneshot::channel();
@@ -113,6 +118,15 @@ impl Sharing {
                     let mut config = moq_video::capture::Config::default();
                     config.source = source;
                     config.framerate = Some(moq_video::Rate::new(quality.frames_per_second, 1)?);
+                    let mut adaptive = AdaptiveBitrate::new(
+                        quality.megabits_per_second,
+                        Instant::now(),
+                        send_pressure.total(),
+                    );
+                    counters.target_megabits_per_second.store(
+                        adaptive.target_megabits_per_second.into(),
+                        Ordering::Relaxed,
+                    );
                     loop {
                         let mut capture = tokio::select! {
                             _=stopped.changed() => return Ok(()),
@@ -125,7 +139,7 @@ impl Sharing {
                             encoded_size.width,
                             encoded_size.height,
                             quality.frames_per_second,
-                            quality.megabits_per_second,
+                            adaptive.target_megabits_per_second,
                         )?);
                         counters
                             .width
@@ -143,6 +157,13 @@ impl Sharing {
                                     frame.size() == source_size,
                                     "Размер источника изменился"
                                 );
+                                if waiting.is_none() {
+                                    adaptive.adjust_encoder(
+                                        &mut active_encoder,
+                                        &counters,
+                                        send_pressure.total(),
+                                    );
+                                }
                                 let frame = quality::resize_frame(frame, encoded_size)?;
                                 let packets = active_encoder.encode(&frame)?;
                                 encoder = Some(active_encoder);
@@ -151,15 +172,20 @@ impl Sharing {
                                 active_encoder.flush()?
                             };
                             for packet in packets {
-                                if waiting.is_some() {
-                                    if !EncodedVideoPacket::parse(packet.clone())?.keyframe {
-                                        continue;
-                                    }
-                                    if let Some(activation) = waiting.take()
-                                        && !activation.wait(&mut stopped).await
-                                    {
+                                if waiting.is_some()
+                                    && !EncodedVideoPacket::parse(packet.clone())?.keyframe
+                                {
+                                    continue;
+                                }
+                                if let Some(activation) = waiting.take() {
+                                    if !activation.wait(&mut stopped).await {
                                         return Ok(());
                                     }
+                                    adaptive = AdaptiveBitrate::new(
+                                        quality.megabits_per_second,
+                                        Instant::now(),
+                                        send_pressure.total(),
+                                    );
                                 }
                                 let length = packet.len();
                                 tokio::select! {

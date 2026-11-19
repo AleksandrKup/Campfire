@@ -104,6 +104,7 @@ impl Campfire {
                 frames_per_second: self.settings.screen_frames_per_second,
                 megabits_per_second: self.settings.screen_megabits_per_second,
             },
+            handle.video_send_pressure.clone(),
         );
         self.pending_share = Some(PendingShare {
             video,
