@@ -1,9 +1,9 @@
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use moq_video::{Frame, I420, decode, encode};
+use moq_video::{Frame, Surface, decode, encode};
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use super::{EncodedVideoPacket, is_keyframe, validate_dimensions};
@@ -80,7 +80,18 @@ impl VideoEncoder {
 
 pub struct DecodedVideoFrame {
     pub id: u64,
-    pub pixels: I420,
+    pub surface: Surface,
+    cpu_presentation: Arc<AtomicBool>,
+}
+
+impl DecodedVideoFrame {
+    pub fn size(&self) -> moq_video::Size {
+        moq_video::Size::new(self.surface.width(), self.surface.height())
+    }
+
+    pub(crate) fn request_cpu_presentation(&self) {
+        self.cpu_presentation.store(true, Ordering::Relaxed);
+    }
 }
 
 pub struct VideoDecoder {
@@ -90,6 +101,7 @@ pub struct VideoDecoder {
     waiting_key: bool,
     skipped_packets: u64,
     id: u64,
+    cpu_presentation: Arc<AtomicBool>,
 }
 impl VideoDecoder {
     pub fn new() -> Self {
@@ -100,6 +112,7 @@ impl VideoDecoder {
             waiting_key: true,
             skipped_packets: 0,
             id: 0,
+            cpu_presentation: Arc::new(AtomicBool::new(false)),
         }
     }
     pub(super) fn wait_for_keyframe(&mut self) {
@@ -132,7 +145,6 @@ impl VideoDecoder {
             );
             let mut config = decode::Config::new();
             config.kind = decode::Kind::Hardware;
-            config.output = moq_video::Output::Cpu;
             self.inner = Some(decode::Decoder::new(&catalog, &config)?);
             self.session = Some(packet.session);
             self.waiting_key = false;
@@ -154,9 +166,15 @@ impl VideoDecoder {
                 );
                 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
                 self.id += 1;
+                let surface = if self.cpu_presentation.load(Ordering::Relaxed) {
+                    Surface::I420(frame.surface.into_i420()?)
+                } else {
+                    frame.surface
+                };
                 Ok(Arc::new(DecodedVideoFrame {
                     id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-                    pixels: frame.surface.into_i420()?,
+                    surface,
+                    cpu_presentation: self.cpu_presentation.clone(),
                 }))
             })
             .collect()
