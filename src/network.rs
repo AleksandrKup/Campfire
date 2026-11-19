@@ -8,7 +8,7 @@ use iroh::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::mpsc as standard_channel,
     time::Duration,
@@ -151,6 +151,7 @@ pub enum Event {
         own_id: String,
     },
     Members(Vec<Member>),
+    ConnectionStatus(HashMap<String, crate::connection_status::ConnectionStatus>),
     Message(ChatMessage),
     Status(String),
     FileSaved {
@@ -383,8 +384,16 @@ async fn run_room_service(
     });
     let _ = events.send(Event::Members(vec![own.clone()]));
     let mut refresh = tokio::time::interval(Duration::from_secs(4));
+    let mut connection_status_tick = tokio::time::interval(Duration::from_secs(1));
+    connection_status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            _ = connection_status_tick.tick() => {
+                let status = peers.iter().map(|(id, (_, connection, _))| {
+                    (id.clone(), crate::connection_status::ConnectionStatus::sample(connection))
+                }).collect();
+                let _ = events.send(Event::ConnectionStatus(status));
+            }
             Some(packet)=system_audio.recv() => {
                 for id in &viewers {
                     if let Some((_, connection, _)) = peers.get(id) {
@@ -1428,10 +1437,21 @@ mod tests {
             &host,
             |event| matches!(event, Event::Members(members) if members.len() == 2),
         );
+        let Event::ConnectionStatus(status) = event_matching(&host, |event| {
+            matches!(event, Event::ConnectionStatus(status)
+                if status.get(&own_id).is_some_and(|status| status.route == crate::connection_status::Route::Direct))
+        }) else {
+            unreachable!()
+        };
+        assert!(status[&own_id].round_trip.is_some());
         drop(guest);
         event_matching(
             &host,
             |event| matches!(event, Event::Members(members) if members.len() == 1),
+        );
+        event_matching(
+            &host,
+            |event| matches!(event, Event::ConnectionStatus(status) if status.is_empty()),
         );
         let rejoined = start(guest_settings, "Renamed".into(), Some(invite), true);
         let Event::Ready {
