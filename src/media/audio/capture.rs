@@ -1,5 +1,4 @@
-use super::Audio;
-use super::echo::EchoCapture;
+use super::{Audio, NoiseSuppression, capture_processing::CaptureProcessing};
 use crate::media::voice_codec::{
     self, FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET, SAMPLE_RATE as VOICE_SAMPLE_RATE,
 };
@@ -7,7 +6,7 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
 };
 use tokio::sync::mpsc;
 
@@ -28,7 +27,8 @@ pub(super) struct MicrophonePacketizer {
     pub(super) activation_gate: crate::media::voice_activation::ActivationGate,
     pub(super) transmitting: Arc<AtomicBool>,
     pub(super) input_clipped: Arc<AtomicBool>,
-    pub(super) echo_capture: Option<EchoCapture>,
+    pub(super) noise_suppression: Arc<AtomicU8>,
+    pub(super) processing: CaptureProcessing,
 }
 impl MicrophonePacketizer {
     pub(super) fn new(
@@ -55,7 +55,11 @@ impl MicrophonePacketizer {
             activation_gate: crate::media::voice_activation::ActivationGate::default(),
             transmitting: audio.transmitting.clone(),
             input_clipped: audio.input_clipped.clone(),
-            echo_capture: Some(EchoCapture::new(audio.echo_reference.clone())),
+            noise_suppression: audio.noise_suppression.clone(),
+            processing: CaptureProcessing::new(
+                audio.echo_reference.clone(),
+                NoiseSuppression::decode(audio.noise_suppression.load(Ordering::Relaxed)),
+            ),
         })
     }
     pub(super) fn packetize_input<T: Copy>(
@@ -86,9 +90,11 @@ impl MicrophonePacketizer {
                 self.phase -= self.rate;
                 self.pending.push((mono.clamp(-1.0, 1.0) * 32767.0) as i16);
                 if self.pending.len() == VOICE_SAMPLES_PER_PACKET {
-                    if let Some(echo) = &mut self.echo_capture {
-                        echo.process(&mut self.pending, capture_delay_ms);
-                    }
+                    self.processing.process(
+                        &mut self.pending,
+                        capture_delay_ms,
+                        NoiseSuppression::decode(self.noise_suppression.load(Ordering::Relaxed)),
+                    );
                     let allowed = self
                         .activation_gate
                         .permits_packet(&self.pending, activation);
@@ -138,7 +144,8 @@ pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
         activation_gate: crate::media::voice_activation::ActivationGate::default(),
         transmitting: Arc::new(AtomicBool::new(false)),
         input_clipped: Arc::new(AtomicBool::new(false)),
-        echo_capture: None,
+        noise_suppression: Arc::new(AtomicU8::default()),
+        processing: CaptureProcessing::new(Default::default(), NoiseSuppression::Off),
     };
     let samples: Vec<f32> = (0..VOICE_SAMPLE_RATE * 2)
         .map(|sample_index| {
