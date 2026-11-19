@@ -292,6 +292,7 @@ impl eframe::App for Campfire {
         self.apply_actions(interface.ctx());
     }
     fn on_exit(&mut self, graphics_context: Option<&eframe::glow::Context>) {
+        self.history_retention.stop();
         self.window_preferences.flush();
         self.leave_room();
         if let Some(graphics_context) = graphics_context {
