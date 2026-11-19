@@ -1,5 +1,5 @@
 use super::Campfire;
-use crate::media::audio::NoiseSuppression;
+use crate::media::audio::{CaptureEffects, NoiseSuppression};
 use crate::ui::settings as settings_ui;
 use crate::ui::theme::RED;
 use eframe::egui;
@@ -14,6 +14,13 @@ const NOISE_SUPPRESSION_OPTIONS: [(NoiseSuppression, &str); 4] = [
 ];
 
 impl Campfire {
+    pub(super) fn capture_effects(&self) -> CaptureEffects {
+        CaptureEffects {
+            noise_suppression: self.settings.noise_suppression,
+            automatic_gain: self.settings.automatic_gain,
+        }
+    }
+
     fn draw_microphone_gain(&mut self, interface: &mut egui::Ui) {
         if settings_ui::row(interface, "Усиление", "", |interface, width| {
             interface.spacing_mut().slider_width = (width - 52.0).max(45.0);
@@ -81,7 +88,7 @@ impl Campfire {
                         &self.settings.output_device,
                         self.settings.microphone_gain_percent,
                         self.effective_voice_activation(),
-                        self.settings.noise_suppression,
+                        self.capture_effects(),
                     ));
             }
         }
@@ -100,7 +107,7 @@ impl Campfire {
             interface,
             "Обработка микрофона",
             |interface| {
-                if settings_ui::row(
+                let echo_changed = settings_ui::row(
                     interface,
                     "Подавление эха",
                     "Уменьшает попадание звука Campfire из колонок в микрофон.",
@@ -111,11 +118,9 @@ impl Campfire {
                             &mut self.settings.echo_cancellation,
                         )
                     },
-                ) {
-                    self.settings_changed_at = Some(Instant::now());
-                }
+                );
                 interface.separator();
-                if settings_ui::row(
+                let noise_changed = settings_ui::row(
                     interface,
                     "Шумоподавление",
                     "Уменьшает фоновый шум. Результат можно услышать при проверке микрофона.",
@@ -126,10 +131,24 @@ impl Campfire {
                             &mut self.settings.noise_suppression,
                         )
                     },
-                ) {
+                );
+                interface.separator();
+                let gain_changed = settings_ui::row(
+                    interface,
+                    "Автоматическое усиление",
+                    "Повышает уровень тихой речи и ограничивает громкие пики.",
+                    |interface, _| {
+                        settings_ui::toggle(
+                            interface,
+                            "Автоматическое усиление",
+                            &mut self.settings.automatic_gain,
+                        )
+                    },
+                );
+                if echo_changed || noise_changed || gain_changed {
                     self.settings_changed_at = Some(Instant::now());
                     if let Some(check) = &self.microphone_check {
-                        check.set_noise_suppression(self.settings.noise_suppression);
+                        check.set_capture_effects(self.capture_effects());
                     }
                 }
             },
