@@ -113,6 +113,7 @@ impl Campfire {
                 egui::ScrollArea::vertical().show(interface, |interface| {
                     for member in &self.room.members {
                         let id = member.address.id.to_string();
+                        let pending_friend = self.has_pending_friend(&id);
                         let member_row = interface.horizontal(|interface| {
                             controls::avatar(
                                 interface,
@@ -166,7 +167,7 @@ impl Campfire {
                                             .label(RichText::new("Друг").size(10.0).color(GREEN));
                                     } else if self.settings.blocks_room_peer(&id) {
                                         interface.small("Контакт заблокирован");
-                                    } else if self.pending_friends.contains_key(&id) {
+                                    } else if pending_friend {
                                         interface.small("Запрос отправлен");
                                     } else if interface
                                         .add_enabled(
@@ -232,6 +233,7 @@ impl Campfire {
                     }
                 });
             }
+            self.draw_friend_requests(interface);
             interface.label(RichText::new(format!("В сети: {online_count} · Всего: {}", self.settings.friends.len())).color(MUTED));
             interface.add(egui::TextEdit::singleline(&mut self.friend_search)
                 .hint_text("Найти друга").desired_width(320.0));

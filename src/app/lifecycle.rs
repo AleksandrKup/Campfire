@@ -76,6 +76,7 @@ impl eframe::App for Campfire {
             self.save_settings();
         }
         self.poll_events();
+        self.poll_friend_requests();
         context.request_repaint_after(Duration::from_millis(
             if !self.players.is_empty() || self.sharing.is_some() {
                 8

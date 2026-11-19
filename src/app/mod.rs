@@ -6,6 +6,7 @@ mod chat;
 mod contact_controls;
 mod contacts;
 mod events;
+mod friend_requests;
 mod invitations;
 mod layout;
 mod lifecycle;
@@ -95,6 +96,7 @@ pub(crate) struct Settings {
     favorite_friends: HashSet<String>,
     friend_filter: crate::ui::friend_views::FriendFilter,
     friends: Vec<crate::networking::contacts::Friend>,
+    friend_requests: friend_requests::FriendRequests,
     blocked_contacts: HashMap<String, contact_controls::BlockedContact>,
     missed_calls: crate::missed_calls::MissedCalls,
 }
@@ -136,6 +138,7 @@ impl Default for Settings {
             favorite_friends: HashSet::new(),
             friend_filter: crate::ui::friend_views::FriendFilter::All,
             friends: vec![],
+            friend_requests: friend_requests::FriendRequests::default(),
             blocked_contacts: HashMap::new(),
             missed_calls: crate::missed_calls::MissedCalls::default(),
         }
@@ -229,6 +232,8 @@ enum Action {
     AddFriend(String),
     AcceptFriend,
     DeclineFriend,
+    ShowFriendRequest(String),
+    CancelFriendRequest(String),
     ConfirmContactRemoval { id: String, block: bool },
     RemoveContact { id: String, block: bool },
     UnblockContact(String),
@@ -306,8 +311,8 @@ pub struct Campfire {
     contacts: crate::networking::contacts::Service,
     contact_address: Option<iroh::EndpointAddr>,
     friend_online: HashMap<String, bool>,
-    friend_request: Option<(String, crate::networking::contacts::Friend)>,
-    pending_friends: HashMap<String, String>,
+    friend_request: Option<String>,
+    request_deliveries: HashMap<String, Instant>,
     contact_removal: Option<(String, bool)>,
     contact_list_dirty: bool,
     friends_page: bool,
@@ -444,7 +449,7 @@ impl Campfire {
             contact_address: None,
             friend_online: HashMap::new(),
             friend_request: None,
-            pending_friends: HashMap::new(),
+            request_deliveries: HashMap::new(),
             contact_removal: None,
             contact_list_dirty: false,
             friends_page: false,

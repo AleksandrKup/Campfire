@@ -76,14 +76,10 @@ impl Campfire {
             self.call.join_voice_when_ready = false;
         }
         self.friend_online.remove(identity);
-        self.pending_friends.remove(&friend.room_peer);
-        if self
-            .friend_request
-            .as_ref()
-            .is_some_and(|(_, profile)| profile.address.id.to_string() == identity)
-        {
-            self.friend_request = None;
-        }
+        self.settings
+            .friend_requests
+            .revoke_contact(friend.address.id);
+        self.friend_request = None;
         self.contact_list_dirty = true;
         self.status = if block {
             "Контакт заблокирован"

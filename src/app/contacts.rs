@@ -28,6 +28,9 @@ impl Campfire {
         {
             return;
         }
+        self.settings
+            .friend_requests
+            .finish_contact(friend.address.id);
         if let Some(saved) = self
             .settings
             .friends
