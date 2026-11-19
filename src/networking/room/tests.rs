@@ -17,6 +17,156 @@ fn text_command(text: impl Into<String>) -> Command {
 }
 
 #[test]
+fn selected_room_call_rings_only_chosen_peers_and_an_empty_selection_never_broadcasts() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("selected-call-{}", random_id()));
+    let settings = |name: &str| {
+        let path = root.join(name).join("DataCampfire/Settings");
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let host = start(settings("host"), "Host".into(), None, true);
+    let Event::Ready {
+        invite,
+        own_id: host_id,
+    } = event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    let first = start(
+        settings("first"),
+        "First".into(),
+        Some(invite.clone()),
+        true,
+    );
+    let Event::Ready {
+        own_id: first_id, ..
+    } = event_matching(&first, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    let second = start(settings("second"), "Second".into(), Some(invite), true);
+    let Event::Ready {
+        own_id: second_id, ..
+    } = event_matching(&second, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    for handle in [&host, &first, &second] {
+        event_matching(
+            handle,
+            |event| matches!(event, Event::Members(members) if members.len() == 3),
+        );
+    }
+    host.commands
+        .blocking_send(Command::Ring {
+            call_id: random_id(),
+            recipients: Some(std::collections::BTreeSet::from([first_id.clone()])),
+        })
+        .unwrap();
+    event_matching(&first, |event| matches!(event, Event::Ring { .. }));
+    let Event::OutgoingRoomCall { targets, .. } = event_matching(&host, |event| {
+        matches!(event, Event::OutgoingRoomCall { .. })
+    }) else {
+        unreachable!()
+    };
+    assert_eq!(
+        targets
+            .iter()
+            .map(|member| member.address.id.to_string())
+            .collect::<Vec<_>>(),
+        vec![first_id.clone()]
+    );
+    let assert_no_ring_before = |handle: &RoomHandle, marker: &str| {
+        loop {
+            let event = handle.events.recv_timeout(Duration::from_secs(8)).unwrap();
+            assert!(
+                !matches!(event, Event::Ring { .. }),
+                "Unselected participant received a call"
+            );
+            if matches!(event, Event::Message(message) if message.text == marker) {
+                break;
+            }
+        }
+    };
+    host.commands
+        .blocking_send(text_command("after-first-selection"))
+        .unwrap();
+    assert_no_ring_before(&second, "after-first-selection");
+    event_matching(
+        &first,
+        |event| matches!(event, Event::Message(message) if message.text == "after-first-selection"),
+    );
+
+    host.commands
+        .blocking_send(Command::Ring {
+            call_id: random_id(),
+            recipients: Some(Default::default()),
+        })
+        .unwrap();
+    let Event::OutgoingRoomCall { targets, .. } = event_matching(&host, |event| {
+        matches!(event, Event::OutgoingRoomCall { .. })
+    }) else {
+        unreachable!()
+    };
+    assert!(targets.is_empty());
+    host.commands
+        .blocking_send(text_command("after-empty-selection"))
+        .unwrap();
+    for handle in [&first, &second] {
+        assert_no_ring_before(handle, "after-empty-selection");
+    }
+
+    first
+        .commands
+        .blocking_send(Command::Presence(Presence {
+            voice: true,
+            ..Default::default()
+        }))
+        .unwrap();
+    event_matching(
+        &host,
+        |event| matches!(event, Event::Members(members) if members.iter().any(|member| member.address.id.to_string() == first_id && member.presence.voice)),
+    );
+    host.commands
+        .blocking_send(Command::Ring {
+            call_id: random_id(),
+            recipients: Some(std::collections::BTreeSet::from([
+                first_id,
+                second_id.clone(),
+                host_id,
+                "missing".into(),
+            ])),
+        })
+        .unwrap();
+    event_matching(&second, |event| matches!(event, Event::Ring { .. }));
+    let Event::OutgoingRoomCall { targets, .. } = event_matching(&host, |event| {
+        matches!(event, Event::OutgoingRoomCall { .. })
+    }) else {
+        unreachable!()
+    };
+    assert_eq!(
+        targets
+            .iter()
+            .map(|member| member.address.id.to_string())
+            .collect::<Vec<_>>(),
+        vec![second_id]
+    );
+    host.commands
+        .blocking_send(text_command("after-voice-filter"))
+        .unwrap();
+    assert_no_ring_before(&first, "after-voice-filter");
+    for handle in [&host, &first, &second] {
+        handle.commands.blocking_send(Command::Stop).unwrap();
+    }
+    for handle in [host, first, second] {
+        handle.stop_and_wait().unwrap();
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn local_network_room_requires_admission_and_delivers_chat_and_voice_by_ip() {
     use crate::networking::mode::NetworkMode;
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -720,6 +870,7 @@ fn room_friend_requests_presence_and_ringing() {
     alice
         .commands
         .blocking_send(Command::Ring {
+            recipients: None,
             call_id: random_id(),
         })
         .unwrap();
