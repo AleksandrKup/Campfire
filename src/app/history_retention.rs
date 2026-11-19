@@ -144,12 +144,19 @@ impl Campfire {
                     }
                     self.chat.messages.push(message);
                 }
+                let previously_tracked = self.settings.read_markers.contains_room(room_id);
                 if self.settings.read_markers.reconcile(
                     room_id,
                     &self.chat.messages,
                     &self.chat.history_own_id,
                 ) {
-                    self.settings_changed_at.get_or_insert_with(Instant::now);
+                    if previously_tracked {
+                        self.settings_changed_at.get_or_insert_with(Instant::now);
+                    } else {
+                        // Persist the migration/empty-room boundary before any
+                        // newly queued delivery can be appended to history.
+                        self.save_settings();
+                    }
                 }
                 if let Some(key) = self.settings.read_markers.first(room_id) {
                     self.chat.message_scroll_target = Some(key.id().into());

@@ -18,6 +18,10 @@ pub(crate) struct ReadMarkers {
 }
 
 impl ReadMarkers {
+    pub(crate) fn contains_room(&self, room: &str) -> bool {
+        self.rooms.contains_key(room)
+    }
+
     pub(crate) fn count(&self, room: &str) -> u64 {
         self.rooms.get(room).map_or(0, |marker| marker.unread)
     }
@@ -44,11 +48,10 @@ impl ReadMarkers {
             last_read: last_message.map(MessageKey::from),
             ..Default::default()
         };
-        let marker = self.rooms.entry(room.into()).or_default();
-        if *marker == replacement {
+        if self.rooms.get(room) == Some(&replacement) {
             return false;
         }
-        *marker = replacement;
+        self.rooms.insert(room.into(), replacement);
         true
     }
 
@@ -170,6 +173,21 @@ mod tests {
             assert!(restored.first("room").unwrap().matches(&new));
             assert!(!restored.reconcile("room", &history, "self"));
         }
+    }
+
+    #[test]
+    fn an_empty_room_needs_a_saved_initial_cursor_before_its_first_delivery() {
+        let mut markers = ReadMarkers::default();
+        assert!(!markers.contains_room("room"));
+        assert!(markers.reconcile("room", &[], "self"));
+        assert!(markers.contains_room("room"));
+        assert!(!markers.reconcile("room", &[], "self"));
+        let saved_initial_cursor = serde_json::to_vec(&markers).unwrap();
+        let mut restored: ReadMarkers = serde_json::from_slice(&saved_initial_cursor).unwrap();
+        let first = message("friend", "first", 1);
+        restored.reconcile("room", std::slice::from_ref(&first), "self");
+        assert_eq!(restored.count("room"), 1);
+        assert!(restored.first("room").unwrap().matches(&first));
     }
 
     #[test]
