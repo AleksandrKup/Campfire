@@ -469,6 +469,38 @@ impl Campfire {
         self.room_dialog = false;
         self.friends_page = false;
     }
+    fn apply_audio_device_preferences(&mut self) {
+        let Some(audio) = &mut self.audio else { return };
+        let mut changed = false;
+        if audio.output_device_id() != self.settings.output_device {
+            let previous = audio.output_device_id().to_owned();
+            match audio.change_output(&self.settings.output_device) {
+                Ok(()) => self.status = "Устройство вывода изменено".into(),
+                Err(error) => {
+                    self.settings.output_device = previous;
+                    self.status = format!("Не удалось сменить устройство вывода: {error:#}");
+                }
+            }
+            changed = true;
+        }
+        if self.in_voice
+            && audio.input_device_id() != Some(self.settings.input_device.as_str())
+            && let Some(handle) = &self.handle
+        {
+            let previous = audio.input_device_id().unwrap_or_default().to_owned();
+            match audio.microphone(handle.audio.clone(), &self.settings.input_device, true) {
+                Ok(()) => self.status = "Микрофон изменён".into(),
+                Err(error) => {
+                    self.settings.input_device = previous;
+                    self.status = format!("Не удалось сменить микрофон: {error:#}");
+                }
+            }
+            changed = true;
+        }
+        if changed {
+            self.settings_changed_at = Some(Instant::now());
+        }
+    }
     fn ensure_audio_output(&mut self) -> anyhow::Result<()> {
         if self.audio.is_none() {
             self.audio = Some(crate::audio::Audio::open(&self.settings.output_device)?);
@@ -1021,6 +1053,7 @@ impl Campfire {
     }
     fn poll_events(&mut self) {
         self.poll_contacts();
+        self.apply_audio_device_preferences();
         if let Some(receiver) = &self.source_loading
             && let Ok(result) = receiver.try_recv()
         {
@@ -3340,17 +3373,19 @@ impl Campfire {
             }
         });
         settings_ui::section(interface, "Устройства", |interface| {
-            settings_ui::row(interface, "Микрофон", "", |interface, width| {
+            if settings_ui::row(interface, "Микрофон", "", |interface, width| {
                 device_picker(
                     interface,
                     "input",
                     width,
                     &mut self.settings.input_device,
                     &self.input_devices,
-                );
-            });
+                )
+            }) {
+                self.settings_changed_at = Some(Instant::now());
+            }
             interface.separator();
-            settings_ui::row(
+            if settings_ui::row(
                 interface,
                 "Наушники или колонки",
                 "",
@@ -3361,17 +3396,16 @@ impl Campfire {
                         width,
                         &mut self.settings.output_device,
                         &self.output_devices,
-                    );
+                    )
                 },
-            );
+            ) {
+                self.settings_changed_at = Some(Instant::now());
+            }
             interface.separator();
             self.draw_microphone_gain(interface);
-            if self.in_voice {
-                interface.label(
-                    RichText::new("Устройства обновятся при следующем входе в голосовой канал.")
-                        .color(MUTED)
-                        .size(13.0),
-                );
+            interface.small("Выбор применяется к текущему звонку и звуку трансляций.");
+            if interface.button("Обновить список устройств").clicked() {
+                (self.input_devices, self.output_devices) = crate::audio::devices();
             }
         });
         settings_ui::section(
@@ -3970,7 +4004,8 @@ fn device_picker(
     width: f32,
     selected: &mut String,
     devices: &crate::audio::DeviceList,
-) {
+) -> bool {
+    let previous = selected.clone();
     let name = devices
         .iter()
         .find(|(id, _)| id == selected)
@@ -3986,6 +4021,7 @@ fn device_picker(
                 interface.selectable_value(selected, id.clone(), name);
             }
         });
+    *selected != previous
 }
 
 fn voice_volume_controls(

@@ -25,7 +25,8 @@ struct PlaybackChannel {
     samples: VecDeque<[f32; 2]>,
     current: [f32; 2],
     sequence: Option<u64>,
-    session: u64,
+    session: Option<u64>,
+    retired_voice_sessions: VecDeque<u64>,
     phase: f64,
     rate: u32,
     gain: f32,
@@ -37,7 +38,8 @@ impl Default for PlaybackChannel {
             samples: VecDeque::new(),
             current: [0.0; 2],
             sequence: None,
-            session: 0,
+            session: None,
+            retired_voice_sessions: VecDeque::new(),
             phase: 0.0,
             rate: VOICE_SAMPLE_RATE,
             gain: 1.0,
@@ -60,33 +62,46 @@ impl PlaybackChannel {
     }
 
     fn reset_session(&mut self, session: u64) {
-        if self.session != session {
+        if self.session != Some(session) {
             self.samples.clear();
             self.current = [0.0; 2];
             self.voice_playback = None;
             self.sequence = None;
             self.phase = 0.0;
-            self.session = session;
+            self.session = Some(session);
         }
+    }
+
+    fn accepts_voice_session(&mut self, session: u64) -> bool {
+        if self.session == Some(session) {
+            return true;
+        }
+        if self.retired_voice_sessions.contains(&session) {
+            return false;
+        }
+        if let Some(previous) = self.session {
+            const RETIRED_SESSION_LIMIT: usize = 8;
+            if self.retired_voice_sessions.len() == RETIRED_SESSION_LIMIT {
+                self.retired_voice_sessions.pop_front();
+            }
+            self.retired_voice_sessions.push_back(previous);
+        }
+        self.reset_session(session);
+        true
     }
 }
 type Mixer = Arc<Mutex<HashMap<String, PlaybackChannel>>>;
-pub struct Audio {
-    input: Option<Stream>,
-    _output: Stream,
-    mixer: Mixer,
-    pub muted: Arc<AtomicBool>,
-    pub deafened: Arc<AtomicBool>,
-    pub level: Arc<AtomicU32>,
-    input_gain: Arc<AtomicU32>,
-    voice_activation: Arc<AtomicU32>,
-    pub transmitting: Arc<AtomicBool>,
-    pub input_clipped: Arc<AtomicBool>,
-    pub errors: std::sync::mpsc::Receiver<String>,
-    error_sender: std::sync::mpsc::Sender<String>,
+struct PreparedOutput {
+    stream: Stream,
+    enabled: Arc<AtomicBool>,
 }
-impl Audio {
-    pub fn open(output_id: &str) -> Result<Self> {
+impl PreparedOutput {
+    fn prepare(
+        output_id: &str,
+        mixer: Mixer,
+        deafened: Arc<AtomicBool>,
+        error_sender: &std::sync::mpsc::Sender<String>,
+    ) -> Result<Self> {
         let host = cpal::default_host();
         let output = if output_id.is_empty() {
             host.default_output_device()
@@ -95,13 +110,10 @@ impl Audio {
         }
         .context("Наушники или колонки не найдены")?;
         let config = output.default_output_config()?;
-        let mixer: Mixer = Arc::new(Mutex::new(HashMap::new()));
-        let muted = Arc::new(AtomicBool::new(true));
-        let deafened = Arc::new(AtomicBool::new(false));
-        let level = Arc::new(AtomicU32::new(0));
-        let (error_sender, errors) = std::sync::mpsc::channel();
         let sender = error_sender.clone();
+        let enabled = Arc::new(AtomicBool::new(false));
         let mut playback = OutputMixer {
+            enabled: enabled.clone(),
             mixer: mixer.clone(),
             deafened: deafened.clone(),
             output_rate: config.sample_rate(),
@@ -138,10 +150,52 @@ impl Audio {
             )?,
             _ => bail!("Формат устройства вывода пока не поддерживается"),
         };
-        stream.play()?;
+        Ok(Self { stream, enabled })
+    }
+    fn start(&self) -> Result<()> {
+        self.enabled.store(true, Ordering::Relaxed);
+        if let Err(error) = self.stream.play() {
+            self.enabled.store(false, Ordering::Relaxed);
+            return Err(error.into());
+        }
+        Ok(())
+    }
+    fn pause(&self) {
+        self.enabled.store(false, Ordering::Relaxed);
+        let _ = self.stream.pause();
+    }
+}
+pub struct Audio {
+    input: Option<Stream>,
+    input_device_id: Option<String>,
+    output: PreparedOutput,
+    output_device_id: String,
+    mixer: Mixer,
+    pub muted: Arc<AtomicBool>,
+    pub deafened: Arc<AtomicBool>,
+    pub level: Arc<AtomicU32>,
+    input_gain: Arc<AtomicU32>,
+    voice_activation: Arc<AtomicU32>,
+    pub transmitting: Arc<AtomicBool>,
+    pub input_clipped: Arc<AtomicBool>,
+    pub errors: std::sync::mpsc::Receiver<String>,
+    error_sender: std::sync::mpsc::Sender<String>,
+}
+impl Audio {
+    pub fn open(output_id: &str) -> Result<Self> {
+        let mixer: Mixer = Arc::new(Mutex::new(HashMap::new()));
+        let muted = Arc::new(AtomicBool::new(true));
+        let deafened = Arc::new(AtomicBool::new(false));
+        let level = Arc::new(AtomicU32::new(0));
+        let (error_sender, errors) = std::sync::mpsc::channel();
+        let output =
+            PreparedOutput::prepare(output_id, mixer.clone(), deafened.clone(), &error_sender)?;
+        output.start()?;
         Ok(Self {
             input: None,
-            _output: stream,
+            input_device_id: None,
+            output,
+            output_device_id: output_id.to_owned(),
             mixer,
             muted,
             deafened,
@@ -156,19 +210,64 @@ impl Audio {
             error_sender,
         })
     }
+    pub fn output_device_id(&self) -> &str {
+        &self.output_device_id
+    }
+    pub fn input_device_id(&self) -> Option<&str> {
+        self.input_device_id.as_deref()
+    }
+    pub fn change_output(&mut self, output_id: &str) -> Result<()> {
+        if self.output_device_id == output_id {
+            return Ok(());
+        }
+        let replacement = PreparedOutput::prepare(
+            output_id,
+            self.mixer.clone(),
+            self.deafened.clone(),
+            &self.error_sender,
+        )?;
+        self.output.pause();
+        if let Err(error) = replacement.start() {
+            if let Err(rollback) = self.output.start() {
+                return Err(error.context(format!(
+                    "Не удалось восстановить прежнее устройство: {rollback}"
+                )));
+            }
+            return Err(error);
+        }
+        self.output = replacement;
+        self.output_device_id = output_id.to_owned();
+        Ok(())
+    }
     pub fn microphone(
         &mut self,
         sender: mpsc::Sender<Bytes>,
         input_id: &str,
         enabled: bool,
     ) -> Result<()> {
-        self.input.take();
-        self.level.store(0, Ordering::Relaxed);
-        self.transmitting.store(false, Ordering::Relaxed);
-        self.input_clipped.store(false, Ordering::Relaxed);
         if !enabled {
+            self.input.take();
+            self.input_device_id = None;
+            self.level.store(0, Ordering::Relaxed);
+            self.transmitting.store(false, Ordering::Relaxed);
+            self.input_clipped.store(false, Ordering::Relaxed);
             return Ok(());
         }
+        let was_muted = self.muted.swap(true, Ordering::Relaxed);
+        let result = (|| -> Result<()> {
+            let stream = self.prepare_microphone(sender, input_id)?;
+            stream.play()?;
+            self.input = Some(stream);
+            self.input_device_id = Some(input_id.to_owned());
+            self.level.store(0, Ordering::Relaxed);
+            self.transmitting.store(false, Ordering::Relaxed);
+            self.input_clipped.store(false, Ordering::Relaxed);
+            Ok(())
+        })();
+        self.muted.store(was_muted, Ordering::Relaxed);
+        result
+    }
+    fn prepare_microphone(&self, sender: mpsc::Sender<Bytes>, input_id: &str) -> Result<Stream> {
         let host = cpal::default_host();
         let input = if input_id.is_empty() {
             host.default_input_device()
@@ -227,9 +326,7 @@ impl Audio {
             )?,
             _ => bail!("Формат микрофона пока не поддерживается"),
         };
-        stream.play()?;
-        self.input = Some(stream);
-        Ok(())
+        Ok(stream)
     }
     pub fn microphone_gain(&self, percent: u16) {
         self.input_gain.store(
@@ -256,10 +353,9 @@ impl Audio {
         };
         let voice = mixer.entry(peer).or_default();
         voice.set_gain(f32::from(volume_percent.min(200)) / 100.0);
-        if voice.gain == 0.0 {
+        if voice.gain == 0.0 || !voice.accepts_voice_session(header.session) {
             return;
         }
-        voice.reset_session(header.session);
         if voice.voice_playback.is_none() {
             let Ok(decoder) = voice_codec::VoiceDecoder::new() else {
                 return;
@@ -447,6 +543,7 @@ impl MicrophonePacketizer {
     }
 }
 struct OutputMixer {
+    enabled: Arc<AtomicBool>,
     mixer: Mixer,
     deafened: Arc<AtomicBool>,
     output_rate: u32,
@@ -492,6 +589,10 @@ pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
 }
 impl OutputMixer {
     fn render_output<T: Copy>(&mut self, data: &mut [T], convert: impl Fn(f32) -> T) {
+        if !self.enabled.load(Ordering::Relaxed) {
+            data.fill(convert(0.0));
+            return;
+        }
         let Ok(mut voices) = self.mixer.try_lock() else {
             data.fill(convert(0.0));
             return;
@@ -580,6 +681,7 @@ mod tests {
         let mixer: Mixer = Arc::new(Mutex::new(HashMap::from(channels)));
         set_notification_gains(&mut mixer.lock().unwrap(), 0);
         let mut playback = OutputMixer {
+            enabled: Arc::new(AtomicBool::new(true)),
             mixer: mixer.clone(),
             deafened: Arc::new(AtomicBool::new(false)),
             output_rate: VOICE_SAMPLE_RATE,
@@ -632,12 +734,18 @@ mod tests {
             },
         )])));
         let mut playback = OutputMixer {
+            enabled: Arc::new(AtomicBool::new(true)),
             mixer: mixer.clone(),
             deafened: Arc::new(AtomicBool::new(false)),
             output_rate: VOICE_SAMPLE_RATE,
             channels: 2,
         };
         let mut output = vec![0.0; VOICE_SAMPLES_PER_PACKET * 2];
+        // A suspended output must not consume the queue shared with its replacement.
+        playback.enabled.store(false, Ordering::Relaxed);
+        playback.render_output(&mut output, |sample| sample);
+        assert!(output.iter().all(|sample| *sample == 0.0));
+        playback.enabled.store(true, Ordering::Relaxed);
         for (sequence, packet) in packets.iter().enumerate() {
             let expected = reference_decoder.decode(sequence as u64, Some(packet));
             playback.render_output(&mut output, |sample| sample);
@@ -655,6 +763,104 @@ mod tests {
         assert!(output.iter().all(|sample| *sample == 0.0));
         assert!(mixer.lock().unwrap()["friend"].voice_playback.is_none());
     }
+
+    #[test]
+    fn a_device_switch_rejects_late_packets_from_retired_voice_sessions() {
+        let mut playback = PlaybackChannel::default();
+        assert!(playback.accepts_voice_session(9));
+        assert!(playback.accepts_voice_session(3));
+        assert!(!playback.accepts_voice_session(9));
+        assert!(playback.accepts_voice_session(3));
+        assert_eq!(playback.session, Some(3));
+    }
+    #[test]
+    #[ignore = "Opt-in local hardware switching; microphone packets stay in memory, no network"]
+    fn live_devices_switch_and_invalid_choices_preserve_working_streams() -> Result<()> {
+        anyhow::ensure!(
+            std::env::var("CAMPFIRE_TEST_MICROPHONE").as_deref() == Ok("1"),
+            "Set CAMPFIRE_TEST_MICROPHONE=1 to explicitly enable microphone capture"
+        );
+        let host = cpal::default_host();
+        let input_id = host
+            .default_input_device()
+            .context("No input")?
+            .id()?
+            .to_string();
+        let output_id = host
+            .default_output_device()
+            .context("No output")?
+            .id()?
+            .to_string();
+        let mut audio = Audio::open("")?;
+        let original_mixer = audio.mixer.clone();
+        audio.mixer.lock().unwrap().insert(
+            "friend".into(),
+            PlaybackChannel {
+                gain: 1.75,
+                ..Default::default()
+            },
+        );
+        audio.input_gain.store(1.5f32.to_bits(), Ordering::Relaxed);
+        audio.deafened.store(true, Ordering::Relaxed);
+        audio.change_output(&output_id)?;
+        assert_eq!(audio.output_device_id(), output_id);
+        assert!(audio.change_output("invalid-device-id").is_err());
+        assert_eq!(audio.output_device_id(), output_id);
+        assert!(audio.output.enabled.load(Ordering::Relaxed));
+        audio.change_output("")?;
+        assert!(Arc::ptr_eq(&audio.mixer, &original_mixer));
+        assert_eq!(audio.mixer.lock().unwrap()["friend"].gain, 1.75);
+        assert!(audio.deafened.load(Ordering::Relaxed));
+        assert!(audio.muted.load(Ordering::Relaxed));
+        audio.deafened.store(false, Ordering::Relaxed);
+
+        let (sender, mut receiver) = mpsc::channel(64);
+        audio.microphone(sender.clone(), "", true)?;
+        assert!(audio.muted.load(Ordering::Relaxed));
+        audio.muted.store(false, Ordering::Relaxed);
+        let receive_session = |receiver: &mut mpsc::Receiver<Bytes>| -> Result<u64> {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            loop {
+                if let Ok(packet) = receiver.try_recv() {
+                    let (header, payload) = voice_codec::parse_packet(&packet)
+                        .context("Expected an Opus voice packet")?;
+                    assert_eq!(
+                        opus_codec::packet_sample_count(&payload, opus_codec::SampleRate::Hz16000)?,
+                        VOICE_SAMPLES_PER_PACKET
+                    );
+                    return Ok(header.session);
+                }
+                anyhow::ensure!(std::time::Instant::now() < deadline, "Capture stalled");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let original_session = receive_session(&mut receiver)?;
+        audio.microphone(sender.clone(), &input_id, true)?;
+        assert!(!audio.muted.load(Ordering::Relaxed));
+        while receiver.try_recv().is_ok() {}
+        let replacement_session = receive_session(&mut receiver)?;
+        assert_ne!(replacement_session, original_session);
+        assert!(
+            audio
+                .microphone(sender.clone(), "invalid-device-id", true)
+                .is_err()
+        );
+        assert_eq!(audio.input_device_id(), Some(input_id.as_str()));
+        assert!(!audio.muted.load(Ordering::Relaxed));
+        while receiver.try_recv().is_ok() {}
+        assert_eq!(receive_session(&mut receiver)?, replacement_session);
+        audio.microphone(sender.clone(), "", true)?;
+        assert_eq!(audio.input_device_id(), Some(""));
+        assert_eq!(
+            f32::from_bits(audio.input_gain.load(Ordering::Relaxed)),
+            1.5
+        );
+        audio.muted.store(true, Ordering::Relaxed);
+        audio.microphone(sender, "", false)?;
+        assert!(audio.input_device_id().is_none());
+        Ok(())
+    }
+
     #[test]
     fn friends_can_be_amplified_independently_and_muted_immediately() {
         let mixer: Mixer = Arc::new(Mutex::new(HashMap::new()));
@@ -667,6 +873,7 @@ mod tests {
             mixer.lock().unwrap().insert(peer.into(), channel);
         }
         let mut output = OutputMixer {
+            enabled: Arc::new(AtomicBool::new(true)),
             mixer: mixer.clone(),
             deafened: Arc::new(AtomicBool::new(false)),
             output_rate: VOICE_SAMPLE_RATE,
@@ -823,6 +1030,7 @@ mod tests {
         }
         let deafened = Arc::new(AtomicBool::new(false));
         let mut playback = OutputMixer {
+            enabled: Arc::new(AtomicBool::new(true)),
             mixer: mixer.clone(),
             deafened: deafened.clone(),
             output_rate: 16_000,
