@@ -202,6 +202,7 @@ pub struct Campfire {
     settings: Settings,
     handle: Option<RoomHandle>,
     members: Vec<Member>,
+    connection_status: HashMap<String, crate::connection_status::ConnectionStatus>,
     messages: Vec<ChatMessage>,
     seen: HashSet<String>,
     downloaded: HashMap<String, std::path::PathBuf>,
@@ -355,6 +356,7 @@ impl Campfire {
             settings,
             handle: None,
             members: vec![],
+            connection_status: HashMap::new(),
             messages: vec![],
             seen: HashSet::new(),
             downloaded: HashMap::new(),
@@ -533,6 +535,7 @@ impl Campfire {
         self.end_call();
         self.handle.take();
         self.members.clear();
+        self.connection_status.clear();
         self.room_id = None;
         self.room_name.clear();
         self.invite_output.clear();
@@ -1175,6 +1178,9 @@ impl Campfire {
                         }
                     }
                 }
+                Event::ConnectionStatus(status) => {
+                    self.connection_status = status;
+                }
                 Event::Members(members) => {
                     let removed = self
                         .members
@@ -1187,6 +1193,7 @@ impl Campfire {
                         .map(|member| member.address.id.to_string())
                         .collect::<Vec<_>>();
                     for id in removed {
+                        self.connection_status.remove(&id);
                         let target = CallTarget::RoomPeer(id.clone());
                         self.clear_disconnected_incoming(&target);
                         if let Some(call) = self.outgoing_calls.entries.get(&target) {
@@ -2142,6 +2149,10 @@ impl Campfire {
                                     },
                                 ));
                                 if id != self.own_id {
+                                    crate::connection_status::show(
+                                        interface,
+                                        self.connection_status.get(&id).copied(),
+                                    );
                                     if self
                                         .settings
                                         .friends
