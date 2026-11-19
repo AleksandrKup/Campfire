@@ -20,7 +20,7 @@ fn unwatch_needs_retry(commands: &Sender<Command>, peer: &str) -> bool {
 pub(super) struct PendingShare {
     video: PendingSharing,
     audio: Option<(
-        crate::media::desktop_audio::CaptureSource,
+        crate::media::desktop_audio::PreparedSource,
         tokio::sync::mpsc::Sender<Bytes>,
     )>,
     deadline: Instant,
@@ -169,7 +169,8 @@ impl Campfire {
             Some(
                 self.settings
                     .share_audio_source
-                    .resolve(&source, selected_window)?,
+                    .resolve(&source, selected_window)?
+                    .prepare()?,
             )
         } else {
             None
