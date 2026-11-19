@@ -125,6 +125,41 @@ fn approval_is_required_for_a_new_key_and_survives_host_and_guest_restart() {
 }
 
 #[test]
+fn closing_before_approval_releases_the_request_for_the_same_key() {
+    let root = directory("cancel");
+    let host_directory = root.join("host");
+    let guest_directory = root.join("guest");
+    for path in [&host_directory, &guest_directory] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let host = super::start(host_directory, "Host".into(), None, true);
+    let (invite, _) = ready(&host);
+    let guest = super::start(
+        guest_directory.clone(),
+        "Guest".into(),
+        Some(invite.clone()),
+        true,
+    );
+    let (_, guest_key) = ready(&guest);
+    let Event::AdmissionRequested { id, member } = event_matching(&host, |event| {
+        matches!(event, Event::AdmissionRequested { .. })
+    }) else {
+        unreachable!()
+    };
+    assert_eq!(member.address.id.to_string(), guest_key);
+    drop(guest);
+    event_matching(
+        &host,
+        |event| matches!(event, Event::AdmissionFinished(request_id) if request_id == &id),
+    );
+    let rejoined = super::start(guest_directory, "Guest".into(), Some(invite), true);
+    assert_eq!(ready(&rejoined).1, guest_key);
+    approve(&host, &guest_key);
+    members(&host, 2);
+    members(&rejoined, 2);
+}
+
+#[test]
 fn signed_admission_forms_a_mesh_and_cannot_be_bypassed_via_a_neighbor() {
     let root = directory("mesh");
     let host_directory = root.join("host");
