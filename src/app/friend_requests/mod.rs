@@ -499,11 +499,9 @@ mod tests {
         crate::validate_ui_fixture_directory()?;
         let paths = crate::storage::DataPaths::initialize()?;
         let profile_path = paths.settings.join("settings.json");
-        if !profile_path.exists() {
-            let mut settings = super::super::Settings {
-                name: "Заявки — тест".into(),
-                ..Default::default()
-            };
+        let mut settings = super::super::load_settings(&paths.settings)?.value;
+        if settings.friend_requests.0.is_empty() {
+            settings.name = "Заявки — тест".into();
             let room_id = "3".repeat(64);
             for (seed, name, direction) in [
                 (71, "Входящий друг", RequestState::Incoming),
