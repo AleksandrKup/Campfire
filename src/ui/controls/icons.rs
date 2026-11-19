@@ -6,6 +6,7 @@ pub enum Icon {
     Sound,
     Settings,
     Share,
+    Eye,
     Hangup,
     Plus,
     Fullscreen,
@@ -99,6 +100,20 @@ pub fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Colo
             line([0.0, -5.0], [3.0, -2.0]);
             line([0.0, 7.0], [0.0, 10.0]);
             line([-4.0, 10.0], [4.0, 10.0]);
+        }
+        Icon::Eye => {
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    center + egui::vec2(-10.0, 0.0),
+                    center + egui::vec2(-5.0, -4.5),
+                    center + egui::vec2(5.0, -4.5),
+                    center + egui::vec2(10.0, 0.0),
+                    center + egui::vec2(5.0, 4.5),
+                    center + egui::vec2(-5.0, 4.5),
+                ],
+                stroke,
+            ));
+            painter.circle_filled(center, 2.3, color);
         }
         Icon::Hangup => {
             painter.add(egui::Shape::line(
