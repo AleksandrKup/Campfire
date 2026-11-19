@@ -3192,6 +3192,7 @@ impl Campfire {
                 self.settings_changed_at = Some(Instant::now());
             }
         });
+        crate::application_shortcuts::show(interface, self.active_talk_shortcut());
         settings_ui::section(interface, "Завершение работы", |interface| {
             if interface
                 .button(RichText::new("Выйти из Campfire").color(RED))
@@ -3203,6 +3204,51 @@ impl Campfire {
                     .send_viewport_cmd(egui::ViewportCommand::Close);
             }
         });
+    }
+
+    fn active_talk_shortcut(&self) -> Option<crate::talk_shortcut::TalkShortcut> {
+        self.settings
+            .push_to_talk
+            .then_some(self.settings.talk_shortcut)
+    }
+
+    fn handle_application_shortcuts(&mut self, interface: &mut egui::Ui) {
+        use crate::application_shortcuts::Shortcut;
+
+        if interface.input_mut(|input| Shortcut::Fullscreen.take(input, None)) {
+            self.actions.push(Action::ToggleFull);
+        }
+        if self.settings_dialog
+            || self.room_dialog
+            || self.share_dialog
+            || self.invite_dialog
+            || self.file_drop.pending.is_some()
+            || self.incoming_call.is_some()
+            || self.friend_request.is_some()
+            || egui::Popup::is_any_open(interface.ctx())
+        {
+            return;
+        }
+        let talk_shortcut = self.active_talk_shortcut();
+        if self.room_id.is_some()
+            && interface.input_mut(|input| Shortcut::Search.take(input, talk_shortcut))
+        {
+            self.chat_search.open();
+        }
+        if self.chat_search.is_open() {
+            return;
+        }
+        if interface.input_mut(|input| Shortcut::Settings.take(input, talk_shortcut)) {
+            self.settings_dialog = true;
+        }
+        for (shortcut, action) in [
+            (Shortcut::Mute, Action::ToggleMute),
+            (Shortcut::Deafen, Action::ToggleDeafen),
+        ] {
+            if interface.input_mut(|input| shortcut.take(input, talk_shortcut)) {
+                self.actions.push(action);
+            }
+        }
     }
 
     fn draw_voice_settings(&mut self, interface: &mut egui::Ui) {
@@ -3688,13 +3734,7 @@ impl eframe::App for Campfire {
         ));
     }
     fn ui(&mut self, interface: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if !self.settings_dialog
-            && !self.room_dialog
-            && interface.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F))
-            && self.room_id.is_some()
-        {
-            self.chat_search.open();
-        }
+        self.handle_application_shortcuts(interface);
         let room = self
             .room_id
             .as_deref()
@@ -3717,9 +3757,6 @@ impl eframe::App for Campfire {
                 self.share_dialog = false;
                 self.invite_dialog = false;
             }
-        }
-        if interface.input(|input_state| input_state.key_pressed(egui::Key::F11)) {
-            self.actions.push(Action::ToggleFull);
         }
         if self.fullscreen {
             let (activity, hovering_toolbar, pointer_held) = interface.input(|input| {
