@@ -163,6 +163,7 @@ enum Action {
     ToggleFull,
     Attach,
     Send,
+    ReplyTo(crate::chat_replies::ReplyReference),
     Reveal(std::path::PathBuf),
     SteamName,
     AddFriend(String),
@@ -215,6 +216,7 @@ pub struct Campfire {
     invite_output: String,
     invite_input: String,
     draft: String,
+    reply_to: Option<crate::chat_replies::ReplyReference>,
     status: String,
     search: String,
     audio: Option<crate::audio::Audio>,
@@ -370,6 +372,7 @@ impl Campfire {
             invite_output: String::new(),
             invite_input: String::new(),
             draft: String::new(),
+            reply_to: None,
             status: [status, desktop_status]
                 .into_iter()
                 .filter(|message| !message.is_empty())
@@ -567,6 +570,7 @@ impl Campfire {
         self.message_highlight = None;
         self.remember_draft();
         self.draft.clear();
+        self.reply_to = None;
         self.end_call();
         self.handle.take();
         self.members.clear();
@@ -663,12 +667,14 @@ impl Campfire {
             return;
         }
         if let Some(handle) = &self.handle {
-            match handle.commands.try_send(Command::Text(
-                self.draft.trim_end().to_owned(),
-                self.chat_media.selected().cloned(),
-            )) {
+            match handle.commands.try_send(Command::Text {
+                text: self.draft.trim_end().to_owned(),
+                media: self.chat_media.selected().cloned(),
+                reply_to: self.reply_to.clone(),
+            }) {
                 Ok(()) => {
                     self.draft.clear();
+                    self.reply_to = None;
                     self.chat_media.clear_selection();
                     self.chat_media.close_panel();
                     self.remember_draft();
@@ -1581,6 +1587,20 @@ impl Campfire {
                         }
                     }
                     Action::Send => self.send_message(),
+                    Action::ReplyTo(reference) => {
+                        if self.room_id.is_some() && self.handle.is_some() {
+                            if reference.is_valid() {
+                                self.reply_to = Some(reference);
+                                context.memory_mut(|memory| {
+                                    memory.request_focus(egui::Id::new(
+                                        interface_components::CHAT_COMPOSER_ID,
+                                    ));
+                                });
+                            } else {
+                                self.status = "Не удалось выбрать исходное сообщение".into();
+                            }
+                        }
+                    }
                     Action::Reveal(path) => {
                         if let Some(parent) = path.parent() {
                             std::process::Command::new("explorer.exe")
@@ -2606,6 +2626,15 @@ impl Campfire {
                     .corner_radius(13)
                     .inner_margin(6)
                     .show(interface, |interface| {
+                        if let Some(reference) = &self.reply_to {
+                            let original = self
+                                .messages
+                                .iter()
+                                .find(|message| reference.points_to(&message.author, &message.id));
+                            if crate::chat_replies::show_draft(interface, original) {
+                                self.reply_to = None;
+                            }
+                        }
                         self.chat_media.show_selection(interface);
                         interface.horizontal(|interface| {
                             if interface
@@ -2684,6 +2713,7 @@ impl Campfire {
             .stick_to_bottom(self.message_scroll_target.is_none())
             .auto_shrink([false, false])
             .show(interface, |interface| {
+                let can_reply = self.room_id.is_some() && self.handle.is_some();
                 if self.messages.is_empty() {
                     interface.add_space(25.0);
                     interface.heading("Добро пожаловать в #общий");
@@ -2694,6 +2724,12 @@ impl Campfire {
                         .color(MUTED),
                     );
                     interface.add_space(20.0);
+                }
+                let mut originals = HashMap::new();
+                if self.messages.iter().any(|message| message.reply_to.is_some()) {
+                    originals.extend(self.messages.iter().map(|message| {
+                        ((message.author.as_str(), message.id.as_str()), message)
+                    }));
                 }
                 for message in &self.messages {
                     interface.add_space(self.settings.chat_density.message_gap());
@@ -2708,10 +2744,22 @@ impl Campfire {
                         })
                         .inner_margin(self.settings.chat_density.message_margin())
                         .show(interface, |interface| {
+                            if let Some(reference) = &message.reply_to {
+                                let original = originals.get(&reference.key()).copied();
+                                if crate::chat_replies::show_original(interface, original)
+                                    && let (Some(room_id), Some(original)) = (&self.room_id, original)
+                                {
+                                    self.actions.push(Action::JumpToMessage {
+                                        room_id: room_id.clone(),
+                                        message_id: original.id.clone(),
+                                    });
+                                }
+                            }
                             crate::chat_layout::show_message(
                                 interface,
                                 self.settings.chat_density,
                                 message,
+                                can_reply,
                                 |interface| {
                                     if let Some(media) = &message.media {
                                         self.chat_media.show_message(interface, &message.id, media);
@@ -2773,8 +2821,13 @@ impl Campfire {
                                             });
                                     }
                                 },
-                            );
+                            )
                         });
+                    if row.inner {
+                        self.actions.push(Action::ReplyTo(
+                            crate::chat_replies::ReplyReference::to_message(message),
+                        ));
+                    }
                     if self.message_scroll_target.as_ref() == Some(&message.id) {
                         row.response.scroll_to_me(Some(egui::Align::Center));
                         self.message_scroll_target = None;
@@ -3897,6 +3950,7 @@ impl eframe::App for Campfire {
             && !self.chat_search.is_open()
             && interface.input(|input_state| input_state.key_pressed(egui::Key::Escape))
             && !self.chat_media.close_panel()
+            && self.reply_to.take().is_none()
         {
             if self.fullscreen {
                 self.actions.push(Action::ToggleFull);

@@ -167,8 +167,11 @@ pub fn navigation_row(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+pub const CHAT_COMPOSER_ID: &str = "chat_composer_editor";
+
 pub fn message_editor(draft: &mut String, width: f32) -> egui::TextEdit<'_> {
     egui::TextEdit::multiline(draft)
+        .id(egui::Id::new(CHAT_COMPOSER_ID))
         .frame(egui::Frame::NONE)
         .desired_width(width)
         .desired_rows(1)

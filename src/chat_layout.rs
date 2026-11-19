@@ -30,8 +30,9 @@ pub fn show_message(
     interface: &mut egui::Ui,
     density: ChatDensity,
     message: &ChatMessage,
+    can_reply: bool,
     draw_attachments: impl FnOnce(&mut egui::Ui),
-) {
+) -> bool {
     let time =
         crate::message_time::format_message_time(message.timestamp, jiff::tz::TimeZone::system());
     let text = (!message.text.is_empty()
@@ -40,13 +41,14 @@ pub fn show_message(
             .as_ref()
             .is_none_or(|media| message.text != media.fallback()))
     .then_some(message.text.as_str());
+    let mut reply_requested = false;
     match density {
         ChatDensity::Comfortable => {
             interface.horizontal_top(|interface| {
                 ui_bits::avatar(interface, &message.name, &message.author, 36.0, false);
                 interface.vertical(|interface| {
                     interface.horizontal_wrapped(|interface| {
-                        header(interface, &message.name, &time);
+                        reply_requested = header(interface, &message.name, &time, can_reply);
                     });
                     if let Some(text) = text {
                         chat_formatting::show(interface, text);
@@ -59,7 +61,7 @@ pub fn show_message(
             interface.vertical(|interface| {
                 interface.spacing_mut().item_spacing.y = 2.0;
                 interface.horizontal_wrapped(|interface| {
-                    header(interface, &message.name, &time);
+                    reply_requested = header(interface, &message.name, &time, can_reply);
                     if let Some(inline_text) = text.filter(|text| !text.contains('\n')) {
                         chat_formatting::show(interface, inline_text);
                     }
@@ -71,9 +73,11 @@ pub fn show_message(
             });
         }
     }
+    reply_requested
 }
 
-fn header(interface: &mut egui::Ui, name: &str, time: &str) {
+fn header(interface: &mut egui::Ui, name: &str, time: &str, can_reply: bool) -> bool {
     interface.label(RichText::new(name).strong());
     interface.label(RichText::new(time).size(11.0).color(ui_bits::MUTED));
+    can_reply && crate::chat_replies::reply_button(interface)
 }

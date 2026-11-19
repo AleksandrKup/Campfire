@@ -96,6 +96,12 @@ pub struct ChatMessage {
     pub attachment: Option<crate::files::Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<crate::chat_media::ChatMedia>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::chat_replies::read_reference"
+    )]
+    pub reply_to: Option<crate::chat_replies::ReplyReference>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 enum RoomMessage {
@@ -112,7 +118,11 @@ enum RoomMessage {
     CallSignal(CallSignal),
 }
 pub enum Command {
-    Text(String, Option<crate::chat_media::ChatMedia>),
+    Text {
+        text: String,
+        media: Option<crate::chat_media::ChatMedia>,
+        reply_to: Option<crate::chat_replies::ReplyReference>,
+    },
     Offer(PathBuf),
     Watch {
         peer: String,
@@ -416,7 +426,7 @@ async fn run_room_service(
                 }
             }
             command = commands.recv() => match command {
-                Some(Command::Text(mut text, media)) => {
+                Some(Command::Text { mut text, media, reply_to }) => {
                     if text.len() > MAX_CHAT_MESSAGE_BYTES {
                         let _ = events.send(Event::Status("Сообщение слишком длинное".into()));
                         continue;
@@ -433,6 +443,7 @@ async fn run_room_service(
                         timestamp: timestamp(),
                         attachment: None,
                         media,
+                        reply_to: reply_to.filter(|reference| reference.is_valid()),
                     };
                     for (_, _, sender) in peers.values() {
                         if sender.try_send(RoomMessage::Text(message.clone())).is_err() {
@@ -685,6 +696,9 @@ async fn run_room_service(
                         if message.media.as_ref().is_some_and(|media| !media.has_valid_metadata()) {
                             message.media = None;
                         }
+                        message.reply_to = message
+                            .reply_to
+                            .filter(|reference| !reference.points_to(&id, &message.id));
                         message.author = id;
                         message.name = member.name.clone();
                         let _ = events.send(Event::Message(message));
@@ -699,6 +713,7 @@ async fn run_room_service(
                         timestamp: timestamp(),
                         attachment: Some(attachment),
                         media: None,
+                        reply_to: None,
                     };
                     for (_, _, sender) in peers.values() {
                         let _ = sender.try_send(RoomMessage::Text(message.clone()));
@@ -999,6 +1014,14 @@ pub fn random_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn text_command(text: impl Into<String>) -> Command {
+        Command::Text {
+            text: text.into(),
+            media: None,
+            reply_to: None,
+        }
+    }
     #[test]
     fn readable_member_address_preserves_room_wire_format() {
         let address = EndpointAddr::new(SecretKey::generate().public());
@@ -1046,7 +1069,11 @@ mod tests {
                 .unwrap();
         let fallback = sticker.fallback();
         host.commands
-            .blocking_send(Command::Text(String::new(), Some(sticker.clone())))
+            .blocking_send(Command::Text {
+                text: String::new(),
+                media: Some(sticker.clone()),
+                reply_to: None,
+            })
             .unwrap();
         let Event::Message(received) = event_matching(
             &guest,
@@ -1087,7 +1114,7 @@ mod tests {
             |event| matches!(event, Event::Members(members) if members.len() == 2),
         );
         host.commands
-            .blocking_send(Command::Text("x".repeat(16_385), None))
+            .blocking_send(text_command("x".repeat(16_385)))
             .unwrap();
         event_matching(
             &host,
@@ -1095,19 +1122,86 @@ mod tests {
         );
         guest
             .commands
-            .blocking_send(Command::Text("still connected".into(), None))
+            .blocking_send(text_command("still connected"))
             .unwrap();
         event_matching(
             &host,
             |event| matches!(event, Event::Message(message) if message.text == "still connected"),
         );
         host.commands
-            .blocking_send(Command::Text("reply after rejection".into(), None))
+            .blocking_send(text_command("reply after rejection"))
             .unwrap();
         event_matching(
             &guest,
             |event| matches!(event, Event::Message(message) if message.text == "reply after rejection"),
         );
+    }
+
+    #[test]
+    fn a_reply_keeps_the_original_author_and_message_id_across_local_peers() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("reply-room-test-{}", random_id()));
+        let host_directory = root.join("host");
+        let guest_directory = root.join("guest");
+        std::fs::create_dir_all(&host_directory).unwrap();
+        std::fs::create_dir_all(&guest_directory).unwrap();
+        let host = start(host_directory, "Одинаковый ник".into(), None, true);
+        let Event::Ready { invite, .. } =
+            event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        let guest = start(guest_directory, "Одинаковый ник".into(), Some(invite), true);
+        event_matching(
+            &host,
+            |event| matches!(event, Event::Members(members) if members.len() == 2),
+        );
+        host.commands
+            .blocking_send(text_command("Первое сообщение"))
+            .unwrap();
+        let Event::Message(original) = event_matching(
+            &guest,
+            |event| matches!(event, Event::Message(message) if message.text == "Первое сообщение"),
+        ) else {
+            unreachable!()
+        };
+        let reference = crate::chat_replies::ReplyReference::to_message(&original);
+        assert!(reference.is_valid());
+        let original_json = serde_json::to_value(&original).unwrap();
+        assert!(original_json.get("reply_to").is_none());
+        assert!(
+            serde_json::from_value::<ChatMessage>(original_json.clone())
+                .unwrap()
+                .reply_to
+                .is_none()
+        );
+        let mut malformed = original_json;
+        malformed["reply_to"] = serde_json::json!({"author": 7, "message_id": []});
+        assert!(
+            serde_json::from_value::<ChatMessage>(malformed)
+                .unwrap()
+                .reply_to
+                .is_none()
+        );
+        guest
+            .commands
+            .blocking_send(Command::Text {
+                text: "Ответ".into(),
+                media: None,
+                reply_to: Some(reference.clone()),
+            })
+            .unwrap();
+        let Event::Message(reply) = event_matching(
+            &host,
+            |event| matches!(event, Event::Message(message) if message.text == "Ответ"),
+        ) else {
+            unreachable!()
+        };
+        assert_ne!(original.author, reply.author);
+        assert_eq!(original.name, reply.name);
+        assert!(!reference.points_to(&reply.author, &original.id));
+        assert_eq!(reply.reply_to, Some(reference));
     }
     fn event_matching(handle: &RoomHandle, predicate: impl Fn(&Event) -> bool) -> Event {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -1223,7 +1317,7 @@ mod tests {
         assert_eq!(rejoining_id, own_id);
         first
             .commands
-            .blocking_send(Command::Text("first link".into(), None))
+            .blocking_send(text_command("first link"))
             .unwrap();
         event_matching(&host, |event| match event {
             Event::Message(message) => message.author == own_id && message.text == "first link",
@@ -1247,7 +1341,7 @@ mod tests {
             })
         });
         host.commands
-            .blocking_send(Command::Text("host sees returning link".into(), None))
+            .blocking_send(text_command("host sees returning link"))
             .unwrap();
         event_matching(
             &reconnecting,
@@ -1255,7 +1349,7 @@ mod tests {
         );
         reconnecting
             .commands
-            .blocking_send(Command::Text("returning link".into(), None))
+            .blocking_send(text_command("returning link"))
             .unwrap();
         event_matching(
             &host,
@@ -1539,7 +1633,7 @@ mod tests {
         for (peer_index, handle) in handles.iter().enumerate() {
             handle
                 .commands
-                .blocking_send(Command::Text(format!("hello-{peer_index}"), None))
+                .blocking_send(text_command(format!("hello-{peer_index}")))
                 .unwrap();
         }
         let mut messages = vec![HashSet::new(); handles.len()];
@@ -1731,7 +1825,7 @@ mod tests {
         drop(handles.remove(0));
         handles[0]
             .commands
-            .blocking_send(Command::Text("host-left".into(), None))
+            .blocking_send(text_command("host-left"))
             .unwrap();
         let mut received = vec![false; handles.len()];
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
