@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 impl eframe::App for Campfire {
     fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
         if !self.settings_dialog
-            || self.in_voice
+            || self.call.in_voice
             || context.input(|input| input.viewport().close_requested())
             || self.microphone_check.as_ref().is_some_and(|check| {
                 !check.uses_devices(&self.settings.input_device, &self.settings.output_device)
@@ -79,7 +79,7 @@ impl eframe::App for Campfire {
         context.request_repaint_after(Duration::from_millis(
             if !self.players.is_empty() || self.sharing.is_some() {
                 8
-            } else if self.in_voice || self.microphone_check.is_some() {
+            } else if self.call.in_voice || self.microphone_check.is_some() {
                 10
             } else {
                 100
@@ -89,10 +89,11 @@ impl eframe::App for Campfire {
     fn ui(&mut self, interface: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.handle_application_shortcuts(interface);
         let room = self
-            .room_id
+            .room
+            .id
             .as_deref()
-            .filter(|_| self.handle.is_some())
-            .map(|room_id| (room_id, self.room_name.as_str()));
+            .filter(|_| self.room.handle.is_some())
+            .map(|room_id| (room_id, self.room.name.as_str()));
         let room_open = room.is_some();
         if let Some(status) = self.file_drop.receive(interface.ctx(), room) {
             self.status = status;
@@ -101,10 +102,10 @@ impl eframe::App for Campfire {
             && !self.settings_dialog
             && !self.room_dialog
             && self.profile_card.is_none()
-            && !self.chat_search.is_open()
+            && !self.chat.history_search.is_open()
             && interface.input(|input_state| input_state.key_pressed(egui::Key::Escape))
-            && !self.chat_media.close_panel()
-            && self.reply_to.take().is_none()
+            && !self.chat.media_picker.close_panel()
+            && self.chat.reply_to.take().is_none()
         {
             if self.fullscreen {
                 self.actions.push(Action::ToggleFull);
@@ -145,8 +146,8 @@ impl eframe::App for Campfire {
                 || self.invite_dialog
                 || self.room_dialog
                 || self.file_drop.pending.is_some()
-                || self.chat_search.is_open()
-                || self.incoming_call.is_some()
+                || self.chat.history_search.is_open()
+                || self.call.incoming_call.is_some()
                 || self.friend_request.is_some();
             let controls_visible =
                 self.fullscreen_controls
@@ -190,7 +191,7 @@ impl eframe::App for Campfire {
         } else {
             self.draw_room_rail(interface);
             let show_members =
-                self.settings.show_members && self.room_id.is_some() && !self.friends_page;
+                self.settings.show_members && self.room.id.is_some() && !self.friends_page;
             let (channel_rectangle, channel_maximum) =
                 self.draw_channel_sidebar(interface, show_members);
             let members = show_members.then(|| self.member_list(interface));
@@ -201,12 +202,13 @@ impl eframe::App for Campfire {
             }
         }
         self.dialogs(interface.ctx());
-        if let Some((room_id, message_id)) = self.chat_search.show(
+        if let Some((room_id, message_id)) = self.chat.history_search.show(
             interface.ctx(),
-            self.room_id
+            self.room
+                .id
                 .as_deref()
-                .map(|room_id| (room_id, self.room_name.as_str())),
-            &self.messages,
+                .map(|room_id| (room_id, self.room.name.as_str())),
+            &self.chat.messages,
         ) {
             self.actions.push(Action::JumpToMessage {
                 room_id,
@@ -214,8 +216,8 @@ impl eframe::App for Campfire {
             });
         }
         if let Some(pending) = self.file_drop.show(interface.ctx(), room_open) {
-            if self.room_id.as_ref() == Some(&pending.room_id)
-                && let Some(handle) = &self.handle
+            if self.room.id.as_ref() == Some(&pending.room_id)
+                && let Some(handle) = &self.room.handle
             {
                 let (queued, unsent) = pending.enqueue(&handle.commands);
                 self.status = if unsent.is_some() {
@@ -231,7 +233,7 @@ impl eframe::App for Campfire {
             }
         }
         if self.missed_calls_dialog
-            && self.incoming_call.is_none()
+            && self.call.incoming_call.is_none()
             && self.friend_request.is_none()
             && self.settings.missed_calls.show(interface.ctx())
         {

@@ -1,31 +1,84 @@
 use super::{Action, Campfire};
-use crate::networking::room::{self, Command};
+use crate::networking::room::{self, ChatMessage, Command};
 use crate::ui::controls::{self, Icon};
 use crate::ui::theme::{self, ACCENT, BACKGROUND_COLOR, MUTED, SURFACE};
 use eframe::egui::{self, Color32, RichText};
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+pub(super) struct ChatState {
+    pub(super) messages: Vec<ChatMessage>,
+    pub(super) seen: HashSet<String>,
+    pub(super) downloaded: HashMap<String, std::path::PathBuf>,
+    pub(super) downloads:
+        HashMap<String, Arc<crate::networking::files::progress::TransferProgress>>,
+    pub(super) file_verifications: HashMap<String, crate::ui::file_transfer::VerificationStatus>,
+    pub(super) draft: String,
+    pub(super) reply_to: Option<crate::chat::replies::ReplyReference>,
+    pub(super) media_picker: crate::ui::chat::media::ChatMediaPicker,
+    pub(super) history_search: crate::ui::chat::search::ChatSearch,
+    pub(super) message_scroll_target: Option<String>,
+    pub(super) message_highlight: Option<(String, Instant)>,
+}
+
+impl ChatState {
+    pub(super) fn new(media_directory: std::path::PathBuf) -> Self {
+        Self {
+            messages: vec![],
+            seen: HashSet::new(),
+            downloaded: HashMap::new(),
+            downloads: HashMap::new(),
+            file_verifications: HashMap::new(),
+            draft: String::new(),
+            reply_to: None,
+            media_picker: crate::ui::chat::media::ChatMediaPicker::new(media_directory),
+            history_search: crate::ui::chat::search::ChatSearch::default(),
+            message_scroll_target: None,
+            message_highlight: None,
+        }
+    }
+
+    pub(super) fn clear_history(&mut self) {
+        self.messages.clear();
+        self.seen.clear();
+        self.downloaded.clear();
+        self.downloads.clear();
+        self.file_verifications.clear();
+    }
+
+    pub(super) fn close_room(&mut self) {
+        self.media_picker.reset_room();
+        self.history_search.reset_room();
+        self.message_scroll_target = None;
+        self.message_highlight = None;
+        self.draft.clear();
+        self.reply_to = None;
+    }
+}
 
 impl Campfire {
     pub(super) fn send_message(&mut self) {
-        if self.draft.trim().is_empty() && self.chat_media.selected().is_none() {
+        if self.chat.draft.trim().is_empty() && self.chat.media_picker.selected().is_none() {
             return;
         }
-        if self.draft.trim_end().len() > room::MAX_CHAT_MESSAGE_BYTES {
+        if self.chat.draft.trim_end().len() > room::MAX_CHAT_MESSAGE_BYTES {
             self.status = "Сообщение слишком длинное. Сократи текст или отправь его файлом".into();
             return;
         }
-        if let Some(handle) = &self.handle {
+        if let Some(handle) = &self.room.handle {
             match handle.commands.try_send(Command::Text {
-                text: self.draft.trim_end().to_owned(),
-                media: self.chat_media.selected().cloned(),
-                reply_to: self.reply_to.clone(),
+                text: self.chat.draft.trim_end().to_owned(),
+                media: self.chat.media_picker.selected().cloned(),
+                reply_to: self.chat.reply_to.clone(),
             }) {
                 Ok(()) => {
-                    self.draft.clear();
-                    self.reply_to = None;
-                    self.chat_media.clear_selection();
-                    self.chat_media.close_panel();
+                    self.chat.draft.clear();
+                    self.chat.reply_to = None;
+                    self.chat.media_picker.clear_selection();
+                    self.chat.media_picker.close_panel();
                     self.remember_draft();
                 }
                 Err(_) => self.status = "Сообщение не отправлено. Проверь соединение".into(),
@@ -34,8 +87,8 @@ impl Campfire {
     }
 
     pub(super) fn remember_draft(&mut self) {
-        if let Some(room_id) = &self.room_id
-            && self.settings.drafts.remember(room_id, &self.draft)
+        if let Some(room_id) = &self.room.id
+            && self.settings.drafts.remember(room_id, &self.chat.draft)
         {
             self.settings_changed_at = Some(Instant::now());
         }
@@ -45,22 +98,22 @@ impl Campfire {
         egui::Panel::bottom("composer")
             .frame(egui::Frame::new().fill(BACKGROUND_COLOR).inner_margin(9))
             .show(interface, |interface| {
-                let room_ready = self.room_id.is_some();
+                let room_ready = self.room.id.is_some();
                 egui::Frame::new()
                     .fill(theme::CONTROL_SURFACE)
                     .corner_radius(13)
                     .inner_margin(6)
                     .show(interface, |interface| {
-                        if let Some(reference) = &self.reply_to {
-                            let original = self
-                                .messages
-                                .iter()
-                                .find(|message| reference.points_to(&message.author, &message.id));
+                        if let Some(reference) = &self.chat.reply_to {
+                            let original =
+                                self.chat.messages.iter().find(|message| {
+                                    reference.points_to(&message.author, &message.id)
+                                });
                             if crate::ui::chat::replies::show_draft(interface, original) {
-                                self.reply_to = None;
+                                self.chat.reply_to = None;
                             }
                         }
-                        self.chat_media.show_selection(interface);
+                        self.chat.media_picker.show_selection(interface);
                         interface.horizontal(|interface| {
                             if interface
                                 .add_enabled_ui(room_ready, |interface| {
@@ -83,7 +136,7 @@ impl Campfire {
                             let response = interface
                                 .add_enabled_ui(room_ready, |interface| {
                                     interface.add(controls::message_editor(
-                                        &mut self.draft,
+                                        &mut self.chat.draft,
                                         editor_width,
                                     ))
                                 })
@@ -92,8 +145,8 @@ impl Campfire {
                                 self.remember_draft();
                             }
                             let can_send = room_ready
-                                && (!self.draft.trim().is_empty()
-                                    || self.chat_media.selected().is_some());
+                                && (!self.chat.draft.trim().is_empty()
+                                    || self.chat.media_picker.selected().is_some());
                             if can_send
                                 && response.has_focus()
                                 && interface.input(|input| {
@@ -104,12 +157,14 @@ impl Campfire {
                             }
                             if let Some(emoji) = interface
                                 .add_enabled_ui(room_ready, |interface| {
-                                    self.chat_media.show_toolbar(interface)
+                                    self.chat.media_picker.show_toolbar(interface)
                                 })
                                 .inner
                             {
-                                if self.draft.len() + emoji.len() <= room::MAX_CHAT_MESSAGE_BYTES {
-                                    self.draft.push_str(emoji);
+                                if self.chat.draft.len() + emoji.len()
+                                    <= room::MAX_CHAT_MESSAGE_BYTES
+                                {
+                                    self.chat.draft.push_str(emoji);
                                     self.remember_draft();
                                 }
                                 response.request_focus();
@@ -134,11 +189,11 @@ impl Campfire {
                     });
             });
         egui::ScrollArea::vertical()
-            .stick_to_bottom(self.message_scroll_target.is_none())
+            .stick_to_bottom(self.chat.message_scroll_target.is_none())
             .auto_shrink([false, false])
             .show(interface, |interface| {
-                let can_reply = self.room_id.is_some() && self.handle.is_some();
-                if self.messages.is_empty() {
+                let can_reply = self.room.id.is_some() && self.room.handle.is_some();
+                if self.chat.messages.is_empty() {
                     interface.add_space(25.0);
                     interface.heading("Добро пожаловать в #общий");
                     interface.label(
@@ -150,14 +205,14 @@ impl Campfire {
                     interface.add_space(20.0);
                 }
                 let mut originals = HashMap::new();
-                if self.messages.iter().any(|message| message.reply_to.is_some()) {
-                    originals.extend(self.messages.iter().map(|message| {
+                if self.chat.messages.iter().any(|message| message.reply_to.is_some()) {
+                    originals.extend(self.chat.messages.iter().map(|message| {
                         ((message.author.as_str(), message.id.as_str()), message)
                     }));
                 }
-                for message in &self.messages {
+                for message in &self.chat.messages {
                     interface.add_space(self.settings.chat_density.message_gap());
-                    let highlight = self.message_highlight.as_ref().is_some_and(|(id, time)| {
+                    let highlight = self.chat.message_highlight.as_ref().is_some_and(|(id, time)| {
                         id == &message.id && time.elapsed() < Duration::from_secs(6)
                     });
                     let row = egui::Frame::new()
@@ -171,7 +226,7 @@ impl Campfire {
                             if let Some(reference) = &message.reply_to {
                                 let original = originals.get(&reference.key()).copied();
                                 if crate::ui::chat::replies::show_original(interface, original)
-                                    && let (Some(room_id), Some(original)) = (&self.room_id, original)
+                                    && let (Some(room_id), Some(original)) = (&self.room.id, original)
                                 {
                                     self.actions.push(Action::JumpToMessage {
                                         room_id: room_id.clone(),
@@ -186,7 +241,7 @@ impl Campfire {
                                 can_reply,
                                 |interface| {
                                     if let Some(media) = &message.media {
-                                        self.chat_media.show_message(interface, &message.id, media);
+                                        self.chat.media_picker.show_message(interface, &message.id, media);
                                     }
                                     if let Some(file) = &message.attachment {
                                         egui::Frame::new()
@@ -214,7 +269,7 @@ impl Campfire {
                                                 interface.label(
                                                     RichText::new(size).size(11.0).color(MUTED),
                                                 );
-                                                if let Some(path) = self.downloaded.get(&file.id) {
+                                                if let Some(path) = self.chat.downloaded.get(&file.id) {
                                                     if interface
                                                         .small_button("Показать в папке")
                                                         .clicked()
@@ -222,18 +277,18 @@ impl Campfire {
                                                         self.actions
                                                             .push(Action::Reveal(path.clone()));
                                                     }
-                                                    if crate::ui::file_transfer::verification_button(interface, self.file_verifications.get(&file.id))
-                                                        && let Some(handle) = &self.handle
+                                                    if crate::ui::file_transfer::verification_button(interface, self.chat.file_verifications.get(&file.id))
+                                                        && let Some(handle) = &self.room.handle
                                                         && handle.commands.try_send(Command::VerifyFile(file.clone())).is_ok()
                                                     {
-                                                        self.file_verifications.insert(file.id.clone(), crate::ui::file_transfer::VerificationStatus::Checking);
+                                                        self.chat.file_verifications.insert(file.id.clone(), crate::ui::file_transfer::VerificationStatus::Checking);
                                                     }
-                                                } else if message.author == self.own_id {
+                                                } else if message.author == self.room.own_id {
                                                     interface.small("Отправленный файл");
                                                 } else if crate::ui::file_transfer::download_button(
                                                     interface,
-                                                    self.downloads.get(&file.id),
-                                                ) && let Some(handle) = &self.handle
+                                                    self.chat.downloads.get(&file.id),
+                                                ) && let Some(handle) = &self.room.handle
                                                 {
                                                     let _ = handle.commands.try_send(
                                                         Command::Download {
@@ -252,9 +307,9 @@ impl Campfire {
                             crate::chat::replies::ReplyReference::new(&message.author, &message.id),
                         ));
                     }
-                    if self.message_scroll_target.as_ref() == Some(&message.id) {
+                    if self.chat.message_scroll_target.as_ref() == Some(&message.id) {
                         row.response.scroll_to_me(Some(egui::Align::Center));
-                        self.message_scroll_target = None;
+                        self.chat.message_scroll_target = None;
                     }
                 }
             });

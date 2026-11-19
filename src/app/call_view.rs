@@ -12,7 +12,7 @@ impl Campfire {
             if controls::icon_button(
                 interface,
                 Icon::Microphone,
-                self.muted,
+                self.call.muted,
                 "Включить / выключить микрофон",
             )
             .clicked()
@@ -22,7 +22,7 @@ impl Campfire {
             if controls::icon_button(
                 interface,
                 Icon::Sound,
-                self.deafened,
+                self.call.deafened,
                 "Включить / выключить весь звук",
             )
             .clicked()
@@ -71,11 +71,11 @@ impl Campfire {
     }
 
     pub(super) fn draw_call_stage(&mut self, interface: &mut egui::Ui, size: Vec2) {
-        let members = self.members.clone();
+        let members = self.room.members.clone();
         let mut tiles = vec![];
         for member in &members {
             if member.presence.sharing
-                || member.address.id.to_string() == self.own_id && self.sharing.is_some()
+                || member.address.id.to_string() == self.room.own_id && self.sharing.is_some()
             {
                 tiles.push(Tile::Stream(member.clone()));
             }
@@ -113,8 +113,8 @@ impl Campfire {
                         })
                         .size(21.0),
                     );
-                    if !self.in_voice
-                        && self.handle.is_some()
+                    if !self.call.in_voice
+                        && self.room.handle.is_some()
                         && interface.button("Подключиться к голосовой").clicked()
                     {
                         self.actions.push(Action::JoinVoice);
@@ -168,7 +168,7 @@ impl Campfire {
             Tile::Person(member) => (false, member),
         };
         let id = member.address.id.to_string();
-        let own = id == self.own_id;
+        let own = id == self.room.own_id;
         let response = interface.interact(
             rect,
             egui::Id::new(("calltile", &id, is_stream)),
@@ -356,7 +356,7 @@ impl Campfire {
     }
 
     pub(super) fn outgoing_call_dialog(&mut self, context: &egui::Context) {
-        if self.outgoing_calls.entries.is_empty() {
+        if self.call.outgoing_calls.entries.is_empty() {
             return;
         }
         egui::Window::new("Приглашения в звонок")
@@ -367,7 +367,7 @@ impl Campfire {
                 egui::ScrollArea::vertical()
                     .max_height(280.0)
                     .show(interface, |interface| {
-                        for (target, call) in &self.outgoing_calls.entries {
+                        for (target, call) in &self.call.outgoing_calls.entries {
                             interface.label(RichText::new(&call.name).strong());
                             interface.label(RichText::new(call.phase.label()).color(
                                 match call.phase {
@@ -416,13 +416,13 @@ impl Campfire {
                 self.actions.push(Action::DeclineFriend);
             }
         }
-        if let Some(call) = &self.incoming_call {
+        if let Some(call) = &self.call.incoming_call {
             let name = call.name.clone();
             let room = call
                 .invite
                 .as_ref()
                 .map(|source_index| source_index.name.clone())
-                .unwrap_or_else(|| self.room_name.clone());
+                .unwrap_or_else(|| self.room.name.clone());
             egui::Window::new("Входящий звонок")
                 .collapsible(false)
                 .resizable(false)

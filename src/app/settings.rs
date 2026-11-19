@@ -52,7 +52,7 @@ impl Campfire {
                     .desired_width(interface.available_width())
                     .hint_text("Введите имя"),
             );
-            if self.handle.is_some() {
+            if self.room.handle.is_some() {
                 interface.label(
                     RichText::new("Участники увидят новое имя при следующем входе в комнату.")
                         .color(MUTED)
@@ -212,7 +212,7 @@ impl Campfire {
                 });
                 if previous != *preferences {
                     self.settings_changed_at = Some(Instant::now());
-                    if let Some(audio) = &self.audio {
+                    if let Some(audio) = &self.call.audio {
                         audio.notification_volume(preferences.volume_percent);
                         if !preferences.ringtone {
                             audio.remove_peer("__ring");
@@ -225,7 +225,7 @@ impl Campfire {
                 if interface.button("Прослушать пример").clicked() {
                     if let Err(error) = self.ensure_audio_output() {
                         self.status = error.to_string();
-                    } else if let Some(audio) = &self.audio {
+                    } else if let Some(audio) = &self.call.audio {
                         audio.participant_sound(
                             crate::notification_sounds::ActivitySound::Joined,
                             self.settings.notification_sounds.volume_percent,

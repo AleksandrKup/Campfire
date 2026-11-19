@@ -5,7 +5,7 @@ impl Campfire {
     pub(super) fn stop_share(&mut self) {
         self.sharing.take();
         self.desktop_audio.take();
-        let own = self.own_id.clone();
+        let own = self.room.own_id.clone();
         self.remove_view(&own);
     }
 
@@ -17,13 +17,13 @@ impl Campfire {
         {
             renderer.destroy(graphics_context);
         }
-        if let Some(handle) = &self.handle {
+        if let Some(handle) = &self.room.handle {
             let _ = handle.commands.try_send(Command::Watch {
                 peer: id.to_owned(),
                 enabled: false,
             });
         }
-        if let Some(audio) = &self.audio {
+        if let Some(audio) = &self.call.audio {
             audio.stream_volume(id, 0.0);
         }
         if self.focus.as_deref() == Some(id) {
@@ -37,7 +37,7 @@ impl Campfire {
             .entry(id.clone())
             .or_insert_with(crate::media::video::Player::new);
         self.renderers.entry(id.clone()).or_default();
-        if let Some(handle) = &self.handle {
+        if let Some(handle) = &self.room.handle {
             handle.commands.try_send(Command::Watch {
                 peer: id.clone(),
                 enabled: true,
@@ -48,7 +48,7 @@ impl Campfire {
     }
 
     pub(super) fn apply_stream_volume(&self, id: &str) {
-        if let Some(audio) = &self.audio {
+        if let Some(audio) = &self.call.audio {
             let config = self
                 .settings
                 .stream_volumes
@@ -67,6 +67,7 @@ impl Campfire {
             .1
             .clone();
         let handle = self
+            .room
             .handle
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?;
@@ -83,8 +84,8 @@ impl Campfire {
             ));
         }
         self.players
-            .insert(self.own_id.clone(), crate::media::video::Player::new());
-        self.renderers.entry(self.own_id.clone()).or_default();
+            .insert(self.room.own_id.clone(), crate::media::video::Player::new());
+        self.renderers.entry(self.room.own_id.clone()).or_default();
         self.voice_page = true;
         self.share_dialog = false;
         self.save_settings();

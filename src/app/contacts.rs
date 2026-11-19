@@ -14,7 +14,7 @@ impl Campfire {
                 .contact_address
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("Список друзей ещё подключается"))?,
-            room_peer: self.own_id.clone(),
+            room_peer: self.room.own_id.clone(),
             token,
         })
     }
@@ -44,7 +44,7 @@ impl Campfire {
             match event {
                 crate::networking::contacts::Event::Ready(address) => {
                     self.contact_address = Some(address.clone());
-                    if let Some(handle) = &self.handle {
+                    if let Some(handle) = &self.room.handle {
                         let _ = handle.commands.try_send(Command::Contact(address));
                     }
                 }
@@ -103,46 +103,58 @@ impl Campfire {
                     structured,
                 } => {
                     let target = CallTarget::Contact(id);
-                    if let Some(signal) =
-                        self.outgoing_calls.delivered(&target, &call_id, structured)
+                    if let Some(signal) = self
+                        .call
+                        .outgoing_calls
+                        .delivered(&target, &call_id, structured)
                     {
                         let _ =
                             self.send_call_outcome(&target, Some(signal.call_id), signal.outcome);
                     }
                 }
                 crate::networking::contacts::Event::CallFailed { id, call_id } => self
+                    .call
                     .outgoing_calls
                     .failed(&CallTarget::Contact(id), &call_id),
                 crate::networking::contacts::Event::Status(status) => self.status = status,
             }
         }
         if self
+            .call
             .incoming_call
             .as_ref()
             .is_some_and(|call| Instant::now() >= call.expires)
         {
             let _ = self.answer_call(CallOutcome::Expired);
         }
-        for (target, signal) in self.outgoing_calls.expire(Instant::now()) {
+        for (target, signal) in self.call.outgoing_calls.expire(Instant::now()) {
             let _ = self.send_call_outcome(&target, Some(signal.call_id), signal.outcome);
         }
-        if self.pending_friend_call.as_ref().is_some_and(|friend| {
-            !self
-                .outgoing_calls
-                .active(&CallTarget::Contact(friend.clone()))
-        }) {
-            self.pending_friend_call = None;
-            self.join_voice_when_ready = false;
+        if self
+            .call
+            .pending_friend_call
+            .as_ref()
+            .is_some_and(|friend| {
+                !self
+                    .call
+                    .outgoing_calls
+                    .active(&CallTarget::Contact(friend.clone()))
+            })
+        {
+            self.call.pending_friend_call = None;
+            self.call.join_voice_when_ready = false;
         }
-        if self.incoming_call.is_some() && self.ring_tick.elapsed() > Duration::from_secs(3) {
+        if self.call.incoming_call.is_some()
+            && self.call.ring_tick.elapsed() > Duration::from_secs(3)
+        {
             if self.settings.notification_sounds.ringtone
                 && self.settings.notification_sounds.volume_percent > 0
                 && self.ensure_audio_output().is_ok()
-                && let Some(audio) = &self.audio
+                && let Some(audio) = &self.call.audio
             {
                 audio.ringtone(self.settings.notification_sounds.volume_percent);
             }
-            self.ring_tick = Instant::now();
+            self.call.ring_tick = Instant::now();
         }
     }
 }

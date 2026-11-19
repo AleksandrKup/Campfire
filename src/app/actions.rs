@@ -14,7 +14,7 @@ impl Campfire {
                         let activation = self.effective_voice_activation();
                         let report = crate::diagnostics::DiagnosticReport::new(
                             crate::diagnostics::SessionSnapshot {
-                                room_connected: self.room_id.is_some(),
+                                room_connected: self.room.id.is_some(),
                                 saved_rooms_count: self.settings.rooms.len(),
                                 saved_friends_count: self.settings.friends.len(),
                                 online_friends_count: self
@@ -22,14 +22,16 @@ impl Campfire {
                                     .values()
                                     .filter(|online| **online)
                                     .count(),
-                                room_members_count: self.members.len(),
+                                room_members_count: self.room.members.len(),
                                 voice_members_count: self
+                                    .room
                                     .members
                                     .iter()
                                     .filter(|member| member.presence.voice)
                                     .count(),
-                                loaded_messages_count: self.messages.len(),
+                                loaded_messages_count: self.chat.messages.len(),
                                 active_downloads_count: self
+                                    .chat
                                     .downloads
                                     .values()
                                     .filter(|progress| progress.snapshot().phase.active())
@@ -37,9 +39,9 @@ impl Campfire {
                                 video_players_count: self.players.len(),
                             },
                             crate::diagnostics::AudioSnapshot {
-                                voice_connected: self.in_voice,
-                                microphone_muted: self.muted,
-                                output_muted: self.deafened,
+                                voice_connected: self.call.in_voice,
+                                microphone_muted: self.call.muted,
+                                output_muted: self.call.deafened,
                                 input_gain_percent: self.settings.microphone_gain_percent,
                                 custom_input_device: !self.settings.input_device.is_empty(),
                                 custom_output_device: !self.settings.output_device.is_empty(),
@@ -88,11 +90,11 @@ impl Campfire {
                     Action::EndCall => self.end_call(),
                     Action::ToggleMute => {
                         self.microphone_check.take();
-                        self.muted = !self.muted;
+                        self.call.muted = !self.call.muted;
                     }
                     Action::ToggleDeafen => {
                         self.microphone_check.take();
-                        self.deafened = !self.deafened;
+                        self.call.deafened = !self.call.deafened;
                     }
                     Action::ShowShare => {
                         let (sender, receiver) = std::sync::mpsc::channel();
@@ -118,7 +120,7 @@ impl Campfire {
                     Action::StreamVolume(id) => self.apply_stream_volume(&id),
                     Action::VoiceVolume(id) => {
                         let volume = self.settings.voice_volumes.get(&id).copied().unwrap_or(100);
-                        if let Some(audio) = &self.audio {
+                        if let Some(audio) = &self.call.audio {
                             audio.voice_volume(&id, volume);
                         }
                         self.settings_changed_at = Some(Instant::now());
@@ -146,15 +148,15 @@ impl Campfire {
                         room_id,
                         message_id,
                     } => {
-                        if self.room_id.as_ref() == Some(&room_id) {
+                        if self.room.id.as_ref() == Some(&room_id) {
                             if self.fullscreen {
                                 self.fullscreen = false;
                                 context.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                             }
                             self.friends_page = false;
                             self.voice_page = false;
-                            self.message_scroll_target = Some(message_id.clone());
-                            self.message_highlight = Some((message_id, Instant::now()));
+                            self.chat.message_scroll_target = Some(message_id.clone());
+                            self.chat.message_highlight = Some((message_id, Instant::now()));
                         }
                     }
                     Action::ToggleFull => {
@@ -167,7 +169,7 @@ impl Campfire {
                         if let Some(path) = rfd::FileDialog::new()
                             .set_title("Отправить файл в комнату")
                             .pick_file()
-                            && let Some(handle) = &self.handle
+                            && let Some(handle) = &self.room.handle
                         {
                             handle.commands.try_send(Command::Offer(path))?;
                             self.status = "Подготовка файла…".into();
@@ -175,9 +177,9 @@ impl Campfire {
                     }
                     Action::Send => self.send_message(),
                     Action::ReplyTo(reference) => {
-                        if self.room_id.is_some() && self.handle.is_some() {
+                        if self.room.id.is_some() && self.room.handle.is_some() {
                             if reference.is_valid() {
-                                self.reply_to = Some(reference);
+                                self.chat.reply_to = Some(reference);
                                 context.memory_mut(|memory| {
                                     memory.request_focus(egui::Id::new(controls::CHAT_COMPOSER_ID));
                                 });
@@ -204,7 +206,7 @@ impl Campfire {
                         let token = base64::engine::general_purpose::URL_SAFE_NO_PAD
                             .encode(rand::random::<[u8; 32]>());
                         let profile = self.own_contact(token.clone())?;
-                        if let Some(handle) = &self.handle {
+                        if let Some(handle) = &self.room.handle {
                             handle.commands.try_send(Command::FriendRequest {
                                 peer: peer.clone(),
                                 profile,
@@ -216,7 +218,7 @@ impl Campfire {
                     Action::AcceptFriend => {
                         if let Some((peer, profile)) = self.friend_request.take() {
                             let own = self.own_contact(profile.token.clone())?;
-                            if let Some(handle) = &self.handle {
+                            if let Some(handle) = &self.room.handle {
                                 handle
                                     .commands
                                     .try_send(Command::FriendAccepted { peer, profile: own })?;
@@ -226,30 +228,35 @@ impl Campfire {
                     }
                     Action::DeclineFriend => {
                         if let Some((peer, _)) = self.friend_request.take()
-                            && let Some(handle) = &self.handle
+                            && let Some(handle) = &self.room.handle
                         {
                             let _ = handle.commands.try_send(Command::FriendDeclined { peer });
                         }
                     }
                     Action::CallRoom => {
-                        if self.queued_room_call.is_none()
-                            && !self.outgoing_calls.entries.iter().any(|(target, call)| {
-                                matches!(target, CallTarget::RoomPeer(_)) && call.phase.active()
-                            })
+                        if self.call.queued_room_call.is_none()
+                            && !self
+                                .call
+                                .outgoing_calls
+                                .entries
+                                .iter()
+                                .any(|(target, call)| {
+                                    matches!(target, CallTarget::RoomPeer(_)) && call.phase.active()
+                                })
                         {
                             self.join_voice_channel()?;
-                            if let Some(handle) = &self.handle {
+                            if let Some(handle) = &self.room.handle {
                                 let call_id = room::random_id();
                                 handle.commands.try_send(Command::Ring {
                                     call_id: call_id.clone(),
                                 })?;
-                                self.queued_room_call = Some(call_id);
+                                self.call.queued_room_call = Some(call_id);
                             }
                         }
                     }
                     Action::CallFriend(id) => self.call_friend(id)?,
                     Action::CancelInvitation(target) => {
-                        if let Some(signal) = self.outgoing_calls.cancel(&target) {
+                        if let Some(signal) = self.call.outgoing_calls.cancel(&target) {
                             let _ = self.send_call_outcome(
                                 &target,
                                 Some(signal.call_id),
@@ -257,15 +264,15 @@ impl Campfire {
                             );
                         }
                         if let CallTarget::Contact(id) = &target
-                            && self.pending_friend_call.as_ref() == Some(id)
+                            && self.call.pending_friend_call.as_ref() == Some(id)
                         {
-                            self.pending_friend_call = None;
-                            self.join_voice_when_ready = false;
+                            self.call.pending_friend_call = None;
+                            self.call.join_voice_when_ready = false;
                         }
                     }
                     Action::DismissInvitation(target) => {
-                        if !self.outgoing_calls.active(&target) {
-                            self.outgoing_calls.entries.remove(&target);
+                        if !self.call.outgoing_calls.active(&target) {
+                            self.call.outgoing_calls.entries.remove(&target);
                         }
                     }
                     Action::AcceptCall => self.answer_call(CallOutcome::Accepted)?,

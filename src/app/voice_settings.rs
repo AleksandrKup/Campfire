@@ -21,8 +21,8 @@ impl Campfire {
                 check.set_gain(self.settings.microphone_gain_percent);
             }
         }
-        if self.in_voice
-            && let Some(audio) = &self.audio
+        if self.call.in_voice
+            && let Some(audio) = &self.call.audio
         {
             let level = f32::from_bits(audio.level.load(Ordering::Relaxed)).clamp(0.0, 1.0);
             interface.add(egui::ProgressBar::new(level).text("Уровень микрофона"));
@@ -40,7 +40,7 @@ impl Campfire {
             check.set_voice_activation(self.effective_voice_activation());
         }
         let running = self.microphone_check.is_some();
-        let hint = if self.in_voice {
+        let hint = if self.call.in_voice {
             "Сначала выйдите из голосового канала."
         } else {
             "В наушниках вы услышите себя. Проверка длится до 30 секунд."
@@ -52,7 +52,7 @@ impl Campfire {
             |interface, _| {
                 interface
                     .add_enabled(
-                        !self.in_voice,
+                        !self.call.in_voice,
                         egui::Button::new(if running {
                             "Остановить"
                         } else {

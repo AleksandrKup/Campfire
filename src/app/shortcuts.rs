@@ -21,19 +21,19 @@ impl Campfire {
             || self.invite_dialog
             || self.file_drop.pending.is_some()
             || self.missed_calls_dialog
-            || self.incoming_call.is_some()
+            || self.call.incoming_call.is_some()
             || self.friend_request.is_some()
             || egui::Popup::is_any_open(interface.ctx())
         {
             return;
         }
         let talk_shortcut = self.active_talk_shortcut();
-        if self.room_id.is_some()
+        if self.room.id.is_some()
             && interface.input_mut(|input| Shortcut::Search.take(input, talk_shortcut))
         {
-            self.chat_search.open();
+            self.chat.history_search.open();
         }
-        if self.chat_search.is_open() {
+        if self.chat.history_search.is_open() {
             return;
         }
         if interface.input_mut(|input| Shortcut::Settings.take(input, talk_shortcut)) {

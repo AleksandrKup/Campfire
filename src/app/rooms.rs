@@ -1,20 +1,58 @@
 use super::{Action, Campfire, RoomEntry};
-use crate::networking::room::{self, Invite, Presence};
+use crate::networking::room::{self, Invite, Member, Presence, RoomHandle};
 use crate::ui::controls;
 use crate::ui::theme::{self, ACCENT, MUTED, RED, SURFACE};
 use eframe::egui::{self, Color32, RichText};
+use std::{collections::HashMap, time::Instant};
+
+pub(super) struct RoomSession {
+    pub(super) handle: Option<RoomHandle>,
+    pub(super) members: Vec<Member>,
+    pub(super) connection_status:
+        HashMap<String, crate::networking::connection_status::ConnectionStatus>,
+    pub(super) own_id: String,
+    pub(super) id: Option<String>,
+    pub(super) name: String,
+    pub(super) pending_name: Option<String>,
+    pub(super) invite_output: String,
+    pub(super) last_presence: Presence,
+    pub(super) presence_tick: Instant,
+}
+
+impl RoomSession {
+    pub(super) fn new() -> Self {
+        Self {
+            handle: None,
+            members: vec![],
+            connection_status: HashMap::new(),
+            own_id: String::new(),
+            id: None,
+            name: String::new(),
+            pending_name: None,
+            invite_output: String::new(),
+            last_presence: Presence::default(),
+            presence_tick: Instant::now(),
+        }
+    }
+
+    fn disconnect(&mut self) {
+        self.handle.take();
+        self.members.clear();
+        self.connection_status.clear();
+        self.id = None;
+        self.name.clear();
+        self.invite_output.clear();
+        self.last_presence = Presence::default();
+    }
+}
 
 impl Campfire {
     pub(super) fn connect(&mut self, invite: Option<Invite>, name: Option<String>) {
         self.leave_room();
-        self.pending_room_name = name;
-        self.messages.clear();
-        self.seen.clear();
-        self.downloaded.clear();
-        self.downloads.clear();
-        self.file_verifications.clear();
+        self.room.pending_name = name;
+        self.chat.clear_history();
         self.save_settings();
-        self.handle = Some(room::start(
+        self.room.handle = Some(room::start(
             self.paths.settings.clone(),
             self.settings.name.trim().to_owned(),
             invite,
@@ -26,22 +64,11 @@ impl Campfire {
     }
 
     pub(super) fn leave_room(&mut self) {
-        self.chat_media.reset_room();
-        self.chat_search.reset_room();
-        self.profile_card = None;
-        self.message_scroll_target = None;
-        self.message_highlight = None;
         self.remember_draft();
-        self.draft.clear();
-        self.reply_to = None;
+        self.chat.close_room();
+        self.profile_card = None;
         self.end_call();
-        self.handle.take();
-        self.members.clear();
-        self.connection_status.clear();
-        self.room_id = None;
-        self.room_name.clear();
-        self.invite_output.clear();
-        self.last_presence = Presence::default();
+        self.room.disconnect();
         self.missed_calls_dialog = false;
     }
 

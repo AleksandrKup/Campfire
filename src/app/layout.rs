@@ -24,28 +24,28 @@ impl Campfire {
                                 interface.spacing_mut().item_spacing.y = 1.0;
                                 let title = if self.friends_page {
                                     "Друзья"
-                                } else if self.room_id.is_none() {
+                                } else if self.room.id.is_none() {
                                     "Главная"
                                 } else {
                                     "# общий"
                                 };
                                 interface.label(RichText::new(title).strong().size(18.0));
-                                if !self.friends_page && !self.room_name.is_empty() {
+                                if !self.friends_page && !self.room.name.is_empty() {
                                     interface
                                         .label(
                                             RichText::new(
-                                                self.room_name.chars().take(20).collect::<String>(),
+                                                self.room.name.chars().take(20).collect::<String>(),
                                             )
                                             .color(MUTED)
                                             .size(12.0),
                                         )
-                                        .on_hover_text(&self.room_name);
+                                        .on_hover_text(&self.room.name);
                                 }
                             });
                             interface.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |interface| {
-                                    if self.room_id.is_some()
+                                    if self.room.id.is_some()
                                         && !self.friends_page
                                         && controls::toolbar_icon(
                                             interface,
@@ -58,7 +58,7 @@ impl Campfire {
                                     {
                                         self.settings.show_members = !self.settings.show_members;
                                     }
-                                    if self.handle.is_some()
+                                    if self.room.handle.is_some()
                                         && controls::toolbar_icon(
                                             interface,
                                             Icon::Invite,
@@ -70,24 +70,24 @@ impl Campfire {
                                     {
                                         self.invite_dialog = true;
                                     }
-                                    if self.room_id.is_some()
+                                    if self.room.id.is_some()
                                         && interface
                                             .add(controls::primary_button("Позвонить"))
                                             .clicked()
                                     {
                                         self.actions.push(Action::CallRoom);
                                     }
-                                    if self.room_id.is_some()
+                                    if self.room.id.is_some()
                                         && controls::toolbar_icon(
                                             interface,
                                             Icon::Search,
-                                            self.chat_search.is_open(),
+                                            self.chat.history_search.is_open(),
                                             false,
                                             "Поиск в истории · Ctrl+F",
                                         )
                                         .clicked()
                                     {
-                                        self.chat_search.open();
+                                        self.chat.history_search.open();
                                     }
                                 },
                             );
@@ -110,7 +110,7 @@ impl Campfire {
                     self.draw_friend_list(interface);
                     return;
                 }
-                if self.handle.is_none() {
+                if self.room.handle.is_none() {
                     let offset = ((interface.available_height() - 200.0) * 0.44).max(16.0);
                     interface.add_space(offset);
                     interface.vertical_centered(|interface| {
@@ -134,8 +134,9 @@ impl Campfire {
                     return;
                 }
                 let call_active = self.voice_page
-                    || self.in_voice
+                    || self.call.in_voice
                     || self
+                        .room
                         .members
                         .iter()
                         .any(|member| member.presence.sharing || member.presence.voice);
@@ -166,7 +167,7 @@ impl Campfire {
     }
 
     pub(super) fn dialogs(&mut self, context: &egui::Context) {
-        if self.incoming_call.is_none()
+        if self.call.incoming_call.is_none()
             && self.friend_request.is_none()
             && self
                 .profile_card
@@ -188,16 +189,16 @@ impl Campfire {
                 .default_width(440.0)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(context, |interface| {
-                    interface.label(format!("Комната «{}»", self.room_name));
+                    interface.label(format!("Комната «{}»", self.room.name));
                     interface.label("Отправь это приглашение своим друзьям");
-                    let mut code = self.invite_output.clone();
+                    let mut code = self.room.invite_output.clone();
                     interface.add(
                         egui::TextEdit::multiline(&mut code)
                             .desired_rows(4)
                             .desired_width(f32::INFINITY),
                     );
                     if interface.button("Скопировать приглашение").clicked() {
-                        context.copy_text(self.invite_output.clone());
+                        context.copy_text(self.room.invite_output.clone());
                         self.status = "Приглашение скопировано".into();
                     }
                 });

@@ -19,18 +19,18 @@ impl Campfire {
                 Err(error) => self.status = error,
             }
         }
-        if let Some(audio) = &self.audio {
+        if let Some(audio) = &self.call.audio {
             audio.muted.store(
-                !self.talk_gate.permits_transmission(
+                !self.call.talk_gate.permits_transmission(
                     self.settings.talk_shortcut,
                     self.settings.push_to_talk,
-                    self.muted || self.deafened,
+                    self.call.muted || self.call.deafened,
                     Instant::now(),
                     crate::talk_shortcut::is_key_down,
                 ),
                 Ordering::Relaxed,
             );
-            audio.deafened.store(self.deafened, Ordering::Relaxed);
+            audio.deafened.store(self.call.deafened, Ordering::Relaxed);
             audio.microphone_gain(self.settings.microphone_gain_percent);
             audio.set_voice_activation(self.effective_voice_activation());
             if audio.input_clipped.swap(false, Ordering::Relaxed) {
@@ -39,16 +39,16 @@ impl Campfire {
             if audio.transmitting.load(Ordering::Relaxed)
                 && f32::from_bits(audio.level.load(Ordering::Relaxed)) > 0.025
             {
-                self.last_spoke = Instant::now();
+                self.call.last_spoke = Instant::now();
             }
             while let Ok(error) = audio.errors.try_recv() {
                 self.status = error;
             }
         }
-        if let Some(handle) = &self.handle {
+        if let Some(handle) = &self.room.handle {
             while let Ok((id, packet)) = handle.audio_events.try_recv() {
-                if self.in_voice
-                    && let Some(audio) = &self.audio
+                if self.call.in_voice
+                    && let Some(audio) = &self.call.audio
                 {
                     let volume = self.settings.voice_volumes.get(&id).copied().unwrap_or(100);
                     if volume == 100 {
@@ -60,8 +60,8 @@ impl Campfire {
             }
             while let Ok((id, packet)) = handle.system_audio_events.try_recv() {
                 if self.players.contains_key(&id)
-                    && id != self.own_id
-                    && let Some(audio) = &self.audio
+                    && id != self.room.own_id
+                    && let Some(audio) = &self.call.audio
                 {
                     audio.receive_system(&id, &packet);
                 }
@@ -93,29 +93,30 @@ impl Campfire {
             self.desktop_audio.take();
         }
         while let Some(event) = self
+            .room
             .handle
             .as_ref()
             .and_then(|network_handle| network_handle.events.try_recv().ok())
         {
             match event {
                 Event::Ready { mut invite, own_id } => {
-                    self.own_id = own_id;
+                    self.room.own_id = own_id;
                     if let Some(address) = &self.contact_address
-                        && let Some(handle) = &self.handle
+                        && let Some(handle) = &self.room.handle
                     {
                         let _ = handle.commands.try_send(Command::Contact(address.clone()));
                     }
-                    if let Some(name) = self.pending_room_name.take() {
+                    if let Some(name) = self.room.pending_name.take() {
                         invite.name = name;
                     }
-                    self.room_name = invite.name.clone();
-                    self.room_id = Some(invite.room_id());
-                    self.draft = self.settings.drafts.text(&invite.room_id());
-                    self.invite_output = invite.encode().unwrap_or_default();
-                    self.settings.last_invite = self.invite_output.clone();
+                    self.room.name = invite.name.clone();
+                    self.room.id = Some(invite.room_id());
+                    self.chat.draft = self.settings.drafts.text(&invite.room_id());
+                    self.room.invite_output = invite.encode().unwrap_or_default();
+                    self.settings.last_invite = self.room.invite_output.clone();
                     let room = SavedRoom {
-                        name: self.room_name.clone(),
-                        invite: self.invite_output.clone(),
+                        name: self.room.name.clone(),
+                        invite: self.room.invite_output.clone(),
                         id: invite.room_id(),
                     };
                     if let Some(saved) = self
@@ -130,26 +131,26 @@ impl Campfire {
                     }
                     self.save_settings();
                     self.status.clear();
-                    if self.join_voice_when_ready {
-                        self.join_voice_when_ready = false;
+                    if self.call.join_voice_when_ready {
+                        self.call.join_voice_when_ready = false;
                         if let Err(error) = self.join_voice_channel() {
                             self.status = error.to_string();
                         }
                     }
-                    if let Some(friend) = self.pending_friend_call.take()
+                    if let Some(friend) = self.call.pending_friend_call.take()
                         && let Err(error) = self.send_friend_invitation(&friend)
                     {
                         self.status = error.to_string();
                     }
-                    if let Some(id) = &self.room_id {
+                    if let Some(id) = &self.room.id {
                         match std::fs::read_to_string(self.paths.chats.join(format!("{id}.jsonl")))
                         {
                             Ok(text) => {
                                 for line in text.lines() {
                                     if let Ok(message) = serde_json::from_str::<ChatMessage>(line)
-                                        && self.seen.insert(message.id.clone())
+                                        && self.chat.seen.insert(message.id.clone())
                                     {
-                                        if message.author != self.own_id
+                                        if message.author != self.room.own_id
                                             && let Some(attachment) = &message.attachment
                                             && let Some(path) =
                                                 crate::networking::files::existing_download(
@@ -157,9 +158,11 @@ impl Campfire {
                                                     attachment,
                                                 )
                                         {
-                                            self.downloaded.insert(attachment.id.clone(), path);
+                                            self.chat
+                                                .downloaded
+                                                .insert(attachment.id.clone(), path);
                                         }
-                                        self.messages.push(message);
+                                        self.chat.messages.push(message);
                                     }
                                 }
                             }
@@ -169,10 +172,11 @@ impl Campfire {
                     }
                 }
                 Event::ConnectionStatus(status) => {
-                    self.connection_status = status;
+                    self.room.connection_status = status;
                 }
                 Event::Members(members) => {
                     let removed = self
+                        .room
                         .members
                         .iter()
                         .filter(|old| {
@@ -183,22 +187,23 @@ impl Campfire {
                         .map(|member| member.address.id.to_string())
                         .collect::<Vec<_>>();
                     for id in removed {
-                        self.connection_status.remove(&id);
+                        self.room.connection_status.remove(&id);
                         let target = CallTarget::RoomPeer(id.clone());
                         self.clear_disconnected_incoming(&target);
-                        if let Some(call) = self.outgoing_calls.entries.get(&target) {
+                        if let Some(call) = self.call.outgoing_calls.entries.get(&target) {
                             let call_id = call.call_id.clone();
-                            self.outgoing_calls.failed(&target, &call_id);
+                            self.call.outgoing_calls.failed(&target, &call_id);
                         }
                         self.remove_view(&id);
-                        if let Some(audio) = &self.audio {
+                        if let Some(audio) = &self.call.audio {
                             audio.remove_peer(&id);
                         }
                     }
                     let ended = members
                         .iter()
                         .filter(|member| {
-                            member.address.id.to_string() != self.own_id && !member.presence.sharing
+                            member.address.id.to_string() != self.room.own_id
+                                && !member.presence.sharing
                         })
                         .map(|member| member.address.id.to_string())
                         .filter(|id| self.players.contains_key(id))
@@ -206,15 +211,15 @@ impl Campfire {
                     for id in ended {
                         self.remove_view(&id);
                     }
-                    if self.in_voice
+                    if self.call.in_voice
                         && self.settings.notification_sounds.participant_activity
                         && self.settings.notification_sounds.volume_percent > 0
                         && let Some(sound) = crate::notification_sounds::voice_activity_sound(
-                            &self.members,
+                            &self.room.members,
                             &members,
-                            &self.own_id,
+                            &self.room.own_id,
                         )
-                        && let Some(audio) = &self.audio
+                        && let Some(audio) = &self.call.audio
                     {
                         audio.participant_sound(
                             sound,
@@ -224,14 +229,14 @@ impl Campfire {
                     for member in &members {
                         if member.presence.voice {
                             let peer = member.address.id.to_string();
-                            self.outgoing_calls.answer(
+                            self.call.outgoing_calls.answer(
                                 &CallTarget::RoomPeer(peer.clone()),
                                 None,
                                 true,
                             );
                             for friend in &self.settings.friends {
                                 if friend.room_peer == peer {
-                                    self.outgoing_calls.answer(
+                                    self.call.outgoing_calls.answer(
                                         &CallTarget::Contact(friend.address.id.to_string()),
                                         None,
                                         true,
@@ -240,19 +245,19 @@ impl Campfire {
                             }
                         }
                     }
-                    self.members = members;
+                    self.room.members = members;
                 }
                 Event::Message(message) => {
-                    if !self.seen.insert(message.id.clone()) {
+                    if !self.chat.seen.insert(message.id.clone()) {
                         continue;
                     }
-                    if message.author == self.own_id
+                    if message.author == self.room.own_id
                         && message.attachment.is_some()
                         && self.status == "Подготовка файла…"
                     {
                         self.status.clear();
                     }
-                    if let Some(room) = &self.room_id {
+                    if let Some(room) = &self.room.id {
                         let result = (|| -> anyhow::Result<()> {
                             let mut file = OpenOptions::new()
                                 .create(true)
@@ -267,16 +272,16 @@ impl Campfire {
                             self.status = "Не удалось сохранить сообщение".into();
                         }
                     }
-                    self.messages.push(message);
+                    self.chat.messages.push(message);
                 }
                 Event::Status(status) => self.status = status,
                 Event::FileSaved { id, path } => {
-                    self.file_verifications.remove(&id);
-                    self.downloaded.insert(id, path);
+                    self.chat.file_verifications.remove(&id);
+                    self.chat.downloaded.insert(id, path);
                     self.status = "Файл скачан".into();
                 }
                 Event::DownloadStarted { id, progress } => {
-                    self.downloads.insert(id, progress);
+                    self.chat.downloads.insert(id, progress);
                 }
                 Event::FileVerified { id, result } => {
                     let status = match result {
@@ -285,7 +290,7 @@ impl Campfire {
                         },
                         Err(error) => crate::ui::file_transfer::VerificationStatus::Failed(error),
                     };
-                    self.file_verifications.insert(id, status);
+                    self.chat.file_verifications.insert(id, status);
                 }
                 Event::FriendRequest { peer, profile } => {
                     if !self
@@ -313,7 +318,7 @@ impl Campfire {
                     self.receive_call_answer(CallTarget::RoomPeer(peer), Some(signal), false)
                 }
                 Event::OutgoingRoomCall { call_id, targets } => {
-                    if self.queued_room_call.as_ref() != Some(&call_id) {
+                    if self.call.queued_room_call.as_ref() != Some(&call_id) {
                         for member in targets {
                             let _ = self.send_call_outcome(
                                 &CallTarget::RoomPeer(member.address.id.to_string()),
@@ -323,18 +328,21 @@ impl Campfire {
                         }
                         continue;
                     }
-                    self.queued_room_call = None;
+                    self.call.queued_room_call = None;
                     for member in targets {
                         let target = CallTarget::RoomPeer(member.address.id.to_string());
-                        self.outgoing_calls.start(
+                        self.call.outgoing_calls.start(
                             target.clone(),
                             member.name,
                             call_id.clone(),
                             Instant::now(),
                             Some(member.structured_calls),
                         );
-                        self.outgoing_calls
-                            .delivered(&target, &call_id, member.structured_calls);
+                        self.call.outgoing_calls.delivered(
+                            &target,
+                            &call_id,
+                            member.structured_calls,
+                        );
                     }
                 }
                 Event::FriendDeclined { peer } => {
@@ -343,28 +351,28 @@ impl Campfire {
                 }
             }
         }
-        if self.presence_tick.elapsed() >= Duration::from_millis(100) {
+        if self.room.presence_tick.elapsed() >= Duration::from_millis(100) {
             let presence = Presence {
-                voice: self.in_voice,
-                muted: self.muted,
-                deafened: self.deafened,
+                voice: self.call.in_voice,
+                muted: self.call.muted,
+                deafened: self.call.deafened,
                 sharing: self.sharing.is_some(),
-                speaking: self.in_voice
-                    && !self.muted
-                    && !self.deafened
-                    && self.last_spoke.elapsed() < Duration::from_millis(180),
+                speaking: self.call.in_voice
+                    && !self.call.muted
+                    && !self.call.deafened
+                    && self.call.last_spoke.elapsed() < Duration::from_millis(180),
                 system_audio: self.desktop_audio.is_some(),
             };
-            if presence != self.last_presence
-                && let Some(handle) = &self.handle
+            if presence != self.room.last_presence
+                && let Some(handle) = &self.room.handle
                 && handle
                     .commands
                     .try_send(Command::Presence(presence.clone()))
                     .is_ok()
             {
-                self.last_presence = presence;
+                self.room.last_presence = presence;
             }
-            self.presence_tick = Instant::now();
+            self.room.presence_tick = Instant::now();
         }
     }
 }

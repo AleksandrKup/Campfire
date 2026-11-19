@@ -18,7 +18,7 @@ mod voice_settings;
 mod tests;
 
 use crate::call_states::CallTarget;
-use crate::networking::room::{ChatMessage, Invite, Member, Presence, RoomHandle};
+use crate::networking::room::{Invite, Member};
 use crate::storage::DataPaths;
 use crate::ui::settings::SettingsPage;
 use crate::ui::theme;
@@ -26,7 +26,7 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedRoom {
@@ -198,13 +198,6 @@ enum RoomEntry {
     Create,
     Join,
 }
-struct IncomingCall {
-    name: String,
-    invite: Option<Invite>,
-    target: CallTarget,
-    call_id: Option<String>,
-    expires: Instant,
-}
 type SourceListResult = Result<Vec<(String, crate::media::screen::Source)>, String>;
 #[derive(Clone)]
 enum Tile {
@@ -214,34 +207,15 @@ enum Tile {
 pub struct Campfire {
     paths: DataPaths,
     diagnostic_report: Option<std::path::PathBuf>,
+    room: rooms::RoomSession,
+    chat: chat::ChatState,
+    call: calls::CallState,
     settings: Settings,
-    handle: Option<RoomHandle>,
-    members: Vec<Member>,
-    connection_status: HashMap<String, crate::networking::connection_status::ConnectionStatus>,
-    messages: Vec<ChatMessage>,
-    seen: HashSet<String>,
-    downloaded: HashMap<String, std::path::PathBuf>,
-    downloads: HashMap<String, Arc<crate::networking::files::progress::TransferProgress>>,
-    file_verifications: HashMap<String, crate::ui::file_transfer::VerificationStatus>,
-    own_id: String,
-    room_id: Option<String>,
-    room_name: String,
-    pending_room_name: Option<String>,
-    invite_output: String,
     invite_input: String,
-    draft: String,
-    reply_to: Option<crate::chat::replies::ReplyReference>,
     status: String,
     search: String,
-    audio: Option<crate::media::audio::Audio>,
     microphone_check: Option<crate::media::microphone_check::MicrophoneCheck>,
     last_microphone_clip: Option<Instant>,
-    in_voice: bool,
-    muted: bool,
-    deafened: bool,
-    last_presence: Presence,
-    presence_tick: Instant,
-    last_spoke: Instant,
     sharing: Option<crate::media::screen::Sharing>,
     desktop_audio: Option<crate::media::desktop_audio::Capture>,
     sources: Vec<(String, crate::media::screen::Source)>,
@@ -255,11 +229,7 @@ pub struct Campfire {
     output_devices: crate::media::audio::DeviceList,
     actions: Vec<Action>,
     file_drop: crate::file_drop::FileDrop,
-    chat_media: crate::ui::chat::media::ChatMediaPicker,
-    chat_search: crate::ui::chat::search::ChatSearch,
     profile_card: Option<crate::ui::profile_card::ProfileCard>,
-    message_scroll_target: Option<String>,
-    message_highlight: Option<(String, Instant)>,
     room_dialog: bool,
     room_entry: RoomEntry,
     invalid_room_invite: bool,
@@ -281,19 +251,11 @@ pub struct Campfire {
     pending_friends: HashMap<String, String>,
     friends_page: bool,
     missed_calls_dialog: bool,
-    incoming_call: Option<IncomingCall>,
-    ring_tick: Instant,
-    pending_friend_call: Option<String>,
-    outgoing_calls: crate::call_states::OutgoingCalls,
-    cancelled_incoming: crate::call_states::CancelledIncomingCalls,
-    queued_room_call: Option<String>,
-    join_voice_when_ready: bool,
     settings_changed_at: Option<Instant>,
     window_preferences: crate::ui::window_preferences::WindowPreferences,
     friend_search: String,
     desktop: Option<crate::desktop_integration::DesktopIntegration>,
     exiting: bool,
-    talk_gate: crate::talk_shortcut::TalkGate,
 }
 
 impl Campfire {
@@ -304,7 +266,7 @@ impl Campfire {
         mut window_preferences: crate::ui::window_preferences::WindowPreferences,
     ) -> Self {
         theme::apply_theme(&creation_context.egui_ctx);
-        let chat_media = crate::ui::chat::media::ChatMediaPicker::new(paths.root.join("Media"));
+        let chat = chat::ChatState::new(paths.root.join("Media"));
         let mut settings = loaded_settings.value;
         crate::ui::motion::apply(&creation_context.egui_ctx, settings.reduced_motion);
         let status = [loaded_settings.notice, window_preferences.take_notice()]
@@ -369,41 +331,21 @@ impl Campfire {
         Self {
             desktop,
             exiting: false,
-            talk_gate: crate::talk_shortcut::TalkGate::default(),
             paths,
             diagnostic_report: None,
+            room: rooms::RoomSession::new(),
+            chat,
+            call: calls::CallState::new(),
             settings,
-            handle: None,
-            members: vec![],
-            connection_status: HashMap::new(),
-            messages: vec![],
-            seen: HashSet::new(),
-            downloaded: HashMap::new(),
-            downloads: HashMap::new(),
-            file_verifications: HashMap::new(),
-            own_id: String::new(),
-            room_id: None,
-            room_name: String::new(),
-            pending_room_name: None,
-            invite_output: String::new(),
             invite_input: String::new(),
-            draft: String::new(),
-            reply_to: None,
             status: [status, desktop_status]
                 .into_iter()
                 .filter(|message| !message.is_empty())
                 .collect::<Vec<_>>()
                 .join(" "),
             search: String::new(),
-            audio: None,
             microphone_check: None,
             last_microphone_clip: None,
-            in_voice: false,
-            muted: false,
-            deafened: false,
-            last_presence: Presence::default(),
-            presence_tick: Instant::now(),
-            last_spoke: Instant::now() - Duration::from_secs(1),
             sharing: None,
             desktop_audio: None,
             sources: vec![],
@@ -417,11 +359,7 @@ impl Campfire {
             output_devices,
             actions: vec![],
             file_drop: crate::file_drop::FileDrop::default(),
-            chat_media,
-            chat_search: crate::ui::chat::search::ChatSearch::default(),
             profile_card: None,
-            message_scroll_target: None,
-            message_highlight: None,
             room_dialog: false,
             room_entry: RoomEntry::default(),
             invalid_room_invite: false,
@@ -443,13 +381,6 @@ impl Campfire {
             pending_friends: HashMap::new(),
             friends_page: false,
             missed_calls_dialog: false,
-            incoming_call: None,
-            ring_tick: Instant::now() - Duration::from_secs(5),
-            pending_friend_call: None,
-            outgoing_calls: crate::call_states::OutgoingCalls::default(),
-            cancelled_incoming: crate::call_states::CancelledIncomingCalls::default(),
-            queued_room_call: None,
-            join_voice_when_ready: false,
             settings_changed_at: None,
             window_preferences,
             friend_search: String::new(),

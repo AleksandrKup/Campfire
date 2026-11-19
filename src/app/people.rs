@@ -7,11 +7,11 @@ use std::time::Instant;
 
 impl Campfire {
     pub(super) fn draw_profile_dock(&mut self, interface: &mut egui::Ui) {
-        if self.in_voice || self.sharing.is_some() || !self.players.is_empty() {
+        if self.call.in_voice || self.sharing.is_some() || !self.players.is_empty() {
             interface.horizontal(|interface| {
                 interface.colored_label(
                     GREEN,
-                    if self.in_voice {
+                    if self.call.in_voice {
                         "Голос подключён"
                     } else {
                         "Трансляция"
@@ -48,22 +48,22 @@ impl Campfire {
             controls::avatar(
                 interface,
                 &self.settings.name,
-                &self.own_id,
+                &self.room.own_id,
                 32.0,
-                self.last_presence.speaking,
+                self.room.last_presence.speaking,
             );
             interface.vertical(|interface| {
                 interface.spacing_mut().item_spacing.y = 1.0;
                 if crate::ui::profile_card::name_button(interface, &self.settings.name) {
                     self.profile_card = Some(crate::ui::profile_card::ProfileCard::new(
                         self.settings.name.clone(),
-                        self.own_id.parse().ok(),
+                        self.room.own_id.parse().ok(),
                         self.contact_address.as_ref().map(|address| address.id),
                     ));
                 }
-                let presence = if self.in_voice {
+                let presence = if self.call.in_voice {
                     "В голосовой"
-                } else if self.handle.is_some() {
+                } else if self.room.handle.is_some() {
                     "В сети"
                 } else {
                     "Не в комнате"
@@ -72,11 +72,13 @@ impl Campfire {
             });
         });
         interface.horizontal(|interface| {
-            if controls::icon_button(interface, Icon::Microphone, self.muted, "Микрофон").clicked()
+            if controls::icon_button(interface, Icon::Microphone, self.call.muted, "Микрофон")
+                .clicked()
             {
                 self.actions.push(Action::ToggleMute);
             }
-            if controls::icon_button(interface, Icon::Sound, self.deafened, "Звук").clicked() {
+            if controls::icon_button(interface, Icon::Sound, self.call.deafened, "Звук").clicked()
+            {
                 self.actions.push(Action::ToggleDeafen);
             }
             if controls::toolbar_icon(
@@ -103,13 +105,13 @@ impl Campfire {
             .show(interface, |interface| {
                 interface.add_space(15.0);
                 interface.label(
-                    RichText::new(format!("Участники · {}", self.members.len()))
+                    RichText::new(format!("Участники · {}", self.room.members.len()))
                         .size(13.0)
                         .color(MUTED),
                 );
                 interface.add_space(12.0);
                 egui::ScrollArea::vertical().show(interface, |interface| {
-                    for member in &self.members {
+                    for member in &self.room.members {
                         let id = member.address.id.to_string();
                         let member_row = interface.horizontal(|interface| {
                             controls::avatar(
@@ -124,7 +126,7 @@ impl Campfire {
                                     let contact_identity = self
                                         .contact_address
                                         .as_ref()
-                                        .filter(|_| id == self.own_id)
+                                        .filter(|_| id == self.room.own_id)
                                         .map(|address| address.id);
                                     self.profile_card =
                                         Some(crate::ui::profile_card::ProfileCard::new(
@@ -149,10 +151,10 @@ impl Campfire {
                                         MUTED
                                     },
                                 ));
-                                if id != self.own_id {
+                                if id != self.room.own_id {
                                     crate::ui::connection_status::show(
                                         interface,
-                                        self.connection_status.get(&id).copied(),
+                                        self.room.connection_status.get(&id).copied(),
                                     );
                                     if self
                                         .settings
@@ -177,7 +179,7 @@ impl Campfire {
                                 }
                             });
                         });
-                        if id != self.own_id {
+                        if id != self.room.own_id {
                             member_row.response.context_menu(|interface| {
                                 if voice_volume_controls(
                                     interface,

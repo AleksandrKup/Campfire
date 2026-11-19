@@ -39,7 +39,7 @@ impl Campfire {
                     crate::ui::room_views::RoomFilter::All,
                 );
                 for room in rooms {
-                    let active = self.room_id.as_deref() == Some(room.id);
+                    let active = self.room.id.as_deref() == Some(room.id);
                     let (rect, response) =
                         interface.allocate_exact_size(Vec2::splat(46.0), egui::Sense::click());
                     interface.painter().rect_filled(
@@ -209,7 +209,7 @@ impl Campfire {
                             self.friends_page = true;
                             self.voice_page = false;
                         }
-                        if self.handle.is_some() {
+                        if self.room.handle.is_some() {
                             interface.add_space(16.0);
                             interface
                                 .label(RichText::new("Каналы").color(MUTED).size(12.0).strong());
@@ -230,11 +230,15 @@ impl Campfire {
                             {
                                 self.voice_page = true;
                                 self.friends_page = false;
-                                if !self.in_voice {
+                                if !self.call.in_voice {
                                     self.actions.push(Action::JoinVoice);
                                 }
                             }
-                            for member in self.members.iter().filter(|member| member.presence.voice)
+                            for member in self
+                                .room
+                                .members
+                                .iter()
+                                .filter(|member| member.presence.voice)
                             {
                                 interface.horizontal(|interface| {
                                     interface.add_space(31.0);
@@ -263,10 +267,10 @@ impl Campfire {
     }
 
     fn draw_sidebar_header(&mut self, interface: &mut egui::Ui) {
-        let title = if self.room_name.is_empty() {
+        let title = if self.room.name.is_empty() {
             "Campfire"
         } else {
-            &self.room_name
+            &self.room.name
         };
         let menu = interface
             .horizontal(|interface| {
@@ -339,7 +343,7 @@ impl Campfire {
                                     interface,
                                     room.name,
                                     Some(Icon::Chat),
-                                    self.room_id.as_deref() == Some(room.id),
+                                    self.room.id.as_deref() == Some(room.id),
                                 )
                                 .clicked()
                                 {
@@ -357,7 +361,7 @@ impl Campfire {
                     self.room_entry = RoomEntry::Create;
                     interface.close();
                 }
-                if self.handle.is_some()
+                if self.room.handle.is_some()
                     && interface
                         .button(RichText::new("Выйти из комнаты").color(RED))
                         .clicked()
