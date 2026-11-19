@@ -227,7 +227,19 @@ impl Campfire {
         }
         if self.share_dialog {
             let mut open = true;
-            egui::Window::new("Демонстрация экрана")
+            let replacing = self.sharing.is_some();
+            let title = if replacing {
+                "Смена источника"
+            } else {
+                "Демонстрация экрана"
+            };
+            let submit = if replacing {
+                "Сменить источник"
+            } else {
+                "Начать трансляцию"
+            };
+            egui::Window::new(title)
+                .id(egui::Id::new("screen_share_source"))
                 .open(&mut open)
                 .collapsible(false)
                 .default_width(480.0)
@@ -283,7 +295,7 @@ impl Campfire {
                             "Передавать звук демонстрации",
                         );
                         interface.add_space(12.0);
-                        if interface.button("Начать трансляцию").clicked() {
+                        if interface.button(submit).clicked() {
                             self.actions.push(Action::StartShare);
                         }
                     }

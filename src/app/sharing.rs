@@ -1,8 +1,20 @@
 use super::Campfire;
+use crate::media::screen::{PendingSharing, Sharing, Source};
 use crate::networking::room::Command;
+use bytes::Bytes;
+use std::time::{Duration, Instant};
+
+const SOURCE_PREPARATION_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(super) struct PendingShare {
+    video: PendingSharing,
+    audio: Option<(Source, tokio::sync::mpsc::Sender<Bytes>)>,
+    deadline: Instant,
+}
 
 impl Campfire {
     pub(super) fn stop_share(&mut self) {
+        self.pending_share.take();
         self.sharing.take();
         self.desktop_audio.take();
         let own = self.room.own_id.clone();
@@ -60,6 +72,10 @@ impl Campfire {
     }
 
     pub(super) fn start_share(&mut self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.pending_share.is_none(),
+            "Источник уже подготавливается"
+        );
         let source = self
             .sources
             .get(self.selected_source)
@@ -71,24 +87,62 @@ impl Campfire {
             .handle
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?;
-        self.sharing = Some(crate::media::screen::Sharing::start(
+        let video = Sharing::prepare(
             source.clone(),
             handle.screen.clone(),
             self.settings.screen_frames_per_second,
             self.settings.screen_megabits_per_second,
-        ));
-        if self.settings.share_audio {
-            self.desktop_audio = Some(crate::media::desktop_audio::Capture::start(
-                source,
-                handle.system_audio.clone(),
-            ));
-        }
-        self.players
-            .insert(self.room.own_id.clone(), crate::media::video::Player::new());
-        self.renderers.entry(self.room.own_id.clone()).or_default();
-        self.voice_page = true;
+        );
+        self.pending_share = Some(PendingShare {
+            video,
+            audio: self
+                .settings
+                .share_audio
+                .then(|| (source, handle.system_audio.clone())),
+            deadline: Instant::now() + SOURCE_PREPARATION_TIMEOUT,
+        });
         self.share_dialog = false;
         self.save_settings();
         Ok(())
+    }
+
+    pub(super) fn poll_pending_share(&mut self) {
+        let Some(pending) = &mut self.pending_share else {
+            return;
+        };
+        let error = match pending.video.ready() {
+            Ok(true) => None,
+            Ok(false) if Instant::now() < pending.deadline => return,
+            Ok(false) => Some("Источник не передал первый кадр вовремя".into()),
+            Err(error) => Some(error.to_string()),
+        };
+        let Some(pending) = self.pending_share.take() else {
+            return;
+        };
+        if let Some(error) = error {
+            let message = if self.sharing.is_some() {
+                "Не удалось сменить источник. Прежний источник продолжает работать."
+            } else {
+                "Не удалось начать трансляцию."
+            };
+            self.status = format!("{message} {error}");
+            return;
+        }
+        let replacing = self.sharing.is_some();
+        // Stop old producers before the new source can send to the same room.
+        self.sharing.take();
+        self.desktop_audio.take();
+        self.players
+            .entry(self.room.own_id.clone())
+            .or_insert_with(crate::media::video::Player::new);
+        self.renderers.entry(self.room.own_id.clone()).or_default();
+        self.sharing = Some(pending.video.activate());
+        self.desktop_audio = pending
+            .audio
+            .map(|(source, sender)| crate::media::desktop_audio::Capture::start(source, sender));
+        self.voice_page = true;
+        if replacing {
+            self.status = "Источник трансляции заменён".into();
+        }
     }
 }
