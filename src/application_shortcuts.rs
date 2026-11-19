@@ -1,4 +1,7 @@
-use crate::{settings_ui, talk_shortcut::TalkShortcut, ui_bits::MUTED};
+use crate::{
+    talk_shortcut::TalkShortcut,
+    ui::{settings as settings_ui, theme::MUTED},
+};
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers, RichText};
 
 const RIGHT_CONTROL_VIRTUAL_KEY: u16 = 0xa3;

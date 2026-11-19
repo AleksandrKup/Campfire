@@ -330,7 +330,7 @@ mod tests {
     fn session_lock_rejects_a_second_copy_until_first_exits() {
         let name = wide(std::ffi::OsStr::new(&format!(
             "Local\\Campfire.Test.{}",
-            crate::network::random_id()
+            crate::networking::room::random_id()
         )));
         let first = InstanceGuard::acquire_named(PCWSTR(name.as_ptr()), false)
             .unwrap()

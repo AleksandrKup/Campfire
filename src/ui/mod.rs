@@ -1,0 +1,15 @@
+pub(crate) mod chat;
+pub(crate) mod connection_status;
+pub(crate) mod controls;
+pub(crate) mod file_transfer;
+pub(crate) mod friend_views;
+pub(crate) mod fullscreen_controls;
+pub(crate) mod message_time;
+pub(crate) mod motion;
+pub(crate) mod panel_widths;
+pub(crate) mod profile_card;
+pub(crate) mod room_views;
+pub(crate) mod settings;
+pub(crate) mod theme;
+pub(crate) mod voice_activation;
+pub(crate) mod window_preferences;

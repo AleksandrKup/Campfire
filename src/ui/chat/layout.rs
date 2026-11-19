@@ -1,0 +1,89 @@
+use super::formatting;
+use crate::{
+    networking::room::ChatMessage,
+    ui::{controls, theme},
+};
+use eframe::egui::{self, RichText};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatDensity {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl ChatDensity {
+    pub fn message_gap(self) -> f32 {
+        match self {
+            Self::Comfortable => 6.0,
+            Self::Compact => 1.0,
+        }
+    }
+
+    pub fn message_margin(self) -> i8 {
+        match self {
+            Self::Comfortable => 4,
+            Self::Compact => 2,
+        }
+    }
+}
+
+pub fn show_message(
+    interface: &mut egui::Ui,
+    density: ChatDensity,
+    message: &ChatMessage,
+    can_reply: bool,
+    draw_attachments: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let time = crate::ui::message_time::format_message_time(
+        message.timestamp,
+        jiff::tz::TimeZone::system(),
+    );
+    let text = (!message.text.is_empty()
+        && message
+            .media
+            .as_ref()
+            .is_none_or(|media| message.text != media.fallback()))
+    .then_some(message.text.as_str());
+    let mut reply_requested = false;
+    match density {
+        ChatDensity::Comfortable => {
+            interface.horizontal_top(|interface| {
+                controls::avatar(interface, &message.name, &message.author, 36.0, false);
+                interface.vertical(|interface| {
+                    interface.horizontal_wrapped(|interface| {
+                        reply_requested = header(interface, &message.name, &time, can_reply);
+                    });
+                    if let Some(text) = text {
+                        formatting::show(interface, text);
+                    }
+                    draw_attachments(interface);
+                });
+            });
+        }
+        ChatDensity::Compact => {
+            interface.vertical(|interface| {
+                interface.spacing_mut().item_spacing.y = 2.0;
+                interface.horizontal_wrapped(|interface| {
+                    reply_requested = header(interface, &message.name, &time, can_reply);
+                    if let Some(inline_text) = text.filter(|text| !text.contains('\n')) {
+                        formatting::show(interface, inline_text);
+                    }
+                });
+                if let Some(multiline_text) = text.filter(|text| text.contains('\n')) {
+                    formatting::show(interface, multiline_text);
+                }
+                draw_attachments(interface);
+            });
+        }
+    }
+    reply_requested
+}
+
+fn header(interface: &mut egui::Ui, name: &str, time: &str, can_reply: bool) -> bool {
+    interface.label(RichText::new(name).strong());
+    interface.label(RichText::new(time).size(11.0).color(theme::MUTED));
+    can_reply && crate::ui::chat::replies::reply_button(interface)
+}

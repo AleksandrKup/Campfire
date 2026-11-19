@@ -1,0 +1,238 @@
+use super::{Action, Campfire};
+use crate::ui::settings::{self as settings_ui, SettingsPage};
+use crate::ui::theme::{MUTED, RED};
+use eframe::egui::{self, RichText};
+use std::time::Instant;
+
+impl Campfire {
+    pub(super) fn save_settings(&mut self) {
+        self.context
+            .send_viewport_cmd(egui::ViewportCommand::Title(format!(
+                "{} — Campfire",
+                self.settings.name
+            )));
+        let _ = self
+            .contacts
+            .commands
+            .try_send(crate::networking::contacts::Command::Name(
+                self.settings.name.clone(),
+            ));
+        if let Err(error) =
+            crate::storage::save_json(&self.paths.settings.join("settings.json"), &self.settings)
+        {
+            eprintln!("settings: {error:#}");
+            self.status = "Не удалось сохранить настройки".into();
+        }
+    }
+
+    pub(super) fn draw_settings(&mut self, context: &egui::Context) {
+        let (page, close) =
+            settings_ui::show(context, self.settings_page, |interface, page| match page {
+                SettingsPage::Profile => self.draw_profile_settings(interface),
+                SettingsPage::Application => self.draw_application_settings(interface),
+                SettingsPage::Voice => self.draw_voice_settings(interface),
+                SettingsPage::Notifications => self.draw_notification_settings(interface),
+            });
+        self.settings_page = page;
+        if close {
+            self.settings_dialog = false;
+            self.settings_changed_at = None;
+            self.save_settings();
+        }
+        if close || page != SettingsPage::Voice {
+            self.microphone_check.take();
+        }
+    }
+
+    fn draw_profile_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(interface, "Имя в Campfire", |interface| {
+            interface.add(
+                egui::TextEdit::singleline(&mut self.settings.name)
+                    .char_limit(40)
+                    .desired_width(interface.available_width())
+                    .hint_text("Введите имя"),
+            );
+            if self.room.handle.is_some() {
+                interface.label(
+                    RichText::new("Участники увидят новое имя при следующем входе в комнату.")
+                        .color(MUTED)
+                        .size(13.0),
+                );
+            }
+            if interface.button("Взять ник из Steam").clicked() {
+                self.actions.push(Action::SteamName);
+            }
+        });
+    }
+
+    fn draw_application_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(interface, "Диагностика", |interface| {
+            interface.label("Версия приложения, настройки медиа и счётчики текущего сеанса.");
+            if interface.button("Сохранить отчёт").clicked() {
+                self.actions.push(Action::ExportDiagnostics);
+            }
+            if let Some(path) = &self.diagnostic_report
+                && interface.button("Показать отчёт в папке").clicked()
+            {
+                self.actions.push(Action::Reveal(path.clone()));
+            }
+        });
+        settings_ui::section(interface, "Анимации", |interface| {
+            if settings_ui::row(
+                interface,
+                "Отключить анимации",
+                "Мгновенные переходы и прокрутка.",
+                |interface, _| {
+                    settings_ui::toggle(
+                        interface,
+                        "Отключить анимации",
+                        &mut self.settings.reduced_motion,
+                    )
+                },
+            ) {
+                crate::ui::motion::apply(interface.ctx(), self.settings.reduced_motion);
+                self.settings_changed_at = Some(Instant::now());
+            }
+        });
+        settings_ui::section(interface, "Отображение чата", |interface| {
+            if settings_ui::row(
+                interface,
+                "Плотность сообщений",
+                "Компактный режим скрывает аватары и уменьшает отступы.",
+                |interface, width| {
+                    let previous = self.settings.chat_density;
+                    egui::ComboBox::from_id_salt("chat_density")
+                        .width(width)
+                        .selected_text(match previous {
+                            crate::ui::chat::layout::ChatDensity::Comfortable => "Обычная",
+                            crate::ui::chat::layout::ChatDensity::Compact => "Компактная",
+                        })
+                        .show_ui(interface, |interface| {
+                            for (density, label) in [
+                                (crate::ui::chat::layout::ChatDensity::Comfortable, "Обычная"),
+                                (crate::ui::chat::layout::ChatDensity::Compact, "Компактная"),
+                            ] {
+                                interface.selectable_value(
+                                    &mut self.settings.chat_density,
+                                    density,
+                                    label,
+                                );
+                            }
+                        });
+                    previous != self.settings.chat_density
+                },
+            ) {
+                self.settings_changed_at = Some(Instant::now());
+            }
+        });
+        settings_ui::section(interface, "Запуск и закрытие", |interface| {
+            let mut startup = crate::desktop_integration::startup_enabled();
+            let startup_changed = settings_ui::row(
+                interface,
+                "Автозапуск",
+                "Открывать Campfire при входе в Windows.",
+                |interface, _| settings_ui::toggle(interface, "Автозапуск Campfire", &mut startup),
+            );
+            if startup_changed && let Err(error) = crate::desktop_integration::set_startup(startup)
+            {
+                self.status = format!("Не удалось изменить автозапуск: {error:#}");
+            }
+            interface.separator();
+            if settings_ui::row(
+                interface,
+                "Сворачивать в трей",
+                "Закрытие окна сохраняет активный звонок.",
+                |interface, _| {
+                    interface
+                        .add_enabled_ui(self.desktop.is_some(), |interface| {
+                            settings_ui::toggle(
+                                interface,
+                                "Сворачивать в трей",
+                                &mut self.settings.close_to_tray,
+                            )
+                        })
+                        .inner
+                },
+            ) {
+                self.settings_changed_at = Some(Instant::now());
+            }
+        });
+        crate::application_shortcuts::show(interface, self.active_talk_shortcut());
+        settings_ui::section(interface, "Завершение работы", |interface| {
+            if interface
+                .button(RichText::new("Выйти из Campfire").color(RED))
+                .clicked()
+            {
+                self.exiting = true;
+                interface
+                    .ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    }
+
+    fn draw_notification_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(
+            interface,
+            "Звуковые уведомления",
+            |interface| {
+                let previous = self.settings.notification_sounds;
+                let preferences = &mut self.settings.notification_sounds;
+                settings_ui::row(
+                    interface,
+                    "Входящий вызов",
+                    "",
+                    |interface, _| {
+                        settings_ui::toggle(
+                            interface,
+                            "Звук входящего вызова",
+                            &mut preferences.ringtone,
+                        );
+                    },
+                );
+                interface.separator();
+                settings_ui::row(
+                    interface,
+                    "Вход и выход участников",
+                    "",
+                    |interface, _| {
+                        settings_ui::toggle(
+                            interface,
+                            "Звук входа и выхода участников",
+                            &mut preferences.participant_activity,
+                        );
+                    },
+                );
+                interface.separator();
+                settings_ui::row(interface, "Громкость", "", |interface, width| {
+                    interface.spacing_mut().slider_width = (width - 52.0).max(45.0);
+                    interface.add(
+                        egui::Slider::new(&mut preferences.volume_percent, 0..=100).suffix("%"),
+                    );
+                });
+                if previous != *preferences {
+                    self.settings_changed_at = Some(Instant::now());
+                    if let Some(audio) = &self.call.audio {
+                        audio.notification_volume(preferences.volume_percent);
+                        if !preferences.ringtone {
+                            audio.remove_peer("__ring");
+                        }
+                        if !preferences.participant_activity {
+                            audio.remove_peer("__activity");
+                        }
+                    }
+                }
+                if interface.button("Прослушать пример").clicked() {
+                    if let Err(error) = self.ensure_audio_output() {
+                        self.status = error.to_string();
+                    } else if let Some(audio) = &self.call.audio {
+                        audio.participant_sound(
+                            crate::notification_sounds::ActivitySound::Joined,
+                            self.settings.notification_sounds.volume_percent,
+                        );
+                    }
+                }
+            },
+        );
+    }
+}

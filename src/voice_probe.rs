@@ -1,5 +1,5 @@
 //! Explicitly opted-in voice transport + process-only playback loopback checks.
-use crate::{audio, network};
+use crate::{media::audio, networking::room};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{HashSet, VecDeque},
@@ -170,7 +170,7 @@ fn run_peer() -> Result<()> {
     let local = std::env::var("CAMPFIRE_PROBE_LOCAL").is_ok_and(|s| s == "1");
     let settings = std::env::var("CAMPFIRE_PROBE_SETTINGS")?;
     let data: serde_json::Value = serde_json::from_slice(&std::fs::read(settings)?)?;
-    let invite = network::Invite::parse(
+    let invite = room::Invite::parse(
         data["last_invite"]
             .as_str()
             .context("Missing last_invite")?,
@@ -197,13 +197,13 @@ fn run_peer() -> Result<()> {
             "initiator"
         }
     );
-    let handle = network::start(directory.join("Settings"), name, Some(invite), local);
+    let handle = room::start(directory.join("Settings"), name, Some(invite), local);
     let deadline = Instant::now() + Duration::from_secs(if local { 30 } else { 3600 });
     eprintln!("Voice probe {role}: waiting for the other test peer ({run})");
     let peer = loop {
         ensure!(Instant::now() < deadline, "Other test peer did not connect");
         match handle.events.recv_timeout(Duration::from_millis(100)) {
-            Ok(network::Event::Members(members)) => {
+            Ok(room::Event::Members(members)) => {
                 if let Some(peer) = members.iter().find(|m| m.name == peer_name) {
                     break peer.address.id.to_string();
                 }
@@ -243,8 +243,8 @@ fn run_peer() -> Result<()> {
             if from != peer {
                 continue;
             }
-            let header =
-                crate::voice_codec::VoiceHeader::parse(&bytes).context("Expected an Opus frame")?;
+            let header = crate::media::voice_codec::VoiceHeader::parse(&bytes)
+                .context("Expected an Opus frame")?;
             let sequence = usize::try_from(header.sequence)?;
             let expected = packets.get(sequence).context("Wrong packet sequence")?;
             if role == "initiator" {
@@ -297,14 +297,14 @@ fn run_peer() -> Result<()> {
 #[test]
 #[ignore = "Requires real Windows output and process loopback; emits a quiet tone"]
 fn local_two_process_voice_probe() {
-    let run = network::random_id()[..8].to_string();
+    let run = room::random_id()[..8].to_string();
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target/probe-local")
         .join(&run);
     std::fs::create_dir_all(directory.join("Host")).unwrap();
-    let host = network::start(directory.join("Host"), "Probe host".into(), None, true);
+    let host = room::start(directory.join("Host"), "Probe host".into(), None, true);
     let invite = loop {
-        if let network::Event::Ready { invite, .. } =
+        if let room::Event::Ready { invite, .. } =
             host.events.recv_timeout(Duration::from_secs(10)).unwrap()
         {
             break invite;

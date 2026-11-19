@@ -4,49 +4,22 @@ mod app;
 mod application_shortcuts;
 #[cfg(test)]
 mod attachment_fixture;
-mod audio;
 mod call_states;
+mod chat;
 mod chat_drafts;
-mod chat_formatting;
-mod chat_layout;
-mod chat_media;
-mod chat_replies;
-mod chat_search;
-mod connection_status;
-mod contacts;
-mod desktop_audio;
 mod desktop_integration;
 mod diagnostics;
 mod file_drop;
-mod file_transfer;
-mod files;
-mod friend_views;
-mod fullscreen_controls;
-mod interface_motion;
-mod message_time;
-mod microphone_check;
+mod media;
 mod missed_calls;
-mod network;
+mod networking;
 mod notification_sounds;
-mod panel_widths;
-mod profile_card;
-mod room_views;
-mod screen;
-mod settings_ui;
 mod steam;
 mod storage;
-mod stream_statistics;
 mod talk_shortcut;
-mod ui_bits;
-mod video;
-mod video_gl;
-mod video_wire;
-mod voice_activation;
-mod voice_buffer;
-mod voice_codec;
+mod ui;
 #[cfg(test)]
 mod voice_probe;
-mod window_preferences;
 
 fn main() {
     if let Err(error) = launch() {
@@ -70,7 +43,7 @@ fn launch() -> anyhow::Result<()> {
 fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
     let _instance_lock = paths.lock_instance()?;
     let loaded_settings = app::load_settings(&paths.settings)?;
-    let window_preferences = window_preferences::WindowPreferences::load(&paths.settings)?;
+    let window_preferences = ui::window_preferences::WindowPreferences::load(&paths.settings)?;
     let options = eframe::NativeOptions {
         persist_window: false,
         persistence_path: Some(paths.settings.join("interface.ron")),

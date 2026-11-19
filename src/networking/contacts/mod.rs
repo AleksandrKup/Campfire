@@ -1,0 +1,367 @@
+use crate::call_states::{CallOutcome, CallSignal};
+use anyhow::{Context, Result, ensure};
+use iroh::{Endpoint, EndpointAddr, SecretKey, endpoint::presets};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+use tokio::sync::{RwLock, mpsc as channel};
+mod protocol;
+use protocol::{read_contact_message, write_contact_message};
+#[cfg(test)]
+mod tests;
+use protocol::{
+    ContactMessage, ContactReply, ContactRequest, exchange_contact_message,
+    exchange_contact_message_with_signal,
+};
+const ALPN: &[u8] = b"campfire/contacts/2";
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Friend {
+    pub name: String,
+    #[serde(rename = "addr")]
+    pub address: EndpointAddr,
+    pub room_peer: String,
+    pub token: String,
+}
+pub enum Command {
+    Friends(Vec<Friend>),
+    Name(String),
+    Call {
+        friend: String,
+        invite: crate::networking::room::Invite,
+        call_id: Option<String>,
+    },
+    Answer {
+        friend: String,
+        accepted: bool,
+        signal: Option<CallSignal>,
+    },
+    Stop,
+}
+pub enum Event {
+    Ready(EndpointAddr),
+    Online {
+        id: String,
+        online: bool,
+        name: String,
+        address: Option<EndpointAddr>,
+    },
+    Call {
+        id: String,
+        name: String,
+        invite: crate::networking::room::Invite,
+        call_id: Option<String>,
+    },
+    Answer {
+        id: String,
+        accepted: bool,
+        signal: Option<CallSignal>,
+    },
+    CallDelivered {
+        id: String,
+        call_id: String,
+        structured: bool,
+    },
+    CallFailed {
+        id: String,
+        call_id: String,
+    },
+    Status(String),
+}
+pub struct Service {
+    pub commands: channel::Sender<Command>,
+    pub events: mpsc::Receiver<Event>,
+}
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.commands.try_send(Command::Stop);
+    }
+}
+enum Update {
+    Seen {
+        id: String,
+        name: String,
+        address: Option<EndpointAddr>,
+    },
+}
+pub fn start(directory: PathBuf, name: String, friends: Vec<Friend>, local: bool) -> Service {
+    let (commands, receiver) = channel::channel(64);
+    let (events, event_receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = (|| -> Result<()> {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?;
+            runtime.block_on(run_contact_service(
+                directory,
+                name,
+                friends,
+                local,
+                receiver,
+                events.clone(),
+            ))
+        })();
+        if let Err(error) = result {
+            eprintln!("contacts: {error:#}");
+            let _ = events.send(Event::Status("Не удалось подключить список друзей".into()));
+        }
+    });
+    Service {
+        commands,
+        events: event_receiver,
+    }
+}
+async fn run_contact_service(
+    directory: PathBuf,
+    name: String,
+    friends: Vec<Friend>,
+    local: bool,
+    mut commands: channel::Receiver<Command>,
+    events: mpsc::Sender<Event>,
+) -> Result<()> {
+    let path = directory.join("contacts.key");
+    let key = match std::fs::read(&path) {
+        Ok(bytes) => SecretKey::from_bytes(
+            &bytes
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("Повреждён ключ списка друзей"))?,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            use std::io::Write;
+            let key = SecretKey::generate();
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            file.write_all(&key.to_bytes())?;
+            file.sync_all()?;
+            key
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let builder = if local {
+        crate::networking::room::loopback_endpoint_builder()?
+    } else {
+        Endpoint::builder(presets::N0)
+    };
+    let endpoint = builder
+        .secret_key(key)
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await?;
+    if !local {
+        let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
+    }
+    let _ = events.send(Event::Ready(endpoint.addr()));
+    let friends = Arc::new(RwLock::new(friends));
+    let profile = Arc::new(RwLock::new(name));
+    let (update, mut updates) = channel::channel(128);
+    let mut last_seen: HashMap<String, Instant> = HashMap::new();
+    let mut online: HashMap<String, bool> = HashMap::new();
+    let period = if local {
+        Duration::from_millis(200)
+    } else {
+        Duration::from_secs(5)
+    };
+    let expiry = if local {
+        Duration::from_secs(1)
+    } else {
+        Duration::from_secs(15)
+    };
+    let mut tick = tokio::time::interval(period);
+    loop {
+        tokio::select! {
+            command=commands.recv() => match command {
+                Some(Command::Friends(list)) => *friends.write().await = list,
+                Some(Command::Name(name)) => {
+                    *profile.write().await = name.chars().take(40).collect()
+                }
+                Some(Command::Call { friend, invite, call_id }) => {
+                    let recipient = friends.read().await.iter()
+                        .find(|candidate| candidate.address.id.to_string() == friend)
+                        .cloned();
+                    if let Some(friend) = recipient {
+                        let endpoint = endpoint.clone();
+                        let events = events.clone();
+                        tokio::spawn(async move {
+                            let signal = call_id.as_ref().map(|call_id| CallSignal {
+                                call_id: call_id.clone(),
+                                outcome: CallOutcome::Ringing,
+                            });
+                            match exchange_contact_message_with_signal(
+                                &endpoint, &friend, ContactMessage::Call(invite), signal,
+                            ).await {
+                                Ok(reply) => {
+                                    if let Some(call_id) = call_id {
+                                        let _ = events.send(Event::CallDelivered {
+                                            id: friend.address.id.to_string(),
+                                            call_id,
+                                            structured: reply.structured_calls,
+                                        });
+                                    }
+                                }
+                                Err(_) => {
+                                    if let Some(call_id) = call_id {
+                                        let _ = events.send(Event::CallFailed {
+                                            id: friend.address.id.to_string(),
+                                            call_id,
+                                        });
+                                    } else {
+                                        let _ = events.send(Event::Status(format!(
+                                            "{} сейчас недоступен", friend.name,
+                                        )));
+                                    }
+                                }
+                            }
+                        });
+                    } else if let Some(call_id) = call_id {
+                        let _ = events.send(Event::CallFailed { id: friend, call_id });
+                    }
+                }
+                Some(Command::Answer { friend, accepted, signal }) => {
+                    let recipient = friends.read().await.iter()
+                        .find(|candidate| candidate.address.id.to_string() == friend)
+                        .cloned();
+                    if let Some(friend) = recipient {
+                        let endpoint = endpoint.clone();
+                        tokio::spawn(async move {
+                            let _ = exchange_contact_message_with_signal(
+                                &endpoint, &friend, ContactMessage::Answer(accepted), signal,
+                            ).await;
+                        });
+                    }
+                }
+                Some(Command::Stop) | None => break,
+            },
+            Some(incoming)=endpoint.accept() => {
+                let friends = friends.clone();
+                let profile = profile.clone();
+                let endpoint = endpoint.clone();
+                let events = events.clone();
+                let update = update.clone();
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(4), async {
+                        let connection = incoming.await?;
+                        let remote = connection.remote_id().to_string();
+                        let (mut send_stream, mut receive_stream) = connection.accept_bi().await?;
+                        let request: ContactRequest = read_contact_message(&mut receive_stream).await?;
+                        let friend = friends
+                            .read()
+                            .await
+                            .iter()
+                            .find(|friend| {
+                                friend.address.id.to_string() == remote
+                                    && friend.token == request.token
+                            })
+                            .cloned()
+                            .context("Неизвестный друг")?;
+                        if let Some(signal) = &request.call_signal {
+                            ensure!(signal.is_valid(), "Неверный идентификатор вызова");
+                            let consistent = match &request.body {
+                                ContactMessage::Call(_) => signal.outcome == CallOutcome::Ringing,
+                                ContactMessage::Answer(accepted) => {
+                                    signal.outcome != CallOutcome::Ringing
+                                        && *accepted == (signal.outcome == CallOutcome::Accepted)
+                                }
+                                ContactMessage::Ping => false,
+                            };
+                            ensure!(consistent, "Неверное состояние вызова");
+                        }
+                        write_contact_message(
+                            &mut send_stream,
+                            &ContactReply {
+                                structured_calls: true,
+                                name: profile.read().await.clone(),
+                                address: endpoint.addr(),
+                            },
+                        )
+                        .await?;
+                        send_stream.finish()?;
+                        let _ = update
+                            .send(Update::Seen {
+                                id: remote.clone(),
+                                name: friend.name.clone(),
+                                address: None,
+                            })
+                            .await;
+                        match request.body {
+                            ContactMessage::Ping => {}
+                            ContactMessage::Call(invite) => {
+                                ensure!(
+                                    invite.secret.len() == 43 && invite.version == 1,
+                                    "Неверное приглашение"
+                                );
+                                let _ = events.send(Event::Call {
+                                    id: remote,
+                                    name: friend.name,
+                                    invite,
+                                    call_id: request.call_signal.map(|signal| signal.call_id),
+                                });
+                            }
+                            ContactMessage::Answer(accepted) => {
+                                let _ = events.send(Event::Answer {
+                                    id: remote,
+                                    accepted,
+                                    signal: request.call_signal,
+                                });
+                            }
+                        }
+                        let _ = tokio::time::timeout(Duration::from_secs(1), send_stream.stopped()).await;
+                        connection.close(0u32.into(), b"done");
+                        Ok::<(), anyhow::Error>(())
+                    })
+                    .await;
+                });
+            }
+            Some(Update::Seen{ id,name,address } )=updates.recv() => {
+                last_seen.insert(id.clone(), Instant::now());
+                let changed = online.insert(id.clone(), true) != Some(true);
+                if changed || address.is_some() {
+                    let _ = events.send(Event::Online {
+                        id,
+                        online: true,
+                        name,
+                        address,
+                    });
+                }
+            }
+            _=tick.tick() => {
+                for friend in friends.read().await.iter().cloned() {
+                    let id = friend.address.id.to_string();
+                    if last_seen
+                        .get(&id)
+                        .is_some_and(|seen| seen.elapsed() > expiry)
+                        && online.get(&id) == Some(&true)
+                    {
+                        online.insert(id.clone(), false);
+                        let _ = events.send(Event::Online {
+                            id: id.clone(),
+                            online: false,
+                            name: friend.name.clone(),
+                            address: None,
+                        });
+                    }
+                    let endpoint = endpoint.clone();
+                    let sender = update.clone();
+                    tokio::spawn(async move {
+                        if let Ok(reply) = exchange_contact_message(&endpoint, &friend, ContactMessage::Ping).await {
+                            let _ = sender
+                                .send(Update::Seen {
+                                    id,
+                                    name: reply.name,
+                                    address: Some(reply.address),
+                                })
+                                .await;
+                        }
+                    });
+                }
+            }
+        }
+    }
+    endpoint.close().await;
+    Ok(())
+}

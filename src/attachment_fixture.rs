@@ -1,6 +1,8 @@
 use crate::{
-    files,
-    network::{self, Command, Event},
+    networking::{
+        files,
+        room::{self, Command, Event},
+    },
     storage::DataPaths,
 };
 use anyhow::{Context, Result};
@@ -37,9 +39,9 @@ fn attachment_controls_ui_fixture() -> Result<()> {
     let payload: Vec<u8> = (0..2 * 1024 * 1024)
         .map(|index| (index % 251) as u8)
         .collect();
-    let source = fixture.join(format!("attachment-{}.bin", network::random_id()));
+    let source = fixture.join(format!("attachment-{}.bin", room::random_id()));
     std::fs::write(&source, &payload)?;
-    let host = network::start(settings, "Тестовый отправитель".into(), None, true);
+    let host = room::start(settings, "Тестовый отправитель".into(), None, true);
     let invite = loop {
         if let Event::Ready { mut invite, .. } =
             host.events.recv_timeout(Duration::from_secs(10))?

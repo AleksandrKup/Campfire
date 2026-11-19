@@ -1,4 +1,4 @@
-use crate::network::Member;
+use crate::networking::room::Member;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -99,7 +99,7 @@ mod tests {
             structured_calls: true,
             name: name.into(),
             address: iroh::EndpointAddr::new(iroh::SecretKey::generate().public()),
-            presence: crate::network::Presence {
+            presence: crate::networking::room::Presence {
                 voice: true,
                 ..Default::default()
             },

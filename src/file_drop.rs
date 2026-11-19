@@ -12,12 +12,12 @@ impl PendingFiles {
     /// for an explicit retry. Already queued files must not be sent twice.
     pub fn enqueue(
         mut self,
-        commands: &tokio::sync::mpsc::Sender<crate::network::Command>,
+        commands: &tokio::sync::mpsc::Sender<crate::networking::room::Command>,
     ) -> (usize, Option<Self>) {
         let mut queued = 0;
         for path in &self.paths {
             if commands
-                .try_send(crate::network::Command::Offer(path.clone()))
+                .try_send(crate::networking::room::Command::Offer(path.clone()))
                 .is_err()
             {
                 break;
@@ -192,13 +192,13 @@ mod tests {
         let (queued, pending) = pending.enqueue(&commands);
         assert_eq!(queued, 1);
         assert!(
-            matches!(receiver.try_recv().unwrap(), crate::network::Command::Offer(path) if path == std::path::Path::new("first.txt"))
+            matches!(receiver.try_recv().unwrap(), crate::networking::room::Command::Offer(path) if path == std::path::Path::new("first.txt"))
         );
         let (queued, pending) = pending.unwrap().enqueue(&commands);
         assert_eq!(queued, 1);
         assert!(pending.is_none());
         assert!(
-            matches!(receiver.try_recv().unwrap(), crate::network::Command::Offer(path) if path == std::path::Path::new("second.txt"))
+            matches!(receiver.try_recv().unwrap(), crate::networking::room::Command::Offer(path) if path == std::path::Path::new("second.txt"))
         );
         assert!(receiver.try_recv().is_err());
     }

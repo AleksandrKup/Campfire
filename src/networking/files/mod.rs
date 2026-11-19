@@ -1,0 +1,61 @@
+pub mod progress;
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use tokio::sync::RwLock;
+
+mod local;
+#[cfg(test)]
+mod tests;
+mod transfer;
+pub use local::{existing_download, prepare, restore, verify_download};
+pub use transfer::{download, serve};
+#[cfg(test)]
+use transfer::{receive_download, receive_download_with_open};
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Attachment {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+pub type Registry = Arc<RwLock<HashMap<String, (Attachment, PathBuf)>>>;
+#[cfg(test)]
+pub(crate) static FIXTURE_SEND_DELAY_MILLISECONDS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn safe_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .take(150)
+        .map(|character| {
+            if character.is_control() || "<>:\"/\\|?*".contains(character) {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches([' ', '.']);
+    // A prefix also avoids Windows device names such as CON, NUL and COM1.
+    if cleaned.starts_with("file_") {
+        cleaned.to_owned()
+    } else {
+        format!(
+            "file_{}",
+            if cleaned.is_empty() {
+                "attachment"
+            } else {
+                cleaned
+            }
+        )
+    }
+}
