@@ -15,6 +15,42 @@ pub enum TransferPhase {
     Cancelled,
     Failed(String),
 }
+pub enum VerificationStatus {
+    Checking,
+    Valid { checked_at: u64 },
+    Failed(String),
+}
+pub fn verification_button(
+    interface: &mut eframe::egui::Ui,
+    status: Option<&VerificationStatus>,
+) -> bool {
+    match status {
+        Some(VerificationStatus::Checking) => {
+            interface.horizontal(|interface| {
+                interface.spinner();
+                interface.small("Проверяем SHA-256…");
+            });
+            return false;
+        }
+        Some(VerificationStatus::Valid { checked_at }) => {
+            let time =
+                crate::message_time::format_message_time(*checked_at, jiff::tz::TimeZone::system());
+            interface.colored_label(crate::ui_bits::GREEN, format!("Хеш совпал · {time}"))
+                .on_hover_text("Результат относится к моменту проверки. После изменения файла проверьте его ещё раз.");
+        }
+        Some(VerificationStatus::Failed(error)) => {
+            interface.colored_label(crate::ui_bits::RED, error);
+        }
+        None => {}
+    }
+    interface
+        .small_button(if status.is_some() {
+            "Проверить ещё раз"
+        } else {
+            "Проверить целостность"
+        })
+        .clicked()
+}
 impl TransferPhase {
     fn cancellable(&self) -> bool {
         matches!(self, Self::Waiting | Self::Receiving)

@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+#[cfg(test)]
+mod attachment_fixture;
 mod audio;
 mod call_states;
 mod chat_drafts;
@@ -99,6 +101,11 @@ fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
 #[test]
 #[ignore = "Explicit isolated GUI fixture; opens a native test window"]
 fn isolated_portable_ui_fixture() -> anyhow::Result<()> {
+    validate_ui_fixture_directory()?;
+    run_interface(storage::DataPaths::initialize()?)
+}
+#[cfg(test)]
+fn validate_ui_fixture_directory() -> anyhow::Result<()> {
     let executable = std::env::current_exe()?;
     let directory = executable
         .parent()
@@ -111,5 +118,5 @@ fn isolated_portable_ui_fixture() -> anyhow::Result<()> {
         directory.starts_with(&fixture_root) && directory != fixture_root,
         "UI test executable must be copied into this checkout target/ui-fixtures/<name>"
     );
-    run_interface(storage::DataPaths::initialize()?)
+    Ok(())
 }

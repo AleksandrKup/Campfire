@@ -17,6 +17,9 @@ pub struct Attachment {
 }
 
 pub type Registry = Arc<RwLock<HashMap<String, (Attachment, PathBuf)>>>;
+#[cfg(test)]
+pub(crate) static FIXTURE_SEND_DELAY_MILLISECONDS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// Locate a previously downloaded attachment without contacting its sender.
 /// This restores the local open-file action; it does not revalidate the hash.
@@ -30,6 +33,57 @@ pub fn existing_download(root: &std::path::Path, attachment: &Attachment) -> Opt
         .join(safe_name(&attachment.name));
     let metadata = std::fs::metadata(&path).ok()?;
     (metadata.is_file() && metadata.len() == attachment.size).then_some(path)
+}
+
+pub async fn verify_download(root: &std::path::Path, attachment: &Attachment) -> Result<()> {
+    ensure!(valid_id(&attachment.id), "Некорректный ID файла");
+    ensure!(
+        attachment.sha256.len() == 64
+            && attachment
+                .sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit()),
+        "Некорректная контрольная сумма"
+    );
+    let path = root
+        .join("Received")
+        .join(&attachment.id)
+        .join(safe_name(&attachment.name));
+    let mut file = tokio::fs::File::open(&path)
+        .await
+        .context("Скачанный файл недоступен")?;
+    let metadata = file.metadata().await?;
+    ensure!(
+        metadata.is_file() && metadata.len() == attachment.size,
+        "Размер сохранённого файла изменился"
+    );
+    let mut digest = Sha256::new();
+    let mut length = 0u64;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).await?;
+        if count == 0 {
+            break;
+        }
+        length = length
+            .checked_add(count as u64)
+            .context("Размер файла переполнен")?;
+        ensure!(
+            length <= attachment.size,
+            "Размер файла изменился во время проверки"
+        );
+        digest.update(&buffer[..count]);
+        tokio::task::yield_now().await;
+    }
+    ensure!(
+        length == attachment.size && file.metadata().await?.len() == attachment.size,
+        "Размер файла изменился во время проверки"
+    );
+    ensure!(
+        format!("{:x}", digest.finalize()).eq_ignore_ascii_case(&attachment.sha256),
+        "Контрольная сумма не совпала: файл изменён или повреждён"
+    );
+    Ok(())
 }
 
 pub async fn prepare(path: PathBuf, root: PathBuf, registry: Registry) -> Result<Attachment> {
@@ -164,6 +218,14 @@ pub fn serve(connection: Connection, registry: Registry) {
                             send_stream.write_all(&buffer[..count]),
                         )
                         .await??;
+                        #[cfg(test)]
+                        {
+                            let delay = FIXTURE_SEND_DELAY_MILLISECONDS
+                                .load(std::sync::atomic::Ordering::Relaxed);
+                            if delay > 0 {
+                                tokio::time::sleep(Duration::from_millis(delay)).await;
+                            }
+                        }
                         // Yield regularly so file streams cannot monopolize the network task.
                         tokio::task::yield_now().await;
                     }
@@ -342,6 +404,26 @@ fn safe_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn offline_integrity_check_detects_same_size_corruption_without_changing_files() {
+        for payload in [b"".as_slice(), b"good".as_slice()] {
+            let (root, mut attachment) = transfer_fixture(payload);
+            let directory = root.join("Received").join(&attachment.id);
+            tokio::fs::create_dir_all(&directory).await.unwrap();
+            let path = directory.join(safe_name(&attachment.name));
+            tokio::fs::write(&path, payload).await.unwrap();
+            verify_download(&root, &attachment).await.unwrap();
+            if !payload.is_empty() {
+                tokio::fs::write(&path, b"evil").await.unwrap();
+                assert!(existing_download(&root, &attachment).is_some());
+                assert!(verify_download(&root, &attachment).await.is_err());
+                assert_eq!(tokio::fs::read(&path).await.unwrap(), b"evil");
+            }
+            attachment.id = "../../outside".into();
+            assert!(verify_download(&root, &attachment).await.is_err());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
     fn transfer_fixture(payload: &[u8]) -> (PathBuf, Attachment) {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")

@@ -185,6 +185,7 @@ pub struct Campfire {
     seen: HashSet<String>,
     downloaded: HashMap<String, std::path::PathBuf>,
     downloads: HashMap<String, Arc<crate::file_transfer::TransferProgress>>,
+    file_verifications: HashMap<String, crate::file_transfer::VerificationStatus>,
     own_id: String,
     room_id: Option<String>,
     room_name: String,
@@ -340,6 +341,7 @@ impl Campfire {
             seen: HashSet::new(),
             downloaded: HashMap::new(),
             downloads: HashMap::new(),
+            file_verifications: HashMap::new(),
             own_id: String::new(),
             room_id: None,
             room_name: String::new(),
@@ -431,6 +433,7 @@ impl Campfire {
         self.seen.clear();
         self.downloaded.clear();
         self.downloads.clear();
+        self.file_verifications.clear();
         self.save_settings();
         self.handle = Some(network::start(
             self.paths.settings.clone(),
@@ -1242,11 +1245,21 @@ impl Campfire {
                 }
                 Event::Status(status) => self.status = status,
                 Event::FileSaved { id, path } => {
+                    self.file_verifications.remove(&id);
                     self.downloaded.insert(id, path);
                     self.status = "Файл скачан".into();
                 }
                 Event::DownloadStarted { id, progress } => {
                     self.downloads.insert(id, progress);
+                }
+                Event::FileVerified { id, result } => {
+                    let status = match result {
+                        Ok(()) => crate::file_transfer::VerificationStatus::Valid {
+                            checked_at: network::timestamp(),
+                        },
+                        Err(error) => crate::file_transfer::VerificationStatus::Failed(error),
+                    };
+                    self.file_verifications.insert(id, status);
                 }
                 Event::FriendRequest { peer, profile } => {
                     if !self
@@ -2537,6 +2550,12 @@ impl Campfire {
                                                     {
                                                         self.actions
                                                             .push(Action::Reveal(path.clone()));
+                                                    }
+                                                    if crate::file_transfer::verification_button(interface, self.file_verifications.get(&file.id))
+                                                        && let Some(handle) = &self.handle
+                                                        && handle.commands.try_send(Command::VerifyFile(file.clone())).is_ok()
+                                                    {
+                                                        self.file_verifications.insert(file.id.clone(), crate::file_transfer::VerificationStatus::Checking);
                                                     }
                                                 } else if message.author == self.own_id {
                                                     interface.small("Отправленный файл");
