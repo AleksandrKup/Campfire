@@ -20,6 +20,13 @@ use tokio::{
 const ALPN: &[u8] = b"campfire/room/2";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
+
+pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
+    Ok(Endpoint::builder(presets::Minimal)
+        .clear_ip_transports()
+        .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))?)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Invite {
     pub version: u8,
@@ -209,13 +216,6 @@ struct RoomChannels {
     screen: mpsc::Receiver<Bytes>,
     screen_events: standard_channel::SyncSender<(String, Bytes)>,
 }
-
-pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
-    Ok(Endpoint::builder(presets::Minimal)
-        .clear_ip_transports()
-        .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))?)
-}
-
 pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: bool) -> RoomHandle {
     let (commands, receiver) = mpsc::channel(64);
     let (events, event_receiver) = standard_channel::channel();
