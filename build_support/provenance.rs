@@ -22,6 +22,13 @@ fn git(arguments: &[&str]) -> Option<String> {
 }
 
 pub fn generate() -> Result<(), Box<dyn std::error::Error>> {
+    // Match the modified flag's scope without recursively watching target
+    // and portable profiles inside the checkout directory.
+    if let Some(paths) = git(&["ls-files", "-z"]) {
+        for path in paths.split('\0').filter(|path| !path.is_empty()) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
     for path in [
         "Cargo.lock",
         "Cargo.toml",
@@ -79,7 +86,7 @@ pub fn generate() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|value| value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()));
     let dirty = revision
         .as_ref()
-        .and_then(|_| git(&["status", "--porcelain", "--untracked-files=normal"]))
+        .and_then(|_| git(&["status", "--porcelain", "--untracked-files=no"]))
         .map(|status| !status.is_empty());
     let compiler = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
         .arg("--version")
@@ -91,6 +98,7 @@ pub fn generate() -> Result<(), Box<dyn std::error::Error>> {
         "schema_version": 1,
         "application": "Campfire", "version": env::var("CARGO_PKG_VERSION")?,
         "git_revision": revision, "modified_checkout": dirty,
+        "modification_scope": "Git-tracked files only; untracked and ignored files are excluded",
         "rustc": String::from_utf8(compiler.stdout)?.trim(),
         "target": env::var("TARGET")?, "profile": env::var("PROFILE")?,
         "cargo_lock_sha256": format!("{:x}", Sha256::digest(&lock)),

@@ -41,10 +41,10 @@ pub fn draw(interface: &mut eframe::egui::Ui, settings: &Path) -> Result<Option<
     interface.label(format!("Коммит: {}", text("git_revision")));
     match manifest["modified_checkout"].as_bool() {
         Some(true) => {
-            interface.label("Собрано с локальными изменениями исходников.");
+            interface.label("Отслеживаемые Git файлы изменены при сборке.");
         }
         None => {
-            interface.label("Состояние исходников при сборке неизвестно.");
+            interface.label("Состояние отслеживаемых Git файлов неизвестно.");
         }
         Some(false) => {}
     }
