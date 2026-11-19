@@ -1,0 +1,50 @@
+param(
+    [ValidatePattern('^[A-Za-z0-9_-]{1,32}$')][string]$FixtureName = 'smoke',
+    [string]$TargetDirectory,
+    [switch]$Wait
+)
+$ErrorActionPreference = 'Stop'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+if (-not $TargetDirectory) { $TargetDirectory = Join-Path $projectRoot 'target' }
+$buildTarget = [IO.Path]::GetFullPath($TargetDirectory)
+$projectTarget = [IO.Path]::GetFullPath((Join-Path $projectRoot 'target'))
+if ($buildTarget.TrimEnd('\', '/') -eq [IO.Path]::GetPathRoot($buildTarget).TrimEnd('\', '/')) { throw 'A drive root cannot be used as Cargo target' }
+if ($buildTarget -ne $projectTarget -and -not (Test-Path -LiteralPath (Join-Path $buildTarget '.rustc_info.json') -PathType Leaf)) { throw 'Shared target must be an existing Cargo target' }
+$fixtureRoot = Join-Path $projectRoot 'target\ui-fixtures'
+$fixture = Join-Path $fixtureRoot $FixtureName
+$runner = Join-Path $fixture 'Campfire-ui-test.exe'
+$running = Get-CimInstance Win32_Process -Filter "name='Campfire-ui-test.exe'" | Where-Object { $_.ExecutablePath -eq $runner }
+if ($running) { throw 'This GUI test profile is already open' }
+Push-Location -LiteralPath $projectRoot
+try {
+    # Rebuild only this package; keep dependency caches and every profile.
+    cargo clean --package campfire --release --target-dir $buildTarget
+    if ($LASTEXITCODE -ne 0) { throw 'Package cleanup failed' }
+    $messages = @(cargo test --release --locked --no-run --message-format=json --target-dir $buildTarget)
+    if ($LASTEXITCODE -ne 0) { throw 'GUI fixture compilation failed' }
+    $artifacts = @(
+        foreach ($line in $messages) {
+            $artifact = $line | ConvertFrom-Json
+            if ($artifact.reason -eq 'compiler-artifact' -and $artifact.profile.test -and $artifact.target.name -eq 'campfire' -and $artifact.executable) { $artifact.executable }
+        }
+    )
+    if ($artifacts.Count -ne 1) { throw 'Expected one compiled Campfire test executable' }
+    $settings = Join-Path $fixture 'DataCampfire\Settings'
+    $diagnostics = Join-Path $settings 'Diagnostics'
+    New-Item -ItemType Directory -Path $diagnostics -Force | Out-Null
+    $profile = Join-Path $settings 'settings.json'
+    if (-not (Test-Path -LiteralPath $profile)) {
+        [IO.File]::WriteAllText($profile, (@{name="Проверка интерфейса $FixtureName";close_to_tray=$false} | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    }
+    Copy-Item -LiteralPath $artifacts[0] -Destination $runner -Force
+    $testList = Join-Path $diagnostics 'tests.log'
+    $testError = Join-Path $diagnostics 'tests.stderr.log'
+    $listing = Start-Process -FilePath $runner -ArgumentList @('--list') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $testList -RedirectStandardError $testError
+    if ($listing.ExitCode -ne 0 -or -not ((Get-Content -LiteralPath $testList) -contains 'isolated_portable_ui_fixture: test')) { throw 'Runner does not contain the isolated UI fixture' }
+    $arguments = @('--exact','isolated_portable_ui_fixture','--ignored','--nocapture')
+    $parameters = @{FilePath=$runner;ArgumentList=$arguments;WindowStyle='Hidden';PassThru=$true;RedirectStandardOutput=(Join-Path $diagnostics 'stdout.log');RedirectStandardError=(Join-Path $diagnostics 'stderr.log')}
+    if ($Wait) { $parameters.Wait = $true }
+    $process = Start-Process @parameters
+    if ($Wait -and $process.ExitCode -ne 0) { throw 'GUI fixture failed; inspect DataCampfire/Settings/Diagnostics' }
+    [pscustomobject]@{ProcessId=$process.Id;Executable=$runner;DataDirectory=(Join-Path $fixture 'DataCampfire')}
+} finally { Pop-Location }
