@@ -1,4 +1,4 @@
-use crate::media::audio::{Audio, NoiseSuppression};
+use crate::media::audio::{Audio, CaptureEffects};
 use crate::media::voice_activation::VoiceActivation;
 use anyhow::Result;
 use std::{
@@ -21,7 +21,7 @@ struct CheckLevels {
     peak: AtomicU32,
     gain_percent: AtomicU32,
     voice_activation: AtomicU32,
-    noise_suppression: AtomicU8,
+    capture_effects: AtomicU8,
     clipped: AtomicBool,
     #[cfg(test)]
     received_packets: std::sync::atomic::AtomicUsize,
@@ -33,8 +33,8 @@ impl CheckLevels {
         audio.set_voice_activation(VoiceActivation::decode(
             self.voice_activation.load(Ordering::Relaxed),
         ));
-        audio.set_noise_suppression(NoiseSuppression::decode(
-            self.noise_suppression.load(Ordering::Relaxed),
+        audio.set_capture_effects(CaptureEffects::decode(
+            self.capture_effects.load(Ordering::Relaxed),
         ));
     }
 }
@@ -57,7 +57,7 @@ impl MicrophoneCheck {
         output_device: &str,
         gain_percent: u16,
         activation: VoiceActivation,
-        noise_suppression: NoiseSuppression,
+        effects: CaptureEffects,
     ) -> Self {
         Self::start_monitor(
             input_device,
@@ -66,7 +66,7 @@ impl MicrophoneCheck {
             Duration::from_secs(30),
             gain_percent,
             activation,
-            noise_suppression,
+            effects,
         )
     }
 
@@ -77,14 +77,14 @@ impl MicrophoneCheck {
         maximum_duration: Duration,
         gain_percent: u16,
         activation: VoiceActivation,
-        noise_suppression: NoiseSuppression,
+        effects: CaptureEffects,
     ) -> Self {
         let (stop, stopping) = mpsc::channel();
         let (events, receiving) = mpsc::channel();
         let levels = Arc::new(CheckLevels {
             gain_percent: AtomicU32::new(gain_percent.min(200) as u32),
             voice_activation: AtomicU32::new(activation.encode()),
-            noise_suppression: AtomicU8::new(noise_suppression as u8),
+            capture_effects: AtomicU8::new(effects.encode()),
             ..Default::default()
         });
         let worker_levels = levels.clone();
@@ -170,10 +170,10 @@ impl MicrophoneCheck {
             .voice_activation
             .store(activation.encode(), Ordering::Relaxed);
     }
-    pub fn set_noise_suppression(&self, level: NoiseSuppression) {
+    pub fn set_capture_effects(&self, effects: CaptureEffects) {
         self.levels
-            .noise_suppression
-            .store(level as u8, Ordering::Relaxed);
+            .capture_effects
+            .store(effects.encode(), Ordering::Relaxed);
     }
     pub fn take_clipped(&self) -> bool {
         self.levels.clipped.swap(false, Ordering::Relaxed)
@@ -227,7 +227,7 @@ mod tests {
             Duration::from_millis(500),
             100,
             Default::default(),
-            NoiseSuppression::Off,
+            CaptureEffects::default(),
         );
         let levels = check.levels.clone();
         let started = Instant::now();
@@ -257,7 +257,7 @@ mod tests {
             Duration::from_secs(30),
             100,
             Default::default(),
-            NoiseSuppression::Off,
+            CaptureEffects::default(),
         );
         let levels = check.levels.clone();
         let started = Instant::now();

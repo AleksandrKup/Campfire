@@ -21,7 +21,7 @@ mod tests;
 use capture::MicrophonePacketizer;
 #[cfg(test)]
 pub(crate) use capture::probe_tone_packets;
-pub(crate) use capture_processing::NoiseSuppression;
+pub(crate) use capture_processing::{CaptureEffects, NoiseSuppression};
 use devices::PreparedOutput;
 pub use devices::{DeviceList, devices};
 use playback::Mixer;
@@ -38,7 +38,7 @@ pub struct Audio {
     pub deafened: Arc<AtomicBool>,
     pub level: Arc<AtomicU32>,
     input_gain: Arc<AtomicU32>,
-    noise_suppression: Arc<AtomicU8>,
+    capture_effects: Arc<AtomicU8>,
     voice_activation: Arc<AtomicU32>,
     pub transmitting: Arc<AtomicBool>,
     pub input_clipped: Arc<AtomicBool>,
@@ -72,7 +72,7 @@ impl Audio {
             deafened,
             level,
             input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
-            noise_suppression: Arc::new(AtomicU8::new(NoiseSuppression::default() as u8)),
+            capture_effects: Arc::new(AtomicU8::new(CaptureEffects::default().encode())),
             voice_activation: Arc::new(AtomicU32::new(
                 crate::media::voice_activation::VoiceActivation::default().encode(),
             )),
@@ -150,8 +150,9 @@ impl Audio {
     pub fn set_echo_cancellation(&self, enabled: bool) {
         self.echo_reference.set_enabled(enabled);
     }
-    pub fn set_noise_suppression(&self, level: NoiseSuppression) {
-        self.noise_suppression.store(level as u8, Ordering::Relaxed);
+    pub fn set_capture_effects(&self, effects: CaptureEffects) {
+        self.capture_effects
+            .store(effects.encode(), Ordering::Relaxed);
     }
     pub fn set_voice_activation(
         &self,

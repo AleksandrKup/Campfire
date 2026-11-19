@@ -339,11 +339,14 @@ fn readable_setting_names_preserve_existing_profile_keys() {
 }
 
 #[test]
-fn noise_suppression_defaults_to_off_and_round_trips() {
+fn microphone_effects_default_to_off_and_round_trip() {
     let mut settings: Settings = serde_json::from_str(r#"{"schema_version":1}"#).unwrap();
     assert_eq!(settings.noise_suppression, super::NoiseSuppression::Off);
+    assert!(!settings.automatic_gain);
     settings.noise_suppression = super::NoiseSuppression::High;
+    settings.automatic_gain = true;
     let saved = serde_json::to_vec(&settings).unwrap();
     let loaded: Settings = serde_json::from_slice(&saved).unwrap();
     assert_eq!(loaded.noise_suppression, super::NoiseSuppression::High);
+    assert!(loaded.automatic_gain);
 }

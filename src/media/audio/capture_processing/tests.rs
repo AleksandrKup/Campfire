@@ -8,7 +8,7 @@ fn noise_level_can_change_live_and_off_restores_unprocessed_capture() {
     let frames: Vec<[i16; FRAME_SAMPLES]> = (0..400)
         .map(|_| std::array::from_fn(|_| random.random_range(-2400..2400)))
         .collect();
-    let mut capture = CaptureProcessing::new(Default::default(), NoiseSuppression::Off);
+    let mut capture = CaptureProcessing::new(Default::default(), CaptureEffects::default());
     let energies = [
         NoiseSuppression::Off,
         NoiseSuppression::Low,
@@ -17,10 +17,14 @@ fn noise_level_can_change_live_and_off_restores_unprocessed_capture() {
         NoiseSuppression::Off,
     ]
     .map(|level| {
+        let effects = CaptureEffects {
+            noise_suppression: level,
+            ..Default::default()
+        };
         let mut output_energy = 0.0;
         for (index, &input) in frames.iter().enumerate() {
             let mut output = input;
-            capture.process(&mut output, 0, level);
+            capture.process(&mut output, 0, effects);
             if level == NoiseSuppression::Off {
                 assert_eq!(output, input);
             }
@@ -43,9 +47,51 @@ fn noise_level_can_change_live_and_off_restores_unprocessed_capture() {
 }
 
 #[test]
+fn automatic_gain_raises_quiet_input_and_can_be_disabled_live() {
+    let off = CaptureEffects::default();
+    let enabled = CaptureEffects {
+        automatic_gain: true,
+        ..off
+    };
+    let mut capture = CaptureProcessing::new(Default::default(), off);
+    let mut phase = 0.0;
+    let mut input_energy = 0.0;
+    let mut output_energy = 0.0;
+    let mut last_input = [0; FRAME_SAMPLES];
+    for frame_index in 0..400 {
+        let input = std::array::from_fn(|sample_index| {
+            let time = (frame_index * FRAME_SAMPLES + sample_index) as f32 / SAMPLE_RATE as f32;
+            let pitch = 145.0 + 35.0 * (4.0 * time).sin();
+            phase += std::f32::consts::TAU * pitch / SAMPLE_RATE as f32;
+            let envelope = 0.15 + 0.85 * (1.0 - (std::f32::consts::TAU * 3.4 * time).cos()) * 0.5;
+            let voiced = phase.sin() + 0.47 * (2.0 * phase).sin() + 0.38 * (3.0 * phase).sin();
+            (0.018 * envelope * voiced * f32::from(i16::MAX)) as i16
+        });
+        let mut output = input;
+        capture.process(&mut output, 0, enabled);
+        if frame_index >= 300 {
+            input_energy += input
+                .iter()
+                .map(|&sample| f64::from(sample).powi(2))
+                .sum::<f64>();
+            output_energy += output
+                .iter()
+                .map(|&sample| f64::from(sample).powi(2))
+                .sum::<f64>();
+        }
+        last_input = input;
+    }
+    let gain = (output_energy / input_energy).sqrt();
+    assert!((1.2..=4.1).contains(&gain), "quiet-input gain: {gain:.3}");
+    let mut bypassed = last_input;
+    capture.process(&mut bypassed, 0, off);
+    assert_eq!(bypassed, last_input);
+}
+
+#[test]
 fn suppresses_a_delayed_copy_of_the_playback_signal() {
     let reference = Arc::new(EchoReference::default());
-    let mut capture = CaptureProcessing::new(reference.clone(), NoiseSuppression::Off);
+    let mut capture = CaptureProcessing::new(reference.clone(), CaptureEffects::default());
     reference.set_enabled(true);
     let mut render = EchoRender::new(reference, SAMPLE_RATE);
     let mut random = StdRng::seed_from_u64(41);
@@ -64,7 +110,7 @@ fn suppresses_a_delayed_copy_of_the_playback_signal() {
                 .map(|&sample| f64::from(sample).powi(2))
                 .sum::<f64>();
         }
-        capture.process(&mut microphone, 10, NoiseSuppression::Off);
+        capture.process(&mut microphone, 10, CaptureEffects::default());
         if index >= 350 {
             output_energy += microphone
                 .iter()
@@ -86,7 +132,7 @@ fn preserves_independent_speech_like_signal_during_double_talk() {
     let reference = Arc::new(EchoReference::default());
     reference.set_enabled(true);
     let mut render = EchoRender::new(reference.clone(), SAMPLE_RATE);
-    let mut capture = CaptureProcessing::new(reference, NoiseSuppression::Off);
+    let mut capture = CaptureProcessing::new(reference, CaptureEffects::default());
     let mut random = StdRng::seed_from_u64(92);
     let mut previous_render = [0.0; FRAME_SAMPLES];
     let mut microphone_voice = Vec::new();
@@ -114,7 +160,7 @@ fn preserves_independent_speech_like_signal_during_double_talk() {
         let echo = previous_render.map(|sample| sample * 0.6);
         let mut microphone: [i16; FRAME_SAMPLES] =
             std::array::from_fn(|index| ((near_end[index] + echo[index]) * 32767.0) as i16);
-        capture.process(&mut microphone, 10, NoiseSuppression::Off);
+        capture.process(&mut microphone, 10, CaptureEffects::default());
         if frame_index >= MEASUREMENT_START {
             microphone_voice.extend(near_end);
             microphone_echo.extend(echo);
