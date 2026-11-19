@@ -167,7 +167,11 @@ async fn establish_handshake(
             loop {
                 let message = read_wire(&mut receive_stream).await?;
                 internal
-                    .send(InternalRoomEvent::Received(id.clone(), message))
+                    .send(InternalRoomEvent::Received(
+                        id.clone(),
+                        connection.stable_id(),
+                        message,
+                    ))
                     .await?;
             }
             #[allow(unreachable_code)]
