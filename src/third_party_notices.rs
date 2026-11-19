@@ -52,7 +52,7 @@ pub struct NoticeBrowser {
     selected: Option<usize>,
 }
 
-fn draw_document(interface: &mut egui::Ui, identifier: impl std::hash::Hash, text: &str) {
+fn draw_document(interface: &mut egui::Ui, identifier: impl egui::AsIdSalt, text: &str) {
     egui::ScrollArea::vertical()
         .id_salt(identifier)
         .max_height(240.0)
