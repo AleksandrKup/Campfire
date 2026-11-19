@@ -7,6 +7,7 @@ mod chat_drafts;
 mod contacts;
 mod desktop_audio;
 mod desktop_integration;
+mod file_drop;
 mod files;
 mod friend_views;
 mod fullscreen_controls;
@@ -55,6 +56,7 @@ fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
         persistence_path: Some(paths.settings.join("interface.ron")),
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Campfire")
+            .with_drag_and_drop(true)
             .with_maximized(window_preferences.is_maximized())
             .with_icon(std::sync::Arc::new(eframe::egui::IconData {
                 rgba: include_bytes!("../assets/Campfire.rgba").to_vec(),
