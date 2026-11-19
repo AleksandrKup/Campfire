@@ -133,6 +133,15 @@ fn admission_controls_ui_fixture() -> anyhow::Result<()> {
 }
 
 #[test]
+fn profiles_without_interface_scale_keep_windows_scaling() {
+    let settings: Settings = serde_json::from_str(r#"{"schema_version":1}"#).unwrap();
+    assert_eq!(
+        serde_json::to_value(settings).unwrap()["interface_scale_percent"],
+        100
+    );
+}
+
+#[test]
 fn future_profile_with_changed_field_type_is_never_replaced() {
     let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target")

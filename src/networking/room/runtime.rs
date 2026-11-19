@@ -620,6 +620,13 @@ pub(super) async fn run_room_service(
                 _ => {}
             },
             _ = refresh.tick() => {
+                // A handshake can be cancelled while its approval dialog is open.
+                pending_admissions.retain(|id, (_, decision)| {
+                    if decision.is_closed() {
+                        let _ = events.send(Event::AdmissionFinished(id.clone()));
+                        false
+                    } else { true }
+                });
                 if is_host {
                     let mut members = vec![Member {
             structured_calls: true,
@@ -657,6 +664,7 @@ pub(super) async fn run_room_service(
     for (_, download) in downloads {
         let _ = download.worker.await;
     }
+    drop(pending_admissions);
     endpoint.close().await;
     Ok(())
 }
