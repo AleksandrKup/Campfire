@@ -76,6 +76,7 @@ impl Campfire {
             self.call.join_voice_when_ready = false;
         }
         self.friend_online.remove(identity);
+        self.friend_presences.remove(identity);
         self.settings
             .friend_requests
             .revoke_contact(friend.address.id);

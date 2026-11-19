@@ -17,6 +17,7 @@ mod networking;
 mod notification_sounds;
 mod profile_backup;
 mod profile_import;
+mod profile_presence;
 mod steam;
 mod storage;
 mod talk_shortcut;

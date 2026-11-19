@@ -8,6 +8,7 @@ pub(crate) mod interface_scale;
 pub(crate) mod message_time;
 pub(crate) mod motion;
 pub(crate) mod panel_widths;
+pub(crate) mod presence;
 pub(crate) mod profile_backup;
 pub(crate) mod profile_card;
 pub(crate) mod room_views;

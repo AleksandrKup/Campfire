@@ -47,6 +47,10 @@ fn live_room_nickname_updates_the_authenticated_member_and_new_messages() {
         .commands
         .blocking_send(Command::Presence(Presence {
             display_name: Some("  Игровой друг\n  ".into()),
+            profile: crate::profile_presence::ProfilePresence {
+                mode: crate::profile_presence::PresenceMode::Away,
+                status: "Играю\n с друзьями 🔥".into(),
+            },
             ..Default::default()
         }))
         .unwrap();
@@ -57,6 +61,14 @@ fn live_room_nickname_updates_the_authenticated_member_and_new_messages() {
         unreachable!()
     };
     assert!(members.iter().any(|member| member.name == "Host"));
+    let profile = &members
+        .iter()
+        .find(|member| member.address.id.to_string() == guest_id)
+        .unwrap()
+        .presence
+        .profile;
+    assert_eq!(profile.mode, crate::profile_presence::PresenceMode::Away);
+    assert_eq!(profile.status, "Играю с друзьями 🔥");
     guest
         .commands
         .blocking_send(text_command("После смены ника"))

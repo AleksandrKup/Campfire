@@ -331,6 +331,7 @@ impl Campfire {
         }
         if self.room.presence_tick.elapsed() >= Duration::from_millis(100) {
             let presence = Presence {
+                profile: self.settings.profile_presence.in_shared_room(),
                 display_name: Some(self.settings.room_display_name(self.room.id.as_deref())),
                 voice: self.call.in_voice,
                 muted: self.call.muted,

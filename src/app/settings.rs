@@ -20,12 +20,7 @@ impl Campfire {
                 "{} — Campfire",
                 self.settings.name
             )));
-        let _ = self
-            .contacts
-            .commands
-            .try_send(crate::networking::contacts::Command::Name(
-                self.settings.name.clone(),
-            ));
+        self.contact_profile_dirty = true;
         if let Err(error) =
             crate::storage::save_json(&self.paths.settings.join("settings.json"), &self.settings)
         {
@@ -76,6 +71,32 @@ impl Campfire {
             if interface.button("Взять ник из Steam").clicked() {
                 self.actions.push(Action::SteamName);
             }
+        });
+        settings_ui::section(interface, "Статус", |interface| {
+            let previous = self.settings.profile_presence.mode;
+            egui::ComboBox::from_id_salt("profile_presence_mode")
+                .selected_text(previous.label())
+                .show_ui(interface, |interface| {
+                    for mode in crate::profile_presence::PresenceMode::ALL {
+                        interface.selectable_value(
+                            &mut self.settings.profile_presence.mode,
+                            mode,
+                            mode.label(),
+                        );
+                    }
+                });
+            let text_changed = interface
+                .add(
+                    egui::TextEdit::singleline(&mut self.settings.profile_presence.status)
+                        .char_limit(128)
+                        .desired_width(interface.available_width())
+                        .hint_text("Свой текст статуса"),
+                )
+                .changed();
+            if previous != self.settings.profile_presence.mode || text_changed {
+                self.settings_changed_at = Some(Instant::now());
+            }
+            interface.label("«Не беспокоить» отключает мелодию входящего звонка. «Невидимый» показывает друзьям «Не в сети» и скрывает текст статуса; присутствие в общей комнате остаётся видимым.");
         });
         if let Some(room_id) = self.room.id.clone() {
             settings_ui::section(
