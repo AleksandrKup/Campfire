@@ -43,6 +43,7 @@ pub(crate) struct Settings {
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
     close_to_tray: bool,
+    chat_density: crate::chat_layout::ChatDensity,
     panel_widths: crate::panel_widths::PanelWidths,
     notification_sounds: crate::notification_sounds::NotificationPreferences,
     name: String,
@@ -73,6 +74,7 @@ impl Default for Settings {
             schema_version: 1,
             extra: HashMap::new(),
             close_to_tray: false,
+            chat_density: crate::chat_layout::ChatDensity::default(),
             panel_widths: crate::panel_widths::PanelWidths::default(),
             notification_sounds: crate::notification_sounds::NotificationPreferences::default(),
             name: String::new(),
@@ -2461,7 +2463,7 @@ impl Campfire {
                     interface.add_space(20.0);
                 }
                 for message in &self.messages {
-                    interface.add_space(6.0);
+                    interface.add_space(self.settings.chat_density.message_gap());
                     let highlight = self.message_highlight.as_ref().is_some_and(|(id, time)| {
                         id == &message.id && time.elapsed() < Duration::from_secs(6)
                     });
@@ -2471,34 +2473,13 @@ impl Campfire {
                         } else {
                             Color32::TRANSPARENT
                         })
-                        .inner_margin(4)
+                        .inner_margin(self.settings.chat_density.message_margin())
                         .show(interface, |interface| {
-                            interface.horizontal_top(|interface| {
-                                interface_components::avatar(
-                                    interface,
-                                    &message.name,
-                                    &message.author,
-                                    36.0,
-                                    false,
-                                );
-                                interface.vertical(|interface| {
-                                    interface.horizontal(|interface| {
-                                        interface.label(RichText::new(&message.name).strong());
-                                        let time = crate::message_time::format_message_time(
-                                            message.timestamp,
-                                            jiff::tz::TimeZone::system(),
-                                        );
-                                        interface
-                                            .label(RichText::new(time).size(11.0).color(MUTED));
-                                    });
-                                    if !message.text.is_empty()
-                                        && message
-                                            .media
-                                            .as_ref()
-                                            .is_none_or(|media| message.text != media.fallback())
-                                    {
-                                        interface.label(&message.text);
-                                    }
+                            crate::chat_layout::show_message(
+                                interface,
+                                self.settings.chat_density,
+                                message,
+                                |interface| {
                                     if let Some(media) = &message.media {
                                         self.chat_media.show_message(interface, &message.id, media);
                                     }
@@ -2550,8 +2531,8 @@ impl Campfire {
                                                 }
                                             });
                                     }
-                                });
-                            });
+                                },
+                            );
                         });
                     if self.message_scroll_target.as_ref() == Some(&message.id) {
                         row.response.scroll_to_me(Some(egui::Align::Center));
@@ -3000,6 +2981,37 @@ impl Campfire {
     }
 
     fn draw_application_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(interface, "Отображение чата", |interface| {
+            if settings_ui::row(
+                interface,
+                "Плотность сообщений",
+                "Компактный режим скрывает аватары и уменьшает отступы.",
+                |interface, width| {
+                    let previous = self.settings.chat_density;
+                    egui::ComboBox::from_id_salt("chat_density")
+                        .width(width)
+                        .selected_text(match previous {
+                            crate::chat_layout::ChatDensity::Comfortable => "Обычная",
+                            crate::chat_layout::ChatDensity::Compact => "Компактная",
+                        })
+                        .show_ui(interface, |interface| {
+                            for (density, label) in [
+                                (crate::chat_layout::ChatDensity::Comfortable, "Обычная"),
+                                (crate::chat_layout::ChatDensity::Compact, "Компактная"),
+                            ] {
+                                interface.selectable_value(
+                                    &mut self.settings.chat_density,
+                                    density,
+                                    label,
+                                );
+                            }
+                        });
+                    previous != self.settings.chat_density
+                },
+            ) {
+                self.settings_changed_at = Some(Instant::now());
+            }
+        });
         settings_ui::section(interface, "Запуск и закрытие", |interface| {
             let mut startup = crate::desktop_integration::startup_enabled();
             let startup_changed = settings_ui::row(
