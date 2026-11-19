@@ -20,6 +20,13 @@ use tokio::{
 const ALPN: &[u8] = b"campfire/room/2";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
+
+pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
+    Ok(Endpoint::builder(presets::Minimal)
+        .clear_ip_transports()
+        .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))?)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Invite {
     pub version: u8,
@@ -292,7 +299,7 @@ async fn run_room_service(
         Err(error) => return Err(error.into()),
     };
     let builder = if local {
-        Endpoint::builder(presets::Minimal)
+        loopback_endpoint_builder()?
     } else {
         Endpoint::builder(presets::N0)
     };
@@ -999,12 +1006,13 @@ mod tests {
     }
     #[tokio::test]
     async fn discarded_link_does_not_emit_room_events() {
-        let host = Endpoint::builder(presets::Minimal)
+        let host = loopback_endpoint_builder()
+            .unwrap()
             .alpns(vec![ALPN.to_vec()])
             .bind()
             .await
             .unwrap();
-        let guest = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+        let guest = loopback_endpoint_builder().unwrap().bind().await.unwrap();
         let hello = |endpoint: &Endpoint, name: &str| RoomMessage::Hello {
             secret: "local room".into(),
             member: Member {
@@ -1017,6 +1025,9 @@ mod tests {
         };
         let (events, mut incoming) = mpsc::channel(8);
         let host_addr = host.addr();
+        let addresses: Vec<_> = host_addr.ip_addrs().collect();
+        assert_eq!(addresses.len(), 1);
+        assert!(addresses[0].ip().is_loopback());
         let host_hello = hello(&host, "Host");
         let handshake = tokio::spawn(async move {
             let connection = host.accept().await.unwrap().await.unwrap();
