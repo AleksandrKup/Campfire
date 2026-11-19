@@ -149,6 +149,7 @@ impl eframe::App for Campfire {
                 || self.room_dialog
                 || self.file_drop.pending.is_some()
                 || self.chat.history_search.is_open()
+                || self.all_history.is_open()
                 || self.chat.attachments.is_open()
                 || self.call.incoming_call.is_some()
                 || self.friend_request.is_some();
@@ -233,6 +234,17 @@ impl eframe::App for Campfire {
         {
             self.actions.push(Action::JumpToMessage {
                 room_id: room_id.clone(),
+                message_id,
+            });
+        }
+        if self.call.incoming_call.is_none()
+            && self.friend_request.is_none()
+            && let Some((room_id, message_id)) =
+                self.all_history
+                    .show(interface.ctx(), &self.paths.chats, self.room.id.as_deref())
+        {
+            self.actions.push(Action::JumpToMessage {
+                room_id,
                 message_id,
             });
         }
