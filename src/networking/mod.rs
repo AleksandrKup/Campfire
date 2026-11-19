@@ -1,4 +1,5 @@
 pub(crate) mod contacts;
+pub(crate) mod errors;
 pub(crate) mod files;
 pub(crate) mod room;
 

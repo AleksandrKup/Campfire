@@ -35,8 +35,13 @@ pub(super) fn connect_to_member(
         .await;
         let error = match result {
             Ok(Ok(())) => return,
-            Ok(Err(error)) => format!("Подключение: {error:#}"),
-            Err(_) => "Время подключения истекло".into(),
+            Ok(Err(error)) => format!(
+                "Подключение: {}",
+                crate::networking::errors::message(&error)
+            ),
+            Err(_) => crate::networking::errors::ConnectionFailure::TimedOut
+                .message()
+                .into(),
         };
         let _ = internal.send(InternalRoomEvent::Failed(id, error)).await;
     });

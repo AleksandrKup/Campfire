@@ -204,16 +204,13 @@ async fn run_contact_service(
                                         });
                                     }
                                 }
-                                Err(_) => {
+                                Err(error) => {
+                                    let _ = events.send(Event::Status(format!("Звонок не начался: {}", crate::networking::errors::message(&error))));
                                     if let Some(call_id) = call_id {
                                         let _ = events.send(Event::CallFailed {
                                             id: friend.address.id.to_string(),
                                             call_id,
                                         });
-                                    } else {
-                                        let _ = events.send(Event::Status(format!(
-                                            "{} сейчас недоступен", friend.name,
-                                        )));
                                     }
                                 }
                             }
