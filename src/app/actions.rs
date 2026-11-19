@@ -106,6 +106,7 @@ impl Campfire {
                         self.call.deafened = !self.call.deafened;
                     }
                     Action::ShowShare => {
+                        self.share_preview.take();
                         let (sender, receiver) = std::sync::mpsc::channel();
                         self.source_loading = Some(receiver);
                         self.sources.clear();
@@ -117,6 +118,7 @@ impl Campfire {
                         self.selected_source = 0;
                         self.share_dialog = true;
                     }
+                    Action::PreviewShare => self.start_share_preview(),
                     Action::StartShare => self.start_share()?,
                     Action::StopShare => self.stop_share(),
                     Action::Watch(id) => self.watch_stream(id)?,

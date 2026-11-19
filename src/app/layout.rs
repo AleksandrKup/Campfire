@@ -253,6 +253,7 @@ impl Campfire {
                             "Нет доступных экранов или окон"
                         });
                     } else {
+                        let previous_source = self.selected_source;
                         egui::ComboBox::from_id_salt("share_source")
                             .width(430.0)
                             .selected_text(&self.sources[self.selected_source].0)
@@ -265,6 +266,10 @@ impl Campfire {
                                     );
                                 }
                             });
+                        if previous_source != self.selected_source {
+                            self.share_preview.take();
+                        }
+                        self.draw_share_preview(interface);
                         interface.add_space(10.0);
                         interface.label("Частота кадров");
                         interface.horizontal(|interface| {
@@ -295,12 +300,34 @@ impl Campfire {
                             "Передавать звук демонстрации",
                         );
                         interface.add_space(12.0);
-                        if interface.button(submit).clicked() {
-                            self.actions.push(Action::StartShare);
-                        }
+                        let preview_pending = matches!(
+                            self.share_preview,
+                            Some(super::share_preview::SharePreview::Loading(_))
+                        );
+                        interface.horizontal(|interface| {
+                            let preview_label = if self.share_preview.is_some() {
+                                "Обновить предпросмотр"
+                            } else {
+                                "Предпросмотр"
+                            };
+                            if interface
+                                .add_enabled(!preview_pending, egui::Button::new(preview_label))
+                                .clicked()
+                            {
+                                self.actions.push(Action::PreviewShare);
+                            }
+                            if interface
+                                .add_enabled(!preview_pending, egui::Button::new(submit))
+                                .clicked()
+                            {
+                                self.actions.push(Action::StartShare);
+                            }
+                        });
                     }
                 });
-            self.share_dialog &= open;
+            if !open {
+                self.close_share_dialog();
+            }
         }
         if self.settings_dialog {
             self.draw_settings(context);

@@ -5,6 +5,10 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use std::sync::{Arc, atomic::Ordering, mpsc};
 use tokio::sync::{oneshot, watch};
+
+mod preview;
+pub use preview::PreviewCapture;
+
 pub type Source = moq_video::capture::Source;
 pub fn sources() -> Result<Vec<(String, Source)>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
