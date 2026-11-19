@@ -63,6 +63,17 @@ impl ChatState {
 }
 
 impl Campfire {
+    pub(super) fn open_all_history(&mut self) {
+        self.chat.history_search.close();
+        self.all_history.open(
+            self.settings
+                .rooms
+                .iter()
+                .map(|room| (room.id.clone(), room.name.clone()))
+                .collect(),
+        );
+    }
+
     pub(super) fn send_message(&mut self) {
         if self.chat.draft.trim().is_empty() && self.chat.media_picker.selected().is_none() {
             return;

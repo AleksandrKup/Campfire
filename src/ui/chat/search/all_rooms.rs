@@ -1,0 +1,509 @@
+mod archive;
+
+use super::{ChatSearch, Query};
+use crate::ui::theme::{MUTED, RED, SURFACE};
+use archive::{ArchiveHit, ArchiveKey, ArchivePage};
+use eframe::egui::{self, RichText};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+enum JobResult {
+    Page(ArchivePage),
+    Context(Vec<crate::networking::room::ChatMessage>),
+}
+enum SearchAction {
+    Select(Box<ArchiveHit>),
+    Back,
+    Newer,
+    Older(ArchiveKey),
+    Context,
+    Jump,
+}
+
+struct Selection {
+    hit: ArchiveHit,
+    context: Option<Vec<crate::networking::room::ChatMessage>>,
+}
+
+#[derive(Default)]
+pub(crate) struct AllRoomsSearch {
+    open: bool,
+    focus: bool,
+    show_filters: bool,
+    query: Query,
+    names: HashMap<String, String>,
+    changed_at: Option<Instant>,
+    cursors: Vec<ArchiveKey>,
+    page: Option<ArchivePage>,
+    selection: Option<Selection>,
+    worker: Option<mpsc::Receiver<Result<JobResult, String>>>,
+    cancelled: Option<Arc<AtomicBool>>,
+    error: Option<String>,
+    reset_results_scroll: bool,
+    reset_context_scroll: bool,
+}
+
+impl Drop for AllRoomsSearch {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+impl AllRoomsSearch {
+    pub(crate) fn open(&mut self, names: HashMap<String, String>) {
+        self.cancel();
+        self.open = true;
+        self.focus = true;
+        self.names = names;
+        self.changed_at = Some(Instant::now());
+        self.cursors.clear();
+        self.page = None;
+        self.selection = None;
+        self.error = None;
+    }
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+    fn close(&mut self) {
+        self.cancel();
+        self.open = false;
+        self.selection = None;
+    }
+    fn cancel(&mut self) {
+        if let Some(cancelled) = self.cancelled.take() {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+        self.worker = None;
+    }
+    fn poll(&mut self) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        let result = match worker.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("Поиск прерван".into()),
+        };
+        self.worker = None;
+        self.cancelled = None;
+        match result {
+            Ok(JobResult::Page(page)) => {
+                self.page = Some(page);
+                self.reset_results_scroll = true;
+            }
+            Ok(JobResult::Context(messages)) => {
+                if let Some(selection) = &mut self.selection {
+                    selection.context = Some(messages);
+                    self.reset_context_scroll = true;
+                }
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+    fn spawn(
+        &mut self,
+        context: &egui::Context,
+        task: impl FnOnce(Arc<AtomicBool>) -> Result<JobResult, String> + Send + 'static,
+    ) {
+        self.cancel();
+        self.error = None;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = cancelled.clone();
+        let (sender, receiver) = mpsc::channel();
+        let repaint = context.clone();
+        match std::thread::Builder::new()
+            .name("campfire-history-search".into())
+            .spawn(move || {
+                let _ = sender.send(task(worker_cancelled));
+                repaint.request_repaint();
+            }) {
+            Ok(_) => {
+                self.worker = Some(receiver);
+                self.cancelled = Some(cancelled);
+            }
+            Err(_) => self.error = Some("Не удалось запустить поиск".into()),
+        }
+    }
+    fn search(&mut self, context: &egui::Context, directory: &Path) {
+        self.changed_at = None;
+        self.page = None;
+        self.selection = None;
+        let directory = directory.to_owned();
+        let names = self.names.clone();
+        let query = self.query.clone();
+        let before = self.cursors.last().cloned();
+        self.spawn(context, move |cancelled| {
+            archive::scan(&directory, &names, &query, before.as_ref(), &cancelled)
+                .map(JobResult::Page)
+        });
+    }
+    pub(crate) fn show(
+        &mut self,
+        context: &egui::Context,
+        directory: &Path,
+        current_room: Option<&str>,
+    ) -> Option<(String, String)> {
+        if !self.open {
+            return None;
+        }
+        self.poll();
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("all_rooms_history_search"))
+            .backdrop_color(egui::Color32::from_black_alpha(145))
+            .frame(
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .corner_radius(16)
+                    .inner_margin(20),
+            )
+            .show(context, |interface| {
+                self.draw_dialog(interface, context, directory, current_room, &mut close)
+            });
+        let should_close = modal.should_close();
+        let mut jump = None;
+        if let Some(action) = modal.inner {
+            match action {
+                SearchAction::Select(hit) => {
+                    self.selection = Some(Selection {
+                        hit: *hit,
+                        context: None,
+                    });
+                    self.reset_context_scroll = true;
+                }
+                SearchAction::Back => {
+                    self.cancel();
+                    self.selection = None;
+                }
+                SearchAction::Newer => {
+                    self.cursors.pop();
+                    self.search(context, directory);
+                }
+                SearchAction::Older(key) => {
+                    self.cursors.push(key);
+                    self.search(context, directory);
+                }
+                SearchAction::Context => {
+                    if let Some(selection) = &self.selection {
+                        let directory = directory.to_owned();
+                        let hit = selection.hit.clone();
+                        self.spawn(context, move |cancelled| {
+                            archive::context(&directory, &hit, &cancelled).map(JobResult::Context)
+                        });
+                    }
+                }
+                SearchAction::Jump => {
+                    if let Some(selection) = &self.selection {
+                        jump = Some((
+                            selection.hit.room_id().to_owned(),
+                            selection.hit.message.id.clone(),
+                        ));
+                        close = true;
+                    }
+                }
+            }
+        }
+        if close || should_close {
+            self.close();
+        }
+        jump
+    }
+    fn draw_dialog(
+        &mut self,
+        interface: &mut egui::Ui,
+        context: &egui::Context,
+        directory: &Path,
+        current_room: Option<&str>,
+        close: &mut bool,
+    ) -> Option<SearchAction> {
+        interface.set_width((context.content_rect().width() - 70.0).clamp(440.0, 760.0));
+        interface.horizontal(|interface| {
+            interface.heading("Поиск по всем комнатам");
+            *close = interface.button("Закрыть").on_hover_text("Esc").clicked();
+        });
+        let old_query = self.query.clone();
+        let mut refresh = false;
+        interface.horizontal(|interface| {
+            let field = interface.add(
+                egui::TextEdit::singleline(&mut self.query.text)
+                    .char_limit(256)
+                    .desired_width((interface.available_width() - 180.0).max(200.0))
+                    .hint_text("Текст сообщения или имя файла"),
+            );
+            if self.focus {
+                field.request_focus();
+                self.focus = false;
+            }
+            refresh =
+                field.lost_focus() && interface.input(|input| input.key_pressed(egui::Key::Enter));
+            if interface.button("Фильтры").clicked() {
+                self.show_filters = !self.show_filters;
+            }
+            refresh |= interface.button("Обновить").clicked();
+        });
+        if self.show_filters {
+            ChatSearch::draw_filters(interface, &mut self.query);
+        }
+        if old_query != self.query {
+            self.cancel();
+            self.changed_at = Some(Instant::now());
+            self.cursors.clear();
+            self.selection = None;
+            self.page = None;
+            self.error = None;
+        }
+        if refresh {
+            self.cursors.clear();
+            self.changed_at = Some(Instant::now() - Duration::from_secs(1));
+        }
+        let active = !self.query.text.trim().is_empty() || self.query.active_filters() > 0;
+        if active
+            && self
+                .changed_at
+                .is_some_and(|changed| changed.elapsed() >= Duration::from_millis(300))
+        {
+            self.search(context, directory);
+        }
+        if self.changed_at.is_some() {
+            context.request_repaint_after(Duration::from_millis(100));
+        }
+        if !active {
+            interface.label("Введите слова или задайте фильтры. Поиск работает по сохранённым сообщениям на этом ПК.");
+            return None;
+        }
+        if let Some(error) = &self.error {
+            interface.colored_label(RED, error);
+        }
+        if self.worker.is_some() {
+            interface.spinner();
+            interface.label("Читаем сохранённую историю…");
+        }
+        if let Some(selection) = &self.selection {
+            let reset_scroll = std::mem::take(&mut self.reset_context_scroll);
+            self.draw_selection(interface, selection, current_room, reset_scroll)
+        } else {
+            self.draw_page(interface)
+        }
+    }
+
+    fn draw_page(&mut self, interface: &mut egui::Ui) -> Option<SearchAction> {
+        let page = self.page.as_ref()?;
+        interface.label(format!(
+            "Найдено: {} · страница {}",
+            page.total,
+            self.cursors.len() + 1
+        ));
+        if page.skipped_lines > 0 || page.unavailable_files > 0 {
+            interface.colored_label(
+                MUTED,
+                format!(
+                    "Пропущено повреждённых строк: {}; недоступно файлов: {}",
+                    page.skipped_lines, page.unavailable_files
+                ),
+            );
+        }
+        if page.hits.is_empty() {
+            interface.label("Ничего не найдено");
+        }
+        let mut action = None;
+        let mut results = egui::ScrollArea::vertical()
+            .id_salt("all_history_results")
+            .max_height((interface.ctx().content_rect().height() - 320.0).clamp(120.0, 380.0));
+        if std::mem::take(&mut self.reset_results_scroll) {
+            results = results.vertical_scroll_offset(0.0);
+        }
+        results.show(interface, |interface| {
+            for hit in &page.hits {
+                let snippet: String = hit
+                    .message
+                    .text
+                    .chars()
+                    .take(120)
+                    .map(|character| {
+                        if character.is_whitespace() {
+                            ' '
+                        } else {
+                            character
+                        }
+                    })
+                    .collect();
+                let label = format!(
+                    "{} · {} · {}",
+                    hit.room_name,
+                    hit.message.name,
+                    if snippet.is_empty() {
+                        hit.message
+                            .attachment
+                            .as_ref()
+                            .map_or("Сообщение", |file| file.name.as_str())
+                    } else {
+                        &snippet
+                    }
+                );
+                if interface
+                    .add(
+                        egui::Button::new(label)
+                            .wrap()
+                            .min_size(egui::vec2(interface.available_width(), 32.0)),
+                    )
+                    .clicked()
+                {
+                    action = Some(SearchAction::Select(Box::new(hit.clone())));
+                }
+            }
+        });
+        interface.horizontal(|interface| {
+            if interface
+                .add_enabled(!self.cursors.is_empty(), egui::Button::new("Новее"))
+                .clicked()
+            {
+                action = Some(SearchAction::Newer);
+            }
+            if interface
+                .add_enabled(page.has_older, egui::Button::new("Старее"))
+                .clicked()
+                && let Some(last) = page.hits.last()
+            {
+                action = Some(SearchAction::Older(last.key.clone()));
+            }
+        });
+        action
+    }
+    fn draw_selection(
+        &self,
+        interface: &mut egui::Ui,
+        selection: &Selection,
+        current_room: Option<&str>,
+        reset_scroll: bool,
+    ) -> Option<SearchAction> {
+        let mut action = None;
+        interface.horizontal(|interface| {
+            if interface.button("К результатам").clicked() {
+                action = Some(SearchAction::Back);
+            }
+            if interface
+                .add_enabled(
+                    self.worker.is_none(),
+                    egui::Button::new("Показать контекст"),
+                )
+                .clicked()
+            {
+                action = Some(SearchAction::Context);
+            }
+            if current_room == Some(selection.hit.room_id())
+                && interface.button("Перейти в чат").clicked()
+            {
+                action = Some(SearchAction::Jump);
+            }
+        });
+        interface.label(RichText::new(&selection.hit.room_name).strong());
+        let message_height = (interface.ctx().content_rect().height() - 360.0).clamp(
+            100.0,
+            if selection.context.is_some() {
+                380.0
+            } else {
+                180.0
+            },
+        );
+        egui::ScrollArea::vertical()
+            .id_salt("all_history_message")
+            .min_scrolled_height(message_height)
+            .max_height(message_height)
+            .auto_shrink([false, false])
+            .show(interface, |interface| {
+                let messages = selection
+                    .context
+                    .as_deref()
+                    .unwrap_or(std::slice::from_ref(&selection.hit.message));
+                for message in messages {
+                    let selected = message.id == selection.hit.message.id
+                        && message.author == selection.hit.message.author;
+                    let time = crate::ui::message_time::format_message_time(
+                        message.timestamp,
+                        jiff::tz::TimeZone::system(),
+                    );
+                    let heading = interface.label(
+                        RichText::new(format!(
+                            "{} · {time}{}",
+                            message.name,
+                            if selected {
+                                " · найденное сообщение"
+                            } else {
+                                ""
+                            }
+                        ))
+                        .strong(),
+                    );
+                    if selected && reset_scroll {
+                        heading.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    super::super::formatting::show(interface, &message.text);
+                    if let Some(attachment) = &message.attachment {
+                        interface.label(format!("Файл: {}", attachment.name));
+                    }
+                    if let Some(media) = &message.media {
+                        interface.label(media.name());
+                    }
+                    interface.separator();
+                }
+            });
+        action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    #[test]
+    #[ignore = "Explicit saved-history GUI fixture; synthetic messages, no room connection or microphone"]
+    fn all_history_ui_fixture() -> anyhow::Result<()> {
+        crate::validate_ui_fixture_directory()?;
+        let paths = crate::storage::DataPaths::initialize()?;
+        let rooms = ["1".repeat(64), "2".repeat(64)];
+        let mut before = Vec::new();
+        for (room_index, room_id) in rooms.iter().enumerate() {
+            let path = paths.chats.join(format!("{room_id}.jsonl"));
+            let mut file = std::fs::File::create(&path)?;
+            for index in 0..70 {
+                let message = crate::networking::room::ChatMessage {
+                    id: format!("message-{index}"),
+                    author: "synthetic-author".into(),
+                    name: "Тестовый участник".into(),
+                    text: format!("Костёр: сообщение {index} из комнаты {}", room_index + 1),
+                    timestamp: 1_795_000_000 + index,
+                    attachment: None,
+                    media: None,
+                    reply_to: None,
+                };
+                serde_json::to_writer(&mut file, &message)?;
+                file.write_all(b"\n")?;
+            }
+            drop(file);
+            before.push((path.clone(), std::fs::read(&path)?));
+        }
+        let settings = serde_json::json!({"name":"History fixture","close_to_tray":false,"rooms":[
+            {"id":rooms[0],"name":"Первая комната","invite":""},
+            {"id":rooms[1],"name":"Вторая комната","invite":""}
+        ]});
+        std::fs::write(
+            paths.settings.join("settings.json"),
+            serde_json::to_vec(&settings)?,
+        )?;
+        crate::run_interface(paths.clone())?;
+        for (path, bytes) in before {
+            anyhow::ensure!(std::fs::read(path)? == bytes, "Search modified history");
+        }
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(paths.settings.join("settings.json"))?)?;
+        anyhow::ensure!(settings["last_invite"] == "", "Search joined a room");
+        Ok(())
+    }
+}
