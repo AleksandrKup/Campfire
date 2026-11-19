@@ -79,12 +79,24 @@ pub struct Member {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Presence {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub voice: bool,
     pub muted: bool,
     pub deafened: bool,
     pub sharing: bool,
     pub speaking: bool,
     pub system_audio: bool,
+}
+
+pub(crate) fn normalized_display_name(value: &str) -> Option<String> {
+    let visible: String = value
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(40)
+        .collect();
+    let trimmed = visible.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {

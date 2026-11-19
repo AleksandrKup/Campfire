@@ -239,7 +239,11 @@ pub(super) async fn run_room_service(
                         let _ = sender.try_send(RoomMessage::Watch(enabled));
                     }
                 }
-                Some(Command::Presence(presence)) => {
+                Some(Command::Presence(mut presence)) => {
+                    presence.display_name = presence.display_name.as_deref().and_then(super::normalized_display_name);
+                    if let Some(name) = &presence.display_name {
+                        own.name.clone_from(name);
+                    }
                     own.presence = presence.clone();
                     for (_, _, sender) in peers.values() {
                         let _ = sender.try_send(RoomMessage::Presence(presence.clone()));
@@ -520,8 +524,12 @@ pub(super) async fn run_room_service(
                         viewers.remove(&id);
                     }
                 }
-                InternalRoomEvent::Received(id, RoomMessage::Presence(presence)) => {
+                InternalRoomEvent::Received(id, RoomMessage::Presence(mut presence)) => {
                     if let Some((member, _, _)) = peers.get_mut(&id) {
+                        presence.display_name = presence.display_name.as_deref().and_then(super::normalized_display_name);
+                        if let Some(name) = &presence.display_name {
+                            member.name.clone_from(name);
+                        }
                         member.presence = presence;
                     }
                     let mut members = vec![own.clone()];
