@@ -8,6 +8,7 @@ impl Campfire {
     pub(super) fn poll_events(&mut self) {
         self.poll_contacts();
         self.poll_history_retention();
+        self.reconcile_unread_after_cleanup();
         self.apply_audio_device_preferences();
         self.poll_pending_share();
         if let Some(receiver) = &self.source_loading
@@ -241,6 +242,14 @@ impl Campfire {
                         self.status.clear();
                     }
                     let received_at = room::timestamp();
+                    if let Some(room_id) = &self.room.id
+                        && self
+                            .settings
+                            .read_markers
+                            .receive(room_id, &message, &self.room.own_id)
+                    {
+                        self.settings_changed_at.get_or_insert_with(Instant::now);
+                    }
                     if let Some(room) = &self.room.id
                         && let Err(error) = self.history_storage.append(room, &message, received_at)
                     {

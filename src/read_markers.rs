@@ -1,0 +1,151 @@
+use crate::{history::MessageKey, networking::room::ChatMessage};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct RoomMarker {
+    last_read: Option<MessageKey>,
+    first_unread: Option<MessageKey>,
+    unread: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ReadMarkers {
+    rooms: HashMap<String, RoomMarker>,
+}
+
+impl ReadMarkers {
+    pub(crate) fn count(&self, room: &str) -> u64 {
+        self.rooms.get(room).map_or(0, |marker| marker.unread)
+    }
+    pub(crate) fn first(&self, room: &str) -> Option<&MessageKey> {
+        self.rooms.get(room)?.first_unread.as_ref()
+    }
+
+    // The caller has already authenticated and deduplicated this message.
+    // Arrival order, rather than the sender's wall clock, defines the marker.
+    pub(crate) fn receive(&mut self, room: &str, message: &ChatMessage, own_id: &str) -> bool {
+        if message.author == own_id {
+            return false;
+        }
+        let marker = self.rooms.entry(room.into()).or_default();
+        if marker.unread == 0 {
+            marker.first_unread = Some(MessageKey::from(message));
+        }
+        marker.unread = marker.unread.saturating_add(1);
+        true
+    }
+
+    pub(crate) fn read_all(&mut self, room: &str, last_message: Option<&ChatMessage>) -> bool {
+        let replacement = RoomMarker {
+            last_read: last_message.map(MessageKey::from),
+            ..Default::default()
+        };
+        let marker = self.rooms.entry(room.into()).or_default();
+        if *marker == replacement {
+            return false;
+        }
+        *marker = replacement;
+        true
+    }
+
+    pub(crate) fn reconcile(&mut self, room: &str, messages: &[ChatMessage], own_id: &str) -> bool {
+        let Some(existing) = self.rooms.get(room) else {
+            // A profile created before this feature starts with its saved
+            // history read. Only subsequently received messages are new.
+            return self.read_all(room, messages.last());
+        };
+        if existing.unread == 0 {
+            return self.read_all(room, messages.last());
+        }
+        let mut replacement = existing.clone();
+        let start = existing
+            .first_unread
+            .as_ref()
+            .and_then(|key| messages.iter().position(|message| key.matches(message)))
+            .or_else(|| {
+                existing
+                    .last_read
+                    .as_ref()
+                    .and_then(|key| messages.iter().position(|message| key.matches(message)))
+                    .map(|index| index + 1)
+            })
+            .unwrap_or(0);
+        let mut unread = messages[start..]
+            .iter()
+            .filter(|message| message.author != own_id);
+        replacement.first_unread = unread.next().map(MessageKey::from);
+        replacement.unread = if replacement.first_unread.is_some() {
+            1 + unread.count() as u64
+        } else {
+            0
+        };
+        if replacement.unread == 0 {
+            replacement.last_read = messages.last().map(MessageKey::from);
+        }
+        if replacement == *existing {
+            return false;
+        }
+        self.rooms.insert(room.into(), replacement);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn message(author: &str, id: &str, timestamp: u64) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            author: author.into(),
+            name: author.into(),
+            text: id.into(),
+            timestamp,
+            attachment: None,
+            media: None,
+            reply_to: None,
+        }
+    }
+    #[test]
+    fn markers_survive_restart_room_switches_and_sender_clock_changes() {
+        let old = message("friend", "old", 100);
+        let first = message("friend", "first", 9_000_000);
+        let own = message("self", "own", 300);
+        let second = message("friend", "second", 1);
+        let mut markers = ReadMarkers::default();
+        markers.reconcile("room-a", std::slice::from_ref(&old), "self");
+        assert_eq!(markers.count("room-a"), 0);
+        markers.receive("room-a", &first, "self");
+        assert!(!markers.receive("room-a", &own, "self"));
+        markers.receive("room-a", &second, "self");
+        markers.receive("room-b", &message("other", "same-first-id", 0), "self");
+        let mut restored: ReadMarkers =
+            serde_json::from_slice(&serde_json::to_vec(&markers).unwrap()).unwrap();
+        restored.reconcile("room-a", &[old, first.clone(), own, second.clone()], "self");
+        assert_eq!(restored.count("room-a"), 2);
+        assert!(restored.first("room-a").unwrap().matches(&first));
+        assert_eq!(restored.count("room-b"), 1);
+        restored.read_all("room-a", Some(&second));
+        assert_eq!(restored.count("room-a"), 0);
+        assert!(restored.first("room-a").is_none());
+        assert_eq!(restored.count("room-b"), 1);
+    }
+    #[test]
+    fn retained_history_rebases_a_deleted_boundary_without_marking_remaining_messages_read() {
+        let old = message("friend", "read", 0);
+        let first = message("friend", "unread-1", 1);
+        let second = message("friend", "unread-2", 2);
+        let mut markers = ReadMarkers::default();
+        markers.read_all("room", Some(&old));
+        markers.receive("room", &first, "self");
+        markers.receive("room", &second, "self");
+        markers.reconcile("room", std::slice::from_ref(&second), "self");
+        assert_eq!(markers.count("room"), 1);
+        assert!(markers.first("room").unwrap().matches(&second));
+        markers.reconcile("room", &[], "self");
+        assert_eq!(markers.count("room"), 0);
+        assert!(markers.first("room").is_none());
+    }
+}

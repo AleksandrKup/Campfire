@@ -121,6 +121,7 @@ impl Campfire {
     }
     pub(super) fn load_room_history(&mut self, room_id: &str) {
         self.chat.history_room = Some(room_id.into());
+        self.chat.history_own_id.clone_from(&self.room.own_id);
         match self.history_storage.load(room_id) {
             Ok(records) => {
                 for record in records {
@@ -142,6 +143,16 @@ impl Campfire {
                         self.chat.downloaded.insert(attachment.id.clone(), path);
                     }
                     self.chat.messages.push(message);
+                }
+                if self.settings.read_markers.reconcile(
+                    room_id,
+                    &self.chat.messages,
+                    &self.chat.history_own_id,
+                ) {
+                    self.settings_changed_at.get_or_insert_with(Instant::now);
+                }
+                if let Some(key) = self.settings.read_markers.first(room_id) {
+                    self.chat.message_scroll_target = Some(key.id().into());
                 }
             }
             Err(error) => {

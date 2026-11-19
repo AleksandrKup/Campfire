@@ -191,6 +191,7 @@ impl Campfire {
                         }
                     }
                     Action::Send => self.send_message(),
+                    Action::MarkRoomRead(room_id) => self.mark_room_read(&room_id),
                     Action::ReplyTo(reference) => {
                         if self.room.id.is_some() && self.room.handle.is_some() {
                             if reference.is_valid() {

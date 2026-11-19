@@ -21,6 +21,7 @@ mod parser_mutations;
 mod profile_backup;
 mod profile_import;
 mod profile_presence;
+mod read_markers;
 mod steam;
 mod storage;
 mod talk_shortcut;

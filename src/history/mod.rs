@@ -13,10 +13,18 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct MessageKey {
     author: String,
     id: String,
+}
+impl MessageKey {
+    pub(crate) fn matches(&self, message: &ChatMessage) -> bool {
+        self.author == message.author && self.id == message.id
+    }
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
 }
 impl From<&ChatMessage> for MessageKey {
     fn from(message: &ChatMessage) -> Self {
