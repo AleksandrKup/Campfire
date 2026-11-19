@@ -14,6 +14,8 @@ mod ui_bits;
 mod video;
 mod video_gl;
 mod video_wire;
+#[cfg(test)]
+mod voice_probe;
 mod window_preferences;
 
 fn main() {

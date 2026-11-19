@@ -37,6 +37,10 @@
 
 - Требуются Windows, Rust MSVC и Visual Studio C++ Build Tools с Windows SDK.
 - Обычная сборка для проверки: ./build.ps1 -SkipInstall.
+- При общем target для нескольких worktree не полагаться на свежесть бинарника
+  только по завершению Cargo: принудительно пересобрать пакет campfire при смене
+  дерева (сохраняя кэш зависимостей), проверить состав тестового EXE. Прогон
+  с нулём подходящих тестов не считать подтверждением аппаратной проверки.
 - ./install.ps1 по умолчанию устанавливает в D:\ProgramFiles\Campfire;
   на другом ПК передать -InstallDirectory со своим каталогом.
 - Запускать cargo fmt --check, cargo clippy --all-targets --locked -- -D warnings,
