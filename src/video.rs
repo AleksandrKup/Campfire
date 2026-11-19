@@ -10,8 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const MAX_PACKET: usize = 16 * 1024 * 1024;
-const HEADER: usize = 45;
+pub const MAX_VIDEO_PACKET_BYTES: usize = 16 * 1024 * 1024;
+const VIDEO_HEADER_BYTES: usize = 45;
 pub const MAX_PIXELS: u64 = 4096 * 2160;
 
 pub fn validate_dimensions(width: u32, height: u32) -> Result<()> {
@@ -31,7 +31,7 @@ pub fn validate_dimensions(width: u32, height: u32) -> Result<()> {
 }
 
 #[derive(Clone)]
-pub struct Packet {
+pub struct EncodedVideoPacket {
     pub session: u64,
     pub sequence: u64,
     pub timestamp: u64,
@@ -40,14 +40,14 @@ pub struct Packet {
     pub keyframe: bool,
     pub payload: Bytes,
 }
-impl Packet {
+impl EncodedVideoPacket {
     pub fn pack(&self) -> Result<Bytes> {
         validate_dimensions(self.width, self.height)?;
         ensure!(
-            self.payload.len() + HEADER <= MAX_PACKET,
+            self.payload.len() + VIDEO_HEADER_BYTES <= MAX_VIDEO_PACKET_BYTES,
             "Слишком большой видеопакет"
         );
-        let mut bytes = BytesMut::with_capacity(HEADER + self.payload.len());
+        let mut bytes = BytesMut::with_capacity(VIDEO_HEADER_BYTES + self.payload.len());
         bytes.extend_from_slice(b"CFV2");
         bytes.put_u64(self.session);
         bytes.put_u64(self.sequence);
@@ -61,7 +61,9 @@ impl Packet {
     }
     pub fn parse(bytes: Bytes) -> Result<Self> {
         ensure!(
-            bytes.len() >= HEADER && bytes.len() <= MAX_PACKET && &bytes[..4] == b"CFV2",
+            bytes.len() >= VIDEO_HEADER_BYTES
+                && bytes.len() <= MAX_VIDEO_PACKET_BYTES
+                && &bytes[..4] == b"CFV2",
             "Неизвестный формат трансляции"
         );
         ensure!(
@@ -75,7 +77,7 @@ impl Packet {
             width: u32::from_be_bytes(bytes[28..32].try_into()?),
             height: u32::from_be_bytes(bytes[32..36].try_into()?),
             keyframe: bytes[36] != 0,
-            payload: bytes.slice(HEADER..),
+            payload: bytes.slice(VIDEO_HEADER_BYTES..),
         };
         validate_dimensions(packet.width, packet.height)?;
         ensure!(
@@ -89,26 +91,37 @@ impl Packet {
 pub fn is_keyframe(bytes: &[u8]) -> bool {
     bytes
         .windows(4)
-        .any(|w| w[..3] == [0, 0, 1] && w[3] & 31 == 5)
+        .any(|byte_window| byte_window[..3] == [0, 0, 1] && byte_window[3] & 31 == 5)
 }
 
-pub struct Encoder {
+pub struct VideoEncoder {
     inner: encode::Encoder,
     session: u64,
     sequence: u64,
     width: u32,
     height: u32,
 }
-impl Encoder {
-    pub fn new(width: u32, height: u32, fps: u32, mbps: u32) -> Result<Self> {
+impl VideoEncoder {
+    pub fn new(
+        width: u32,
+        height: u32,
+        frames_per_second: u32,
+        megabits_per_second: u32,
+    ) -> Result<Self> {
         validate_dimensions(width, height)?;
-        ensure!([30, 60].contains(&fps), "Выбери 30 или 60 кадров/с");
-        let mut config = encode::Config::new(width, height, moq_video::Rate::new(fps, 1)?);
+        ensure!(
+            [30, 60].contains(&frames_per_second),
+            "Выбери 30 или 60 кадров/с"
+        );
+        let mut config =
+            encode::Config::new(width, height, moq_video::Rate::new(frames_per_second, 1)?);
         config.kind = encode::Kind::Hardware;
         config.bitrate = Some(moq_net::bandwidth::Rate::from_bps(
-            u64::from(mbps) * 1_000_000,
+            u64::from(megabits_per_second) * 1_000_000,
         ));
-        config.gop = encode::Gop::Keyframe { interval: fps / 2 };
+        config.gop = encode::Gop::Keyframe {
+            interval: frames_per_second / 2,
+        };
         let inner = encode::Encoder::new(&config).context("Аппаратный видеокодер недоступен")?;
         Ok(Self {
             inner,
@@ -126,7 +139,7 @@ impl Encoder {
         frames
             .into_iter()
             .map(|frame| {
-                let packet = Packet {
+                let packet = EncodedVideoPacket {
                     session: self.session,
                     sequence: self.sequence,
                     timestamp: frame.timestamp.as_micros().try_into()?,
@@ -146,19 +159,19 @@ impl Encoder {
     }
 }
 
-pub struct Decoded {
+pub struct DecodedVideoFrame {
     pub id: u64,
     pub pixels: I420,
 }
 
-pub struct Decoder {
+pub struct VideoDecoder {
     inner: Option<decode::Decoder>,
     session: Option<u64>,
     last: Option<u64>,
     waiting_key: bool,
     id: u64,
 }
-impl Decoder {
+impl VideoDecoder {
     pub fn new() -> Self {
         Self {
             inner: None,
@@ -168,10 +181,12 @@ impl Decoder {
             id: 0,
         }
     }
-    pub fn decode(&mut self, bytes: Bytes) -> Result<Vec<Arc<Decoded>>> {
-        let packet = Packet::parse(bytes)?;
+    pub fn decode(&mut self, bytes: Bytes) -> Result<Vec<Arc<DecodedVideoFrame>>> {
+        let packet = EncodedVideoPacket::parse(bytes)?;
         if self.session != Some(packet.session)
-            || self.last.is_some_and(|last| packet.sequence != last + 1)
+            || self
+                .last
+                .is_some_and(|last| last.checked_add(1) != Some(packet.sequence))
         {
             self.waiting_key = true;
         }
@@ -211,7 +226,7 @@ impl Decoder {
                 );
                 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
                 self.id += 1;
-                Ok(Arc::new(Decoded {
+                Ok(Arc::new(DecodedVideoFrame {
                     id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
                     pixels: frame.surface.into_i420()?,
                 }))
@@ -221,43 +236,43 @@ impl Decoder {
 }
 
 #[derive(Default)]
-pub struct Stats {
+pub struct StreamStatistics {
     pub frames: AtomicU64,
-    pub fps: AtomicU64,
+    pub frames_per_second: AtomicU64,
     pub width: AtomicU64,
     pub height: AtomicU64,
 }
-impl Stats {
+impl StreamStatistics {
     pub fn label(&self) -> String {
         format!(
             "{}×{} · {} кадров/с",
             self.width.load(Ordering::Relaxed),
             self.height.load(Ordering::Relaxed),
-            self.fps.load(Ordering::Relaxed)
+            self.frames_per_second.load(Ordering::Relaxed)
         )
     }
 }
 
 pub struct Player {
     sender: Option<mpsc::SyncSender<(Bytes, Instant)>>,
-    latest: Arc<Mutex<Option<Arc<Decoded>>>>,
-    pub stats: Arc<Stats>,
+    latest: Arc<Mutex<Option<Arc<DecodedVideoFrame>>>>,
+    pub stats: Arc<StreamStatistics>,
     pub errors: mpsc::Receiver<String>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Player {
     pub fn new() -> Self {
-        let (sender, rx) = mpsc::sync_channel::<(Bytes, Instant)>(16);
+        let (sender, receiver) = mpsc::sync_channel::<(Bytes, Instant)>(16);
         let latest = Arc::new(Mutex::new(None));
         let output = latest.clone();
-        let stats = Arc::new(Stats::default());
+        let stats = Arc::new(StreamStatistics::default());
         let counters = stats.clone();
-        let (error_tx, errors) = mpsc::channel();
+        let (error_sender, errors) = mpsc::channel();
         let thread = std::thread::spawn(move || {
-            let mut decoder = Decoder::new();
+            let mut decoder = VideoDecoder::new();
             let mut interval = Instant::now();
             let mut count = 0;
-            while let Ok((bytes, arrival)) = rx.recv() {
+            while let Ok((bytes, arrival)) = receiver.recv() {
                 if arrival.elapsed() > Duration::from_millis(150) {
                     decoder.waiting_key = true;
                     continue;
@@ -276,7 +291,7 @@ impl Player {
                             *output.lock().unwrap() = Some(frame);
                         }
                         if interval.elapsed() >= Duration::from_secs(1) {
-                            counters.fps.store(
+                            counters.frames_per_second.store(
                                 (count as f64 / interval.elapsed().as_secs_f64()).round() as u64,
                                 Ordering::Relaxed,
                             );
@@ -285,9 +300,9 @@ impl Player {
                         }
                     }
                     Err(error) => {
-                        decoder = Decoder::new();
+                        decoder = VideoDecoder::new();
                         eprintln!("video decode: {error:#}");
-                        let _ = error_tx.send(
+                        let _ = error_sender.send(
                             "Не удалось прочитать видеопоток. Ожидаем следующий ключевой кадр"
                                 .into(),
                         );
@@ -308,7 +323,7 @@ impl Player {
             let _ = sender.try_send((bytes, Instant::now()));
         }
     }
-    pub fn take_latest(&self) -> Option<Arc<Decoded>> {
+    pub fn take_latest(&self) -> Option<Arc<DecodedVideoFrame>> {
         self.latest.lock().unwrap().take()
     }
 }
@@ -325,8 +340,27 @@ impl Drop for Player {
 mod tests {
     use super::*;
     #[test]
+    fn maximum_sequence_does_not_overflow_decoder() {
+        let mut decoder = VideoDecoder::new();
+        decoder.session = Some(1);
+        decoder.last = Some(u64::MAX);
+        let packet = EncodedVideoPacket {
+            session: 1,
+            sequence: 0,
+            timestamp: 0,
+            width: 1920,
+            height: 1080,
+            keyframe: false,
+            payload: Bytes::from_static(&[0, 0, 1, 0x41]),
+        }
+        .pack()
+        .unwrap();
+        assert!(decoder.decode(packet).unwrap().is_empty());
+        assert!(decoder.waiting_key);
+    }
+    #[test]
     fn video_packets_preserve_native_resolution_and_reject_bad_headers() {
-        let packet = Packet {
+        let packet = EncodedVideoPacket {
             session: 1,
             sequence: 0,
             timestamp: 0,
@@ -336,7 +370,7 @@ mod tests {
             payload: Bytes::from_static(&[0, 0, 0, 1, 0x65, 1, 2]),
         };
         let bytes = packet.pack().unwrap();
-        let read = Packet::parse(bytes).unwrap();
+        let read = EncodedVideoPacket::parse(bytes).unwrap();
         assert_eq!((read.width, read.height), (3840, 2160));
         assert!(read.keyframe);
         assert!(validate_dimensions(7680, 4320).is_err());
@@ -348,18 +382,19 @@ mod tests {
     fn hardware_4k60_roundtrip_benchmark() {
         let size = moq_video::Size::new(3840, 2160);
         let mut pixels = vec![128; I420::len(size).unwrap()];
-        for (i, pixel) in pixels[..(3840 * 2160)].iter_mut().enumerate() {
-            *pixel = ((i / 3840 + i % 3840) % 200 + 16) as u8;
+        for (frame_index, pixel) in pixels[..(3840 * 2160)].iter_mut().enumerate() {
+            *pixel = ((frame_index / 3840 + frame_index % 3840) % 200 + 16) as u8;
         }
         let surface = moq_video::Surface::I420(I420::new(size, pixels).unwrap());
-        let mut encoder = Encoder::new(3840, 2160, 60, 40).unwrap();
-        let mut decoder = Decoder::new();
+        let mut encoder = VideoEncoder::new(3840, 2160, 60, 40).unwrap();
+        let mut decoder = VideoDecoder::new();
         let start = Instant::now();
         let mut decoded = 0;
         let mut packets = 0;
         let mut frame = Frame::new(surface, moq_net::Timestamp::from_micros(0).unwrap());
-        for i in 0..180u64 {
-            frame.timestamp = moq_net::Timestamp::from_micros(i * 1_000_000 / 60).unwrap();
+        for frame_index in 0..180u64 {
+            frame.timestamp =
+                moq_net::Timestamp::from_micros(frame_index * 1_000_000 / 60).unwrap();
             for bytes in encoder.encode(&frame).unwrap() {
                 packets += 1;
                 for frame in decoder.decode(bytes).unwrap() {
@@ -425,9 +460,9 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         let player = Player::new();
         let stats = player.stats.clone();
-        let (stop_tx, stop_rx) = mpsc::channel();
+        let (stop_sender, stop_receiver) = mpsc::channel();
         let receiver = std::thread::spawn(move || {
-            while stop_rx.try_recv().is_err() {
+            while stop_receiver.try_recv().is_err() {
                 if let Ok((_, bytes)) = viewer.screen_events.recv_timeout(Duration::from_millis(20))
                 {
                     player.submit(bytes);
@@ -439,19 +474,20 @@ mod tests {
         });
         let size = moq_video::Size::new(3840, 2160);
         let mut pixels = vec![128; I420::len(size).unwrap()];
-        for (i, pixel) in pixels[..3840 * 2160].iter_mut().enumerate() {
-            *pixel = ((i / 3840 + i % 3840) % 200 + 16) as u8;
+        for (frame_index, pixel) in pixels[..3840 * 2160].iter_mut().enumerate() {
+            *pixel = ((frame_index / 3840 + frame_index % 3840) % 200 + 16) as u8;
         }
         let mut frame = Frame::new(
             moq_video::Surface::I420(I420::new(size, pixels).unwrap()),
             moq_net::Timestamp::from_micros(0).unwrap(),
         );
-        let mut encoder = Encoder::new(3840, 2160, 60, 40).unwrap();
+        let mut encoder = VideoEncoder::new(3840, 2160, 60, 40).unwrap();
         let started = Instant::now();
-        for i in 0..180u64 {
-            let due = started + Duration::from_nanos(i * 1_000_000_000 / 60);
+        for frame_index in 0..180u64 {
+            let due = started + Duration::from_nanos(frame_index * 1_000_000_000 / 60);
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
-            frame.timestamp = moq_net::Timestamp::from_micros(i * 1_000_000 / 60).unwrap();
+            frame.timestamp =
+                moq_net::Timestamp::from_micros(frame_index * 1_000_000 / 60).unwrap();
             for packet in encoder.encode(&frame).unwrap() {
                 host.screen.blocking_send(packet).unwrap();
             }
@@ -466,11 +502,11 @@ mod tests {
         let decoded = stats.frames.load(Ordering::Relaxed);
         eprintln!(
             "4K60 P2P: {decoded}/180 frames; measured {} fps; {}×{}",
-            stats.fps.load(Ordering::Relaxed),
+            stats.frames_per_second.load(Ordering::Relaxed),
             stats.width.load(Ordering::Relaxed),
             stats.height.load(Ordering::Relaxed)
         );
-        stop_tx.send(()).unwrap();
+        stop_sender.send(()).unwrap();
         receiver.join().unwrap();
         assert_eq!(
             (

@@ -12,9 +12,9 @@ use std::{
     },
 };
 use tokio::sync::mpsc;
-const RATE: u32 = 16_000;
-const SAMPLES: usize = 320;
-struct Voice {
+const VOICE_SAMPLE_RATE: u32 = 16_000;
+const VOICE_SAMPLES_PER_PACKET: usize = 320;
+struct PlaybackChannel {
     samples: VecDeque<[f32; 2]>,
     current: [f32; 2],
     sequence: Option<u64>,
@@ -23,7 +23,7 @@ struct Voice {
     rate: u32,
     gain: f32,
 }
-impl Default for Voice {
+impl Default for PlaybackChannel {
     fn default() -> Self {
         Self {
             samples: VecDeque::new(),
@@ -31,12 +31,12 @@ impl Default for Voice {
             sequence: None,
             session: 0,
             phase: 0.0,
-            rate: RATE,
+            rate: VOICE_SAMPLE_RATE,
             gain: 1.0,
         }
     }
 }
-type Mixer = Arc<Mutex<HashMap<String, Voice>>>;
+type Mixer = Arc<Mutex<HashMap<String, PlaybackChannel>>>;
 pub struct Audio {
     input: Option<Stream>,
     _output: Stream,
@@ -45,7 +45,7 @@ pub struct Audio {
     pub deafened: Arc<AtomicBool>,
     pub level: Arc<AtomicU32>,
     pub errors: std::sync::mpsc::Receiver<String>,
-    error_tx: std::sync::mpsc::Sender<String>,
+    error_sender: std::sync::mpsc::Sender<String>,
 }
 impl Audio {
     pub fn open(output_id: &str) -> Result<Self> {
@@ -61,36 +61,39 @@ impl Audio {
         let muted = Arc::new(AtomicBool::new(true));
         let deafened = Arc::new(AtomicBool::new(false));
         let level = Arc::new(AtomicU32::new(0));
-        let (error_tx, errors) = std::sync::mpsc::channel();
-        let tx = error_tx.clone();
-        let mut playback = Playback {
+        let (error_sender, errors) = std::sync::mpsc::channel();
+        let sender = error_sender.clone();
+        let mut playback = OutputMixer {
             mixer: mixer.clone(),
             deafened: deafened.clone(),
             output_rate: config.sample_rate(),
             channels: config.channels() as usize,
         };
-        let error = move |e: cpal::Error| {
-            if e.kind() != cpal::ErrorKind::Xrun {
-                let _ = tx.send("Не удалось воспроизвести звук. Проверь устройство вывода".into());
+        let error = move |error: cpal::Error| {
+            if error.kind() != cpal::ErrorKind::Xrun {
+                let _ =
+                    sender.send("Не удалось воспроизвести звук. Проверь устройство вывода".into());
             }
         };
         let stream = match config.sample_format() {
             SampleFormat::F32 => output.build_output_stream(
                 config.config(),
-                move |data: &mut [f32], _: &_| playback.fill(data, |x| x),
+                move |data: &mut [f32], _: &_| playback.render_output(data, |sample| sample),
                 error,
                 None,
             )?,
             SampleFormat::I16 => output.build_output_stream(
                 config.config(),
-                move |data: &mut [i16], _: &_| playback.fill(data, |x| (x * 32767.0) as i16),
+                move |data: &mut [i16], _: &_| {
+                    playback.render_output(data, |sample| (sample * 32767.0) as i16)
+                },
                 error,
                 None,
             )?,
             SampleFormat::U16 => output.build_output_stream(
                 config.config(),
                 move |data: &mut [u16], _: &_| {
-                    playback.fill(data, |x| ((x + 1.0) * 32767.5) as u16)
+                    playback.render_output(data, |sample| ((sample + 1.0) * 32767.5) as u16)
                 },
                 error,
                 None,
@@ -106,7 +109,7 @@ impl Audio {
             deafened,
             level,
             errors,
-            error_tx,
+            error_sender,
         })
     }
     pub fn microphone(
@@ -128,11 +131,11 @@ impl Audio {
         }
         .context("Микрофон не найден")?;
         let config = input.default_input_config()?;
-        let mut capture = Capture {
+        let mut capture = MicrophonePacketizer {
             phase: 0,
             rate: config.sample_rate(),
             channels: config.channels() as usize,
-            pending: Vec::with_capacity(SAMPLES),
+            pending: Vec::with_capacity(VOICE_SAMPLES_PER_PACKET),
             sequence: 0,
             session: rand::random(),
             sender,
@@ -140,28 +143,32 @@ impl Audio {
             deafened: self.deafened.clone(),
             level: self.level.clone(),
         };
-        let tx = self.error_tx.clone();
-        let error = move |e: cpal::Error| {
-            if e.kind() != cpal::ErrorKind::Xrun {
-                let _ = tx.send("Микрофон недоступен. Проверь подключение устройства".into());
+        let sender = self.error_sender.clone();
+        let error = move |error: cpal::Error| {
+            if error.kind() != cpal::ErrorKind::Xrun {
+                let _ = sender.send("Микрофон недоступен. Проверь подключение устройства".into());
             }
         };
         let stream = match config.sample_format() {
             SampleFormat::F32 => input.build_input_stream(
                 config.config(),
-                move |data: &[f32], _: &_| capture.push(data, |x| x),
+                move |data: &[f32], _: &_| capture.packetize_input(data, |sample| sample),
                 error,
                 None,
             )?,
             SampleFormat::I16 => input.build_input_stream(
                 config.config(),
-                move |data: &[i16], _: &_| capture.push(data, |x| x as f32 / 32768.0),
+                move |data: &[i16], _: &_| {
+                    capture.packetize_input(data, |sample| sample as f32 / 32768.0)
+                },
                 error,
                 None,
             )?,
             SampleFormat::U16 => input.build_input_stream(
                 config.config(),
-                move |data: &[u16], _: &_| capture.push(data, |x| (x as f32 - 32768.0) / 32768.0),
+                move |data: &[u16], _: &_| {
+                    capture.packetize_input(data, |sample| (sample as f32 - 32768.0) / 32768.0)
+                },
                 error,
                 None,
             )?,
@@ -175,20 +182,26 @@ impl Audio {
         if bytes.len() != 656 || self.deafened.load(Ordering::Relaxed) {
             return;
         }
-        let samples = bytes[16..].as_chunks::<2>().0.iter().map(|b| {
-            let value = i16::from_le_bytes(*b) as f32 / 32768.0;
+        let samples = bytes[16..].as_chunks::<2>().0.iter().map(|sample_bytes| {
+            let value = i16::from_le_bytes(*sample_bytes) as f32 / 32768.0;
             [value, value]
         });
-        self.push(peer, bytes, RATE, SAMPLES, samples);
+        self.push(
+            peer,
+            bytes,
+            VOICE_SAMPLE_RATE,
+            VOICE_SAMPLES_PER_PACKET,
+            samples,
+        );
     }
     pub fn receive_system(&self, peer: &str, bytes: &[u8]) {
         if bytes.len() != 980 || &bytes[..4] != b"CFA2" || self.deafened.load(Ordering::Relaxed) {
             return;
         }
-        let samples = bytes[20..].as_chunks::<4>().0.iter().map(|b| {
+        let samples = bytes[20..].as_chunks::<4>().0.iter().map(|sample_bytes| {
             [
-                i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
-                i16::from_le_bytes([b[2], b[3]]) as f32 / 32768.0,
+                i16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as f32 / 32768.0,
+                i16::from_le_bytes([sample_bytes[2], sample_bytes[3]]) as f32 / 32768.0,
             ]
         });
         self.push(format!("screen:{peer}"), &bytes[4..], 48_000, 240, samples);
@@ -252,15 +265,16 @@ impl Audio {
     pub fn ringtone(&self) {
         if let Ok(mut mixer) = self.mixer.lock() {
             let samples = (0..57_600)
-                .map(|i| {
-                    let t = i as f32 / 48_000.0;
-                    let pulse = if t < 0.35 || (0.55..0.9).contains(&t) {
+                .map(|sample_index| {
+                    let elapsed_seconds = sample_index as f32 / 48_000.0;
+                    let pulse = if elapsed_seconds < 0.35 || (0.55..0.9).contains(&elapsed_seconds)
+                    {
                         1.0
                     } else {
                         0.0
                     };
-                    let value = ((t * 440.0 * std::f32::consts::TAU).sin()
-                        + (t * 480.0 * std::f32::consts::TAU).sin())
+                    let value = ((elapsed_seconds * 440.0 * std::f32::consts::TAU).sin()
+                        + (elapsed_seconds * 480.0 * std::f32::consts::TAU).sin())
                         * 0.07
                         * pulse;
                     [value, value]
@@ -268,7 +282,7 @@ impl Audio {
                 .collect();
             mixer.insert(
                 "__ring".into(),
-                Voice {
+                PlaybackChannel {
                     samples,
                     rate: 48_000,
                     ..Default::default()
@@ -277,7 +291,7 @@ impl Audio {
         }
     }
 }
-struct Capture {
+struct MicrophonePacketizer {
     phase: u32,
     rate: u32,
     channels: usize,
@@ -289,8 +303,8 @@ struct Capture {
     deafened: Arc<AtomicBool>,
     level: Arc<AtomicU32>,
 }
-impl Capture {
-    fn push<T: Copy>(&mut self, data: &[T], convert: impl Fn(T) -> f32) {
+impl MicrophonePacketizer {
+    fn packetize_input<T: Copy>(&mut self, data: &[T], convert: impl Fn(T) -> f32) {
         if self.muted.load(Ordering::Relaxed) || self.deafened.load(Ordering::Relaxed) {
             self.pending.clear();
             self.level.store(0, Ordering::Relaxed);
@@ -298,13 +312,14 @@ impl Capture {
         }
         let mut peak = 0.0f32;
         for frame in data.chunks_exact(self.channels) {
-            let mono = frame.iter().map(|&x| convert(x)).sum::<f32>() / self.channels as f32;
+            let mono =
+                frame.iter().map(|&sample| convert(sample)).sum::<f32>() / self.channels as f32;
             peak = peak.max(mono.abs());
-            self.phase += RATE;
+            self.phase += VOICE_SAMPLE_RATE;
             while self.phase >= self.rate {
                 self.phase -= self.rate;
                 self.pending.push((mono.clamp(-1.0, 1.0) * 32767.0) as i16);
-                if self.pending.len() == SAMPLES {
+                if self.pending.len() == VOICE_SAMPLES_PER_PACKET {
                     let mut packet = Vec::with_capacity(656);
                     packet.extend_from_slice(&self.session.to_be_bytes());
                     packet.extend_from_slice(&self.sequence.to_be_bytes());
@@ -319,14 +334,14 @@ impl Capture {
         self.level.store(peak.to_bits(), Ordering::Relaxed);
     }
 }
-struct Playback {
+struct OutputMixer {
     mixer: Mixer,
     deafened: Arc<AtomicBool>,
     output_rate: u32,
     channels: usize,
 }
-impl Playback {
-    fn fill<T: Copy>(&mut self, data: &mut [T], convert: impl Fn(f32) -> T) {
+impl OutputMixer {
+    fn render_output<T: Copy>(&mut self, data: &mut [T], convert: impl Fn(f32) -> T) {
         let Ok(mut voices) = self.mixer.try_lock() else {
             data.fill(convert(0.0));
             return;
@@ -363,21 +378,23 @@ pub fn devices() -> (DeviceList, DeviceList) {
     let host = cpal::default_host();
     let inputs = host
         .input_devices()
-        .map(|d| {
-            d.filter_map(|d| Some((d.id().ok()?.to_string(), d.to_string())))
+        .map(|device| {
+            device
+                .filter_map(|device| Some((device.id().ok()?.to_string(), device.to_string())))
                 .collect()
         })
         .unwrap_or_default();
     let outputs = host
         .output_devices()
-        .map(|d| {
-            d.filter_map(|d| Some((d.id().ok()?.to_string(), d.to_string())))
+        .map(|device| {
+            device
+                .filter_map(|device| Some((device.id().ok()?.to_string(), device.to_string())))
                 .collect()
         })
         .unwrap_or_default();
     (inputs, outputs)
 }
-pub fn ptt_pressed() -> bool {
+pub fn push_to_talk_pressed() -> bool {
     #[cfg(windows)]
     {
         unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x77) < 0 }
@@ -392,9 +409,9 @@ mod tests {
     use super::*;
     #[test]
     fn capture_resamples_and_mute_blocks_transmission() {
-        let (sender, mut rx) = mpsc::channel(8);
+        let (sender, mut receiver) = mpsc::channel(8);
         let muted = Arc::new(AtomicBool::new(false));
-        let mut capture = Capture {
+        let mut capture = MicrophonePacketizer {
             phase: 0,
             rate: 48_000,
             channels: 2,
@@ -406,16 +423,16 @@ mod tests {
             deafened: Arc::new(AtomicBool::new(false)),
             level: Arc::new(AtomicU32::new(0)),
         };
-        capture.push(&vec![0.5f32; 1920], |x| x);
-        let packet = rx.try_recv().unwrap();
+        capture.packetize_input(&vec![0.5f32; 1920], |sample| sample);
+        let packet = receiver.try_recv().unwrap();
         assert_eq!(packet.len(), 656);
         assert_eq!(
             i16::from_le_bytes(packet[16..18].try_into().unwrap()),
             16383
         );
         muted.store(true, Ordering::Relaxed);
-        capture.push(&vec![0.5; 1920], |x| x);
-        assert!(rx.try_recv().is_err());
+        capture.packetize_input(&vec![0.5; 1920], |sample| sample);
+        assert!(receiver.try_recv().is_err());
     }
     #[test]
     fn stream_volume_is_independent_of_voice() {
@@ -423,7 +440,7 @@ mod tests {
         for (key, gain, rate) in [("voice", 1.0, 16_000), ("screen:friend", 0.0, 48_000)] {
             mixer.lock().unwrap().insert(
                 key.into(),
-                Voice {
+                PlaybackChannel {
                     samples: std::iter::repeat_n([0.25, 0.5], 960).collect(),
                     gain,
                     rate,
@@ -432,22 +449,22 @@ mod tests {
             );
         }
         let deafened = Arc::new(AtomicBool::new(false));
-        let mut playback = Playback {
+        let mut playback = OutputMixer {
             mixer: mixer.clone(),
             deafened: deafened.clone(),
             output_rate: 16_000,
             channels: 2,
         };
         let mut output = vec![0.0; 16];
-        playback.fill(&mut output, |x| x);
+        playback.render_output(&mut output, |sample| sample);
         assert_eq!(output[0], 0.25);
         assert_eq!(output[1], 0.5);
         mixer.lock().unwrap().get_mut("screen:friend").unwrap().gain = 1.0;
-        playback.fill(&mut output, |x| x);
+        playback.render_output(&mut output, |sample| sample);
         assert_eq!(output[0], 0.5);
         assert_eq!(output[1], 1.0);
         deafened.store(true, Ordering::Relaxed);
-        playback.fill(&mut output, |x| x);
-        assert!(output.iter().all(|&x| x == 0.0));
+        playback.render_output(&mut output, |sample| sample);
+        assert!(output.iter().all(|&sample| sample == 0.0));
     }
 }

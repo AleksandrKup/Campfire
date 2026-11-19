@@ -1,4 +1,4 @@
-use crate::video::Decoded;
+use crate::video::DecodedVideoFrame;
 use eframe::{
     egui,
     glow::{self, HasContext},
@@ -13,24 +13,24 @@ pub struct Renderer {
 }
 struct Resources {
     program: glow::Program,
-    vao: glow::VertexArray,
+    vertex_array: glow::VertexArray,
     textures: [glow::Texture; 3],
     size: [u32; 2],
     last: u64,
 }
 impl Renderer {
-    pub fn show(&self, ui: &mut egui::Ui, frame: Arc<Decoded>, size: egui::Vec2) {
-        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    pub fn show(&self, interface: &mut egui::Ui, frame: Arc<DecodedVideoFrame>, size: egui::Vec2) {
+        let (rect, _) = interface.allocate_exact_size(size, egui::Sense::hover());
         let state = self.resources.clone();
-        ui.painter().add(egui::PaintCallback {
+        interface.painter().add(egui::PaintCallback {
             rect,
             callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| {
-                let gl = painter.gl();
+                let graphics_context = painter.gl();
                 let Ok(mut state) = state.lock() else {
                     return;
                 };
                 if state.is_none() {
-                    match Resources::new(gl) {
+                    match Resources::new(graphics_context) {
                         Ok(resources) => *state = Some(resources),
                         Err(error) => {
                             eprintln!("video renderer: {error}");
@@ -39,142 +39,135 @@ impl Renderer {
                     }
                 }
                 if let Some(resources) = state.as_mut() {
-                    resources.paint(gl, &frame);
+                    resources.paint(graphics_context, &frame);
                 }
             })),
         });
     }
-    pub fn destroy(&mut self, gl: &glow::Context) {
+    pub fn destroy(&mut self, graphics_context: &glow::Context) {
         if let Some(resources) = self.resources.lock().unwrap().take() {
             unsafe {
-                gl.delete_program(resources.program);
-                gl.delete_vertex_array(resources.vao);
+                graphics_context.delete_program(resources.program);
+                graphics_context.delete_vertex_array(resources.vertex_array);
                 for texture in resources.textures {
-                    gl.delete_texture(texture);
+                    graphics_context.delete_texture(texture);
                 }
             }
         }
     }
 }
 impl Resources {
-    fn new(gl: &glow::Context) -> Result<Self, String> {
+    fn new(graphics_context: &glow::Context) -> Result<Self, String> {
         unsafe {
-            let program = gl.create_program()?;
+            let program = graphics_context.create_program()?;
             let sources = [
                 (
                     glow::VERTEX_SHADER,
-                    r#"#version 330 core
-out vec2 uv;
-void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);uv=vec2(p.x,1.0-p.y);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}
-"#,
+                    include_str!("../assets/shaders/video.vert"),
                 ),
                 (
                     glow::FRAGMENT_SHADER,
-                    r#"#version 330 core
-in vec2 uv;out vec4 color;uniform sampler2D planeY;uniform sampler2D planeU;uniform sampler2D planeV;
-uniform vec3 offset;uniform vec3 coeffR;uniform vec3 coeffG;uniform vec3 coeffB;
-void main(){vec3 yuv=vec3(texture(planeY,uv).r,texture(planeU,uv).r,texture(planeV,uv).r)-offset;
-color=vec4(clamp(vec3(dot(coeffR,yuv),dot(coeffG,yuv),dot(coeffB,yuv)),0.0,1.0),1.0);}
-"#,
+                    include_str!("../assets/shaders/video.frag"),
                 ),
             ];
             for (kind, source) in sources {
-                let shader = gl.create_shader(kind)?;
-                gl.shader_source(shader, source);
-                gl.compile_shader(shader);
-                if !gl.get_shader_compile_status(shader) {
-                    let error = gl.get_shader_info_log(shader);
-                    gl.delete_shader(shader);
-                    gl.delete_program(program);
+                let shader = graphics_context.create_shader(kind)?;
+                graphics_context.shader_source(shader, source);
+                graphics_context.compile_shader(shader);
+                if !graphics_context.get_shader_compile_status(shader) {
+                    let error = graphics_context.get_shader_info_log(shader);
+                    graphics_context.delete_shader(shader);
+                    graphics_context.delete_program(program);
                     return Err(error);
                 }
-                gl.attach_shader(program, shader);
-                gl.delete_shader(shader);
+                graphics_context.attach_shader(program, shader);
+                graphics_context.delete_shader(shader);
             }
-            gl.link_program(program);
-            if !gl.get_program_link_status(program) {
-                let error = gl.get_program_info_log(program);
-                gl.delete_program(program);
+            graphics_context.link_program(program);
+            if !graphics_context.get_program_link_status(program) {
+                let error = graphics_context.get_program_info_log(program);
+                graphics_context.delete_program(program);
                 return Err(error);
             }
-            let vao = gl.create_vertex_array()?;
+            let vertex_array = graphics_context.create_vertex_array()?;
             let textures = [
-                gl.create_texture()?,
-                gl.create_texture()?,
-                gl.create_texture()?,
+                graphics_context.create_texture()?,
+                graphics_context.create_texture()?,
+                graphics_context.create_texture()?,
             ];
             Ok(Self {
                 program,
-                vao,
+                vertex_array,
                 textures,
                 size: [0, 0],
                 last: 0,
             })
         }
     }
-    fn paint(&mut self, gl: &glow::Context, frame: &Decoded) {
+    fn paint(&mut self, graphics_context: &glow::Context, frame: &DecodedVideoFrame) {
         unsafe {
             let pixels = &frame.pixels;
             let width = pixels.width();
             let height = pixels.height();
-            gl.use_program(Some(self.program));
-            gl.bind_vertex_array(Some(self.vao));
-            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            graphics_context.use_program(Some(self.program));
+            graphics_context.bind_vertex_array(Some(self.vertex_array));
+            graphics_context.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             for (index, plane) in [pixels.y(), pixels.u(), pixels.v()].into_iter().enumerate() {
-                gl.active_texture(glow::TEXTURE0 + index as u32);
-                gl.bind_texture(glow::TEXTURE_2D, Some(self.textures[index]));
-                let (w, h) = if index == 0 {
+                graphics_context.active_texture(glow::TEXTURE0 + index as u32);
+                graphics_context.bind_texture(glow::TEXTURE_2D, Some(self.textures[index]));
+                let (plane_width, plane_height) = if index == 0 {
                     (width, height)
                 } else {
                     (width / 2, height / 2)
                 };
                 if self.size != [width, height] {
-                    gl.tex_parameter_i32(
+                    graphics_context.tex_parameter_i32(
                         glow::TEXTURE_2D,
                         glow::TEXTURE_MIN_FILTER,
                         glow::LINEAR as i32,
                     );
-                    gl.tex_parameter_i32(
+                    graphics_context.tex_parameter_i32(
                         glow::TEXTURE_2D,
                         glow::TEXTURE_MAG_FILTER,
                         glow::LINEAR as i32,
                     );
-                    gl.tex_parameter_i32(
+                    graphics_context.tex_parameter_i32(
                         glow::TEXTURE_2D,
                         glow::TEXTURE_WRAP_S,
                         glow::CLAMP_TO_EDGE as i32,
                     );
-                    gl.tex_parameter_i32(
+                    graphics_context.tex_parameter_i32(
                         glow::TEXTURE_2D,
                         glow::TEXTURE_WRAP_T,
                         glow::CLAMP_TO_EDGE as i32,
                     );
-                    gl.tex_image_2d(
+                    graphics_context.tex_image_2d(
                         glow::TEXTURE_2D,
                         0,
                         glow::R8 as i32,
-                        w as i32,
-                        h as i32,
+                        plane_width as i32,
+                        plane_height as i32,
                         0,
                         glow::RED,
                         glow::UNSIGNED_BYTE,
                         glow::PixelUnpackData::Slice(Some(plane)),
                     );
                 } else if self.last != frame.id {
-                    gl.tex_sub_image_2d(
+                    graphics_context.tex_sub_image_2d(
                         glow::TEXTURE_2D,
                         0,
                         0,
                         0,
-                        w as i32,
-                        h as i32,
+                        plane_width as i32,
+                        plane_height as i32,
                         glow::RED,
                         glow::UNSIGNED_BYTE,
                         glow::PixelUnpackData::Slice(Some(plane)),
                     );
                 }
-                gl.uniform_1_i32(
-                    gl.get_uniform_location(self.program, ["planeY", "planeU", "planeV"][index])
+                graphics_context.uniform_1_i32(
+                    graphics_context
+                        .get_uniform_location(self.program, ["planeY", "planeU", "planeV"][index])
                         .as_ref(),
                     index as i32,
                 );
@@ -184,50 +177,58 @@ color=vec4(clamp(vec3(dot(coeffR,yuv),dot(coeffG,yuv),dot(coeffB,yuv)),0.0,1.0),
             let color = pixels
                 .color()
                 .unwrap_or_else(|| moq_video::Color::infer(pixels.size()));
-            let full = matches!(
+            let full_range = matches!(
                 color,
                 moq_video::Color::Bt601Full | moq_video::Color::Bt709Full
             );
-            let hd = !matches!(
+            let uses_bt709 = !matches!(
                 color,
                 moq_video::Color::Bt601Full | moq_video::Color::Bt601Limited
             );
-            let (kr, kb) = if hd {
+            let (red_luma_weight, blue_luma_weight) = if uses_bt709 {
                 (0.2126f32, 0.0722f32)
             } else {
                 (0.299f32, 0.114f32)
             };
-            let kg = 1.0 - kr - kb;
-            let y = if full { 1.0 } else { 255.0 / 219.0 };
-            let chroma = if full { 1.0 } else { 255.0 / 224.0 };
-            gl.uniform_3_f32(
-                gl.get_uniform_location(self.program, "offset").as_ref(),
-                if full { 0.0 } else { 16.0 / 255.0 },
+            let green_luma_weight = 1.0 - red_luma_weight - blue_luma_weight;
+            let luma_scale = if full_range { 1.0 } else { 255.0 / 219.0 };
+            let chroma = if full_range { 1.0 } else { 255.0 / 224.0 };
+            graphics_context.uniform_3_f32(
+                graphics_context
+                    .get_uniform_location(self.program, "offset")
+                    .as_ref(),
+                if full_range { 0.0 } else { 16.0 / 255.0 },
                 128.0 / 255.0,
                 128.0 / 255.0,
             );
-            gl.uniform_3_f32(
-                gl.get_uniform_location(self.program, "coeffR").as_ref(),
-                y,
+            graphics_context.uniform_3_f32(
+                graphics_context
+                    .get_uniform_location(self.program, "coeffR")
+                    .as_ref(),
+                luma_scale,
                 0.0,
-                2.0 * (1.0 - kr) * chroma,
+                2.0 * (1.0 - red_luma_weight) * chroma,
             );
-            gl.uniform_3_f32(
-                gl.get_uniform_location(self.program, "coeffG").as_ref(),
-                y,
-                -2.0 * kb * (1.0 - kb) / kg * chroma,
-                -2.0 * kr * (1.0 - kr) / kg * chroma,
+            graphics_context.uniform_3_f32(
+                graphics_context
+                    .get_uniform_location(self.program, "coeffG")
+                    .as_ref(),
+                luma_scale,
+                -2.0 * blue_luma_weight * (1.0 - blue_luma_weight) / green_luma_weight * chroma,
+                -2.0 * red_luma_weight * (1.0 - red_luma_weight) / green_luma_weight * chroma,
             );
-            gl.uniform_3_f32(
-                gl.get_uniform_location(self.program, "coeffB").as_ref(),
-                y,
-                2.0 * (1.0 - kb) * chroma,
+            graphics_context.uniform_3_f32(
+                graphics_context
+                    .get_uniform_location(self.program, "coeffB")
+                    .as_ref(),
+                luma_scale,
+                2.0 * (1.0 - blue_luma_weight) * chroma,
                 0.0,
             );
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
-            gl.bind_vertex_array(None);
-            gl.use_program(None);
-            gl.active_texture(glow::TEXTURE0);
+            graphics_context.draw_arrays(glow::TRIANGLES, 0, 3);
+            graphics_context.bind_vertex_array(None);
+            graphics_context.use_program(None);
+            graphics_context.active_texture(glow::TEXTURE0);
         }
     }
 }

@@ -52,13 +52,35 @@ pub fn save_json(path: &std::path::Path, value: &impl serde::Serialize) -> anyho
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
-    fs::rename(&temporary, path)?;
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.into());
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_settings_replace_removes_temporary_file() {
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!(
+                "settings-failure-test-{}",
+                crate::network::random_id()
+            ));
+        let destination = directory.join("settings.json");
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(destination.join("keep.txt"), b"preserved").unwrap();
+        assert!(save_json(&destination, &serde_json::json!({"name": "test"})).is_err());
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        assert_eq!(
+            fs::read(destination.join("keep.txt")).unwrap(),
+            b"preserved"
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
     #[test]
     fn portable_data_creation_preserves_chats_and_settings() {
         let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

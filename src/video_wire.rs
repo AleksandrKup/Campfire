@@ -8,7 +8,7 @@ use tokio::{
 
 // Each GOP is an ordered QUIC stream. No per-frame stream handshake or ACK wait.
 // Falling behind discards the whole damaged GOP and resumes at an IDR.
-pub fn send(connection: Connection, mut packets: broadcast::Receiver<Bytes>) {
+pub fn send_stream(connection: Connection, mut packets: broadcast::Receiver<Bytes>) {
     tokio::spawn(async move {
         let mut stream: Option<SendStream> = None;
         loop {
@@ -16,12 +16,12 @@ pub fn send(connection: Connection, mut packets: broadcast::Receiver<Bytes>) {
                 _=connection.closed()=>break,
                 packet=packets.recv()=>match packet {
                     Ok(bytes)=>bytes,
-                    Err(broadcast::error::RecvError::Lagged(_))=>{reset(&mut stream);continue;},
+                    Err(broadcast::error::RecvError::Lagged(_))=>{reset_video_stream(&mut stream);continue;},
                     Err(_)=>break,
                 },
             };
-            let Ok(packet) = crate::video::Packet::parse(bytes.clone()) else {
-                reset(&mut stream);
+            let Ok(packet) = crate::video::EncodedVideoPacket::parse(bytes.clone()) else {
+                reset_video_stream(&mut stream);
                 continue;
             };
             if packet.keyframe {
@@ -32,30 +32,30 @@ pub fn send(connection: Connection, mut packets: broadcast::Receiver<Bytes>) {
                     Ok(stream) => Some(stream),
                     Err(_) => break,
                 };
-                if let Some(send) = &stream {
-                    let _ = send.set_priority(5);
+                if let Some(send_stream) = &stream {
+                    let _ = send_stream.set_priority(5);
                 }
             }
-            let Some(send) = &mut stream else {
+            let Some(send_stream) = &mut stream else {
                 continue;
             };
             let result = tokio::time::timeout(Duration::from_millis(250), async {
-                send.write_u32(bytes.len() as u32).await?;
-                send.write_all(&bytes).await?;
+                send_stream.write_u32(bytes.len() as u32).await?;
+                send_stream.write_all(&bytes).await?;
                 Ok::<(), anyhow::Error>(())
             })
             .await;
             if !matches!(result, Ok(Ok(()))) {
-                reset(&mut stream);
+                reset_video_stream(&mut stream);
             }
         }
-        reset(&mut stream);
+        reset_video_stream(&mut stream);
     });
 }
 
-fn reset(stream: &mut Option<SendStream>) {
-    if let Some(mut send) = stream.take() {
-        let _ = send.reset(2u32.into());
+fn reset_video_stream(stream: &mut Option<SendStream>) {
+    if let Some(mut send_stream) = stream.take() {
+        let _ = send_stream.reset(2u32.into());
     }
 }
 
@@ -64,13 +64,16 @@ pub fn receive(connection: Connection, peer: String, output: mpsc::SyncSender<(S
         while let Ok(mut stream) = connection.accept_uni().await {
             let mut first = true;
             loop {
-                let result =
-                    tokio::time::timeout(Duration::from_millis(750), read(&mut stream)).await;
+                let result = tokio::time::timeout(
+                    Duration::from_millis(750),
+                    read_video_packet(&mut stream),
+                )
+                .await;
                 let Ok(Ok(bytes)) = result else {
                     let _ = stream.stop(2u32.into());
                     break;
                 };
-                let Ok(packet) = crate::video::Packet::parse(bytes.clone()) else {
+                let Ok(packet) = crate::video::EncodedVideoPacket::parse(bytes.clone()) else {
                     let _ = stream.stop(2u32.into());
                     break;
                 };
@@ -86,10 +89,10 @@ pub fn receive(connection: Connection, peer: String, output: mpsc::SyncSender<(S
     });
 }
 
-async fn read(stream: &mut RecvStream) -> anyhow::Result<Bytes> {
+async fn read_video_packet(stream: &mut RecvStream) -> anyhow::Result<Bytes> {
     let length = stream.read_u32().await? as usize;
     anyhow::ensure!(
-        length <= crate::video::MAX_PACKET,
+        length <= crate::video::MAX_VIDEO_PACKET_BYTES,
         "Видеопакет слишком большой"
     );
     let mut bytes = vec![0; length];
