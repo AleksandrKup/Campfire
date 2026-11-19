@@ -40,6 +40,7 @@ pub(crate) struct Settings {
     schema_version: u32,
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
+    close_to_tray: bool,
     name: String,
     input_device: String,
     output_device: String,
@@ -65,6 +66,7 @@ impl Default for Settings {
         Self {
             schema_version: 1,
             extra: HashMap::new(),
+            close_to_tray: true,
             name: String::new(),
             input_device: String::new(),
             output_device: String::new(),
@@ -220,6 +222,8 @@ pub struct Campfire {
     settings_changed_at: Option<Instant>,
     window_preferences: crate::window_preferences::WindowPreferences,
     friend_search: String,
+    desktop: Option<crate::desktop_integration::DesktopIntegration>,
+    exiting: bool,
 }
 impl Campfire {
     pub fn new(
@@ -287,7 +291,16 @@ impl Campfire {
             egui::TextureOptions::LINEAR,
         );
         window_preferences.restore(creation_context);
+        let (desktop, desktop_status) = match crate::desktop_integration::DesktopIntegration::new(
+            creation_context,
+            &creation_context.egui_ctx,
+        ) {
+            Ok(desktop) => (Some(desktop), String::new()),
+            Err(error) => (None, format!("Трей недоступен: {error:#}")),
+        };
         Self {
+            desktop,
+            exiting: false,
             paths,
             settings,
             handle: None,
@@ -302,7 +315,11 @@ impl Campfire {
             invite_output: String::new(),
             invite_input: String::new(),
             draft: String::new(),
-            status,
+            status: [status, desktop_status]
+                .into_iter()
+                .filter(|message| !message.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
             search: String::new(),
             audio: None,
             in_voice: false,
@@ -2444,6 +2461,32 @@ impl Campfire {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(context, |interface| {
                     interface.heading("Профиль");
+                    let mut startup = crate::desktop_integration::startup_enabled();
+                    if interface
+                        .checkbox(&mut startup, "Запускать Campfire с Windows")
+                        .changed()
+                        && let Err(error) = crate::desktop_integration::set_startup(startup)
+                    {
+                        self.status = format!("Не удалось изменить автозапуск: {error:#}");
+                    }
+                    interface.small("После перемещения EXE включи автозапуск заново.");
+                    if interface
+                        .add_enabled(
+                            self.desktop.is_some(),
+                            egui::Checkbox::new(
+                                &mut self.settings.close_to_tray,
+                                "При закрытии окна оставлять в трее",
+                            ),
+                        )
+                        .changed()
+                    {
+                        self.settings_changed_at = Some(Instant::now());
+                    }
+                    if interface.button("Выйти из Campfire").clicked() {
+                        self.exiting = true;
+                        context.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    interface.separator();
                     interface.label("Твоё имя");
                     interface.add(
                         egui::TextEdit::singleline(&mut self.settings.name)
@@ -2491,6 +2534,41 @@ impl Campfire {
 }
 impl eframe::App for Campfire {
     fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
+        let desktop_actions = self
+            .desktop
+            .as_ref()
+            .map(|desktop| desktop.actions())
+            .unwrap_or_default();
+        for action in desktop_actions {
+            match action {
+                crate::desktop_integration::DesktopAction::Show => {
+                    context.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    context.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    context.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                crate::desktop_integration::DesktopAction::Exit => {
+                    self.exiting = true;
+                    context.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                crate::desktop_integration::DesktopAction::ToggleStartup => {
+                    if let Err(error) = crate::desktop_integration::set_startup(
+                        !crate::desktop_integration::startup_enabled(),
+                    ) {
+                        self.status = format!("Не удалось изменить автозапуск: {error:#}");
+                    }
+                }
+            }
+        }
+        if context.input(|input| input.viewport().close_requested())
+            && !self.exiting
+            && self.settings.close_to_tray
+            && self.desktop.is_some()
+        {
+            context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            context.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.window_preferences.flush();
+            self.save_settings();
+        }
         if !self.window_preferences.restore_mode(context) {
             self.window_preferences.observe(frame, self.fullscreen);
         }
