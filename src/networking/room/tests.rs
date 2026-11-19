@@ -43,7 +43,7 @@ fn local_network_room_requires_admission_and_delivers_chat_and_voice_by_ip() {
     let guest = super::start(
         root.join("guest/DataCampfire/Settings"),
         "Guest".into(),
-        Some(invite),
+        Some(invite.clone()),
         NetworkMode::LocalNetwork,
     );
     let Event::AdmissionRequested { id, .. } = event_matching(&host, |event| {
@@ -86,6 +86,29 @@ fn local_network_room_requires_admission_and_delivers_chat_and_voice_by_ip() {
         .unwrap();
     assert_eq!(author, host_id);
     assert_eq!(received, packet);
+    host.stop_and_wait().unwrap();
+    drop(host);
+    let host = super::start(
+        root.join("host/DataCampfire/Settings"),
+        "Host restarted".into(),
+        Some(invite),
+        NetworkMode::LocalNetwork,
+    );
+    let Event::Ready { own_id, .. } =
+        event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(own_id, host_id);
+    super::admission_tests::members(&host, 2);
+    super::admission_tests::members(&guest, 2);
+    host.commands
+        .blocking_send(text_command("После перезапуска по прежнему приглашению"))
+        .unwrap();
+    event_matching(
+        &guest,
+        |event| matches!(event, Event::Message(message) if message.text == "После перезапуска по прежнему приглашению" && message.author == host_id),
+    );
     guest.stop_and_wait().unwrap();
     host.stop_and_wait().unwrap();
     drop(guest);

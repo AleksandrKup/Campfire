@@ -1,3 +1,4 @@
+pub(crate) mod binding;
 pub(crate) mod contacts;
 pub(crate) mod errors;
 pub(crate) mod files;

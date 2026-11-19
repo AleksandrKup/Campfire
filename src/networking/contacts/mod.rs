@@ -102,12 +102,23 @@ pub enum Event {
     Status(String),
 }
 pub struct Service {
+    #[cfg(test)]
+    stopped: mpsc::Receiver<()>,
     pub commands: channel::Sender<Command>,
     pub events: mpsc::Receiver<Event>,
 }
 impl Drop for Service {
     fn drop(&mut self) {
         let _ = self.commands.try_send(Command::Stop);
+    }
+}
+#[cfg(test)]
+impl Service {
+    fn stop_and_wait(&self) -> Result<()> {
+        let _ = self.commands.blocking_send(Command::Stop);
+        self.stopped
+            .recv_timeout(Duration::from_secs(10))
+            .context("Contact service did not stop")
     }
 }
 enum Update {
@@ -126,6 +137,8 @@ pub fn start(
     mode: impl Into<crate::networking::mode::EndpointMode>,
 ) -> Service {
     let mode = mode.into();
+    #[cfg(test)]
+    let (stop_confirmation, stopped) = mpsc::channel();
     let (commands, receiver) = channel::channel(64);
     let (events, event_receiver) = mpsc::channel();
     std::thread::spawn(move || {
@@ -145,10 +158,17 @@ pub fn start(
         })();
         if let Err(error) = result {
             eprintln!("contacts: {error:#}");
-            let _ = events.send(Event::Status("Не удалось подключить список друзей".into()));
+            let _ = events.send(Event::Status(format!(
+                "Не удалось подключить список друзей: {}",
+                crate::networking::errors::message(&error)
+            )));
         }
+        #[cfg(test)]
+        let _ = stop_confirmation.send(());
     });
     Service {
+        #[cfg(test)]
+        stopped,
         commands,
         events: event_receiver,
     }
@@ -181,12 +201,14 @@ async fn run_contact_service(
         }
         Err(error) => return Err(error.into()),
     };
-    let builder = mode.builder()?;
-    let endpoint = builder
-        .secret_key(key)
-        .alpns(vec![ALPN.to_vec()])
-        .bind()
-        .await?;
+    let endpoint = super::binding::bind_profile_endpoint(
+        &directory,
+        key,
+        ALPN,
+        mode,
+        super::binding::ServiceKind::Contacts,
+    )
+    .await?;
     if mode.uses_external_services() {
         let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
     }

@@ -77,7 +77,63 @@ fn direct_contact_service_authenticates_presence_and_calls_without_external_serv
         endpoint.close().await;
         Ok::<_, anyhow::Error>(())
     })?;
+    service.stop_and_wait()?;
     drop(service);
+    assert!(root.starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")));
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn saved_friend_address_authenticates_after_contact_service_restart() -> Result<()> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!(
+            "direct-contact-restart-{}",
+            crate::networking::room::random_id()
+        ));
+    std::fs::create_dir_all(&root)?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    runtime.block_on(async {
+        let client = EndpointMode::LocalNetwork.builder()?.bind().await?;
+        let friend = Friend {
+            name: "Sender".into(),
+            address: client.addr(),
+            room_peer: "synthetic-room".into(),
+            token: "synthetic-restart-token".into(),
+        };
+        let service = start(
+            root.clone(),
+            "Receiver".into(),
+            vec![friend.clone()],
+            NetworkMode::LocalNetwork,
+        );
+        let saved_address = super::tests::ready(&service);
+        let recipient = Friend {
+            name: "Receiver".into(),
+            address: saved_address.clone(),
+            room_peer: "synthetic-receiver".into(),
+            token: friend.token.clone(),
+        };
+        exchange_contact_message(&client, &recipient, ContactMessage::Ping).await?;
+        tokio::task::block_in_place(|| service.stop_and_wait())?;
+        drop(service);
+        let restarted = start(
+            root.clone(),
+            "Receiver restarted".into(),
+            vec![friend],
+            NetworkMode::LocalNetwork,
+        );
+        let current = super::tests::ready(&restarted);
+        assert_eq!(current.id, saved_address.id);
+        // Intentionally use the persisted old address, not the new Ready value.
+        let reply = exchange_contact_message(&client, &recipient, ContactMessage::Ping).await?;
+        assert_eq!(reply.name, "Receiver restarted");
+        tokio::task::block_in_place(|| restarted.stop_and_wait())?;
+        drop(restarted);
+        client.close().await;
+        Ok::<_, anyhow::Error>(())
+    })?;
     assert!(root.starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")));
     std::fs::remove_dir_all(root)?;
     Ok(())

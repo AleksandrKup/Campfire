@@ -55,12 +55,14 @@ pub(super) async fn run_room_service(
         }
         Err(error) => return Err(error.into()),
     };
-    let builder = mode.builder()?;
-    let endpoint = builder
-        .secret_key(secret_key.clone())
-        .alpns(vec![ALPN.to_vec()])
-        .bind()
-        .await?;
+    let endpoint = crate::networking::binding::bind_profile_endpoint(
+        &settings,
+        secret_key.clone(),
+        ALPN,
+        mode,
+        crate::networking::binding::ServiceKind::Room,
+    )
+    .await?;
     if mode.uses_external_services() {
         let _ = events.send(Event::Status("Поиск маршрута подключения…".into()));
         let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
