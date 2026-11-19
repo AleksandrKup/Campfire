@@ -19,11 +19,58 @@ fn unwatch_needs_retry(commands: &Sender<Command>, peer: &str) -> bool {
 
 pub(super) struct PendingShare {
     video: PendingSharing,
-    audio: Option<(Source, tokio::sync::mpsc::Sender<Bytes>)>,
+    audio: Option<(
+        crate::media::desktop_audio::CaptureSource,
+        tokio::sync::mpsc::Sender<Bytes>,
+    )>,
     deadline: Instant,
 }
 
 impl Campfire {
+    pub(super) fn draw_share_audio_source(&mut self, interface: &mut eframe::egui::Ui) {
+        use crate::media::desktop_audio::SourceSelection;
+        use eframe::egui;
+
+        for selection in SourceSelection::ALL {
+            interface.radio_value(
+                &mut self.settings.share_audio_source,
+                selection,
+                selection.label(),
+            );
+        }
+        if self.settings.share_audio_source == SourceSelection::OtherWindow {
+            interface.label("Выбери окно приложения:");
+            egui::ScrollArea::vertical()
+                .id_salt("share_audio_windows")
+                .max_height(90.0)
+                .show(interface, |interface| {
+                    for (name, source) in &self.sources {
+                        if let Source::Window(window) = source {
+                            interface.selectable_value(
+                                &mut self.selected_audio_window,
+                                Some(window.clone()),
+                                name,
+                            );
+                        }
+                    }
+                });
+        }
+        interface.label(match self.settings.share_audio_source {
+            SourceSelection::FollowVideo => {
+                "Для экрана — все приложения, кроме Campfire. Для окна — его приложение \
+                 и дочерние процессы, включая другие окна этого приложения."
+            }
+            SourceSelection::AllApplications => {
+                "Передаётся общий звук приложений, включая их уведомления. \
+                 Звук Campfire исключён, чтобы не возвращать голоса друзьям."
+            }
+            SourceSelection::OtherWindow => {
+                "Передаётся звук выбранного приложения и дочерних процессов, включая \
+                 другие его окна. После перезапуска окно нужно выбрать заново."
+            }
+        });
+    }
+
     pub(super) fn close_share_dialog(&mut self) {
         self.share_dialog = false;
         self.share_preview.take();
@@ -113,6 +160,20 @@ impl Campfire {
             "Источник уже подготавливается"
         );
         let source = self.selected_share_source()?;
+        let audio_source = if self.settings.share_audio {
+            let selected_window = self.selected_audio_window.as_deref().filter(|selected| {
+                self.sources.iter().any(
+                    |(_, source)| matches!(source, Source::Window(window) if window == selected),
+                )
+            });
+            Some(
+                self.settings
+                    .share_audio_source
+                    .resolve(&source, selected_window)?,
+            )
+        } else {
+            None
+        };
         let handle = self
             .room
             .handle
@@ -131,10 +192,7 @@ impl Campfire {
         );
         self.pending_share = Some(PendingShare {
             video,
-            audio: self
-                .settings
-                .share_audio
-                .then(|| (source, handle.system_audio.clone())),
+            audio: audio_source.map(|source| (source, handle.system_audio.clone())),
             deadline: Instant::now() + SOURCE_PREPARATION_TIMEOUT,
         });
         self.close_share_dialog();

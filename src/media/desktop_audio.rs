@@ -1,5 +1,7 @@
 use anyhow::Result;
 use bytes::Bytes;
+mod source;
+pub(crate) use source::{CaptureSource, SourceSelection};
 use std::{
     collections::VecDeque,
     sync::{
@@ -15,10 +17,7 @@ pub struct Capture {
     pub errors: mpsc::Receiver<String>,
 }
 impl Capture {
-    pub fn start(
-        source: crate::media::screen::Source,
-        sender: tokio::sync::mpsc::Sender<Bytes>,
-    ) -> Self {
+    pub fn start(source: CaptureSource, sender: tokio::sync::mpsc::Sender<Bytes>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let (error_sender, errors) = mpsc::channel();
@@ -47,7 +46,7 @@ impl Drop for Capture {
 }
 
 fn run(
-    source: crate::media::screen::Source,
+    source: CaptureSource,
     sender: tokio::sync::mpsc::Sender<Bytes>,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
@@ -60,7 +59,7 @@ fn run(
     }
     let _com_apartment = ComApartment;
     let (process_id, include) = match source {
-        moq_video::capture::Source::Window(id) => {
+        CaptureSource::Window(id) => {
             let handle = id.strip_prefix("window:").unwrap_or(&id).parse::<usize>()?;
             let mut process_id = 0;
             unsafe {
@@ -70,11 +69,11 @@ fn run(
                 );
             }
             anyhow::ensure!(process_id != 0, "Окно закрыто");
-            if process_id == std::process::id() {
-                (process_id, false)
-            } else {
-                (process_id, true)
-            }
+            anyhow::ensure!(
+                process_id != std::process::id(),
+                "Звук Campfire не передаётся"
+            );
+            (process_id, true)
         }
         _ => (std::process::id(), false),
     };
@@ -131,10 +130,23 @@ fn run(
 mod tests {
     use super::*;
     #[test]
+    fn closed_application_window_fails_before_starting_any_loopback_capture() {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        let error = run(
+            CaptureSource::Window("window:0".into()),
+            sender,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Окно закрыто"));
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
     #[ignore = "Requires Windows process loopback audio support"]
     fn system_audio_capture_starts_and_stops_without_microphone() {
         let (sender, _receiver) = tokio::sync::mpsc::channel(16);
-        let capture = Capture::start(crate::media::screen::Source::Display(None), sender);
+        let capture = Capture::start(CaptureSource::AllApplications, sender);
         std::thread::sleep(std::time::Duration::from_millis(750));
         assert!(
             capture.errors.try_recv().is_err(),
