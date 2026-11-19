@@ -215,6 +215,7 @@ pub struct Campfire {
     share_dialog: bool,
     new_room_name: String,
     fullscreen: bool,
+    fullscreen_controls: crate::fullscreen_controls::FullscreenControls,
     focus: Option<String>,
     voice_page: bool,
     brand: egui::TextureHandle,
@@ -365,6 +366,7 @@ impl Campfire {
             share_dialog: false,
             new_room_name: "Своя компания".into(),
             fullscreen: false,
+            fullscreen_controls: crate::fullscreen_controls::FullscreenControls::default(),
             focus: None,
             voice_page: false,
             brand,
@@ -1365,6 +1367,7 @@ impl Campfire {
                     }
                     Action::ToggleFull => {
                         self.fullscreen = !self.fullscreen;
+                        self.fullscreen_controls.reveal(Instant::now());
                         context
                             .send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
                     }
@@ -3100,29 +3103,75 @@ impl eframe::App for Campfire {
             self.actions.push(Action::ToggleFull);
         }
         if self.fullscreen {
+            let (activity, hovering_toolbar, pointer_held) = interface.input(|input| {
+                (
+                    input.pointer.delta() != Vec2::ZERO
+                        || input.pointer.any_pressed()
+                        || input.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key { pressed: true, .. }
+                                    | egui::Event::Text(_)
+                                    | egui::Event::MouseWheel { .. }
+                            )
+                        }),
+                    input.pointer.hover_pos().is_some_and(|position| {
+                        self.fullscreen_controls
+                            .toolbar_rectangle
+                            .is_some_and(|rectangle| rectangle.contains(position))
+                    }),
+                    input.pointer.any_down(),
+                )
+            });
+            let keep_visible = hovering_toolbar
+                || pointer_held
+                || egui::Popup::is_any_open(interface.ctx())
+                || interface.ctx().egui_wants_keyboard_input()
+                || self.share_dialog
+                || self.settings_dialog
+                || self.invite_dialog
+                || self.room_dialog
+                || self.incoming_call.is_some()
+                || self.friend_request.is_some();
+            let controls_visible =
+                self.fullscreen_controls
+                    .visible(Instant::now(), activity, keep_visible);
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(10))
                 .show(interface, |interface| {
-                    egui::Panel::bottom("full_controls")
-                        .exact_size(60.0)
-                        .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(10))
-                        .show(interface, |interface| {
-                            interface.horizontal(|interface| {
-                                if interface_components::icon_button(
-                                    interface,
-                                    Icon::Back,
-                                    false,
-                                    "Вернуться к переписке",
-                                )
-                                .clicked()
-                                {
-                                    self.actions.push(Action::ToggleFull);
-                                }
-                                self.call_controls(interface);
-                            });
-                        });
                     self.draw_call_stage(interface, interface.available_size());
                 });
+            if controls_visible {
+                let toolbar = egui::Area::new(egui::Id::new("full_controls"))
+                    .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
+                    .order(egui::Order::Foreground)
+                    .movable(false)
+                    .show(interface.ctx(), |interface| {
+                        egui::Frame::new()
+                            .fill(Color32::from_black_alpha(225))
+                            .corner_radius(10)
+                            .inner_margin(10)
+                            .show(interface, |interface| {
+                                interface.set_width(720.0);
+                                interface.horizontal(|interface| {
+                                    if interface_components::icon_button(
+                                        interface,
+                                        Icon::Back,
+                                        false,
+                                        "Вернуться к переписке",
+                                    )
+                                    .clicked()
+                                    {
+                                        self.actions.push(Action::ToggleFull);
+                                    }
+                                    self.call_controls(interface);
+                                });
+                            });
+                    });
+                self.fullscreen_controls.toolbar_rectangle = Some(toolbar.response.rect);
+            } else if interface.input(|input| input.pointer.hover_pos().is_some()) {
+                interface.ctx().set_cursor_icon(egui::CursorIcon::None);
+            }
         } else {
             self.draw_room_rail(interface);
             let (channel_rectangle, channel_maximum) = self.draw_channel_sidebar(interface);
