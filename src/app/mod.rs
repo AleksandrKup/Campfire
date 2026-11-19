@@ -66,6 +66,7 @@ pub(crate) struct Settings {
     notification_sounds: crate::notification_sounds::NotificationPreferences,
     name: String,
     input_device: String,
+    room_nicknames: HashMap<String, String>,
     output_device: String,
     microphone_gain_percent: u16,
     echo_cancellation: bool,
@@ -107,6 +108,7 @@ impl Default for Settings {
             notification_sounds: crate::notification_sounds::NotificationPreferences::default(),
             name: String::new(),
             input_device: String::new(),
+            room_nicknames: HashMap::new(),
             output_device: String::new(),
             microphone_gain_percent: 100,
             echo_cancellation: false,
@@ -135,6 +137,16 @@ impl Default for Settings {
         }
     }
 }
+impl Settings {
+    fn room_display_name(&self, room_id: Option<&str>) -> String {
+        room_id
+            .and_then(|room_id| self.room_nicknames.get(room_id))
+            .and_then(|name| crate::networking::room::normalized_display_name(name))
+            .or_else(|| crate::networking::room::normalized_display_name(&self.name))
+            .unwrap_or_else(|| "Друг".into())
+    }
+}
+
 pub(crate) fn load_settings(
     directory: &std::path::Path,
 ) -> anyhow::Result<crate::storage::LoadedJson<Settings>> {
