@@ -379,6 +379,7 @@ impl Campfire {
         let history_storage = crate::history::HistoryStorage::new(paths.chats.clone());
         let history_retention = history_retention::HistoryRetentionState::load(&paths.settings);
         let mut settings = loaded_settings.value;
+        let notice_browser = crate::third_party_notices::NoticeBrowser::load(&paths.settings);
         crate::ui::motion::apply(&creation_context.egui_ctx, settings.reduced_motion);
         settings
             .interface_scale
@@ -387,6 +388,7 @@ impl Campfire {
             loaded_settings.notice,
             window_preferences.take_notice(),
             history_retention.notice(),
+            notice_browser.notification(),
         ]
         .into_iter()
         .flatten()
@@ -454,7 +456,7 @@ impl Campfire {
             history_storage,
             history_retention,
             diagnostic_report: None,
-            notice_browser: crate::third_party_notices::NoticeBrowser::default(),
+            notice_browser,
             profile_backup: profile_backup::ProfileBackup::default(),
             all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch::default(),
             profile_import: profile_import::ProfileImport::default(),
