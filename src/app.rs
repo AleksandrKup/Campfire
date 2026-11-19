@@ -1832,7 +1832,10 @@ impl Campfire {
                         (crate::room_views::RoomFilter::All, "Все"),
                         (crate::room_views::RoomFilter::Favorites, "Избранные"),
                     ] {
-                        if interface.selectable_value(&mut self.settings.room_filter, filter, label).changed() {
+                        if interface
+                            .selectable_value(&mut self.settings.room_filter, filter, label)
+                            .changed()
+                        {
                             self.settings_changed_at = Some(Instant::now());
                         }
                     }
@@ -1843,8 +1846,12 @@ impl Campfire {
                         .desired_width(f32::INFINITY),
                 );
                 let rooms = crate::room_views::visible_rooms(
-                    self.settings.rooms.iter().enumerate().map(|(index, room)| crate::room_views::RoomSummary {
-                        index, id: &room.id, name: &room.name,
+                    self.settings.rooms.iter().enumerate().map(|(index, room)| {
+                        crate::room_views::RoomSummary {
+                            index,
+                            id: &room.id,
+                            name: &room.name,
+                        }
                     }),
                     &self.settings.favorite_rooms,
                     &self.search,
@@ -1859,9 +1866,17 @@ impl Campfire {
                         for room in rooms {
                             interface.horizontal(|interface| {
                                 let favorite = self.settings.favorite_rooms.contains(room.id);
-                                if interface.small_button(if favorite { "★" } else { "☆" })
-                                    .on_hover_text(if favorite { "Убрать из избранного" } else { "В избранное" }).clicked() {
-                                    self.actions.push(Action::ToggleFavoriteRoom(room.id.into()));
+                                if interface
+                                    .small_button(if favorite { "★" } else { "☆" })
+                                    .on_hover_text(if favorite {
+                                        "Убрать из избранного"
+                                    } else {
+                                        "В избранное"
+                                    })
+                                    .clicked()
+                                {
+                                    self.actions
+                                        .push(Action::ToggleFavoriteRoom(room.id.into()));
                                 }
                                 if interface_components::navigation_row(
                                     interface,
