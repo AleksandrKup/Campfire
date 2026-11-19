@@ -153,6 +153,20 @@ impl Campfire {
             self.set_interface_scale(interface.ctx(), scale);
         });
         self.draw_network_settings(interface);
+        settings_ui::section(
+            interface,
+            "О сборке",
+            |interface| match crate::build_info::draw(interface, &self.paths.settings) {
+                Ok(Some(path)) => {
+                    self.status = "Сведения о сборке сохранены".into();
+                    self.diagnostic_report = Some(path);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.status = format!("Не удалось сохранить сведения о сборке: {error:#}")
+                }
+            },
+        );
         settings_ui::section(interface, "Диагностика", |interface| {
             interface.label("Версия приложения, настройки медиа и счётчики текущего сеанса.");
             if interface.button("Сохранить отчёт").clicked() {

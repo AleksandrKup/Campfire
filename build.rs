@@ -1,6 +1,13 @@
 use std::{env, fs, io, path::Path};
+#[path = "build_support/provenance.rs"]
+mod provenance;
 
 fn main() {
+    provenance::generate().expect("Could not record build provenance");
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // Replace wall-clock PE timestamps with the linker's content hash.
+        println!("cargo:rustc-link-arg-bin=campfire=/Brepro");
+    }
     println!("cargo:rerun-if-changed=assets/Campfire.ico");
     println!("cargo:rerun-if-changed=assets/media");
     let output = env::var_os("OUT_DIR").expect("Cargo did not set OUT_DIR");
