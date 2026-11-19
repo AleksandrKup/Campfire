@@ -430,6 +430,7 @@ dependencies = [
  "wasapi",
  "windows",
  "windows-registry",
+ "winit",
  "winresource",
 ]
 
