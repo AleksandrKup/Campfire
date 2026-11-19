@@ -224,6 +224,8 @@ pub(super) async fn run_room_service(
     }
     let (internal, mut incoming) = mpsc::channel(256);
     let mut peers = ConnectedPeers::new();
+    let mut connection_samplers =
+        BTreeMap::<String, crate::networking::connection_status::ConnectionSampler>::new();
     let mut connecting = HashSet::new();
     let mut rejected = HashSet::new();
     let mut recent_messages = super::recent_messages::RecentMessages::default();
@@ -286,8 +288,9 @@ pub(super) async fn run_room_service(
                 if presence_needs_retry {
                     presence_needs_retry = send_own_presence(&own, &peers);
                 }
+                connection_samplers.retain(|id, _| peers.contains_key(id));
                 let status = peers.iter().map(|(id, (_, connection, _))| {
-                    (id.clone(), crate::networking::connection_status::ConnectionStatus::sample(connection))
+                    (id.clone(), connection_samplers.entry(id.clone()).or_default().sample(connection))
                 }).collect();
                 let _ = events.send(Event::ConnectionStatus(status));
             }
