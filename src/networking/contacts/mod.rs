@@ -1,7 +1,7 @@
 use crate::call_states::{CallOutcome, CallSignal};
 use crate::profile_presence::ProfilePresence;
 use anyhow::{Context, Result, ensure};
-use iroh::{Endpoint, EndpointAddr, SecretKey, endpoint::presets};
+use iroh::{EndpointAddr, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -14,6 +14,8 @@ mod presence;
 mod protocol;
 use presence::{ObservationSource, ObservedPresence};
 use protocol::{read_contact_message, write_contact_message};
+#[cfg(test)]
+mod local_network_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -100,12 +102,23 @@ pub enum Event {
     Status(String),
 }
 pub struct Service {
+    #[cfg(test)]
+    stopped: mpsc::Receiver<()>,
     pub commands: channel::Sender<Command>,
     pub events: mpsc::Receiver<Event>,
 }
 impl Drop for Service {
     fn drop(&mut self) {
         let _ = self.commands.try_send(Command::Stop);
+    }
+}
+#[cfg(test)]
+impl Service {
+    fn stop_and_wait(&self) -> Result<()> {
+        let _ = self.commands.blocking_send(Command::Stop);
+        self.stopped
+            .recv_timeout(Duration::from_secs(10))
+            .context("Contact service did not stop")
     }
 }
 enum Update {
@@ -117,7 +130,15 @@ enum Update {
         source: ObservationSource,
     },
 }
-pub fn start(directory: PathBuf, profile: Profile, friends: Vec<Friend>, local: bool) -> Service {
+pub fn start(
+    directory: PathBuf,
+    profile: Profile,
+    friends: Vec<Friend>,
+    mode: impl Into<crate::networking::mode::EndpointMode>,
+) -> Service {
+    let mode = mode.into();
+    #[cfg(test)]
+    let (stop_confirmation, stopped) = mpsc::channel();
     let (commands, receiver) = channel::channel(64);
     let (events, event_receiver) = mpsc::channel();
     std::thread::spawn(move || {
@@ -130,17 +151,24 @@ pub fn start(directory: PathBuf, profile: Profile, friends: Vec<Friend>, local: 
                 directory,
                 profile,
                 friends,
-                local,
+                mode,
                 receiver,
                 events.clone(),
             ))
         })();
         if let Err(error) = result {
             eprintln!("contacts: {error:#}");
-            let _ = events.send(Event::Status("Не удалось подключить список друзей".into()));
+            let _ = events.send(Event::Status(format!(
+                "Не удалось подключить список друзей: {}",
+                crate::networking::errors::message(&error)
+            )));
         }
+        #[cfg(test)]
+        let _ = stop_confirmation.send(());
     });
     Service {
+        #[cfg(test)]
+        stopped,
         commands,
         events: event_receiver,
     }
@@ -149,7 +177,7 @@ async fn run_contact_service(
     directory: PathBuf,
     profile: Profile,
     friends: Vec<Friend>,
-    local: bool,
+    mode: crate::networking::mode::EndpointMode,
     mut commands: channel::Receiver<Command>,
     events: mpsc::Sender<Event>,
 ) -> Result<()> {
@@ -173,17 +201,15 @@ async fn run_contact_service(
         }
         Err(error) => return Err(error.into()),
     };
-    let builder = if local {
-        crate::networking::room::loopback_endpoint_builder()?
-    } else {
-        Endpoint::builder(presets::N0)
-    };
-    let endpoint = builder
-        .secret_key(key)
-        .alpns(vec![ALPN.to_vec()])
-        .bind()
-        .await?;
-    if !local {
+    let endpoint = super::binding::bind_profile_endpoint(
+        &directory,
+        key,
+        ALPN,
+        mode,
+        super::binding::ServiceKind::Contacts,
+    )
+    .await?;
+    if mode.uses_external_services() {
         let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
     }
     let _ = events.send(Event::Ready(endpoint.addr()));
@@ -193,12 +219,12 @@ async fn run_contact_service(
     let mut last_seen: HashMap<String, Instant> = HashMap::new();
     let mut online: HashMap<String, bool> = HashMap::new();
     let mut presences: HashMap<String, ObservedPresence> = HashMap::new();
-    let period = if local {
+    let period = if mode.is_loopback() {
         Duration::from_millis(200)
     } else {
         Duration::from_secs(5)
     };
-    let expiry = if local {
+    let expiry = if mode.is_loopback() {
         Duration::from_secs(1)
     } else {
         Duration::from_secs(15)

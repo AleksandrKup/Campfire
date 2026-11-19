@@ -2,16 +2,13 @@ use super::connections::{broadcast_roster, connect_to_member, establish_connecti
 use super::protocol::RoomMessage;
 use super::{
     ALPN, ChatMessage, Command, Event, InternalRoomEvent, Invite, MAX_CHAT_MESSAGE_BYTES, Member,
-    Presence, RoomChannels, loopback_endpoint_builder, random_id, timestamp,
+    Presence, RoomChannels, random_id, timestamp,
 };
 use crate::call_states::{CallOutcome, CallSignal};
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
-use iroh::{
-    Endpoint, SecretKey,
-    endpoint::{Connection, presets},
-};
+use iroh::{SecretKey, endpoint::Connection};
 use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
@@ -26,7 +23,7 @@ pub(super) async fn run_room_service(
     settings: PathBuf,
     name: String,
     initial: Option<Invite>,
-    local: bool,
+    mode: crate::networking::mode::EndpointMode,
     channels: RoomChannels,
 ) -> Result<()> {
     let RoomChannels {
@@ -58,17 +55,15 @@ pub(super) async fn run_room_service(
         }
         Err(error) => return Err(error.into()),
     };
-    let builder = if local {
-        loopback_endpoint_builder()?
-    } else {
-        Endpoint::builder(presets::N0)
-    };
-    let endpoint = builder
-        .secret_key(secret_key.clone())
-        .alpns(vec![ALPN.to_vec()])
-        .bind()
-        .await?;
-    if !local {
+    let endpoint = crate::networking::binding::bind_profile_endpoint(
+        &settings,
+        secret_key.clone(),
+        ALPN,
+        mode,
+        crate::networking::binding::ServiceKind::Room,
+    )
+    .await?;
+    if mode.uses_external_services() {
         let _ = events.send(Event::Status("Поиск маршрута подключения…".into()));
         let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
     }

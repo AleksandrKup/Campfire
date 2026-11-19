@@ -182,6 +182,9 @@ pub(crate) fn classify(error: &anyhow::Error) -> Option<ConnectionFailure> {
 }
 
 pub(crate) fn message(error: &anyhow::Error) -> String {
+    if let Some(error) = error.downcast_ref::<super::binding::ProfileBindingError>() {
+        return error.to_string();
+    }
     // Campfire's domain errors already carry explicit Russian explanations.
     // Transport errors never expose their remote reason, endpoint or debug chain.
     classify(error).map_or_else(|| error.to_string(), |failure| failure.message().to_owned())
