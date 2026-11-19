@@ -230,7 +230,7 @@ impl eframe::App for Campfire {
             && self.friend_request.is_none()
             && self.file_drop.pending.is_none()
             && let Some(room_id) = &self.room.id
-            && let Some(message_id) = self.chat.attachments.show(
+            && let Some(message_key) = self.chat.attachments.show(
                 interface.ctx(),
                 &self.chat.messages,
                 &mut self.chat.media_picker,
@@ -240,21 +240,21 @@ impl eframe::App for Campfire {
         {
             self.actions.push(Action::JumpToMessage {
                 room_id: room_id.clone(),
-                message_id,
+                message_key,
             });
         }
         if self.call.incoming_call.is_none()
             && self.friend_request.is_none()
-            && let Some((room_id, message_id)) =
+            && let Some((room_id, message_key)) =
                 self.all_history
                     .show(interface.ctx(), &self.paths.chats, self.room.id.as_deref())
         {
             self.actions.push(Action::JumpToMessage {
                 room_id,
-                message_id,
+                message_key,
             });
         }
-        if let Some((room_id, message_id)) = self.chat.history_search.show(
+        if let Some((room_id, message_key)) = self.chat.history_search.show(
             interface.ctx(),
             self.room
                 .id
@@ -264,7 +264,7 @@ impl eframe::App for Campfire {
         ) {
             self.actions.push(Action::JumpToMessage {
                 room_id,
-                message_id,
+                message_key,
             });
         }
         if let Some(pending) = self.file_drop.show(interface.ctx(), room_open) {

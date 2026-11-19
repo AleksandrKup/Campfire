@@ -127,12 +127,16 @@ impl Campfire {
                 for record in records {
                     let received_at = record.received_at();
                     let message = record.message;
-                    if !self.chat.seen.insert(message.id.clone()) {
+                    if !self
+                        .chat
+                        .seen
+                        .insert(crate::chat::MessageKey::from(&message))
+                    {
                         continue;
                     }
                     self.chat
                         .received_at
-                        .insert(crate::history::MessageKey::from(&message), received_at);
+                        .insert(crate::chat::MessageKey::from(&message), received_at);
                     if message.author != self.room.own_id
                         && let Some(attachment) = &message.attachment
                         && let Some(path) = crate::networking::files::existing_download(
@@ -159,7 +163,7 @@ impl Campfire {
                     }
                 }
                 if let Some(key) = self.settings.read_markers.first(room_id) {
-                    self.chat.message_scroll_target = Some(key.id().into());
+                    self.chat.message_scroll_target = Some(key.clone());
                 }
             }
             Err(error) => {

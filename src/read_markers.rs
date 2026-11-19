@@ -1,4 +1,4 @@
-use crate::{history::MessageKey, networking::room::ChatMessage};
+use crate::{chat::MessageKey, networking::room::ChatMessage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -126,6 +126,21 @@ mod tests {
             media: None,
             reply_to: None,
         }
+    }
+
+    #[test]
+    fn same_id_from_two_authors_keeps_the_unread_boundary_on_the_correct_message() {
+        let first = message("first-author", "same-id", 1);
+        let second = message("second-author", "same-id", 2);
+        let mut markers = ReadMarkers::default();
+        markers.read_all("room", Some(&first));
+        markers.receive("room", &second, "self");
+        let mut restored: ReadMarkers =
+            serde_json::from_slice(&serde_json::to_vec(&markers).unwrap()).unwrap();
+        restored.reconcile("room", &[first.clone(), second.clone()], "self");
+        assert_eq!(restored.count("room"), 1);
+        assert!(restored.first("room").unwrap().matches(&second));
+        assert!(!restored.first("room").unwrap().matches(&first));
     }
     #[test]
     fn markers_survive_restart_room_switches_and_sender_clock_changes() {

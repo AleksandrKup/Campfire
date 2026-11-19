@@ -188,7 +188,8 @@ fn unread_messages_ui_fixture() -> anyhow::Result<()> {
             for message in &app.chat.messages[150..] {
                 app.settings.read_markers.receive(&room_id, message, &own);
             }
-            app.chat.message_scroll_target = Some(app.chat.messages[150].id.clone());
+            app.chat.message_scroll_target =
+                Some(crate::chat::MessageKey::from(&app.chat.messages[150]));
             assert_eq!(app.settings.read_markers.count(&room_id), 50);
             Ok(Box::new(UnreadFixture {
                 app,

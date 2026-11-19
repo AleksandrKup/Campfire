@@ -192,7 +192,7 @@ impl RoomAttachments {
         media: &mut ChatMediaPicker,
         files_directory: &Path,
         own_id: &str,
-    ) -> Option<String> {
+    ) -> Option<crate::chat::MessageKey> {
         if !self.open {
             return None;
         }
@@ -293,11 +293,11 @@ impl RoomAttachments {
                                     }
                                 }
                                 if let Some(embedded) = &message.media {
-                                    media.show_message(interface, &message.id, embedded);
+                                    media.show_message(interface, &crate::chat::MessageKey::from(message), embedded);
                                     interface.small(embedded.name());
                                 }
                                 if interface.small_button("К сообщению").clicked() {
-                                    chosen = Some(message.id.clone());
+                                    chosen = Some(crate::chat::MessageKey::from(message));
                                 }
                             });
                             interface.add_space(6.0);

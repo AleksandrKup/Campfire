@@ -48,7 +48,7 @@ impl Campfire {
             {
                 self.actions.push(Action::JumpToMessage {
                     room_id: room_id.clone(),
-                    message_id: key.id().into(),
+                    message_key: key.clone(),
                 });
             }
             if interface.small_button("Прочитано").clicked() {

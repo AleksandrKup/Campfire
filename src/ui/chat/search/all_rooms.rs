@@ -160,7 +160,7 @@ impl AllRoomsSearch {
         context: &egui::Context,
         directory: &Path,
         current_room: Option<&str>,
-    ) -> Option<(String, String)> {
+    ) -> Option<(String, crate::chat::MessageKey)> {
         if !self.open {
             return None;
         }
@@ -213,7 +213,7 @@ impl AllRoomsSearch {
                     if let Some(selection) = &self.selection {
                         jump = Some((
                             selection.hit.room_id().to_owned(),
-                            selection.hit.message.id.clone(),
+                            crate::chat::MessageKey::from(&selection.hit.message),
                         ));
                         close = true;
                     }
