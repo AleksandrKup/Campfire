@@ -21,6 +21,7 @@ use windows::{
 const SUBCLASS_ID: usize = 0x43414D50;
 const TRAY_MESSAGE: u32 = WM_APP + 71;
 const STARTUP_LINK: &str = "Campfire.lnk";
+#[cfg(not(test))]
 const STARTUP_APPROVAL: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
 
@@ -62,6 +63,22 @@ impl Drop for InstanceGuard {
 }
 fn activation_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("Campfire.Desktop.Activate.v1")) }
+}
+
+fn window_activation_message() -> u32 {
+    #[cfg(test)]
+    {
+        // Test windows must not react to the production activation broadcast.
+        let name = wide(std::ffi::OsStr::new(&format!(
+            "Campfire.Test.Activate.{}",
+            std::process::id()
+        )));
+        unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) }
+    }
+    #[cfg(not(test))]
+    {
+        activation_message()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -115,7 +132,14 @@ impl DesktopIntegration {
             hIcon: icon,
             ..Default::default()
         };
-        for (destination, source) in icon_data.szTip.iter_mut().zip("Campfire".encode_utf16()) {
+        for (destination, source) in icon_data.szTip.iter_mut().zip(
+            if cfg!(test) {
+                "Campfire · проверка"
+            } else {
+                "Campfire"
+            }
+            .encode_utf16(),
+        ) {
             *destination = source;
         }
         let (sender, receiver) = mpsc::channel();
@@ -123,7 +147,7 @@ impl DesktopIntegration {
             sender,
             context: context.clone(),
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
-            activation: activation_message(),
+            activation: window_activation_message(),
             icon_data,
         });
         let pointer = (&*state as *const CallbackState) as usize;
@@ -230,6 +254,17 @@ fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     value.encode_wide().chain(Some(0)).collect()
 }
+#[cfg(test)]
+fn startup_link() -> anyhow::Result<PathBuf> {
+    let executable = std::env::current_exe()?;
+    let directory = executable
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Нет папки тестовой сборки"))?;
+    Ok(directory
+        .join("DataCampfire/Settings/TestStartup")
+        .join(STARTUP_LINK))
+}
+#[cfg(not(test))]
 fn startup_link() -> anyhow::Result<PathBuf> {
     let roaming = std::env::var_os("APPDATA")
         .ok_or_else(|| anyhow::anyhow!("Не найдена системная папка автозагрузки"))?;
@@ -241,12 +276,19 @@ pub fn startup_enabled() -> bool {
     if !startup_link().is_ok_and(|path| path.is_file()) {
         return false;
     }
-    match windows_registry::CURRENT_USER
-        .open(STARTUP_APPROVAL)
-        .and_then(|key| key.get_value(STARTUP_LINK))
+    #[cfg(test)]
     {
-        Ok(value) => !matches!(value.first(), Some(3 | 7)),
-        Err(_) => true,
+        true
+    }
+    #[cfg(not(test))]
+    {
+        match windows_registry::CURRENT_USER
+            .open(STARTUP_APPROVAL)
+            .and_then(|key| key.get_value(STARTUP_LINK))
+        {
+            Ok(value) => !matches!(value.first(), Some(3 | 7)),
+            Err(_) => true,
+        }
     }
 }
 pub fn set_startup(enabled: bool) -> anyhow::Result<()> {
@@ -260,7 +302,12 @@ pub fn set_startup(enabled: bool) -> anyhow::Result<()> {
         let mut shortcut = mslnk::ShellLink::new(&executable)?;
         shortcut.set_name(Some("Campfire".into()));
         shortcut.set_icon_location(Some(executable.to_string_lossy().into_owned()));
+        #[cfg(test)]
+        shortcut.set_arguments(Some(
+            "--exact isolated_portable_ui_fixture --ignored --nocapture".into(),
+        ));
         shortcut.create_lnk(&link)?;
+        #[cfg(not(test))]
         windows_registry::CURRENT_USER
             .create(STARTUP_APPROVAL)?
             .set_bytes(
