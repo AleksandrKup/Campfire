@@ -101,6 +101,7 @@ impl eframe::App for Campfire {
         }
         if !self.missed_calls_dialog
             && self.contact_removal.is_none()
+            && self.friend_request.is_none()
             && !self.settings_dialog
             && !self.room_dialog
             && self.profile_card.is_none()

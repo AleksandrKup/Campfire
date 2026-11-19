@@ -457,6 +457,9 @@ impl Campfire {
     }
 
     pub(super) fn draw_friend_request_dialog(&mut self, context: &egui::Context) {
+        if self.call.incoming_call.is_some() {
+            return;
+        }
         let request = self
             .friend_request
             .as_deref()
@@ -468,11 +471,11 @@ impl Campfire {
             return;
         };
         let available = self.request_peer_available(&request) && self.contact_address.is_some();
-        let mut open = true;
-        egui::Window::new("Заявка в друзья").open(&mut open).collapsible(false).resizable(false).default_width(420.0)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(context, |interface| {
+        let dialog = egui::Modal::new(egui::Id::new("saved_friend_request")).show(context, |interface| {
+                interface.set_width(420.0);
+                interface.heading("Заявка в друзья");
                 interface.label(format!("{} хочет добавить тебя в друзья", request.profile.name));
-                interface.label(egui::RichText::new(request.profile.address.id.to_string()).monospace());
+                interface.add(egui::Label::new(egui::RichText::new(request.profile.address.id.to_string()).monospace()).wrap());
                 if !available { interface.label("Заявка сохранена. Для принятия оба участника должны войти в исходную комнату. Отклонить можно сейчас."); }
                 interface.horizontal(|interface| {
                     if interface.add_enabled(available, egui::Button::new("Принять")).clicked() { self.actions.push(Action::AcceptFriend); }
@@ -480,7 +483,7 @@ impl Campfire {
                     if interface.button("Позже").clicked() { self.friend_request = None; }
                 });
             });
-        if !open {
+        if dialog.should_close() {
             self.friend_request = None;
         }
     }
