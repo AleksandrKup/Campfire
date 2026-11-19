@@ -26,9 +26,9 @@ impl Campfire {
                 }
                 interface.add_space(8.0);
                 interface.separator();
-                let rooms = crate::room_views::visible_rooms(
+                let rooms = crate::ui::room_views::visible_rooms(
                     self.settings.rooms.iter().enumerate().map(|(index, room)| {
-                        crate::room_views::RoomSummary {
+                        crate::ui::room_views::RoomSummary {
                             index,
                             id: &room.id,
                             name: &room.name,
@@ -36,7 +36,7 @@ impl Campfire {
                     }),
                     &self.settings.favorite_rooms,
                     "",
-                    crate::room_views::RoomFilter::All,
+                    crate::ui::room_views::RoomFilter::All,
                 );
                 for room in rooms {
                     let active = self.room_id.as_deref() == Some(room.id);
@@ -286,8 +286,8 @@ impl Campfire {
                 interface.label(RichText::new("Комнаты").strong());
                 interface.horizontal(|interface| {
                     for (filter, label) in [
-                        (crate::room_views::RoomFilter::All, "Все"),
-                        (crate::room_views::RoomFilter::Favorites, "Избранные"),
+                        (crate::ui::room_views::RoomFilter::All, "Все"),
+                        (crate::ui::room_views::RoomFilter::Favorites, "Избранные"),
                     ] {
                         if interface
                             .selectable_value(&mut self.settings.room_filter, filter, label)
@@ -302,9 +302,9 @@ impl Campfire {
                         .hint_text("Найти комнату")
                         .desired_width(f32::INFINITY),
                 );
-                let rooms = crate::room_views::visible_rooms(
+                let rooms = crate::ui::room_views::visible_rooms(
                     self.settings.rooms.iter().enumerate().map(|(index, room)| {
-                        crate::room_views::RoomSummary {
+                        crate::ui::room_views::RoomSummary {
                             index,
                             id: &room.id,
                             name: &room.name,

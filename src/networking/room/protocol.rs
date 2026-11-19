@@ -76,13 +76,13 @@ pub struct ChatMessage {
     #[serde(default)]
     pub attachment: Option<crate::networking::files::Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media: Option<crate::chat_media::ChatMedia>,
+    pub media: Option<crate::chat::media::ChatMedia>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::chat_replies::read_reference"
+        deserialize_with = "crate::chat::replies::read_reference"
     )]
-    pub reply_to: Option<crate::chat_replies::ReplyReference>,
+    pub reply_to: Option<crate::chat::replies::ReplyReference>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum RoomMessage {

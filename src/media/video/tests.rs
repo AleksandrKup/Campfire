@@ -67,15 +67,15 @@ fn hardware_4k60_roundtrip_benchmark() {
 #[test]
 #[ignore = "Requires Windows GPU; streams actual 4K H.264 over two P2P nodes"]
 fn hardware_4k60_p2p_delivery() {
-    use crate::networking::room::{self as network, Command, Event};
+    use crate::networking::room::{self, Command, Event};
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target")
-        .join(format!("video-e2e-{}", network::random_id()));
+        .join(format!("video-e2e-{}", room::random_id()));
     let host_settings = root.join("Host/Settings");
     let viewer_settings = root.join("Viewer/Settings");
     std::fs::create_dir_all(&host_settings).unwrap();
     std::fs::create_dir_all(&viewer_settings).unwrap();
-    let host = network::start(host_settings, "Video host".into(), None, true);
+    let host = room::start(host_settings, "Video host".into(), None, true);
     let invite = loop {
         if let Event::Ready { invite, .. } =
             host.events.recv_timeout(Duration::from_secs(10)).unwrap()
@@ -83,7 +83,7 @@ fn hardware_4k60_p2p_delivery() {
             break invite;
         }
     };
-    let viewer = network::start(
+    let viewer = room::start(
         viewer_settings,
         "Video viewer".into(),
         Some(invite.clone()),

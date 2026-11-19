@@ -1,6 +1,6 @@
 use super::{Campfire, IncomingCall};
 use crate::call_states::{CallOutcome, CallSignal, CallTarget};
-use crate::network::{self, Command, Invite};
+use crate::networking::room::{self, Command, Invite};
 use std::time::{Duration, Instant};
 
 impl Campfire {
@@ -39,7 +39,9 @@ impl Campfire {
 
     pub(super) fn ensure_audio_output(&mut self) -> anyhow::Result<()> {
         if self.audio.is_none() {
-            self.audio = Some(crate::audio::Audio::open(&self.settings.output_device)?);
+            self.audio = Some(crate::media::audio::Audio::open(
+                &self.settings.output_device,
+            )?);
         }
         if let Some(audio) = &self.audio {
             audio.microphone_gain(self.settings.microphone_gain_percent);
@@ -101,7 +103,7 @@ impl Campfire {
             CallTarget::Contact(friend) => {
                 self.contacts
                     .commands
-                    .try_send(crate::contacts::Command::Answer {
+                    .try_send(crate::networking::contacts::Command::Answer {
                         friend: friend.clone(),
                         accepted: outcome == CallOutcome::Accepted,
                         signal,
@@ -282,7 +284,7 @@ impl Campfire {
             &call.target,
             call.call_id.as_deref(),
             &call.name,
-            network::timestamp(),
+            room::timestamp(),
             reason,
         ) {
             self.settings_changed_at = Some(Instant::now());
@@ -301,14 +303,14 @@ impl Campfire {
         };
         let call_id = call.call_id.clone();
         let invite = Invite::parse(&self.invite_output)?;
-        if let Err(error) = self
-            .contacts
-            .commands
-            .try_send(crate::contacts::Command::Call {
-                friend: friend.into(),
-                invite,
-                call_id: Some(call_id.clone()),
-            })
+        if let Err(error) =
+            self.contacts
+                .commands
+                .try_send(crate::networking::contacts::Command::Call {
+                    friend: friend.into(),
+                    invite,
+                    call_id: Some(call_id.clone()),
+                })
         {
             self.outgoing_calls.failed(&target, &call_id);
             return Err(error.into());
@@ -342,7 +344,7 @@ impl Campfire {
             self.pending_friend_call.is_none(),
             "Комната для звонка ещё подключается"
         );
-        let call_id = network::random_id();
+        let call_id = room::random_id();
         if self.room_id.is_none() {
             self.connect(None, Some(format!("Звонок с {}", friend.name)));
             self.outgoing_calls
@@ -358,7 +360,9 @@ impl Campfire {
         Ok(())
     }
 
-    pub(super) fn effective_voice_activation(&self) -> crate::voice_activation::VoiceActivation {
+    pub(super) fn effective_voice_activation(
+        &self,
+    ) -> crate::media::voice_activation::VoiceActivation {
         let mut activation = self.settings.voice_activation;
         activation.enabled &= !self.settings.push_to_talk;
         activation

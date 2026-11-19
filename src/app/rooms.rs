@@ -1,5 +1,5 @@
 use super::{Action, Campfire, RoomEntry};
-use crate::network::{self, Invite, Presence};
+use crate::networking::room::{self, Invite, Presence};
 use crate::ui::controls;
 use crate::ui::theme::{self, ACCENT, MUTED, RED, SURFACE};
 use eframe::egui::{self, Color32, RichText};
@@ -14,7 +14,7 @@ impl Campfire {
         self.downloads.clear();
         self.file_verifications.clear();
         self.save_settings();
-        self.handle = Some(network::start(
+        self.handle = Some(room::start(
             self.paths.settings.clone(),
             self.settings.name.trim().to_owned(),
             invite,

@@ -64,7 +64,7 @@ impl DiagnosticReport {
     pub fn new(session: SessionSnapshot, audio: AudioSnapshot, screen: ScreenSnapshot) -> Self {
         Self {
             schema_version: 1,
-            generated_at_unix_seconds: crate::network::timestamp(),
+            generated_at_unix_seconds: crate::networking::room::timestamp(),
             application: ApplicationInfo {
                 version: env!("CARGO_PKG_VERSION"),
                 operating_system: std::env::consts::OS,
@@ -83,7 +83,7 @@ impl DiagnosticReport {
         let path = directory.join(format!(
             "campfire-diagnostics-{}-{}.json",
             self.generated_at_unix_seconds,
-            crate::network::random_id(),
+            crate::networking::room::random_id(),
         ));
         let temporary = path.with_extension("tmp");
         let bytes = serde_json::to_vec_pretty(self)?;
@@ -138,7 +138,10 @@ mod tests {
         }
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
-            .join(format!("diagnostic-test-{}", crate::network::random_id()));
+            .join(format!(
+                "diagnostic-test-{}",
+                crate::networking::room::random_id()
+            ));
         let settings = root.join("DataCampfire/Settings");
         let report = DiagnosticReport::new(
             SessionSnapshot {

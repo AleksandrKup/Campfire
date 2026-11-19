@@ -1,4 +1,4 @@
-use crate::network::ChatMessage;
+use crate::networking::room::ChatMessage;
 use crate::ui::controls::{self, Icon};
 use crate::ui::theme::{CONTROL_SURFACE, MUTED, RED, SURFACE};
 use eframe::egui::{self, Color32, RichText};
@@ -439,7 +439,7 @@ mod tests {
                 .parse::<jiff::Timestamp>()
                 .unwrap()
                 .as_second() as u64,
-            attachment: Some(crate::files::Attachment {
+            attachment: Some(crate::networking::files::Attachment {
                 id: "file".into(),
                 name: "Отчёт.txt".into(),
                 size: 1,

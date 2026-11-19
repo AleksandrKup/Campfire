@@ -88,7 +88,7 @@ pub fn message_editor(draft: &mut String, width: f32) -> egui::TextEdit<'_> {
         .min_size(egui::vec2(width, 34.0))
         .vertical_align(egui::Align::Center)
         .margin(egui::Margin::symmetric(5, 6))
-        .char_limit(crate::network::MAX_CHAT_MESSAGE_BYTES)
+        .char_limit(crate::networking::room::MAX_CHAT_MESSAGE_BYTES)
         .hint_text("Сообщение в #общий")
         .return_key(Some(egui::KeyboardShortcut::new(
             egui::Modifiers::SHIFT,

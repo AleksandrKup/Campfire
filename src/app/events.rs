@@ -1,6 +1,6 @@
 use super::{Campfire, SavedRoom};
 use crate::call_states::{CallOutcome, CallTarget};
-use crate::network::{self, ChatMessage, Command, Event, Presence};
+use crate::networking::room::{self, ChatMessage, Command, Event, Presence};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::atomic::Ordering;
@@ -151,10 +151,11 @@ impl Campfire {
                                     {
                                         if message.author != self.own_id
                                             && let Some(attachment) = &message.attachment
-                                            && let Some(path) = crate::files::existing_download(
-                                                &self.paths.files,
-                                                attachment,
-                                            )
+                                            && let Some(path) =
+                                                crate::networking::files::existing_download(
+                                                    &self.paths.files,
+                                                    attachment,
+                                                )
                                         {
                                             self.downloaded.insert(attachment.id.clone(), path);
                                         }
@@ -279,10 +280,10 @@ impl Campfire {
                 }
                 Event::FileVerified { id, result } => {
                     let status = match result {
-                        Ok(()) => crate::file_transfer::VerificationStatus::Valid {
-                            checked_at: network::timestamp(),
+                        Ok(()) => crate::ui::file_transfer::VerificationStatus::Valid {
+                            checked_at: room::timestamp(),
                         },
-                        Err(error) => crate::file_transfer::VerificationStatus::Failed(error),
+                        Err(error) => crate::ui::file_transfer::VerificationStatus::Failed(error),
                     };
                     self.file_verifications.insert(id, status);
                 }

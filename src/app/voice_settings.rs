@@ -67,12 +67,13 @@ impl Campfire {
             if running {
                 self.microphone_check.take();
             } else {
-                self.microphone_check = Some(crate::microphone_check::MicrophoneCheck::start(
-                    &self.settings.input_device,
-                    &self.settings.output_device,
-                    self.settings.microphone_gain_percent,
-                    self.effective_voice_activation(),
-                ));
+                self.microphone_check =
+                    Some(crate::media::microphone_check::MicrophoneCheck::start(
+                        &self.settings.input_device,
+                        &self.settings.output_device,
+                        self.settings.microphone_gain_percent,
+                        self.effective_voice_activation(),
+                    ));
             }
         }
         if let Some(check) = &self.microphone_check {
@@ -87,7 +88,7 @@ impl Campfire {
 
     pub(super) fn draw_voice_settings(&mut self, interface: &mut egui::Ui) {
         settings_ui::section(interface, "Активация голоса", |interface| {
-            if crate::voice_activation::controls(
+            if crate::ui::voice_activation::controls(
                 interface,
                 &mut self.settings.voice_activation,
                 self.settings.push_to_talk,
@@ -128,7 +129,7 @@ impl Campfire {
             self.draw_microphone_gain(interface);
             interface.small("Выбор применяется к текущему звонку и звуку трансляций.");
             if interface.button("Обновить список устройств").clicked() {
-                (self.input_devices, self.output_devices) = crate::audio::devices();
+                (self.input_devices, self.output_devices) = crate::media::audio::devices();
             }
         });
         settings_ui::section(
@@ -212,7 +213,7 @@ fn device_picker(
     id: &str,
     width: f32,
     selected: &mut String,
-    devices: &crate::audio::DeviceList,
+    devices: &crate::media::audio::DeviceList,
 ) -> bool {
     let previous = selected.clone();
     let name = devices

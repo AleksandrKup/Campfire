@@ -59,7 +59,7 @@ fn sticker_reaches_a_second_peer_without_installing_the_pack() {
     let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("assets/media/Stickers/Костёр/Огонёк с маршмеллоу.png");
     let sticker =
-        crate::chat_media::ChatMedia::from_path(&png, crate::chat_media::MediaKind::Sticker)
+        crate::chat::media::ChatMedia::from_path(&png, crate::chat::media::MediaKind::Sticker)
             .unwrap();
     let fallback = sticker.fallback();
     host.commands
@@ -160,7 +160,7 @@ fn a_reply_keeps_the_original_author_and_message_id_across_local_peers() {
     ) else {
         unreachable!()
     };
-    let reference = crate::chat_replies::ReplyReference::to_message(&original);
+    let reference = crate::chat::replies::ReplyReference::new(&original.author, &original.id);
     assert!(reference.is_valid());
     let original_json = serde_json::to_value(&original).unwrap();
     assert!(original_json.get("reply_to").is_none());

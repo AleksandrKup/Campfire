@@ -1,5 +1,5 @@
 use super::{Action, Campfire};
-use crate::network::{self, Command};
+use crate::networking::room::{self, Command};
 use crate::ui::controls::{self, Icon};
 use crate::ui::theme::{self, ACCENT, BACKGROUND_COLOR, MUTED, SURFACE};
 use eframe::egui::{self, Color32, RichText};
@@ -11,7 +11,7 @@ impl Campfire {
         if self.draft.trim().is_empty() && self.chat_media.selected().is_none() {
             return;
         }
-        if self.draft.trim_end().len() > network::MAX_CHAT_MESSAGE_BYTES {
+        if self.draft.trim_end().len() > room::MAX_CHAT_MESSAGE_BYTES {
             self.status = "Сообщение слишком длинное. Сократи текст или отправь его файлом".into();
             return;
         }
@@ -56,7 +56,7 @@ impl Campfire {
                                 .messages
                                 .iter()
                                 .find(|message| reference.points_to(&message.author, &message.id));
-                            if crate::chat_replies::show_draft(interface, original) {
+                            if crate::ui::chat::replies::show_draft(interface, original) {
                                 self.reply_to = None;
                             }
                         }
@@ -108,8 +108,7 @@ impl Campfire {
                                 })
                                 .inner
                             {
-                                if self.draft.len() + emoji.len() <= network::MAX_CHAT_MESSAGE_BYTES
-                                {
+                                if self.draft.len() + emoji.len() <= room::MAX_CHAT_MESSAGE_BYTES {
                                     self.draft.push_str(emoji);
                                     self.remember_draft();
                                 }
@@ -171,7 +170,7 @@ impl Campfire {
                         .show(interface, |interface| {
                             if let Some(reference) = &message.reply_to {
                                 let original = originals.get(&reference.key()).copied();
-                                if crate::chat_replies::show_original(interface, original)
+                                if crate::ui::chat::replies::show_original(interface, original)
                                     && let (Some(room_id), Some(original)) = (&self.room_id, original)
                                 {
                                     self.actions.push(Action::JumpToMessage {
@@ -223,15 +222,15 @@ impl Campfire {
                                                         self.actions
                                                             .push(Action::Reveal(path.clone()));
                                                     }
-                                                    if crate::file_transfer::verification_button(interface, self.file_verifications.get(&file.id))
+                                                    if crate::ui::file_transfer::verification_button(interface, self.file_verifications.get(&file.id))
                                                         && let Some(handle) = &self.handle
                                                         && handle.commands.try_send(Command::VerifyFile(file.clone())).is_ok()
                                                     {
-                                                        self.file_verifications.insert(file.id.clone(), crate::file_transfer::VerificationStatus::Checking);
+                                                        self.file_verifications.insert(file.id.clone(), crate::ui::file_transfer::VerificationStatus::Checking);
                                                     }
                                                 } else if message.author == self.own_id {
                                                     interface.small("Отправленный файл");
-                                                } else if crate::file_transfer::download_button(
+                                                } else if crate::ui::file_transfer::download_button(
                                                     interface,
                                                     self.downloads.get(&file.id),
                                                 ) && let Some(handle) = &self.handle
@@ -250,7 +249,7 @@ impl Campfire {
                         });
                     if row.inner {
                         self.actions.push(Action::ReplyTo(
-                            crate::chat_replies::ReplyReference::to_message(message),
+                            crate::chat::replies::ReplyReference::new(&message.author, &message.id),
                         ));
                     }
                     if self.message_scroll_target.as_ref() == Some(&message.id) {

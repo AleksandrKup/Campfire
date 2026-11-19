@@ -1,6 +1,6 @@
 use super::formatting;
 use crate::{
-    network::ChatMessage,
+    networking::room::ChatMessage,
     ui::{controls, theme},
 };
 use eframe::egui::{self, RichText};
@@ -85,5 +85,5 @@ pub fn show_message(
 fn header(interface: &mut egui::Ui, name: &str, time: &str, can_reply: bool) -> bool {
     interface.label(RichText::new(name).strong());
     interface.label(RichText::new(time).size(11.0).color(theme::MUTED));
-    can_reply && crate::chat_replies::reply_button(interface)
+    can_reply && crate::ui::chat::replies::reply_button(interface)
 }

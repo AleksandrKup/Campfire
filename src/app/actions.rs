@@ -1,6 +1,6 @@
 use super::{Action, Campfire};
 use crate::call_states::{CallOutcome, CallTarget};
-use crate::network::{self, Command, Invite};
+use crate::networking::room::{self, Command, Invite};
 use crate::ui::controls;
 use eframe::egui;
 use std::time::Instant;
@@ -99,7 +99,7 @@ impl Campfire {
                         self.source_loading = Some(receiver);
                         self.sources.clear();
                         std::thread::spawn(move || {
-                            let _ = sender.send(crate::screen::sources().map_err(|error| {
+                            let _ = sender.send(crate::media::screen::sources().map_err(|error| {
                                 format!("Не удалось получить список экранов и окон: {error}")
                             }));
                         });
@@ -239,7 +239,7 @@ impl Campfire {
                         {
                             self.join_voice_channel()?;
                             if let Some(handle) = &self.handle {
-                                let call_id = network::random_id();
+                                let call_id = room::random_id();
                                 handle.commands.try_send(Command::Ring {
                                     call_id: call_id.clone(),
                                 })?;

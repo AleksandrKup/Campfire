@@ -150,7 +150,7 @@ impl Campfire {
                                     },
                                 ));
                                 if id != self.own_id {
-                                    crate::connection_status::show(
+                                    crate::ui::connection_status::show(
                                         interface,
                                         self.connection_status.get(&id).copied(),
                                     );
@@ -196,7 +196,7 @@ impl Campfire {
     }
 
     pub(super) fn draw_friend_list(&mut self, interface: &mut egui::Ui) {
-        use crate::friend_views::{FriendFilter, visible_friends};
+        use crate::ui::friend_views::{FriendFilter, visible_friends};
         let online_count = self
             .settings
             .friends

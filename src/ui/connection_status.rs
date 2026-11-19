@@ -1,4 +1,4 @@
-pub use crate::networking::connection_status::{ConnectionStatus, Route};
+use crate::networking::connection_status::{ConnectionStatus, Route};
 use eframe::egui::{self, RichText};
 use std::time::{Duration, Instant};
 impl ConnectionStatus {

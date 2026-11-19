@@ -1,11 +1,14 @@
 use super::Campfire;
 use crate::call_states::{CallOutcome, CallTarget};
-use crate::network::Command;
+use crate::networking::room::Command;
 use std::time::{Duration, Instant};
 
 impl Campfire {
-    pub(super) fn own_contact(&self, token: String) -> anyhow::Result<crate::contacts::Friend> {
-        Ok(crate::contacts::Friend {
+    pub(super) fn own_contact(
+        &self,
+        token: String,
+    ) -> anyhow::Result<crate::networking::contacts::Friend> {
+        Ok(crate::networking::contacts::Friend {
             name: self.settings.name.clone(),
             address: self
                 .contact_address
@@ -16,7 +19,7 @@ impl Campfire {
         })
     }
 
-    pub(super) fn store_friend(&mut self, friend: crate::contacts::Friend) {
+    pub(super) fn store_friend(&mut self, friend: crate::networking::contacts::Friend) {
         if let Some(saved) = self
             .settings
             .friends
@@ -31,7 +34,7 @@ impl Campfire {
         let _ = self
             .contacts
             .commands
-            .try_send(crate::contacts::Command::Friends(
+            .try_send(crate::networking::contacts::Command::Friends(
                 self.settings.friends.clone(),
             ));
     }
@@ -39,13 +42,13 @@ impl Campfire {
     pub(super) fn poll_contacts(&mut self) {
         while let Ok(event) = self.contacts.events.try_recv() {
             match event {
-                crate::contacts::Event::Ready(address) => {
+                crate::networking::contacts::Event::Ready(address) => {
                     self.contact_address = Some(address.clone());
                     if let Some(handle) = &self.handle {
                         let _ = handle.commands.try_send(Command::Contact(address));
                     }
                 }
-                crate::contacts::Event::Online {
+                crate::networking::contacts::Event::Online {
                     id,
                     online,
                     name,
@@ -76,26 +79,25 @@ impl Campfire {
                     }
                     if changed {
                         self.save_settings();
-                        let _ = self
-                            .contacts
-                            .commands
-                            .try_send(crate::contacts::Command::Friends(
+                        let _ = self.contacts.commands.try_send(
+                            crate::networking::contacts::Command::Friends(
                                 self.settings.friends.clone(),
-                            ));
+                            ),
+                        );
                     }
                 }
-                crate::contacts::Event::Call {
+                crate::networking::contacts::Event::Call {
                     id,
                     name,
                     invite,
                     call_id,
                 } => self.receive_call(CallTarget::Contact(id), name, Some(invite), call_id),
-                crate::contacts::Event::Answer {
+                crate::networking::contacts::Event::Answer {
                     id,
                     accepted,
                     signal,
                 } => self.receive_call_answer(CallTarget::Contact(id), signal, accepted),
-                crate::contacts::Event::CallDelivered {
+                crate::networking::contacts::Event::CallDelivered {
                     id,
                     call_id,
                     structured,
@@ -108,10 +110,10 @@ impl Campfire {
                             self.send_call_outcome(&target, Some(signal.call_id), signal.outcome);
                     }
                 }
-                crate::contacts::Event::CallFailed { id, call_id } => self
+                crate::networking::contacts::Event::CallFailed { id, call_id } => self
                     .outgoing_calls
                     .failed(&CallTarget::Contact(id), &call_id),
-                crate::contacts::Event::Status(status) => self.status = status,
+                crate::networking::contacts::Event::Status(status) => self.status = status,
             }
         }
         if self

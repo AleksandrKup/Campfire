@@ -1,4 +1,4 @@
-pub use crate::networking::files::progress::{TransferPhase, TransferProgress};
+use crate::networking::files::progress::{TransferPhase, TransferProgress};
 pub enum VerificationStatus {
     Checking,
     Valid { checked_at: u64 },

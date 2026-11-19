@@ -4,7 +4,10 @@ use super::{Settings, load_settings};
 fn future_profile_with_changed_field_type_is_never_replaced() {
     let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target")
-        .join(format!("future-profile-{}", crate::network::random_id()));
+        .join(format!(
+            "future-profile-{}",
+            crate::networking::room::random_id()
+        ));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("settings.json");
     let original = br#"{"schema_version":2,"name":{"changed":"type"}}"#;
@@ -19,7 +22,10 @@ fn future_profile_with_changed_field_type_is_never_replaced() {
 fn legacy_profile_keeps_unknown_fields_when_saved() {
     let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target")
-        .join(format!("legacy-profile-{}", crate::network::random_id()));
+        .join(format!(
+            "legacy-profile-{}",
+            crate::networking::room::random_id()
+        ));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("settings.json");
     std::fs::write(&path, br#"{"name":"Legacy","extension":{"enabled":true}}"#).unwrap();

@@ -18,7 +18,7 @@ mod voice_settings;
 mod tests;
 
 use crate::call_states::CallTarget;
-use crate::network::{ChatMessage, Invite, Member, Presence, RoomHandle};
+use crate::networking::room::{ChatMessage, Invite, Member, Presence, RoomHandle};
 use crate::storage::DataPaths;
 use crate::ui::settings::SettingsPage;
 use crate::ui::theme;
@@ -62,7 +62,7 @@ pub(crate) struct Settings {
     input_device: String,
     output_device: String,
     microphone_gain_percent: u16,
-    voice_activation: crate::voice_activation::VoiceActivation,
+    voice_activation: crate::media::voice_activation::VoiceActivation,
     push_to_talk: bool,
     talk_shortcut: crate::talk_shortcut::TalkShortcut,
     last_invite: String,
@@ -73,15 +73,15 @@ pub(crate) struct Settings {
     share_audio: bool,
     rooms: Vec<SavedRoom>,
     favorite_rooms: HashSet<String>,
-    room_filter: crate::room_views::RoomFilter,
+    room_filter: crate::ui::room_views::RoomFilter,
     only_streams: bool,
     show_members: bool,
     stream_volumes: HashMap<String, StreamVolume>,
     voice_volumes: HashMap<String, u16>,
     drafts: crate::chat_drafts::ChatDrafts,
     favorite_friends: HashSet<String>,
-    friend_filter: crate::friend_views::FriendFilter,
-    friends: Vec<crate::contacts::Friend>,
+    friend_filter: crate::ui::friend_views::FriendFilter,
+    friends: Vec<crate::networking::contacts::Friend>,
     missed_calls: crate::missed_calls::MissedCalls,
 }
 impl Default for Settings {
@@ -98,7 +98,7 @@ impl Default for Settings {
             input_device: String::new(),
             output_device: String::new(),
             microphone_gain_percent: 100,
-            voice_activation: crate::voice_activation::VoiceActivation::default(),
+            voice_activation: crate::media::voice_activation::VoiceActivation::default(),
             push_to_talk: false,
             talk_shortcut: crate::talk_shortcut::TalkShortcut::default(),
             last_invite: String::new(),
@@ -107,14 +107,14 @@ impl Default for Settings {
             share_audio: true,
             rooms: vec![],
             favorite_rooms: HashSet::new(),
-            room_filter: crate::room_views::RoomFilter::All,
+            room_filter: crate::ui::room_views::RoomFilter::All,
             only_streams: false,
             show_members: true,
             stream_volumes: HashMap::new(),
             voice_volumes: HashMap::new(),
             drafts: crate::chat_drafts::ChatDrafts::default(),
             favorite_friends: HashSet::new(),
-            friend_filter: crate::friend_views::FriendFilter::All,
+            friend_filter: crate::ui::friend_views::FriendFilter::All,
             friends: vec![],
             missed_calls: crate::missed_calls::MissedCalls::default(),
         }
@@ -177,7 +177,7 @@ enum Action {
     ToggleFull,
     Attach,
     Send,
-    ReplyTo(crate::chat_replies::ReplyReference),
+    ReplyTo(crate::chat::replies::ReplyReference),
     Reveal(std::path::PathBuf),
     SteamName,
     AddFriend(String),
@@ -205,7 +205,7 @@ struct IncomingCall {
     call_id: Option<String>,
     expires: Instant,
 }
-type SourceListResult = Result<Vec<(String, crate::screen::Source)>, String>;
+type SourceListResult = Result<Vec<(String, crate::media::screen::Source)>, String>;
 #[derive(Clone)]
 enum Tile {
     Stream(Member),
@@ -217,12 +217,12 @@ pub struct Campfire {
     settings: Settings,
     handle: Option<RoomHandle>,
     members: Vec<Member>,
-    connection_status: HashMap<String, crate::connection_status::ConnectionStatus>,
+    connection_status: HashMap<String, crate::networking::connection_status::ConnectionStatus>,
     messages: Vec<ChatMessage>,
     seen: HashSet<String>,
     downloaded: HashMap<String, std::path::PathBuf>,
-    downloads: HashMap<String, Arc<crate::file_transfer::TransferProgress>>,
-    file_verifications: HashMap<String, crate::file_transfer::VerificationStatus>,
+    downloads: HashMap<String, Arc<crate::networking::files::progress::TransferProgress>>,
+    file_verifications: HashMap<String, crate::ui::file_transfer::VerificationStatus>,
     own_id: String,
     room_id: Option<String>,
     room_name: String,
@@ -230,11 +230,11 @@ pub struct Campfire {
     invite_output: String,
     invite_input: String,
     draft: String,
-    reply_to: Option<crate::chat_replies::ReplyReference>,
+    reply_to: Option<crate::chat::replies::ReplyReference>,
     status: String,
     search: String,
-    audio: Option<crate::audio::Audio>,
-    microphone_check: Option<crate::microphone_check::MicrophoneCheck>,
+    audio: Option<crate::media::audio::Audio>,
+    microphone_check: Option<crate::media::microphone_check::MicrophoneCheck>,
     last_microphone_clip: Option<Instant>,
     in_voice: bool,
     muted: bool,
@@ -242,20 +242,20 @@ pub struct Campfire {
     last_presence: Presence,
     presence_tick: Instant,
     last_spoke: Instant,
-    sharing: Option<crate::screen::Sharing>,
-    desktop_audio: Option<crate::desktop_audio::Capture>,
-    sources: Vec<(String, crate::screen::Source)>,
+    sharing: Option<crate::media::screen::Sharing>,
+    desktop_audio: Option<crate::media::desktop_audio::Capture>,
+    sources: Vec<(String, crate::media::screen::Source)>,
     selected_source: usize,
     source_loading: Option<std::sync::mpsc::Receiver<SourceListResult>>,
-    players: HashMap<String, crate::video::Player>,
-    frames: HashMap<String, Arc<crate::video::DecodedVideoFrame>>,
-    renderers: HashMap<String, crate::video_gl::Renderer>,
+    players: HashMap<String, crate::media::video::Player>,
+    frames: HashMap<String, Arc<crate::media::video::DecodedVideoFrame>>,
+    renderers: HashMap<String, crate::media::video_gl::Renderer>,
     graphics_context: Option<Arc<eframe::glow::Context>>,
-    input_devices: crate::audio::DeviceList,
-    output_devices: crate::audio::DeviceList,
+    input_devices: crate::media::audio::DeviceList,
+    output_devices: crate::media::audio::DeviceList,
     actions: Vec<Action>,
     file_drop: crate::file_drop::FileDrop,
-    chat_media: crate::chat_media::ChatMediaPicker,
+    chat_media: crate::ui::chat::media::ChatMediaPicker,
     chat_search: crate::ui::chat::search::ChatSearch,
     profile_card: Option<crate::ui::profile_card::ProfileCard>,
     message_scroll_target: Option<String>,
@@ -274,10 +274,10 @@ pub struct Campfire {
     voice_page: bool,
     brand: egui::TextureHandle,
     context: egui::Context,
-    contacts: crate::contacts::Service,
+    contacts: crate::networking::contacts::Service,
     contact_address: Option<iroh::EndpointAddr>,
     friend_online: HashMap<String, bool>,
-    friend_request: Option<(String, crate::contacts::Friend)>,
+    friend_request: Option<(String, crate::networking::contacts::Friend)>,
     pending_friends: HashMap<String, String>,
     friends_page: bool,
     missed_calls_dialog: bool,
@@ -304,7 +304,7 @@ impl Campfire {
         mut window_preferences: crate::ui::window_preferences::WindowPreferences,
     ) -> Self {
         theme::apply_theme(&creation_context.egui_ctx);
-        let chat_media = crate::chat_media::ChatMediaPicker::new(paths.root.join("Media"));
+        let chat_media = crate::ui::chat::media::ChatMediaPicker::new(paths.root.join("Media"));
         let mut settings = loaded_settings.value;
         crate::ui::motion::apply(&creation_context.egui_ctx, settings.reduced_motion);
         let status = [loaded_settings.notice, window_preferences.take_notice()]
@@ -337,8 +337,8 @@ impl Campfire {
                 invite: settings.last_invite.clone(),
             });
         }
-        let (input_devices, output_devices) = crate::audio::devices();
-        let contacts = crate::contacts::start(
+        let (input_devices, output_devices) = crate::media::audio::devices();
+        let contacts = crate::networking::contacts::start(
             paths.settings.clone(),
             settings.name.clone(),
             settings.friends.clone(),

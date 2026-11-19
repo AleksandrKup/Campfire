@@ -1,5 +1,5 @@
 use super::Campfire;
-use crate::network::Command;
+use crate::networking::room::Command;
 
 impl Campfire {
     pub(super) fn stop_share(&mut self) {
@@ -35,7 +35,7 @@ impl Campfire {
         self.ensure_audio_output()?;
         self.players
             .entry(id.clone())
-            .or_insert_with(crate::video::Player::new);
+            .or_insert_with(crate::media::video::Player::new);
         self.renderers.entry(id.clone()).or_default();
         if let Some(handle) = &self.handle {
             handle.commands.try_send(Command::Watch {
@@ -70,20 +70,20 @@ impl Campfire {
             .handle
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?;
-        self.sharing = Some(crate::screen::Sharing::start(
+        self.sharing = Some(crate::media::screen::Sharing::start(
             source.clone(),
             handle.screen.clone(),
             self.settings.screen_frames_per_second,
             self.settings.screen_megabits_per_second,
         ));
         if self.settings.share_audio {
-            self.desktop_audio = Some(crate::desktop_audio::Capture::start(
+            self.desktop_audio = Some(crate::media::desktop_audio::Capture::start(
                 source,
                 handle.system_audio.clone(),
             ));
         }
         self.players
-            .insert(self.own_id.clone(), crate::video::Player::new());
+            .insert(self.own_id.clone(), crate::media::video::Player::new());
         self.renderers.entry(self.own_id.clone()).or_default();
         self.voice_page = true;
         self.share_dialog = false;

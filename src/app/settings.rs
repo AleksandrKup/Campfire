@@ -14,7 +14,9 @@ impl Campfire {
         let _ = self
             .contacts
             .commands
-            .try_send(crate::contacts::Command::Name(self.settings.name.clone()));
+            .try_send(crate::networking::contacts::Command::Name(
+                self.settings.name.clone(),
+            ));
         if let Err(error) =
             crate::storage::save_json(&self.paths.settings.join("settings.json"), &self.settings)
         {

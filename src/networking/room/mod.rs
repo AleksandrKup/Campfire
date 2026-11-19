@@ -28,8 +28,8 @@ pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
 pub enum Command {
     Text {
         text: String,
-        media: Option<crate::chat_media::ChatMedia>,
-        reply_to: Option<crate::chat_replies::ReplyReference>,
+        media: Option<crate::chat::media::ChatMedia>,
+        reply_to: Option<crate::chat::replies::ReplyReference>,
     },
     Offer(PathBuf),
     Watch {

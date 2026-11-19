@@ -1,4 +1,4 @@
-pub use crate::media::voice_activation::VoiceActivation;
+use crate::media::voice_activation::VoiceActivation;
 use eframe::egui;
 pub fn controls(
     interface: &mut egui::Ui,

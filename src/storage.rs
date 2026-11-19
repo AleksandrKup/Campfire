@@ -66,7 +66,7 @@ pub fn save_json<T: serde::Serialize + serde::de::DeserializeOwned>(
 
 fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
-    let temporary = path.with_extension(format!("{}.tmp", crate::network::random_id()));
+    let temporary = path.with_extension(format!("{}.tmp", crate::networking::room::random_id()));
     let result = (|| -> anyhow::Result<()> {
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -163,7 +163,7 @@ fn archive_corrupt_file(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<
     let archive = directory.join(format!(
         "{}-{}.corrupt",
         filename.to_string_lossy(),
-        crate::network::random_id()
+        crate::networking::room::random_id()
     ));
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -185,7 +185,10 @@ mod tests {
     fn missing_primary_recovers_latest_backup() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
-            .join(format!("missing-primary-{}", crate::network::random_id()));
+            .join(format!(
+                "missing-primary-{}",
+                crate::networking::room::random_id()
+            ));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("settings.json");
         save_json(
@@ -206,7 +209,10 @@ mod tests {
     fn corrupt_profile_without_backup_is_archived_before_defaults() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
-            .join(format!("no-backup-{}", crate::network::random_id()));
+            .join(format!(
+                "no-backup-{}",
+                crate::networking::room::random_id()
+            ));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("settings.json");
         fs::write(&path, b"broken").unwrap();
@@ -226,7 +232,10 @@ mod tests {
     fn corrupt_settings_restore_backup_and_preserve_original_bytes() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
-            .join(format!("recovery-test-{}", crate::network::random_id()));
+            .join(format!(
+                "recovery-test-{}",
+                crate::networking::room::random_id()
+            ));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("settings.json");
         save_json(
@@ -269,7 +278,7 @@ mod tests {
             .join("target")
             .join(format!(
                 "archive-failure-test-{}",
-                crate::network::random_id()
+                crate::networking::room::random_id()
             ));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("settings.json");
@@ -283,7 +292,10 @@ mod tests {
     fn one_instance_per_directory_allows_separate_portable_profiles() {
         let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
-            .join(format!("instance-test-{}", crate::network::random_id()));
+            .join(format!(
+                "instance-test-{}",
+                crate::networking::room::random_id()
+            ));
         let first_profile = DataPaths::in_directory(&directory.join("first")).unwrap();
         let second_profile = DataPaths::in_directory(&directory.join("second")).unwrap();
         let first_lock = first_profile.lock_instance().unwrap();
@@ -300,7 +312,7 @@ mod tests {
             .join("target")
             .join(format!(
                 "settings-failure-test-{}",
-                crate::network::random_id()
+                crate::networking::room::random_id()
             ));
         let destination = directory.join("settings.json");
         fs::create_dir_all(&destination).unwrap();
@@ -317,7 +329,10 @@ mod tests {
     fn portable_data_creation_preserves_chats_and_settings() {
         let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
-            .join(format!("storage-test-{}", crate::network::random_id()));
+            .join(format!(
+                "storage-test-{}",
+                crate::networking::room::random_id()
+            ));
         let paths = DataPaths::in_directory(&directory).unwrap();
         assert_eq!(paths.root, directory.join("DataCampfire"));
         fs::write(paths.chats.join("history.jsonl"), b"existing messages").unwrap();
