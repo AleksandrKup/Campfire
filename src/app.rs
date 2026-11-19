@@ -45,6 +45,7 @@ pub(crate) struct Settings {
     input_device: String,
     output_device: String,
     push_to_talk: bool,
+    talk_shortcut: crate::talk_shortcut::TalkShortcut,
     last_invite: String,
     #[serde(rename = "screen_fps")]
     screen_frames_per_second: u32,
@@ -71,6 +72,7 @@ impl Default for Settings {
             input_device: String::new(),
             output_device: String::new(),
             push_to_talk: false,
+            talk_shortcut: crate::talk_shortcut::TalkShortcut::default(),
             last_invite: String::new(),
             screen_frames_per_second: 60,
             screen_megabits_per_second: 40,
@@ -224,6 +226,7 @@ pub struct Campfire {
     friend_search: String,
     desktop: Option<crate::desktop_integration::DesktopIntegration>,
     exiting: bool,
+    talk_gate: crate::talk_shortcut::TalkGate,
 }
 impl Campfire {
     pub fn new(
@@ -250,6 +253,7 @@ impl Campfire {
             .flatten()
             .collect::<Vec<_>>()
             .join(" ");
+        settings.talk_shortcut.normalize();
         if settings.name.trim().is_empty() {
             settings.name = crate::steam::nickname().unwrap_or_else(|| "Друг".into());
         }
@@ -301,6 +305,7 @@ impl Campfire {
         Self {
             desktop,
             exiting: false,
+            talk_gate: crate::talk_shortcut::TalkGate::default(),
             paths,
             settings,
             handle: None,
@@ -433,6 +438,7 @@ impl Campfire {
         self.remove_view(&own);
     }
     fn end_call(&mut self) {
+        self.talk_gate = crate::talk_shortcut::TalkGate::default();
         self.stop_share();
         self.in_voice = false;
         if let (Some(audio), Some(handle)) = (&mut self.audio, &self.handle) {
@@ -731,7 +737,13 @@ impl Campfire {
         }
         if let Some(audio) = &self.audio {
             audio.muted.store(
-                self.muted || (self.settings.push_to_talk && !crate::audio::push_to_talk_pressed()),
+                !self.talk_gate.permits_transmission(
+                    self.settings.talk_shortcut,
+                    self.settings.push_to_talk,
+                    self.muted || self.deafened,
+                    Instant::now(),
+                    crate::talk_shortcut::is_key_down,
+                ),
                 Ordering::Relaxed,
             );
             audio.deafened.store(self.deafened, Ordering::Relaxed);
@@ -2456,6 +2468,8 @@ impl Campfire {
         if self.settings_dialog {
             let mut open = true;
             egui::Window::new("Настройки Campfire")
+                .vscroll(true)
+                .default_height(650.0)
                 .open(&mut open)
                 .collapsible(false)
                 .default_width(450.0)
@@ -2517,8 +2531,43 @@ impl Campfire {
                         &mut self.settings.output_device,
                         &self.output_devices,
                     );
+                    let previous_shortcut = self.settings.talk_shortcut;
+                    let previous_mode = self.settings.push_to_talk;
+                    interface.checkbox(
+                        &mut self.settings.push_to_talk,
+                        "Говорить при удержании клавиши",
+                    );
+                    egui::ComboBox::from_id_salt("talk_key")
+                        .selected_text(self.settings.talk_shortcut.label())
+                        .show_ui(interface, |interface| {
+                            for (key, label) in crate::talk_shortcut::available_keys() {
+                                interface.selectable_value(
+                                    &mut self.settings.talk_shortcut.virtual_key,
+                                    key,
+                                    label,
+                                );
+                            }
+                        });
+                    interface.horizontal(|interface| {
+                        interface.checkbox(&mut self.settings.talk_shortcut.control, "Ctrl");
+                        interface.checkbox(&mut self.settings.talk_shortcut.alt, "Alt");
+                        interface.checkbox(&mut self.settings.talk_shortcut.shift, "Shift");
+                    });
+                    interface.add(
+                        egui::Slider::new(
+                            &mut self.settings.talk_shortcut.release_delay_milliseconds,
+                            0..=500,
+                        )
+                        .text("Задержка отпускания, мс"),
+                    );
+                    self.settings.talk_shortcut.normalize();
+                    if previous_shortcut != self.settings.talk_shortcut
+                        || previous_mode != self.settings.push_to_talk
+                    {
+                        self.settings_changed_at = Some(Instant::now());
+                    }
                     interface
-                        .checkbox(&mut self.settings.push_to_talk, "Говорить при удержании F8");
+                        .small("Работает и при фокусе на игре. F11 занят полноэкранным режимом.");
                     interface.small("Устройства меняются после переподключения к звонку");
                     interface.add_space(12.0);
                     if interface.button("Готово").clicked() {
