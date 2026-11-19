@@ -24,6 +24,7 @@ mod profile_presence;
 mod steam;
 mod storage;
 mod talk_shortcut;
+mod third_party_notices;
 mod ui;
 #[cfg(test)]
 mod voice_probe;
