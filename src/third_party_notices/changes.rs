@@ -13,6 +13,66 @@ use std::{
 const BASELINE_FILE: &str = "dependency-notices-baseline.json";
 const MAX_BASELINE_BYTES: u64 = 512 * 1024;
 
+fn publish_initial_baseline(
+    settings: &Path,
+    bytes: &[u8],
+    before_publish: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        Win32::{
+            Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS},
+            Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
+        },
+        core::{HRESULT, PCWSTR},
+    };
+
+    let path = settings.join(BASELINE_FILE);
+    let temporary = settings.join(format!(
+        ".dependency-notices-{}.tmp",
+        crate::networking::room::random_id()
+    ));
+    let result = (|| -> Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        before_publish()?;
+        let wide = |path: &Path| {
+            path.as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<u16>>()
+        };
+        let source = wide(&temporary);
+        let destination = wide(&path);
+        // Without REPLACE_EXISTING, another writer's complete baseline wins.
+        // Both buffers are NUL-terminated and remain alive during this call.
+        match unsafe {
+            MoveFileExW(
+                PCWSTR(source.as_ptr()),
+                PCWSTR(destination.as_ptr()),
+                MOVEFILE_WRITE_THROUGH,
+            )
+        } {
+            Ok(()) => Ok(()),
+            Err(error)
+                if [ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS]
+                    .iter()
+                    .any(|code| error.code() == HRESULT::from_win32(code.0)) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error.into()),
+        }
+    })();
+    let _ = fs::remove_file(&temporary);
+    result
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Snapshot {
     version: u32,
@@ -208,7 +268,6 @@ impl CatalogChanges {
     }
 
     fn load_baseline(&mut self, settings: &Path) -> Result<()> {
-        let path = settings.join(BASELINE_FILE);
         let bytes = match Self::read_baseline(settings) {
             Ok(bytes) => bytes,
             Err(error)
@@ -217,17 +276,8 @@ impl CatalogChanges {
                     .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
             {
                 let bytes = serde_json::to_vec_pretty(&self.current)?;
-                let mut file = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&path)?;
-                let written = file.write_all(&bytes).and_then(|()| file.sync_all());
-                drop(file);
-                if let Err(error) = written {
-                    let _ = fs::remove_file(&path);
-                    return Err(error.into());
-                }
-                bytes
+                publish_initial_baseline(settings, &bytes, || Ok(()))?;
+                Self::read_baseline(settings)?
             }
             Err(error) => return Err(error),
         };
@@ -329,6 +379,43 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn interrupted_initial_publication_can_retry_and_preserves_a_competing_baseline() {
+        let fixture = Fixture::new();
+        let current = snapshot(&[("alpha", "1", 1)]);
+        let bytes = serde_json::to_vec(&current).unwrap();
+        let path = fixture.0.join(BASELINE_FILE);
+        assert!(
+            publish_initial_baseline(&fixture.0, &bytes, || {
+                assert!(!path.exists());
+                anyhow::bail!("injected interruption before publication")
+            })
+            .is_err()
+        );
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+        // A hard termination may leave only the unpublished temporary file.
+        let orphan = fixture.0.join(".dependency-notices-interrupted.tmp");
+        fs::write(&orphan, b"{partial").unwrap();
+        let recovered = CatalogChanges::load_snapshot(&fixture.0, current.clone());
+        assert!(recovered.error.is_none());
+        assert!(recovered.notification().is_none());
+        assert_eq!(fs::read(&orphan).unwrap(), b"{partial");
+
+        fs::remove_file(&path).unwrap();
+        let previous = serde_json::to_vec(&snapshot(&[("alpha", "0", 2)])).unwrap();
+        publish_initial_baseline(&fixture.0, &bytes, || {
+            fs::write(&path, &previous)?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), previous);
+        let restored = CatalogChanges::load_snapshot(&fixture.0, current);
+        assert!(restored.error.is_none());
+        assert_eq!(restored.changes.len(), 2);
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 2);
     }
 
     #[test]
