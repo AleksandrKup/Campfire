@@ -214,7 +214,13 @@ struct RoomChannels {
     screen_events: standard_channel::SyncSender<(String, Bytes)>,
     video_send_pressure: Arc<VideoSendPressure>,
 }
-pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: bool) -> RoomHandle {
+pub fn start(
+    settings: PathBuf,
+    name: String,
+    invite: Option<Invite>,
+    mode: impl Into<crate::networking::mode::EndpointMode>,
+) -> RoomHandle {
+    let mode = mode.into();
     #[cfg(test)]
     let (stop_confirmation, stopped) = standard_channel::channel();
     let (commands, receiver) = mpsc::channel(64);
@@ -237,7 +243,7 @@ pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: boo
                 settings,
                 name,
                 invite,
-                local,
+                mode,
                 RoomChannels {
                     commands: receiver,
                     events: events.clone(),

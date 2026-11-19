@@ -8,7 +8,7 @@ use iroh::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 #[derive(Serialize, Deserialize)]
 pub(super) enum ContactMessage {
     Ping,
@@ -98,9 +98,39 @@ pub(super) async fn write_contact_message<T: Serialize>(
 pub(super) async fn read_contact_message<T: DeserializeOwned>(
     stream: &mut RecvStream,
 ) -> Result<T> {
-    let length = stream.read_u32().await? as usize;
-    ensure!(length <= 16 * 1024, "Слишком большой пакет");
-    let mut bytes = vec![0; length];
-    stream.read_exact(&mut bytes).await?;
-    Ok(serde_json::from_slice(&bytes)?)
+    super::super::framing::read_json_packet(stream, 16 * 1024).await
+}
+
+#[cfg(test)]
+mod mutation_tests {
+    use super::*;
+    async fn exercise(cases: usize) {
+        let request = ContactRequest {
+            token: "synthetic-token".into(),
+            body: ContactMessage::Ping,
+            call_signal: None,
+            presence: ProfilePresence::default(),
+        };
+        let mut seeds = vec![
+            serde_json::to_vec(&request).unwrap(),
+            br#"{"token":"t","body":{"Answer":true}}"#.to_vec(),
+        ];
+        seeds.push(format!("{}0{}", "[".repeat(140), "]".repeat(140)).into_bytes());
+        super::super::super::framing::exercise_json_corpus::<ContactRequest>(
+            seeds,
+            16 * 1024,
+            cases,
+            0xca6f_2001,
+        )
+        .await;
+    }
+    #[tokio::test]
+    async fn contact_frame_mutations_keep_json_and_size_boundaries() {
+        exercise(5_000).await;
+    }
+    #[tokio::test]
+    #[ignore = "Explicit 100000-case contact parser campaign; no connections"]
+    async fn extended_contact_parser_mutation_campaign() {
+        exercise(100_000).await;
+    }
 }

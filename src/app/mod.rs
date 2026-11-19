@@ -22,6 +22,7 @@ mod sharing;
 mod shortcuts;
 mod voice_settings;
 
+mod network_settings;
 #[cfg(test)]
 mod tests;
 
@@ -60,6 +61,7 @@ impl Default for StreamVolume {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Settings {
+    network_mode: crate::networking::mode::NetworkMode,
     schema_version: u32,
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
@@ -108,6 +110,7 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            network_mode: crate::networking::mode::NetworkMode::default(),
             schema_version: 1,
             extra: HashMap::new(),
             close_to_tray: false,
@@ -283,6 +286,7 @@ impl Tile {
     }
 }
 pub struct Campfire {
+    active_network_mode: crate::networking::mode::NetworkMode,
     paths: DataPaths,
     history_storage: crate::history::HistoryStorage,
     history_retention: history_retention::HistoryRetentionState,
@@ -398,11 +402,12 @@ impl Campfire {
             });
         }
         let (input_devices, output_devices) = crate::media::audio::devices();
+        let active_network_mode = settings.network_mode;
         let contacts = crate::networking::contacts::start(
             paths.settings.clone(),
             settings.contact_profile(),
             settings.friends.clone(),
-            false,
+            active_network_mode,
         );
         creation_context
             .egui_ctx
@@ -436,6 +441,7 @@ impl Campfire {
             profile_backup: profile_backup::ProfileBackup::default(),
             all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch::default(),
             profile_import: profile_import::ProfileImport::default(),
+            active_network_mode,
             room: rooms::RoomSession::new(),
             chat,
             call: calls::CallState::new(),
