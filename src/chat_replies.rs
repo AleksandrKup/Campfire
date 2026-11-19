@@ -1,4 +1,4 @@
-use crate::{network::ChatMessage, ui_bits};
+use crate::{network::ChatMessage, ui::theme};
 use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
 
@@ -43,7 +43,7 @@ pub fn read_reference<'de, D: serde::Deserializer<'de>>(
 pub fn reply_button(interface: &mut egui::Ui) -> bool {
     interface
         .add(
-            egui::Button::new(RichText::new("↶").color(ui_bits::MUTED))
+            egui::Button::new(RichText::new("↶").color(theme::MUTED))
                 .small()
                 .frame_when_inactive(false),
         )
@@ -57,7 +57,7 @@ pub fn show_original(interface: &mut egui::Ui, original: Option<&ChatMessage>) -
             .add(
                 egui::Button::new(RichText::new(summary(original)).size(12.0))
                     .truncate()
-                    .fill(ui_bits::SURFACE),
+                    .fill(theme::SURFACE),
             )
             .on_hover_text("Перейти к исходному сообщению")
             .clicked()

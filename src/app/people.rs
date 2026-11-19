@@ -1,5 +1,6 @@
 use super::{Action, Campfire, RoomEntry};
-use crate::ui_bits::{self as interface_components, GREEN, Icon, MUTED, SIDEBAR_COLOR};
+use crate::ui::controls::{self, Icon};
+use crate::ui::theme::{GREEN, MUTED, SIDEBAR_COLOR};
 use eframe::egui::{self, RichText};
 use std::collections::HashMap;
 use std::time::Instant;
@@ -19,17 +20,12 @@ impl Campfire {
                 interface.with_layout(
                     egui::Layout::right_to_left(egui::Align::Center),
                     |interface| {
-                        if interface_components::icon_button(
-                            interface,
-                            Icon::Hangup,
-                            true,
-                            "Выйти из звонка",
-                        )
-                        .clicked()
+                        if controls::icon_button(interface, Icon::Hangup, true, "Выйти из звонка")
+                            .clicked()
                         {
                             self.actions.push(Action::EndCall);
                         }
-                        if interface_components::icon_button(
+                        if controls::icon_button(
                             interface,
                             Icon::Share,
                             self.sharing.is_some(),
@@ -49,7 +45,7 @@ impl Campfire {
             interface.add_space(3.0);
         }
         interface.horizontal(|interface| {
-            interface_components::avatar(
+            controls::avatar(
                 interface,
                 &self.settings.name,
                 &self.own_id,
@@ -58,8 +54,8 @@ impl Campfire {
             );
             interface.vertical(|interface| {
                 interface.spacing_mut().item_spacing.y = 1.0;
-                if crate::profile_card::name_button(interface, &self.settings.name) {
-                    self.profile_card = Some(crate::profile_card::ProfileCard::new(
+                if crate::ui::profile_card::name_button(interface, &self.settings.name) {
+                    self.profile_card = Some(crate::ui::profile_card::ProfileCard::new(
                         self.settings.name.clone(),
                         self.own_id.parse().ok(),
                         self.contact_address.as_ref().map(|address| address.id),
@@ -76,22 +72,14 @@ impl Campfire {
             });
         });
         interface.horizontal(|interface| {
-            if interface_components::icon_button(
-                interface,
-                Icon::Microphone,
-                self.muted,
-                "Микрофон",
-            )
-            .clicked()
+            if controls::icon_button(interface, Icon::Microphone, self.muted, "Микрофон").clicked()
             {
                 self.actions.push(Action::ToggleMute);
             }
-            if interface_components::icon_button(interface, Icon::Sound, self.deafened, "Звук")
-                .clicked()
-            {
+            if controls::icon_button(interface, Icon::Sound, self.deafened, "Звук").clicked() {
                 self.actions.push(Action::ToggleDeafen);
             }
-            if interface_components::toolbar_icon(
+            if controls::toolbar_icon(
                 interface,
                 Icon::Settings,
                 self.settings_dialog,
@@ -106,7 +94,8 @@ impl Campfire {
     }
 
     pub(super) fn member_list(&mut self, interface: &mut egui::Ui) -> (egui::Rect, f32) {
-        let maximum = crate::panel_widths::PanelWidths::member_maximum(interface.available_width());
+        let maximum =
+            crate::ui::panel_widths::PanelWidths::member_maximum(interface.available_width());
         let panel = egui::Panel::right("members")
             .exact_size(self.settings.panel_widths.members.min(maximum))
             .resizable(false)
@@ -123,7 +112,7 @@ impl Campfire {
                     for member in &self.members {
                         let id = member.address.id.to_string();
                         let member_row = interface.horizontal(|interface| {
-                            interface_components::avatar(
+                            controls::avatar(
                                 interface,
                                 &member.name,
                                 &id,
@@ -131,14 +120,14 @@ impl Campfire {
                                 member.presence.speaking,
                             );
                             interface.vertical(|interface| {
-                                if crate::profile_card::name_button(interface, &member.name) {
+                                if crate::ui::profile_card::name_button(interface, &member.name) {
                                     let contact_identity = self
                                         .contact_address
                                         .as_ref()
                                         .filter(|_| id == self.own_id)
                                         .map(|address| address.id);
                                     self.profile_card =
-                                        Some(crate::profile_card::ProfileCard::new(
+                                        Some(crate::ui::profile_card::ProfileCard::new(
                                             member.name.clone(),
                                             Some(member.address.id),
                                             contact_identity,
@@ -258,10 +247,10 @@ impl Campfire {
                     let status_color = if is_online { GREEN } else { MUTED };
                     egui::Frame::new().inner_margin(12).show(interface, |interface| {
                         interface.horizontal(|interface| {
-                            interface_components::avatar(interface, &friend.name, &friend_id, 42.0, false);
+                            controls::avatar(interface, &friend.name, &friend_id, 42.0, false);
                             interface.vertical(|interface| {
-                                if crate::profile_card::name_button(interface, &friend.name) {
-                                    self.profile_card = Some(crate::profile_card::ProfileCard::new(
+                                if crate::ui::profile_card::name_button(interface, &friend.name) {
+                                    self.profile_card = Some(crate::ui::profile_card::ProfileCard::new(
                                         friend.name.clone(),
                                         friend.room_peer.parse().ok(),
                                         Some(friend.address.id),

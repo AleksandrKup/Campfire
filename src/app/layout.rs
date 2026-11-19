@@ -1,5 +1,6 @@
 use super::{Action, Campfire};
-use crate::ui_bits::{self as interface_components, BACKGROUND_COLOR, Icon, MUTED, SIDEBAR_COLOR};
+use crate::ui::controls::{self, Icon};
+use crate::ui::theme::{BACKGROUND_COLOR, MUTED, SIDEBAR_COLOR};
 use eframe::egui::{self, Color32, RichText, Vec2};
 
 impl Campfire {
@@ -12,7 +13,7 @@ impl Campfire {
                     .frame(egui::Frame::new().fill(SIDEBAR_COLOR).inner_margin(8))
                     .show(interface, |interface| {
                         interface.horizontal(|interface| {
-                            interface_components::paint_icon(
+                            controls::paint_icon(
                                 interface.painter(),
                                 interface.cursor().min + egui::vec2(13.0, 15.0),
                                 Icon::Chat,
@@ -46,7 +47,7 @@ impl Campfire {
                                 |interface| {
                                     if self.room_id.is_some()
                                         && !self.friends_page
-                                        && interface_components::toolbar_icon(
+                                        && controls::toolbar_icon(
                                             interface,
                                             Icon::People,
                                             self.settings.show_members,
@@ -58,7 +59,7 @@ impl Campfire {
                                         self.settings.show_members = !self.settings.show_members;
                                     }
                                     if self.handle.is_some()
-                                        && interface_components::toolbar_icon(
+                                        && controls::toolbar_icon(
                                             interface,
                                             Icon::Invite,
                                             false,
@@ -71,13 +72,13 @@ impl Campfire {
                                     }
                                     if self.room_id.is_some()
                                         && interface
-                                            .add(interface_components::primary_button("Позвонить"))
+                                            .add(controls::primary_button("Позвонить"))
                                             .clicked()
                                     {
                                         self.actions.push(Action::CallRoom);
                                     }
                                     if self.room_id.is_some()
-                                        && interface_components::toolbar_icon(
+                                        && controls::toolbar_icon(
                                             interface,
                                             Icon::Search,
                                             self.chat_search.is_open(),
@@ -124,7 +125,7 @@ impl Campfire {
                         );
                         interface.add_space(6.0);
                         if interface
-                            .add(interface_components::primary_button("Добавить комнату"))
+                            .add(controls::primary_button("Добавить комнату"))
                             .clicked()
                         {
                             self.room_dialog = true;

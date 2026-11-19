@@ -1,14 +1,15 @@
 use super::people::voice_volume_controls;
 use super::{Action, Campfire, Tile};
 use crate::call_states::CallPhase;
-use crate::ui_bits::{self as interface_components, GREEN, Icon, MUTED, RED, TEXT};
+use crate::ui::controls::{self, Icon};
+use crate::ui::theme::{GREEN, MUTED, RED, TEXT};
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 
 impl Campfire {
     pub(super) fn call_controls(&mut self, interface: &mut egui::Ui) {
         interface.horizontal(|interface| {
             interface.add_space(((interface.available_width() - 400.0) * 0.5).max(0.0));
-            if interface_components::icon_button(
+            if controls::icon_button(
                 interface,
                 Icon::Microphone,
                 self.muted,
@@ -18,7 +19,7 @@ impl Campfire {
             {
                 self.actions.push(Action::ToggleMute);
             }
-            if interface_components::icon_button(
+            if controls::icon_button(
                 interface,
                 Icon::Sound,
                 self.deafened,
@@ -28,7 +29,7 @@ impl Campfire {
             {
                 self.actions.push(Action::ToggleDeafen);
             }
-            if interface_components::icon_button(
+            if controls::icon_button(
                 interface,
                 Icon::Share,
                 self.sharing.is_some(),
@@ -42,19 +43,14 @@ impl Campfire {
                     Action::ShowShare
                 });
             }
-            if interface_components::icon_button(
-                interface,
-                Icon::Hangup,
-                true,
-                "Отключиться от звонка",
-            )
-            .clicked()
+            if controls::icon_button(interface, Icon::Hangup, true, "Отключиться от звонка")
+                .clicked()
             {
                 self.actions.push(Action::EndCall);
             }
             interface.separator();
             interface.checkbox(&mut self.settings.only_streams, "Только трансляции");
-            if interface_components::icon_button(
+            if controls::icon_button(
                 interface,
                 Icon::Fullscreen,
                 false,
@@ -198,7 +194,7 @@ impl Campfire {
                 }
             });
         } else {
-            interface_components::avatar_at(
+            controls::avatar_at(
                 interface.painter(),
                 rect.center(),
                 &member.name,
@@ -227,14 +223,14 @@ impl Campfire {
                 23.0,
             ),
         );
-        interface_components::badge(
+        controls::badge(
             interface.painter(),
             label,
             &name,
             Color32::from_black_alpha(170),
         );
         if is_stream {
-            interface_components::badge(
+            controls::badge(
                 interface.painter(),
                 egui::Rect::from_min_size(
                     rect.right_top() + egui::vec2(-78.0, 8.0),
@@ -314,7 +310,7 @@ impl Campfire {
                         Vec2::splat(34.0),
                     )),
                     |interface| {
-                        let button = interface_components::icon_button(
+                        let button = controls::icon_button(
                             interface,
                             Icon::Sound,
                             muted,
@@ -434,7 +430,7 @@ impl Campfire {
                 .default_width(380.0)
                 .show(context, |interface| {
                     interface.vertical_centered(|interface| {
-                        interface_components::avatar(interface, &name, &name, 72.0, false);
+                        controls::avatar(interface, &name, &name, 72.0, false);
                         interface.heading(&name);
                         interface.label(format!("Зовёт в комнату «{room}»"));
                         interface.add_space(14.0);

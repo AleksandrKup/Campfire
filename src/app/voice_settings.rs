@@ -1,6 +1,6 @@
 use super::Campfire;
-use crate::settings_ui;
-use crate::ui_bits::RED;
+use crate::ui::settings as settings_ui;
+use crate::ui::theme::RED;
 use eframe::egui;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};

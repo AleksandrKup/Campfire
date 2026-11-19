@@ -1,6 +1,6 @@
 use super::{Action, Campfire};
-use crate::settings_ui::{self, SettingsPage};
-use crate::ui_bits::{MUTED, RED};
+use crate::ui::settings::{self as settings_ui, SettingsPage};
+use crate::ui::theme::{MUTED, RED};
 use eframe::egui::{self, RichText};
 use std::time::Instant;
 
@@ -88,7 +88,7 @@ impl Campfire {
                     )
                 },
             ) {
-                crate::interface_motion::apply(interface.ctx(), self.settings.reduced_motion);
+                crate::ui::motion::apply(interface.ctx(), self.settings.reduced_motion);
                 self.settings_changed_at = Some(Instant::now());
             }
         });
@@ -102,13 +102,13 @@ impl Campfire {
                     egui::ComboBox::from_id_salt("chat_density")
                         .width(width)
                         .selected_text(match previous {
-                            crate::chat_layout::ChatDensity::Comfortable => "Обычная",
-                            crate::chat_layout::ChatDensity::Compact => "Компактная",
+                            crate::ui::chat::layout::ChatDensity::Comfortable => "Обычная",
+                            crate::ui::chat::layout::ChatDensity::Compact => "Компактная",
                         })
                         .show_ui(interface, |interface| {
                             for (density, label) in [
-                                (crate::chat_layout::ChatDensity::Comfortable, "Обычная"),
-                                (crate::chat_layout::ChatDensity::Compact, "Компактная"),
+                                (crate::ui::chat::layout::ChatDensity::Comfortable, "Обычная"),
+                                (crate::ui::chat::layout::ChatDensity::Compact, "Компактная"),
                             ] {
                                 interface.selectable_value(
                                     &mut self.settings.chat_density,

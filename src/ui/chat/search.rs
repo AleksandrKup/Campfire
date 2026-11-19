@@ -1,5 +1,6 @@
 use crate::network::ChatMessage;
-use crate::ui_bits::{self, CONTROL_SURFACE, Icon, MUTED, RED, SURFACE};
+use crate::ui::controls::{self, Icon};
+use crate::ui::theme::{CONTROL_SURFACE, MUTED, RED, SURFACE};
 use eframe::egui::{self, Color32, RichText};
 
 const RESULTS_PER_PAGE: usize = 50;
@@ -223,7 +224,7 @@ impl ChatSearch {
                                         egui::Vec2::splat(23.0),
                                         egui::Sense::hover(),
                                     );
-                                    ui_bits::paint_icon(
+                                    controls::paint_icon(
                                         interface.painter(),
                                         icon.center(),
                                         Icon::Search,
@@ -367,7 +368,7 @@ impl ChatSearch {
                     .take(RESULTS_PER_PAGE)
                 {
                     let message = &messages[index];
-                    let timestamp = crate::message_time::format_message_time(
+                    let timestamp = crate::ui::message_time::format_message_time(
                         message.timestamp,
                         jiff::tz::TimeZone::system(),
                     );
@@ -392,7 +393,7 @@ impl ChatSearch {
                         &snippet
                     };
                     let label = format!("{}  ·  {}     {}", message.name, timestamp, visible_text);
-                    if ui_bits::navigation_row(interface, &label, Some(Icon::Chat), false)
+                    if controls::navigation_row(interface, &label, Some(Icon::Chat), false)
                         .on_hover_text(&label)
                         .clicked()
                     {

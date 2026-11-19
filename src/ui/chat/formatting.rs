@@ -1,4 +1,4 @@
-use crate::ui_bits;
+use crate::ui::theme;
 use eframe::egui::{self, RichText, text::LayoutJob};
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 
@@ -144,7 +144,7 @@ pub(crate) fn show(interface: &mut egui::Ui, text: &str) {
                     if span.code {
                         rich = rich.code().monospace();
                     } else if span.formatting.strong > 0 {
-                        rich = rich.family(ui_bits::bold_font_family()).strong();
+                        rich = rich.family(theme::bold_font_family()).strong();
                     }
                     if span.formatting.emphasis > 0 {
                         rich = rich.italics();
@@ -168,13 +168,13 @@ pub(crate) fn show(interface: &mut egui::Ui, text: &str) {
 
 fn show_code(interface: &mut egui::Ui, language: &str, text: &str) {
     egui::Frame::new()
-        .fill(ui_bits::SURFACE)
+        .fill(theme::SURFACE)
         .corner_radius(8)
         .inner_margin(egui::Margin::same(10))
         .show(interface, |interface| {
             interface.horizontal_wrapped(|interface| {
                 if let Some(language) = language.split_whitespace().next() {
-                    interface.label(RichText::new(language).small().color(ui_bits::MUTED));
+                    interface.label(RichText::new(language).small().color(theme::MUTED));
                 }
                 if interface.small_button("Копировать код").clicked() {
                     interface.ctx().copy_text(text.to_owned());
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn formatted_text_and_code_render_with_the_application_fonts() {
         let context = egui::Context::default();
-        ui_bits::apply_theme(&context);
+        theme::apply_theme(&context);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

@@ -1,4 +1,8 @@
-use crate::{chat_formatting, network::ChatMessage, ui_bits};
+use super::formatting;
+use crate::{
+    network::ChatMessage,
+    ui::{controls, theme},
+};
 use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
 
@@ -33,8 +37,10 @@ pub fn show_message(
     can_reply: bool,
     draw_attachments: impl FnOnce(&mut egui::Ui),
 ) -> bool {
-    let time =
-        crate::message_time::format_message_time(message.timestamp, jiff::tz::TimeZone::system());
+    let time = crate::ui::message_time::format_message_time(
+        message.timestamp,
+        jiff::tz::TimeZone::system(),
+    );
     let text = (!message.text.is_empty()
         && message
             .media
@@ -45,13 +51,13 @@ pub fn show_message(
     match density {
         ChatDensity::Comfortable => {
             interface.horizontal_top(|interface| {
-                ui_bits::avatar(interface, &message.name, &message.author, 36.0, false);
+                controls::avatar(interface, &message.name, &message.author, 36.0, false);
                 interface.vertical(|interface| {
                     interface.horizontal_wrapped(|interface| {
                         reply_requested = header(interface, &message.name, &time, can_reply);
                     });
                     if let Some(text) = text {
-                        chat_formatting::show(interface, text);
+                        formatting::show(interface, text);
                     }
                     draw_attachments(interface);
                 });
@@ -63,11 +69,11 @@ pub fn show_message(
                 interface.horizontal_wrapped(|interface| {
                     reply_requested = header(interface, &message.name, &time, can_reply);
                     if let Some(inline_text) = text.filter(|text| !text.contains('\n')) {
-                        chat_formatting::show(interface, inline_text);
+                        formatting::show(interface, inline_text);
                     }
                 });
                 if let Some(multiline_text) = text.filter(|text| text.contains('\n')) {
-                    chat_formatting::show(interface, multiline_text);
+                    formatting::show(interface, multiline_text);
                 }
                 draw_attachments(interface);
             });
@@ -78,6 +84,6 @@ pub fn show_message(
 
 fn header(interface: &mut egui::Ui, name: &str, time: &str, can_reply: bool) -> bool {
     interface.label(RichText::new(name).strong());
-    interface.label(RichText::new(time).size(11.0).color(ui_bits::MUTED));
+    interface.label(RichText::new(time).size(11.0).color(theme::MUTED));
     can_reply && crate::chat_replies::reply_button(interface)
 }

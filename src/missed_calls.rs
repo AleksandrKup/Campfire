@@ -1,4 +1,7 @@
-use crate::{call_states::CallTarget, message_time, ui_bits};
+use crate::{
+    call_states::CallTarget,
+    ui::{controls, message_time, theme},
+};
 use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -81,7 +84,7 @@ impl MissedCalls {
         let modal = egui::Modal::new(egui::Id::new("missed_calls"))
             .frame(
                 egui::Frame::new()
-                    .fill(ui_bits::BACKGROUND_COLOR)
+                    .fill(theme::BACKGROUND_COLOR)
                     .corner_radius(14)
                     .inner_margin(20),
             )
@@ -90,7 +93,7 @@ impl MissedCalls {
                 interface.heading("Пропущенные звонки");
                 if self.0.is_empty() {
                     interface
-                        .label(RichText::new("Пропущенных звонков пока нет").color(ui_bits::MUTED));
+                        .label(RichText::new("Пропущенных звонков пока нет").color(theme::MUTED));
                 } else {
                     egui::ScrollArea::vertical()
                         .max_height(350.0)
@@ -109,7 +112,7 @@ impl MissedCalls {
                                             time_zone.clone(),
                                         ))
                                         .size(12.0)
-                                        .color(ui_bits::MUTED),
+                                        .color(theme::MUTED),
                                     );
                                 });
                                 let source = match call.target {
@@ -119,7 +122,7 @@ impl MissedCalls {
                                 interface.label(
                                     RichText::new(format!("{source} · {}", call.reason.label()))
                                         .size(12.0)
-                                        .color(ui_bits::MUTED),
+                                        .color(theme::MUTED),
                                 );
                                 interface.add_space(8.0);
                             }
@@ -128,7 +131,7 @@ impl MissedCalls {
                 interface
                     .with_layout(
                         egui::Layout::right_to_left(egui::Align::Center),
-                        |interface| interface.add(ui_bits::primary_button("Готово")).clicked(),
+                        |interface| interface.add(controls::primary_button("Готово")).clicked(),
                     )
                     .inner
             });

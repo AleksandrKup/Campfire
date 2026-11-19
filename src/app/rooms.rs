@@ -1,6 +1,7 @@
 use super::{Action, Campfire, RoomEntry};
 use crate::network::{self, Invite, Presence};
-use crate::ui_bits::{self as interface_components, ACCENT, MUTED, RED, SURFACE};
+use crate::ui::controls;
+use crate::ui::theme::{self, ACCENT, MUTED, RED, SURFACE};
 use eframe::egui::{self, Color32, RichText};
 
 impl Campfire {
@@ -58,7 +59,7 @@ impl Campfire {
                 interface.spacing_mut().item_spacing.y = 12.0;
                 interface.label(RichText::new("Добавить комнату").strong().size(24.0));
                 egui::Frame::new()
-                    .fill(interface_components::CONTROL_SURFACE)
+                    .fill(theme::CONTROL_SURFACE)
                     .corner_radius(10)
                     .inner_margin(3)
                     .show(interface, |interface| {
@@ -133,7 +134,7 @@ impl Campfire {
                         egui::Layout::right_to_left(egui::Align::Center),
                         |interface| {
                             let submit = interface
-                                .add_enabled(enabled, interface_components::primary_button(primary))
+                                .add_enabled(enabled, controls::primary_button(primary))
                                 .clicked();
                             if enabled && (submit || enter) {
                                 match self.room_entry {

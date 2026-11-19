@@ -1,4 +1,5 @@
-use crate::ui_bits::{self, BACKGROUND_COLOR, BORDER, MUTED, SURFACE};
+use crate::ui::controls;
+use crate::ui::theme::{BACKGROUND_COLOR, BORDER, MUTED, SURFACE};
 use eframe::egui::{self, Color32, RichText, Stroke};
 use iroh::EndpointId;
 use sha2::{Digest, Sha256};
@@ -40,7 +41,7 @@ impl ProfileCard {
                     .or(self.contact_identity)
                     .map(|identity| identity.to_string());
                 interface.horizontal(|interface| {
-                    ui_bits::avatar(
+                    controls::avatar(
                         interface,
                         &self.name,
                         avatar_key.as_deref().unwrap_or(&self.name),
@@ -67,7 +68,7 @@ impl ProfileCard {
                 interface
                     .with_layout(
                         egui::Layout::right_to_left(egui::Align::Center),
-                        |interface| interface.add(ui_bits::primary_button("Готово")).clicked(),
+                        |interface| interface.add(controls::primary_button("Готово")).clicked(),
                     )
                     .inner
             });

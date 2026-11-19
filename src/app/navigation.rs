@@ -1,8 +1,6 @@
 use super::{Action, Campfire, RoomEntry};
-use crate::ui_bits::{
-    self as interface_components, ACCENT, Icon, MUTED, RAIL_COLOR, RED, SIDEBAR_COLOR, SURFACE,
-    TEXT,
-};
+use crate::ui::controls::{self, Icon};
+use crate::ui::theme::{ACCENT, MUTED, RAIL_COLOR, RED, SIDEBAR_COLOR, SURFACE, TEXT};
 use eframe::egui::{self, RichText, Vec2};
 use std::time::Instant;
 
@@ -90,7 +88,7 @@ impl Campfire {
                     }
                 }
                 interface.add_space(8.0);
-                if interface_components::icon_button(
+                if controls::icon_button(
                     interface,
                     Icon::Plus,
                     false,
@@ -200,7 +198,7 @@ impl Campfire {
                     .id_salt("room_navigation")
                     .show(interface, |interface| {
                         interface.spacing_mut().item_spacing.y = 3.0;
-                        if interface_components::navigation_row(
+                        if controls::navigation_row(
                             interface,
                             "Друзья",
                             Some(Icon::People),
@@ -216,18 +214,13 @@ impl Campfire {
                             interface
                                 .label(RichText::new("Каналы").color(MUTED).size(12.0).strong());
                             let chat_selected = !self.voice_page && !self.friends_page;
-                            if interface_components::navigation_row(
-                                interface,
-                                "#   Общий",
-                                None,
-                                chat_selected,
-                            )
-                            .clicked()
+                            if controls::navigation_row(interface, "#   Общий", None, chat_selected)
+                                .clicked()
                             {
                                 self.voice_page = false;
                                 self.friends_page = false;
                             }
-                            if interface_components::navigation_row(
+                            if controls::navigation_row(
                                 interface,
                                 "Голосовая",
                                 Some(Icon::Sound),
@@ -245,7 +238,7 @@ impl Campfire {
                             {
                                 interface.horizontal(|interface| {
                                     interface.add_space(31.0);
-                                    interface_components::avatar(
+                                    controls::avatar(
                                         interface,
                                         &member.name,
                                         &member.address.id.to_string(),
@@ -283,7 +276,7 @@ impl Campfire {
                         egui::Label::new(RichText::new(title).strong().size(17.0)).truncate(),
                     )
                     .on_hover_text(title);
-                interface_components::toolbar_icon(interface, Icon::More, false, false, "Комнаты")
+                controls::toolbar_icon(interface, Icon::More, false, false, "Комнаты")
             })
             .inner;
         egui::Popup::menu(&menu)
@@ -342,7 +335,7 @@ impl Campfire {
                                     self.actions
                                         .push(Action::ToggleFavoriteRoom(room.id.into()));
                                 }
-                                if interface_components::navigation_row(
+                                if controls::navigation_row(
                                     interface,
                                     room.name,
                                     Some(Icon::Chat),
@@ -357,13 +350,8 @@ impl Campfire {
                             });
                         }
                     });
-                if interface_components::navigation_row(
-                    interface,
-                    "Добавить комнату",
-                    Some(Icon::Plus),
-                    false,
-                )
-                .clicked()
+                if controls::navigation_row(interface, "Добавить комнату", Some(Icon::Plus), false)
+                    .clicked()
                 {
                     self.room_dialog = true;
                     self.room_entry = RoomEntry::Create;

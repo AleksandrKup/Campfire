@@ -19,9 +19,9 @@ mod tests;
 
 use crate::call_states::CallTarget;
 use crate::network::{ChatMessage, Invite, Member, Presence, RoomHandle};
-use crate::settings_ui::SettingsPage;
 use crate::storage::DataPaths;
-use crate::ui_bits as interface_components;
+use crate::ui::settings::SettingsPage;
+use crate::ui::theme;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -55,8 +55,8 @@ pub(crate) struct Settings {
     extra: HashMap<String, serde_json::Value>,
     close_to_tray: bool,
     reduced_motion: bool,
-    chat_density: crate::chat_layout::ChatDensity,
-    panel_widths: crate::panel_widths::PanelWidths,
+    chat_density: crate::ui::chat::layout::ChatDensity,
+    panel_widths: crate::ui::panel_widths::PanelWidths,
     notification_sounds: crate::notification_sounds::NotificationPreferences,
     name: String,
     input_device: String,
@@ -91,8 +91,8 @@ impl Default for Settings {
             extra: HashMap::new(),
             close_to_tray: false,
             reduced_motion: false,
-            chat_density: crate::chat_layout::ChatDensity::default(),
-            panel_widths: crate::panel_widths::PanelWidths::default(),
+            chat_density: crate::ui::chat::layout::ChatDensity::default(),
+            panel_widths: crate::ui::panel_widths::PanelWidths::default(),
             notification_sounds: crate::notification_sounds::NotificationPreferences::default(),
             name: String::new(),
             input_device: String::new(),
@@ -256,8 +256,8 @@ pub struct Campfire {
     actions: Vec<Action>,
     file_drop: crate::file_drop::FileDrop,
     chat_media: crate::chat_media::ChatMediaPicker,
-    chat_search: crate::chat_search::ChatSearch,
-    profile_card: Option<crate::profile_card::ProfileCard>,
+    chat_search: crate::ui::chat::search::ChatSearch,
+    profile_card: Option<crate::ui::profile_card::ProfileCard>,
     message_scroll_target: Option<String>,
     message_highlight: Option<(String, Instant)>,
     room_dialog: bool,
@@ -269,7 +269,7 @@ pub struct Campfire {
     share_dialog: bool,
     new_room_name: String,
     fullscreen: bool,
-    fullscreen_controls: crate::fullscreen_controls::FullscreenControls,
+    fullscreen_controls: crate::ui::fullscreen_controls::FullscreenControls,
     focus: Option<String>,
     voice_page: bool,
     brand: egui::TextureHandle,
@@ -289,7 +289,7 @@ pub struct Campfire {
     queued_room_call: Option<String>,
     join_voice_when_ready: bool,
     settings_changed_at: Option<Instant>,
-    window_preferences: crate::window_preferences::WindowPreferences,
+    window_preferences: crate::ui::window_preferences::WindowPreferences,
     friend_search: String,
     desktop: Option<crate::desktop_integration::DesktopIntegration>,
     exiting: bool,
@@ -301,12 +301,12 @@ impl Campfire {
         creation_context: &eframe::CreationContext<'_>,
         paths: DataPaths,
         loaded_settings: crate::storage::LoadedJson<Settings>,
-        mut window_preferences: crate::window_preferences::WindowPreferences,
+        mut window_preferences: crate::ui::window_preferences::WindowPreferences,
     ) -> Self {
-        interface_components::apply_theme(&creation_context.egui_ctx);
+        theme::apply_theme(&creation_context.egui_ctx);
         let chat_media = crate::chat_media::ChatMediaPicker::new(paths.root.join("Media"));
         let mut settings = loaded_settings.value;
-        crate::interface_motion::apply(&creation_context.egui_ctx, settings.reduced_motion);
+        crate::ui::motion::apply(&creation_context.egui_ctx, settings.reduced_motion);
         let status = [loaded_settings.notice, window_preferences.take_notice()]
             .into_iter()
             .flatten()
@@ -418,7 +418,7 @@ impl Campfire {
             actions: vec![],
             file_drop: crate::file_drop::FileDrop::default(),
             chat_media,
-            chat_search: crate::chat_search::ChatSearch::default(),
+            chat_search: crate::ui::chat::search::ChatSearch::default(),
             profile_card: None,
             message_scroll_target: None,
             message_highlight: None,
@@ -431,7 +431,7 @@ impl Campfire {
             share_dialog: false,
             new_room_name: "Своя компания".into(),
             fullscreen: false,
-            fullscreen_controls: crate::fullscreen_controls::FullscreenControls::default(),
+            fullscreen_controls: crate::ui::fullscreen_controls::FullscreenControls::default(),
             focus: None,
             voice_page: false,
             brand,

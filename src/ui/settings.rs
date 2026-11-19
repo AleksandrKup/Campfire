@@ -1,4 +1,6 @@
-use crate::ui_bits::{ACCENT, BACKGROUND_COLOR, BORDER, MUTED, RAIL_COLOR, SIDEBAR_COLOR, SURFACE};
+use crate::ui::theme::{
+    ACCENT, BACKGROUND_COLOR, BORDER, MUTED, RAIL_COLOR, SIDEBAR_COLOR, SURFACE,
+};
 use eframe::egui::{self, Color32, RichText, Stroke};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -121,7 +123,7 @@ pub fn show(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |interface| {
                                 interface
-                                    .add(crate::ui_bits::primary_button("Готово"))
+                                    .add(crate::ui::controls::primary_button("Готово"))
                                     .clicked()
                             },
                         )

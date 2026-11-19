@@ -1,7 +1,7 @@
 use super::{Action, Campfire};
 use crate::call_states::{CallOutcome, CallTarget};
 use crate::network::{self, Command, Invite};
-use crate::ui_bits as interface_components;
+use crate::ui::controls;
 use eframe::egui;
 use std::time::Instant;
 
@@ -179,9 +179,7 @@ impl Campfire {
                             if reference.is_valid() {
                                 self.reply_to = Some(reference);
                                 context.memory_mut(|memory| {
-                                    memory.request_focus(egui::Id::new(
-                                        interface_components::CHAT_COMPOSER_ID,
-                                    ));
+                                    memory.request_focus(egui::Id::new(controls::CHAT_COMPOSER_ID));
                                 });
                             } else {
                                 self.status = "Не удалось выбрать исходное сообщение".into();

@@ -13,34 +13,24 @@ mod application_shortcuts;
 mod attachment_fixture;
 mod call_states;
 mod chat_drafts;
-mod chat_formatting;
-mod chat_layout;
 mod chat_media;
 mod chat_replies;
-mod chat_search;
 mod connection_status;
 mod desktop_integration;
 mod diagnostics;
 mod file_drop;
 mod file_transfer;
 mod friend_views;
-mod fullscreen_controls;
-mod interface_motion;
-mod message_time;
 mod missed_calls;
 mod notification_sounds;
-mod panel_widths;
-mod profile_card;
 mod room_views;
-mod settings_ui;
 mod steam;
 mod storage;
 mod talk_shortcut;
-mod ui_bits;
+mod ui;
 mod voice_activation;
 #[cfg(test)]
 mod voice_probe;
-mod window_preferences;
 
 fn main() {
     if let Err(error) = launch() {
@@ -64,7 +54,7 @@ fn launch() -> anyhow::Result<()> {
 fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
     let _instance_lock = paths.lock_instance()?;
     let loaded_settings = app::load_settings(&paths.settings)?;
-    let window_preferences = window_preferences::WindowPreferences::load(&paths.settings)?;
+    let window_preferences = ui::window_preferences::WindowPreferences::load(&paths.settings)?;
     let options = eframe::NativeOptions {
         persist_window: false,
         persistence_path: Some(paths.settings.join("interface.ron")),

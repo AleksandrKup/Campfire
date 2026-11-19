@@ -24,7 +24,7 @@ pub fn show(interface: &mut egui::Ui, status: Option<ConnectionStatus>) {
         .map(|status| status.label(Instant::now()))
         .unwrap_or_else(|| "Определяем маршрут…".into());
     interface
-        .label(RichText::new(label).size(10.0).color(crate::ui_bits::MUTED))
+        .label(RichText::new(label).size(10.0).color(crate::ui::theme::MUTED))
         .on_hover_text(
             "Текущий путь соединения с этим участником. Время в миллисекундах — путь пакета туда и обратно (RTT). К задержке голоса также добавляются захват и буфер воспроизведения.",
         );

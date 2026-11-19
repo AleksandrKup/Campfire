@@ -1,8 +1,7 @@
 use super::{Action, Campfire};
 use crate::network::{self, Command};
-use crate::ui_bits::{
-    self as interface_components, ACCENT, BACKGROUND_COLOR, Icon, MUTED, SURFACE,
-};
+use crate::ui::controls::{self, Icon};
+use crate::ui::theme::{self, ACCENT, BACKGROUND_COLOR, MUTED, SURFACE};
 use eframe::egui::{self, Color32, RichText};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -48,7 +47,7 @@ impl Campfire {
             .show(interface, |interface| {
                 let room_ready = self.room_id.is_some();
                 egui::Frame::new()
-                    .fill(interface_components::CONTROL_SURFACE)
+                    .fill(theme::CONTROL_SURFACE)
                     .corner_radius(13)
                     .inner_margin(6)
                     .show(interface, |interface| {
@@ -65,7 +64,7 @@ impl Campfire {
                         interface.horizontal(|interface| {
                             if interface
                                 .add_enabled_ui(room_ready, |interface| {
-                                    interface_components::toolbar_icon(
+                                    controls::toolbar_icon(
                                         interface,
                                         Icon::Plus,
                                         false,
@@ -83,7 +82,7 @@ impl Campfire {
                                 (interface.available_width() - tools_width).max(80.0);
                             let response = interface
                                 .add_enabled_ui(room_ready, |interface| {
-                                    interface.add(interface_components::message_editor(
+                                    interface.add(controls::message_editor(
                                         &mut self.draft,
                                         editor_width,
                                     ))
@@ -118,7 +117,7 @@ impl Campfire {
                             }
                             if interface
                                 .add_enabled_ui(can_send, |interface| {
-                                    interface_components::toolbar_icon(
+                                    controls::toolbar_icon(
                                         interface,
                                         Icon::Send,
                                         false,
@@ -181,7 +180,7 @@ impl Campfire {
                                     });
                                 }
                             }
-                            crate::chat_layout::show_message(
+                            crate::ui::chat::layout::show_message(
                                 interface,
                                 self.settings.chat_density,
                                 message,

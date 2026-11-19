@@ -1,5 +1,5 @@
 use super::{Action, Campfire};
-use crate::ui_bits::{self as interface_components, Icon};
+use crate::ui::controls::{self, Icon};
 use eframe::egui::{self, Color32, Vec2};
 use std::time::{Duration, Instant};
 
@@ -169,7 +169,7 @@ impl eframe::App for Campfire {
                             .show(interface, |interface| {
                                 interface.set_width(720.0);
                                 interface.horizontal(|interface| {
-                                    if interface_components::icon_button(
+                                    if controls::icon_button(
                                         interface,
                                         Icon::Back,
                                         false,

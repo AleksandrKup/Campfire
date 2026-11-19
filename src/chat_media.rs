@@ -1,4 +1,5 @@
-use crate::ui_bits::{self, Icon, MUTED, SURFACE};
+use crate::ui::controls::{self, Icon};
+use crate::ui::theme::{MUTED, SURFACE};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use eframe::egui;
 use image::{ImageFormat, ImageReader, Limits};
@@ -282,7 +283,7 @@ impl ChatMediaPicker {
             (MediaKind::Sticker, Icon::Sticker, "Стикеры"),
         ] {
             let button =
-                ui_bits::toolbar_icon(interface, icon, self.panel == Some(kind), false, label);
+                controls::toolbar_icon(interface, icon, self.panel == Some(kind), false, label);
             if button.clicked() {
                 if self.panel == Some(kind) {
                     self.close_panel();
@@ -336,7 +337,7 @@ impl ChatMediaPicker {
             interface.with_layout(
                 egui::Layout::right_to_left(egui::Align::Center),
                 |interface| {
-                    let menu = ui_bits::toolbar_icon(
+                    let menu = controls::toolbar_icon(
                         interface,
                         Icon::More,
                         false,

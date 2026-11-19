@@ -17,13 +17,15 @@ pub fn verification_button(
             return false;
         }
         Some(VerificationStatus::Valid { checked_at }) => {
-            let time =
-                crate::message_time::format_message_time(*checked_at, jiff::tz::TimeZone::system());
-            interface.colored_label(crate::ui_bits::GREEN, format!("Хеш совпал · {time}"))
+            let time = crate::ui::message_time::format_message_time(
+                *checked_at,
+                jiff::tz::TimeZone::system(),
+            );
+            interface.colored_label(crate::ui::theme::GREEN, format!("Хеш совпал · {time}"))
                 .on_hover_text("Результат относится к моменту проверки. После изменения файла проверьте его ещё раз.");
         }
         Some(VerificationStatus::Failed(error)) => {
-            interface.colored_label(crate::ui_bits::RED, error);
+            interface.colored_label(crate::ui::theme::RED, error);
         }
         None => {}
     }
