@@ -24,25 +24,33 @@ try {
         $credentialLines = $null
         $pair = $null
         $line = $null
+        if ($null -eq $apiClient.DefaultRequestHeaders.Authorization) { throw 'GitHub credentials unavailable' }
     }
     $metadata = ((cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc-windows-msvc) -join "`n") | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw 'Offline Cargo metadata failed' }
     $catalog = Get-Content -LiteralPath assets/licenses/third-party.json -Raw | ConvertFrom-Json
     $trees = @{}
     $texts = @{}
+    $previous = if (Test-Path -LiteralPath assets/licenses/upstream.json) { Get-Content -LiteralPath assets/licenses/upstream.json -Raw | ConvertFrom-Json } else { $null }
+    foreach ($document in $previous.texts) {
+        $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($document.text))).ToLowerInvariant()
+        if ($digest -ne $document.sha256) { throw 'Previous upstream notice checksum mismatch' }
+        $texts[$digest] = $document.text
+    }
     $failures = @()
     $packages = @(
         foreach ($entry in $catalog.packages) {
-            if (@($entry.notices | Where-Object { $_.path -notmatch '/' }).Count) { continue }
+            if (@($entry.notices | Where-Object { $_.kind -eq 'packaged' -and $_.path -notmatch '/' }).Count) { continue }
             $package = $metadata.packages | Where-Object { $_.name -eq $entry.name -and $_.version -eq $entry.version }
-            $vcsPath = Join-Path (Split-Path -Parent $package.manifest_path) '.cargo_vcs_info.json'
-            if (-not (Test-Path -LiteralPath $vcsPath)) { $failures += "$($entry.name): no packaged VCS revision"; continue }
-            $vcs = Get-Content -LiteralPath $vcsPath -Raw | ConvertFrom-Json
-            if ($vcs.git.sha1 -notmatch '^[0-9a-f]{40}$' -or $package.repository -notmatch '^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)') {
+            $revisionInfoPath = Join-Path (Split-Path -Parent $package.manifest_path) '.cargo_vcs_info.json'
+            if (-not (Test-Path -LiteralPath $revisionInfoPath)) { $failures += "$($entry.name): no packaged VCS revision"; continue }
+            $sourceRevisionInfo = Get-Content -LiteralPath $revisionInfoPath -Raw | ConvertFrom-Json
+            if ($sourceRevisionInfo.git.sha1 -notmatch '^[0-9a-f]{40}$' -or $package.repository -notmatch '^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)') {
                 $failures += "$($entry.name): unsupported upstream identity"; continue
             }
             $upstream = "$($Matches[1])/$($Matches[2] -replace '\.git$','')"
-            $revision = $vcs.git.sha1
+            $revision = $sourceRevisionInfo.git.sha1
+            $previousPackage = @($previous.packages | Where-Object { $_.name -eq $entry.name -and $_.version -eq $entry.version -and $_.revision -eq $revision })
             $key = "$upstream/$revision"
             if (-not $trees.ContainsKey($key)) {
                 try {
@@ -68,10 +76,14 @@ try {
                     $trees[$key] = if ($rawFiles.Count) { [pscustomobject]@{tree=$rawFiles} } else { $null }
                 }
             }
-            if ($null -eq $trees[$key]) { $failures += "$($entry.name): upstream tree unavailable"; continue }
+            if ($null -eq $trees[$key]) {
+                if ($previousPackage.Count -eq 1) { $previousPackage[0] }
+                else { $failures += "$($entry.name): upstream tree unavailable" }
+                continue
+            }
             $ancestors = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
             [void]$ancestors.Add('')
-            $directory = [string]$vcs.path_in_vcs
+            $directory = [string]$sourceRevisionInfo.path_in_vcs
             while ($directory) {
                 [void]$ancestors.Add($directory)
                 $separator = $directory.LastIndexOf('/')
@@ -100,14 +112,20 @@ try {
                     [ordered]@{path=$file.path;sha256=$digest;origin_url=$url}
                 }
             )
+            $files = @(@($files) + @($previousPackage.files) |
+                Where-Object { $null -ne $_ } |
+                ForEach-Object { [pscustomobject][ordered]@{path=$_.path;sha256=$_.sha256;origin_url=$_.origin_url} } |
+                Sort-Object path,origin_url -Unique)
             if (-not $files.Count) { $failures += "$($entry.name): no license file found in package ancestors"; continue }
             [ordered]@{name=$entry.name;version=$entry.version;revision=$revision;files=@($files)}
         }
     )
+    $referenced = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($package in $packages) { foreach ($file in $package.files) { [void]$referenced.Add($file.sha256) } }
     $result = [ordered]@{
         schema_version=1
         packages=$packages
-        texts=@($texts.Keys | Sort-Object | ForEach-Object { [ordered]@{sha256=$_;text=$texts[$_]} })
+        texts=@($texts.Keys | Where-Object { $referenced.Contains($_) } | Sort-Object | ForEach-Object { [ordered]@{sha256=$_;text=$texts[$_]} })
         unresolved=$failures
     }
     $path=Join-Path $repository 'assets/licenses/upstream.json'

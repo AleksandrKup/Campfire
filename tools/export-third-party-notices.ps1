@@ -42,6 +42,7 @@ try {
             $notices = @(
                 foreach ($file in $files) {
                     $fullPath = [IO.Path]::GetFullPath($file.FullName)
+                    if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse-point license file: $($package.name)" }
                     if (-not $fullPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
                         throw "License file outside package root: $($package.name)"
                     }
@@ -55,8 +56,8 @@ try {
             )
             $extra = @($upstream.packages | Where-Object { $_.name -eq $package.name -and $_.version -eq $package.version })
             if ($extra.Count) {
-                $vcs = Get-Content -LiteralPath (Join-Path $root '.cargo_vcs_info.json') -Raw | ConvertFrom-Json
-                if ($extra.Count -ne 1 -or $extra[0].revision -ne $vcs.git.sha1) { throw 'Supplemental notice revision mismatch' }
+                $sourceRevisionInfo = Get-Content -LiteralPath (Join-Path $root '.cargo_vcs_info.json') -Raw | ConvertFrom-Json
+                if ($extra.Count -ne 1 -or $extra[0].revision -ne $sourceRevisionInfo.git.sha1) { throw 'Supplemental notice revision mismatch' }
                 foreach ($file in $extra[0].files) {
                     if (-not $texts.ContainsKey($file.sha256) -or $file.origin_url -notmatch '^https://raw\.githubusercontent\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[0-9a-f]{40}/') { throw 'Invalid upstream notice reference' }
                     $notices += [ordered]@{ path=$file.path;sha256=$file.sha256;kind='upstream';origin_url=$file.origin_url }
