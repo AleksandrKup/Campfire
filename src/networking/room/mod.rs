@@ -1,4 +1,5 @@
 use crate::call_states::CallSignal;
+use crate::media::video_wire::VideoSendPressure;
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
@@ -6,7 +7,11 @@ use iroh::{
     Endpoint, EndpointAddr,
     endpoint::{Connection, presets},
 };
-use std::{collections::HashMap, path::PathBuf, sync::mpsc as standard_channel};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, mpsc as standard_channel},
+};
 use tokio::sync::mpsc;
 mod admission;
 #[cfg(test)]
@@ -161,6 +166,7 @@ pub struct RoomHandle {
     pub system_audio_events: standard_channel::Receiver<(String, Bytes)>,
     pub screen: mpsc::Sender<Bytes>,
     pub screen_events: standard_channel::Receiver<(String, Bytes)>,
+    pub(crate) video_send_pressure: Arc<VideoSendPressure>,
 }
 impl Drop for RoomHandle {
     fn drop(&mut self) {
@@ -205,6 +211,7 @@ struct RoomChannels {
     system_audio_events: standard_channel::SyncSender<(String, Bytes)>,
     screen: mpsc::Receiver<Bytes>,
     screen_events: standard_channel::SyncSender<(String, Bytes)>,
+    video_send_pressure: Arc<VideoSendPressure>,
 }
 pub fn start(
     settings: PathBuf,
@@ -223,6 +230,8 @@ pub fn start(
     let (system_audio_events, system_audio_event_receiver) = standard_channel::sync_channel(256);
     let (screen, screen_receiver) = mpsc::channel(8);
     let (screen_events, screen_event_receiver) = standard_channel::sync_channel(64);
+    let video_send_pressure = Arc::new(VideoSendPressure::default());
+    let service_video_send_pressure = video_send_pressure.clone();
     std::thread::spawn(move || {
         let result = (|| -> Result<()> {
             let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -243,6 +252,7 @@ pub fn start(
                     system_audio_events,
                     screen: screen_receiver,
                     screen_events,
+                    video_send_pressure: service_video_send_pressure,
                 },
             ))
         })();
@@ -266,6 +276,7 @@ pub fn start(
         system_audio_events: system_audio_event_receiver,
         screen,
         screen_events: screen_event_receiver,
+        video_send_pressure,
     }
 }
 pub fn timestamp() -> u64 {

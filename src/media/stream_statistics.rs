@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -67,6 +67,8 @@ pub struct StreamStatistics {
     pub frames_per_second: AtomicU64,
     pub width: AtomicU64,
     pub height: AtomicU64,
+    pub(crate) target_megabits_per_second: AtomicU64,
+    pub(crate) bitrate_adjustment_unavailable: AtomicBool,
     bytes: AtomicU64,
     bits_per_second: AtomicU64,
     pub queue_skipped: AtomicU64,
@@ -119,8 +121,14 @@ impl StreamStatistics {
     }
     pub fn details(&self, sending: bool) -> String {
         if sending {
+            let target = self.target_megabits_per_second.load(Ordering::Relaxed);
+            let adaptation = if self.bitrate_adjustment_unavailable.load(Ordering::Relaxed) {
+                "\nАвтоподстройка битрейта недоступна."
+            } else {
+                ""
+            };
             format!(
-                "{}\nКадров подготовлено: {}\nВ очередь передано: {} байт\nБитрейт одного видеопотока с заголовками Campfire; не суммарный uplink. Пропуски до кодировщика не измеряются.",
+                "{}\nЦель кодера: {target} Мбит/с{adaptation}\nКадров подготовлено: {}\nВ очередь передано: {} байт\nБитрейт одного видеопотока с заголовками Campfire; не суммарный uplink. Пропуски до кодировщика не измеряются.",
                 self.label(),
                 self.frames.load(Ordering::Relaxed),
                 self.bytes.load(Ordering::Relaxed)

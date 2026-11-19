@@ -35,6 +35,7 @@ pub(super) async fn run_room_service(
         system_audio_events,
         mut screen,
         screen_events,
+        video_send_pressure,
     } = channels;
     let key_path = settings.join("identity.key");
     let secret_key = match std::fs::read(&key_path) {
@@ -449,7 +450,11 @@ pub(super) async fn run_room_service(
                     }
                     crate::networking::files::serve(connection.clone(), registry.clone());
                     let (video_sender, video_receiver) = tokio::sync::broadcast::channel(16);
-                    crate::media::video_wire::send_stream(connection.clone(), video_receiver);
+                    crate::media::video_wire::send_stream(
+                        connection.clone(),
+                        video_receiver,
+                        video_send_pressure.clone(),
+                    );
                     crate::media::video_wire::receive(
                         connection.clone(),
                         id.clone(),
