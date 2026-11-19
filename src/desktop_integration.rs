@@ -272,23 +272,21 @@ fn startup_link() -> anyhow::Result<PathBuf> {
         .join(r"Microsoft\Windows\Start Menu\Programs\Startup")
         .join(STARTUP_LINK))
 }
+#[cfg(test)]
+pub fn startup_enabled() -> bool {
+    startup_link().is_ok_and(|path| path.is_file())
+}
+#[cfg(not(test))]
 pub fn startup_enabled() -> bool {
     if !startup_link().is_ok_and(|path| path.is_file()) {
         return false;
     }
-    #[cfg(test)]
+    match windows_registry::CURRENT_USER
+        .open(STARTUP_APPROVAL)
+        .and_then(|key| key.get_value(STARTUP_LINK))
     {
-        true
-    }
-    #[cfg(not(test))]
-    {
-        match windows_registry::CURRENT_USER
-            .open(STARTUP_APPROVAL)
-            .and_then(|key| key.get_value(STARTUP_LINK))
-        {
-            Ok(value) => !matches!(value.first(), Some(3 | 7)),
-            Err(_) => true,
-        }
+        Ok(value) => !matches!(value.first(), Some(3 | 7)),
+        Err(_) => true,
     }
 }
 pub fn set_startup(enabled: bool) -> anyhow::Result<()> {
