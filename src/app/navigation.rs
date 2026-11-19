@@ -209,6 +209,16 @@ impl Campfire {
                             self.friends_page = true;
                             self.voice_page = false;
                         }
+                        if controls::navigation_row(
+                            interface,
+                            "Поиск по всем комнатам",
+                            Some(Icon::Search),
+                            false,
+                        )
+                        .clicked()
+                        {
+                            self.open_all_history();
+                        }
                         if self.room.handle.is_some() {
                             interface.add_space(16.0);
                             interface
