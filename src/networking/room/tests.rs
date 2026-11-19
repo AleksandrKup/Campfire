@@ -1,8 +1,6 @@
 use crate::call_states::{CallOutcome, CallSignal};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use bytes::Bytes;
 use iroh::{Endpoint, EndpointAddr, SecretKey};
-use std::{collections::HashSet, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 use tokio::sync::mpsc;
 
 use super::connections::{Handshake, establish_connection};
@@ -88,9 +86,10 @@ fn local_network_room_requires_admission_and_delivers_chat_and_voice_by_ip() {
         .unwrap();
     assert_eq!(author, host_id);
     assert_eq!(received, packet);
+    guest.stop_and_wait().unwrap();
+    host.stop_and_wait().unwrap();
     drop(guest);
     drop(host);
-    std::thread::sleep(Duration::from_millis(100));
     assert!(root.starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")));
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -834,276 +833,15 @@ fn room_identity_persists_across_rejoins_and_is_independent_of_nickname() {
 }
 #[test]
 fn eleven_peers_form_mesh_and_exchange_messages() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("mesh-test-{}", random_id()));
-    let directory = |index: usize| {
-        let path = root.join(index.to_string());
-        std::fs::create_dir_all(&path).unwrap();
-        path
-    };
-    let host = start(directory(0), "Peer 0".into(), None, true);
-    let invite = loop {
-        match host.events.recv_timeout(Duration::from_secs(15)).unwrap() {
-            Event::Ready { invite, .. } => break invite,
-            Event::Status(error) if error.starts_with("Ошибка") => panic!("{error}"),
-            _ => {}
-        }
-    };
-    assert_eq!(
-        Invite::parse(&invite.encode().unwrap()).unwrap().room_id(),
-        invite.room_id()
-    );
-    let mut handles = vec![host];
-    for index in 1..11 {
-        handles.push(start(
-            directory(index),
-            format!("Peer {index}"),
-            Some(invite.clone()),
-            true,
-        ));
-    }
-    let mut counts = vec![1; handles.len()];
-    let deadline = std::time::Instant::now() + Duration::from_secs(35);
-    while counts.iter().any(|&member_count| member_count != 11) {
-        for (peer_index, handle) in handles.iter().enumerate() {
-            while let Ok(event) = handle.events.try_recv() {
-                match event {
-                    Event::Members(members) => counts[peer_index] = members.len(),
-                    Event::Status(status) => eprintln!("peer {peer_index}: {status}"),
-                    _ => {}
-                }
-            }
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "Mesh did not converge: {counts:?}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    for (peer_index, handle) in handles.iter().enumerate() {
-        handle
-            .commands
-            .blocking_send(text_command(format!("hello-{peer_index}")))
-            .unwrap();
-    }
-    let mut messages = vec![HashSet::new(); handles.len()];
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while messages.iter().any(|set| set.len() != 11) {
-        for (peer_index, handle) in handles.iter().enumerate() {
-            while let Ok(event) = handle.events.try_recv() {
-                if let Event::Message(message) = event {
-                    messages[peer_index].insert(message.text);
-                }
-            }
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "Missing messages: {:?}",
-            messages
-                .iter()
-                .map(|message_set| message_set.len())
-                .collect::<Vec<_>>()
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let packet = crate::media::voice_codec::VoiceEncoder::new()
-        .unwrap()
-        .encode(
-            crate::media::voice_codec::VoiceHeader {
-                session: 42,
-                sequence: 0,
-            },
-            &[0; crate::media::voice_codec::FRAME_SAMPLES],
-        )
-        .unwrap();
-    handles[0].audio.blocking_send(packet.clone()).unwrap();
-    for handle in handles.iter().skip(1) {
-        let (_, received) = handle
-            .audio_events
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap();
-        assert_eq!(received, packet);
-    }
-    let payload: Vec<u8> = (0..2 * 1024 * 1024)
-        .map(|peer_index| (peer_index % 251) as u8)
-        .collect();
-    let original = root.join("test attachment.bin");
-    std::fs::write(&original, &payload).unwrap();
-    handles[0]
-        .commands
-        .blocking_send(Command::Offer(original.clone()))
-        .unwrap();
-    let (author, attachment) = loop {
-        match handles[1]
-            .events
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap()
-        {
-            Event::Message(message) if message.attachment.is_some() => {
-                break (message.author, message.attachment.unwrap());
-            }
-            Event::Status(status) => eprintln!("file: {status}"),
-            _ => {}
-        }
-    };
-    std::fs::write(original, b"changed after offer").unwrap();
-    handles[1]
-        .commands
-        .blocking_send(Command::Download {
-            peer: author,
-            attachment: attachment.clone(),
-        })
-        .unwrap();
-    let mut transfer: Option<std::sync::Arc<crate::networking::files::progress::TransferProgress>> =
-        None;
-    loop {
-        match handles[1]
-            .events
-            .recv_timeout(Duration::from_secs(15))
-            .unwrap()
-        {
-            Event::FileSaved { path, .. } => {
-                assert_eq!(std::fs::read(path).unwrap(), payload);
-                let snapshot = transfer.as_ref().unwrap().snapshot();
-                assert_eq!(
-                    snapshot.phase,
-                    crate::networking::files::progress::TransferPhase::Complete
-                );
-                assert_eq!(snapshot.received, payload.len() as u64);
-                break;
-            }
-            Event::DownloadStarted { progress, .. } => transfer = Some(progress),
-            Event::Status(status) if status.starts_with("Ошибка скачивания") => {
-                panic!("{status}")
-            }
-            _ => {}
-        }
-    }
-    handles[1]
-        .commands
-        .blocking_send(Command::VerifyFile(attachment.clone()))
-        .unwrap();
-    loop {
-        if let Event::FileVerified { id, result } = handles[1]
-            .events
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap()
-        {
-            assert_eq!(id, attachment.id);
-            assert!(result.is_ok(), "{result:?}");
-            break;
-        }
-    }
-    let host_id = invite.host.id.to_string();
-    handles[1]
-        .commands
-        .blocking_send(Command::Watch {
-            peer: host_id,
-            enabled: true,
-        })
-        .unwrap();
-    // Video transport: 4K metadata, ordered GOPs and sixty paced packets.
-    let keyframe = crate::media::video::EncodedVideoPacket {
-        session: 1,
-        sequence: 0,
-        timestamp: 0,
-        width: 3840,
-        height: 2160,
-        keyframe: true,
-        payload: Bytes::from_static(&[0, 0, 0, 1, 0x65, 1, 2]),
-    }
-    .pack()
-    .unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        handles[0].screen.blocking_send(keyframe.clone()).unwrap();
-        if let Ok((_, packet)) = handles[1]
-            .screen_events
-            .recv_timeout(Duration::from_millis(100))
-        {
-            assert_eq!(packet, keyframe);
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "No keyframe received");
-    }
-    let mut received_video = 0;
-    for sequence in 1..=60u64 {
-        let frame = crate::media::video::EncodedVideoPacket {
-            session: 1,
-            sequence,
-            timestamp: sequence * 1_000_000 / 60,
-            width: 3840,
-            height: 2160,
-            keyframe: false,
-            payload: Bytes::from_static(&[0, 0, 0, 1, 0x41, 3, 4]),
-        }
-        .pack()
-        .unwrap();
-        handles[0].screen.blocking_send(frame.clone()).unwrap();
-        let (_, received) = handles[1]
-            .screen_events
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap();
-        assert_eq!(received, frame);
-        received_video += 1;
-        std::thread::sleep(Duration::from_millis(16));
-    }
-    assert_eq!(received_video, 60);
-    let mut sound = vec![0; 980];
-    sound[..4].copy_from_slice(b"CFA2");
-    let sound = Bytes::from(sound);
-    handles[0]
-        .system_audio
-        .blocking_send(sound.clone())
-        .unwrap();
-    let (_, received) = handles[1]
-        .system_audio_events
-        .recv_timeout(Duration::from_secs(3))
-        .unwrap();
-    assert_eq!(received, sound);
-    assert!(
-        handles[2]
-            .system_audio_events
-            .recv_timeout(Duration::from_millis(150))
-            .is_err(),
-        "Audio leaked to a participant who is not watching"
-    );
-    let mut bad_invite = invite;
-    bad_invite.secret = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
-    let stranger = start(directory(99), "Wrong invite".into(), Some(bad_invite), true);
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while std::time::Instant::now() < deadline {
-        while let Ok(event) = stranger.events.try_recv() {
-            if let Event::Members(members) = event {
-                assert_eq!(members.len(), 1);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    drop(stranger);
-    // The original host can leave; existing direct links must keep working.
-    drop(handles.remove(0));
-    handles[0]
-        .commands
-        .blocking_send(text_command("host-left"))
-        .unwrap();
-    let mut received = vec![false; handles.len()];
-    let deadline = std::time::Instant::now() + Duration::from_secs(8);
-    while received.iter().any(|got| !got) {
-        for (peer_index, handle) in handles.iter().enumerate() {
-            while let Ok(event) = handle.events.try_recv() {
-                if let Event::Message(message) = event
-                    && message.text == "host-left"
-                {
-                    received[peer_index] = true;
-                }
-            }
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "Chat stopped after host left"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    super::load_tests::run_mesh_scenario(11);
+}
+#[test]
+#[ignore = "Explicit 20-node loopback stress; no media devices or Internet"]
+fn twenty_peers_form_mesh_and_exchange_messages() {
+    super::load_tests::run_mesh_scenario(20);
+}
+#[test]
+#[ignore = "Explicit 50-node loopback stress; no media devices or Internet"]
+fn fifty_peers_form_mesh_and_exchange_messages() {
+    super::load_tests::run_mesh_scenario(50);
 }

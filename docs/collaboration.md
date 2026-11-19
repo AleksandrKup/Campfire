@@ -113,6 +113,22 @@ cargo test --release hardware_4k60 -- --ignored --nocapture --test-threads=1
 cargo test --release system_audio_capture_starts_and_stops_without_microphone -- --ignored --nocapture
 ```
 
+Нагрузочные loopback-сценарии запускаются по одному, без микрофонов,
+захвата экрана и внешнего relay. Каждый узел имеет отдельный DataCampfire
+во временной тестовой папке внутри target. Успешный прогон останавливает
+сетевые службы и удаляет эту папку.
+
+```powershell
+cargo test --locked networking::room::tests::twenty_peers_form_mesh_and_exchange_messages -- --ignored --exact --nocapture
+cargo test --locked networking::room::tests::fifty_peers_form_mesh_and_exchange_messages -- --ignored --exact --nocapture
+```
+
+Каждый сценарий должен показать один исполненный тест. Голос проверяется
+программно закодированными Opus-кадрами между всеми парами (до трёх попыток
+для datagram), видео — транспортом пакетов с метаданными 4K. Это проверка
+связности и протокола; она не измеряет качество одновременных реальных
+микрофонов, GPU-трансляций или соединений через интернет.
+
 Локальная проверка 19 ноября 2026: 10 обычных тестов прошли; отдельно прошли
 аппаратные тесты 4K и WASAPI. В локальном P2P-тесте переданы и декодированы
 180/180 кадров 3840×2160 с измеренными 60 кадрами/с. Реальный интернет этим
