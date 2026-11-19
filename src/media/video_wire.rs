@@ -1,14 +1,40 @@
 use bytes::Bytes;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use std::{sync::mpsc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::broadcast,
 };
 
+const VIDEO_SEND_TIMEOUT: Duration = Duration::from_millis(250);
+
+#[derive(Default)]
+pub(crate) struct VideoSendPressure(AtomicU64);
+
+impl VideoSendPressure {
+    fn record(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn total(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 // Each GOP is an ordered QUIC stream. No per-frame stream handshake or ACK wait.
 // Falling behind discards the whole damaged GOP and resumes at an IDR.
-pub fn send_stream(connection: Connection, mut packets: broadcast::Receiver<Bytes>) {
+pub(crate) fn send_stream(
+    connection: Connection,
+    mut packets: broadcast::Receiver<Bytes>,
+    pressure: Arc<VideoSendPressure>,
+) {
     tokio::spawn(async move {
         let mut stream: Option<SendStream> = None;
         loop {
@@ -17,6 +43,7 @@ pub fn send_stream(connection: Connection, mut packets: broadcast::Receiver<Byte
                 packet = packets.recv() => match packet {
                     Ok(bytes) => bytes,
                     Err(broadcast::error::RecvError::Lagged(_)) => {
+                        pressure.record();
                         reset_video_stream(&mut stream);
                         continue;
                     }
@@ -31,9 +58,14 @@ pub fn send_stream(connection: Connection, mut packets: broadcast::Receiver<Byte
                 if let Some(mut old) = stream.take() {
                     let _ = old.finish();
                 }
-                stream = match connection.open_uni().await {
-                    Ok(stream) => Some(stream),
-                    Err(_) => break,
+                stream = match tokio::time::timeout(VIDEO_SEND_TIMEOUT, connection.open_uni()).await
+                {
+                    Ok(Ok(stream)) => Some(stream),
+                    Ok(Err(_)) => break,
+                    Err(_) => {
+                        pressure.record();
+                        continue;
+                    }
                 };
                 if let Some(send_stream) = &stream {
                     let _ = send_stream.set_priority(5);
@@ -42,12 +74,15 @@ pub fn send_stream(connection: Connection, mut packets: broadcast::Receiver<Byte
             let Some(send_stream) = &mut stream else {
                 continue;
             };
-            let result = tokio::time::timeout(Duration::from_millis(250), async {
+            let result = tokio::time::timeout(VIDEO_SEND_TIMEOUT, async {
                 send_stream.write_u32(bytes.len() as u32).await?;
                 send_stream.write_all(&bytes).await?;
                 Ok::<(), anyhow::Error>(())
             })
             .await;
+            if result.is_err() {
+                pressure.record();
+            }
             if !matches!(result, Ok(Ok(()))) {
                 reset_video_stream(&mut stream);
             }
@@ -102,4 +137,49 @@ async fn read_video_packet(stream: &mut RecvStream) -> anyhow::Result<Bytes> {
     let mut bytes = vec![0; length];
     stream.read_exact(&mut bytes).await?;
     Ok(Bytes::from(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::networking::room::loopback_endpoint_builder;
+    use anyhow::Context;
+
+    #[tokio::test]
+    async fn video_writer_reports_pressure_when_its_queue_has_lagged() -> anyhow::Result<()> {
+        const PROTOCOL: &[u8] = b"campfire/video-pressure-test";
+        let host = loopback_endpoint_builder()?
+            .alpns(vec![PROTOCOL.to_vec()])
+            .bind()
+            .await?;
+        let guest = loopback_endpoint_builder()?.bind().await?;
+        let accept = async {
+            host.accept()
+                .await
+                .context("Loopback host closed")?
+                .await
+                .map_err(anyhow::Error::from)
+        };
+        let (accepted, connected) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(accept, guest.connect(host.addr(), PROTOCOL))
+        })
+        .await?;
+        let accepting_connection = accepted?;
+        let pressure = Arc::new(VideoSendPressure::default());
+        let (packets, writer_queue) = broadcast::channel(1);
+        packets.send(Bytes::from_static(b"first"))?;
+        packets.send(Bytes::from_static(b"second"))?;
+        send_stream(connected?, writer_queue, pressure.clone());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while pressure.total() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        assert_eq!(pressure.total(), 1);
+        drop(packets);
+        drop(accepting_connection);
+        tokio::join!(guest.close(), host.close());
+        Ok(())
+    }
 }
