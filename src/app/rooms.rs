@@ -149,7 +149,7 @@ impl Campfire {
             self.paths.settings.clone(),
             self.settings.room_display_name(room_id.as_deref()),
             invite,
-            false,
+            self.active_network_mode,
         ));
         self.status = "Подключение к комнате…".into();
         self.room_dialog = false;

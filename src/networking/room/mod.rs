@@ -17,12 +17,16 @@ mod admission;
 #[cfg(test)]
 mod admission_tests;
 mod connections;
+mod discovery;
+#[cfg(test)]
+mod discovery_tests;
 #[cfg(test)]
 mod invitation_tests;
 mod invitations;
 #[cfg(test)]
 mod load_tests;
 mod protocol;
+mod recent_messages;
 mod runtime;
 mod stream_viewers;
 #[cfg(test)]
@@ -198,7 +202,7 @@ enum InternalRoomEvent {
         sender: mpsc::Sender<RoomMessage>,
         accepted: tokio::sync::oneshot::Sender<()>,
     },
-    Received(String, RoomMessage),
+    Received(String, usize, RoomMessage),
     Disconnected(String, usize),
     Failed(String, String),
     Prepared(crate::networking::files::Attachment),
@@ -214,7 +218,13 @@ struct RoomChannels {
     screen_events: standard_channel::SyncSender<(String, Bytes)>,
     video_send_pressure: Arc<VideoSendPressure>,
 }
-pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: bool) -> RoomHandle {
+pub fn start(
+    settings: PathBuf,
+    name: String,
+    invite: Option<Invite>,
+    mode: impl Into<crate::networking::mode::EndpointMode>,
+) -> RoomHandle {
+    let mode = mode.into();
     #[cfg(test)]
     let (stop_confirmation, stopped) = standard_channel::channel();
     let (commands, receiver) = mpsc::channel(64);
@@ -237,7 +247,7 @@ pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: boo
                 settings,
                 name,
                 invite,
-                local,
+                mode,
                 RoomChannels {
                     commands: receiver,
                     events: events.clone(),

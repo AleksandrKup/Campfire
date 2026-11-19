@@ -381,3 +381,17 @@ fn microphone_effects_default_to_off_and_round_trip() {
     assert_eq!(loaded.noise_suppression, super::NoiseSuppression::High);
     assert!(loaded.automatic_gain);
 }
+#[test]
+fn network_mode_survives_reload_and_unknown_modes_do_not_enable_external_services() {
+    use crate::networking::mode::NetworkMode;
+    let defaults: super::Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(defaults.network_mode, NetworkMode::Internet);
+    let settings: super::Settings =
+        serde_json::from_value(serde_json::json!({"network_mode":"local_network"})).unwrap();
+    let restored: super::Settings =
+        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert_eq!(restored.network_mode, NetworkMode::LocalNetwork);
+    let unknown: super::Settings =
+        serde_json::from_value(serde_json::json!({"network_mode":"future_private_mode"})).unwrap();
+    assert_eq!(unknown.network_mode, NetworkMode::LocalNetwork);
+}

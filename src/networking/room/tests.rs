@@ -17,6 +17,107 @@ fn text_command(text: impl Into<String>) -> Command {
 }
 
 #[test]
+fn local_network_room_requires_admission_and_delivers_chat_and_voice_by_ip() {
+    use crate::networking::mode::NetworkMode;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("direct-room-{}", random_id()));
+    for profile in ["host", "guest"] {
+        std::fs::create_dir_all(root.join(profile).join("DataCampfire/Settings")).unwrap();
+    }
+    let host = super::start(
+        root.join("host/DataCampfire/Settings"),
+        "Host".into(),
+        None,
+        NetworkMode::LocalNetwork,
+    );
+    let Event::Ready {
+        invite,
+        own_id: host_id,
+    } = event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(invite.host.relay_urls().count(), 0);
+    assert!(invite.host.ip_addrs().count() > 0);
+    let guest = super::start(
+        root.join("guest/DataCampfire/Settings"),
+        "Guest".into(),
+        Some(invite.clone()),
+        NetworkMode::LocalNetwork,
+    );
+    let Event::AdmissionRequested { id, .. } = event_matching(&host, |event| {
+        matches!(event, Event::AdmissionRequested { .. })
+    }) else {
+        unreachable!()
+    };
+    host.commands
+        .blocking_send(Command::AdmissionDecision { id, allow: true })
+        .unwrap();
+    event_matching(
+        &host,
+        |event| matches!(event, Event::Members(members) if members.len() == 2),
+    );
+    event_matching(
+        &guest,
+        |event| matches!(event, Event::Members(members) if members.len() == 2),
+    );
+    host.commands
+        .blocking_send(text_command("Прямое соединение"))
+        .unwrap();
+    event_matching(
+        &guest,
+        |event| matches!(event, Event::Message(message) if message.text == "Прямое соединение" && message.author == host_id),
+    );
+    let packet = crate::media::voice_codec::VoiceEncoder::new()
+        .unwrap()
+        .encode(
+            crate::media::voice_codec::VoiceHeader {
+                session: 100,
+                sequence: 0,
+            },
+            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+        )
+        .unwrap();
+    host.audio.blocking_send(packet.clone()).unwrap();
+    let (author, received) = guest
+        .audio_events
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(author, host_id);
+    assert_eq!(received, packet);
+    host.stop_and_wait().unwrap();
+    drop(host);
+    let host = super::start(
+        root.join("host/DataCampfire/Settings"),
+        "Host restarted".into(),
+        Some(invite),
+        NetworkMode::LocalNetwork,
+    );
+    let Event::Ready { own_id, .. } =
+        event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(own_id, host_id);
+    super::admission_tests::members(&host, 2);
+    super::admission_tests::members(&guest, 2);
+    host.commands
+        .blocking_send(text_command("После перезапуска по прежнему приглашению"))
+        .unwrap();
+    event_matching(
+        &guest,
+        |event| matches!(event, Event::Message(message) if message.text == "После перезапуска по прежнему приглашению" && message.author == host_id),
+    );
+    guest.stop_and_wait().unwrap();
+    host.stop_and_wait().unwrap();
+    drop(guest);
+    drop(host);
+    assert!(root.starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn live_room_nickname_updates_the_authenticated_member_and_new_messages() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target")
