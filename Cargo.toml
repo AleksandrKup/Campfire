@@ -40,6 +40,13 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 lto = "thin"
 strip = true
 
+# Profile backup tests use the production scrypt work factor.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3
+
 [build-dependencies]
 winresource = "0.1"
 
