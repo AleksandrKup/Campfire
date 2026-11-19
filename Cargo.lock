@@ -419,6 +419,7 @@ dependencies = [
  "moq-mux",
  "moq-net",
  "moq-video",
+ "mslnk",
  "rand 0.9.5",
  "raw-window-handle",
  "rfd",
@@ -429,6 +430,7 @@ dependencies = [
  "wasapi",
  "windows",
  "windows-registry",
+ "winit",
  "winresource",
 ]
 
@@ -2885,6 +2887,17 @@ name = "mpeg2ts"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "83c1d679004305ea6e44eb53526da5816934a05b4b5b3b9a470e708a41d70a18"
+
+[[package]]
+name = "mslnk"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86c97310150b7f496a93f31690da7822b99d95ff68ca9d30fb09d3ad54375c76"
+dependencies = [
+ "bitflags 1.3.2",
+ "byteorder",
+ "log",
+]
 
 [[package]]
 name = "n0-dns-resolver"
