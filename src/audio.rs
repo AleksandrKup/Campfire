@@ -370,6 +370,36 @@ struct OutputMixer {
     output_rate: u32,
     channels: usize,
 }
+
+#[cfg(test)]
+pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
+    let (sender, mut receiver) = mpsc::channel(128);
+    let mut capture = MicrophonePacketizer {
+        phase: 0,
+        rate: VOICE_SAMPLE_RATE,
+        channels: 1,
+        pending: Vec::new(),
+        sequence: 0,
+        session: rand::random(),
+        sender,
+        muted: Arc::new(AtomicBool::new(false)),
+        deafened: Arc::new(AtomicBool::new(false)),
+        level: Arc::new(AtomicU32::new(0)),
+    };
+    let samples: Vec<f32> = (0..VOICE_SAMPLE_RATE * 2)
+        .map(|sample_index| {
+            (std::f32::consts::TAU * 997.0 * sample_index as f32 / VOICE_SAMPLE_RATE as f32).sin()
+                * 0.05
+        })
+        .collect();
+    capture.packetize_input(&samples, |sample| sample);
+    let mut packets = Vec::new();
+    while let Ok(packet) = receiver.try_recv() {
+        packets.push(packet);
+    }
+    assert_eq!(packets.len(), 100);
+    packets
+}
 impl OutputMixer {
     fn render_output<T: Copy>(&mut self, data: &mut [T], convert: impl Fn(f32) -> T) {
         let Ok(mut voices) = self.mixer.try_lock() else {
