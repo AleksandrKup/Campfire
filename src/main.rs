@@ -13,6 +13,7 @@ mod network;
 mod screen;
 mod steam;
 mod storage;
+mod talk_shortcut;
 mod ui_bits;
 mod video;
 mod video_gl;

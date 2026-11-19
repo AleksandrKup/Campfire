@@ -454,16 +454,6 @@ pub fn devices() -> (DeviceList, DeviceList) {
         .unwrap_or_default();
     (inputs, outputs)
 }
-pub fn push_to_talk_pressed() -> bool {
-    #[cfg(windows)]
-    {
-        unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x77) < 0 }
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
