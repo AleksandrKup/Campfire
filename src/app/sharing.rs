@@ -34,18 +34,25 @@ impl Campfire {
         self.pending_share.take();
         self.sharing.take();
         self.desktop_audio.take();
-        let own = self.room.own_id.clone();
-        self.remove_view(&own);
+        self.update_own_stream_player();
     }
 
-    pub(super) fn remove_view(&mut self, id: &str) {
-        let was_watching = self.players.remove(id).is_some() && id != self.room.own_id;
+    fn remove_stream_player(&mut self, id: &str) -> bool {
+        let was_playing = self.players.remove(id).is_some();
         self.frames.remove(id);
         if let Some(mut renderer) = self.renderers.remove(id)
             && let Some(graphics_context) = &self.graphics_context
         {
             renderer.destroy(graphics_context);
         }
+        if self.focus.as_deref() == Some(id) {
+            self.focus = None;
+        }
+        was_playing
+    }
+
+    pub(super) fn remove_view(&mut self, id: &str) {
+        let was_watching = self.remove_stream_player(id) && id != self.room.own_id;
         if was_watching
             && let Some(handle) = &self.room.handle
             && unwatch_needs_retry(&handle.commands, id)
@@ -55,8 +62,21 @@ impl Campfire {
         if let Some(audio) = &self.call.audio {
             audio.stream_volume(id, 0.0);
         }
-        if self.focus.as_deref() == Some(id) {
-            self.focus = None;
+    }
+
+    fn ensure_stream_player(&mut self, id: String) {
+        self.players
+            .entry(id.clone())
+            .or_insert_with(crate::media::video::Player::new);
+        self.renderers.entry(id).or_default();
+    }
+
+    pub(super) fn update_own_stream_player(&mut self) {
+        let own_id = self.room.own_id.clone();
+        if self.sharing.is_some() && !self.settings.hide_own_stream {
+            self.ensure_stream_player(own_id);
+        } else {
+            self.remove_stream_player(&own_id);
         }
     }
 
@@ -72,10 +92,7 @@ impl Campfire {
             enabled: true,
         })?;
         self.room.pending_unwatches.remove(&id);
-        self.players
-            .entry(id.clone())
-            .or_insert_with(crate::media::video::Player::new);
-        self.renderers.entry(id.clone()).or_default();
+        self.ensure_stream_player(id.clone());
         self.apply_stream_volume(&id);
         Ok(())
     }
@@ -168,11 +185,8 @@ impl Campfire {
         // Stop old producers before the new source can send to the same room.
         self.sharing.take();
         self.desktop_audio.take();
-        self.players
-            .entry(self.room.own_id.clone())
-            .or_insert_with(crate::media::video::Player::new);
-        self.renderers.entry(self.room.own_id.clone()).or_default();
         self.sharing = Some(pending.video.activate());
+        self.update_own_stream_player();
         self.desktop_audio = pending
             .audio
             .map(|(source, sender)| crate::media::desktop_audio::Capture::start(source, sender));
