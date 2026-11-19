@@ -29,19 +29,32 @@ impl Campfire {
             {
                 self.actions.push(Action::ToggleDeafen);
             }
+            let sharing_or_preparing = self.sharing.is_some() || self.pending_share.is_some();
             if controls::icon_button(
                 interface,
                 Icon::Share,
-                self.sharing.is_some(),
-                "Демонстрация экрана",
+                sharing_or_preparing,
+                if sharing_or_preparing {
+                    "Остановить демонстрацию"
+                } else {
+                    "Демонстрация экрана"
+                },
             )
             .clicked()
             {
-                self.actions.push(if self.sharing.is_some() {
+                self.actions.push(if sharing_or_preparing {
                     Action::StopShare
                 } else {
                     Action::ShowShare
                 });
+            }
+            if self.pending_share.is_some() {
+                interface
+                    .spinner()
+                    .on_hover_text("Подготавливаем источник трансляции");
+            } else if self.sharing.is_some() && interface.button("Сменить источник").clicked()
+            {
+                self.actions.push(Action::ShowShare);
             }
             if controls::icon_button(interface, Icon::Hangup, true, "Отключиться от звонка")
                 .clicked()

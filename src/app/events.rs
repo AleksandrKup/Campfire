@@ -10,6 +10,7 @@ impl Campfire {
     pub(super) fn poll_events(&mut self) {
         self.poll_contacts();
         self.apply_audio_device_preferences();
+        self.poll_pending_share();
         if let Some(receiver) = &self.source_loading
             && let Ok(result) = receiver.try_recv()
         {

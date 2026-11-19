@@ -77,7 +77,7 @@ impl eframe::App for Campfire {
         }
         self.poll_events();
         context.request_repaint_after(Duration::from_millis(
-            if !self.players.is_empty() || self.sharing.is_some() {
+            if !self.players.is_empty() || self.sharing.is_some() || self.pending_share.is_some() {
                 8
             } else if self.call.in_voice || self.microphone_check.is_some() {
                 10
