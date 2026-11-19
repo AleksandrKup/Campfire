@@ -104,10 +104,11 @@ async fn establish_handshake(
     );
     member.name = member.name.chars().take(40).collect();
     let granted = {
-        let granted = match admission
-            .authorize(&member, permit.as_ref(), &internal)
-            .await
-        {
+        let decision = tokio::select! {
+            decision = admission.authorize(&member, permit.as_ref(), &internal) => decision,
+            _ = connection.closed() => bail!("Соединение закрыто до подтверждения входа"),
+        };
+        let granted = match decision {
             Ok(granted) => granted,
             Err(error) => {
                 if !outgoing {
