@@ -15,7 +15,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::{RwLock, mpsc as channel},
 };
-const ALPN: &[u8] = b"campfire/contacts/1";
+const ALPN: &[u8] = b"campfire/contacts/2";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Friend {
     pub name: String,

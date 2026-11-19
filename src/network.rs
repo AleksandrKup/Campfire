@@ -17,7 +17,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
 };
-const ALPN: &[u8] = b"campfire/room/2";
+const ALPN: &[u8] = b"campfire/room/3";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -653,7 +653,7 @@ async fn run_room_service(
                     let system_audio_sender = system_audio_events.clone();
                     tokio::spawn(async move {
                         while let Ok(packet) = audio_connection.read_datagram().await {
-                            if packet.len() == 656 {
+                            if crate::voice_codec::VoiceHeader::parse(&packet).is_some() {
                                 let _ = audio_sender.try_send((audio_id.clone(), packet));
                             } else if packet.len() == 980 && &packet[..4] == b"CFA2" {
                                 let _ = system_audio_sender.try_send((audio_id.clone(), packet));
@@ -1562,7 +1562,16 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
-        let packet = Bytes::from(vec![0x5a; 656]);
+        let packet = crate::voice_codec::VoiceEncoder::new()
+            .unwrap()
+            .encode(
+                crate::voice_codec::VoiceHeader {
+                    session: 42,
+                    sequence: 0,
+                },
+                &[0; crate::voice_codec::FRAME_SAMPLES],
+            )
+            .unwrap();
         handles[0].audio.blocking_send(packet.clone()).unwrap();
         for handle in handles.iter().skip(1) {
             let (_, received) = handle

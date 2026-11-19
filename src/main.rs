@@ -40,6 +40,7 @@ mod video_gl;
 mod video_wire;
 mod voice_activation;
 mod voice_buffer;
+mod voice_codec;
 #[cfg(test)]
 mod voice_probe;
 mod window_preferences;

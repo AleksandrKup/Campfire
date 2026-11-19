@@ -1,3 +1,6 @@
+use crate::voice_codec::{
+    self, FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET, SAMPLE_RATE as VOICE_SAMPLE_RATE,
+};
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use cpal::{
@@ -12,8 +15,12 @@ use std::{
     },
 };
 use tokio::sync::mpsc;
-const VOICE_SAMPLE_RATE: u32 = 16_000;
-const VOICE_SAMPLES_PER_PACKET: usize = crate::voice_buffer::VOICE_PACKET_SAMPLES;
+
+struct VoicePlayback {
+    buffer: crate::voice_buffer::VoiceBuffer,
+    decoder: voice_codec::VoiceDecoder,
+}
+
 struct PlaybackChannel {
     samples: VecDeque<[f32; 2]>,
     current: [f32; 2],
@@ -22,7 +29,7 @@ struct PlaybackChannel {
     phase: f64,
     rate: u32,
     gain: f32,
-    voice_buffer: Option<crate::voice_buffer::VoiceBuffer>,
+    voice_playback: Option<VoicePlayback>,
 }
 impl Default for PlaybackChannel {
     fn default() -> Self {
@@ -34,7 +41,7 @@ impl Default for PlaybackChannel {
             phase: 0.0,
             rate: VOICE_SAMPLE_RATE,
             gain: 1.0,
-            voice_buffer: None,
+            voice_playback: None,
         }
     }
 }
@@ -48,7 +55,18 @@ impl PlaybackChannel {
         if self.gain == 0.0 {
             self.samples.clear();
             self.current = [0.0; 2];
-            self.voice_buffer = None;
+            self.voice_playback = None;
+        }
+    }
+
+    fn reset_session(&mut self, session: u64) {
+        if self.session != session {
+            self.samples.clear();
+            self.current = [0.0; 2];
+            self.voice_playback = None;
+            self.sequence = None;
+            self.phase = 0.0;
+            self.session = session;
         }
     }
 }
@@ -166,6 +184,8 @@ impl Audio {
             pending: Vec::with_capacity(VOICE_SAMPLES_PER_PACKET),
             sequence: 0,
             session: rand::random(),
+            encoder: voice_codec::VoiceEncoder::new()
+                .context("Не удалось запустить кодировщик Opus")?,
             sender,
             muted: self.muted.clone(),
             deafened: self.deafened.clone(),
@@ -221,25 +241,39 @@ impl Audio {
         self.voice_activation
             .store(preferences.encode(), Ordering::Relaxed);
     }
-    pub fn receive(&self, peer: String, bytes: &[u8]) {
-        self.receive_with_volume(peer, bytes, 100);
+    pub fn receive(&self, peer: String, packet: &Bytes) {
+        self.receive_with_volume(peer, packet, 100);
     }
-    pub fn receive_with_volume(&self, peer: String, bytes: &[u8], volume_percent: u16) {
-        if bytes.len() != 656 || self.deafened.load(Ordering::Relaxed) {
+    pub fn receive_with_volume(&self, peer: String, packet: &Bytes, volume_percent: u16) {
+        if self.deafened.load(Ordering::Relaxed) {
             return;
         }
-        let samples = bytes[16..].as_chunks::<2>().0.iter().map(|sample_bytes| {
-            let value = i16::from_le_bytes(*sample_bytes) as f32 / 32768.0;
-            [value, value]
-        });
-        self.push(
-            peer,
-            bytes,
-            VOICE_SAMPLE_RATE,
-            VOICE_SAMPLES_PER_PACKET,
-            samples,
-            Some(f32::from(volume_percent.min(200)) / 100.0),
-        );
+        let Some((header, payload)) = voice_codec::parse_packet(packet) else {
+            return;
+        };
+        let Ok(mut mixer) = self.mixer.try_lock() else {
+            return;
+        };
+        let voice = mixer.entry(peer).or_default();
+        voice.set_gain(f32::from(volume_percent.min(200)) / 100.0);
+        if voice.gain == 0.0 {
+            return;
+        }
+        voice.reset_session(header.session);
+        if voice.voice_playback.is_none() {
+            let Ok(decoder) = voice_codec::VoiceDecoder::new() else {
+                return;
+            };
+            voice.voice_playback = Some(VoicePlayback {
+                buffer: Default::default(),
+                decoder,
+            });
+        }
+        if let Some(playback) = &mut voice.voice_playback {
+            playback
+                .buffer
+                .insert(header.sequence, payload, std::time::Instant::now());
+        }
     }
     pub fn receive_system(&self, peer: &str, bytes: &[u8]) {
         if bytes.len() != 980 || &bytes[..4] != b"CFA2" || self.deafened.load(Ordering::Relaxed) {
@@ -251,64 +285,29 @@ impl Audio {
                 i16::from_le_bytes([sample_bytes[2], sample_bytes[3]]) as f32 / 32768.0,
             ]
         });
-        self.push(
-            format!("screen:{peer}"),
-            &bytes[4..],
-            48_000,
-            240,
-            samples,
-            None,
-        );
-    }
-    fn push(
-        &self,
-        key: String,
-        bytes: &[u8],
-        rate: u32,
-        count: usize,
-        samples: impl Iterator<Item = [f32; 2]>,
-        voice_gain: Option<f32>,
-    ) {
-        let session = u64::from_be_bytes(bytes[..8].try_into().unwrap());
-        let sequence = u64::from_be_bytes(bytes[8..16].try_into().unwrap());
+        let session = u64::from_be_bytes(bytes[4..12].try_into().unwrap());
+        let sequence = u64::from_be_bytes(bytes[12..20].try_into().unwrap());
         let Ok(mut mixer) = self.mixer.try_lock() else {
             return;
         };
-        let voice = mixer.entry(key).or_default();
-        if let Some(gain) = voice_gain {
-            voice.set_gain(gain);
-        }
-        voice.rate = rate;
+        let voice = mixer.entry(format!("screen:{peer}")).or_default();
+        voice.rate = 48_000;
         if voice.gain == 0.0 {
             voice.samples.clear();
             return;
         }
-        if voice.session != session {
-            voice.samples.clear();
-            voice.current = [0.0; 2];
-            voice.voice_buffer = None;
-            voice.sequence = None;
-            voice.phase = 0.0;
-            voice.session = session;
-        }
-        if voice_gain.is_some() {
-            voice
-                .voice_buffer
-                .get_or_insert_with(Default::default)
-                .insert(sequence, samples.collect(), std::time::Instant::now());
-            return;
-        }
+        voice.reset_session(session);
         if let Some(last) = voice.sequence {
             if sequence <= last {
                 return;
             }
             voice.samples.extend(std::iter::repeat_n(
                 [0.0; 2],
-                sequence.saturating_sub(last + 1).min(3) as usize * count,
+                sequence.saturating_sub(last + 1).min(3) as usize * 240,
             ));
         }
         voice.sequence = Some(sequence);
-        if voice.samples.len() > rate as usize / 10 {
+        if voice.samples.len() > voice.rate as usize / 10 {
             voice.samples.clear();
         }
         voice.samples.extend(samples);
@@ -385,6 +384,7 @@ struct MicrophonePacketizer {
     pending: Vec<i16>,
     sequence: u64,
     session: u64,
+    encoder: voice_codec::VoiceEncoder,
     sender: mpsc::Sender<Bytes>,
     muted: Arc<AtomicBool>,
     deafened: Arc<AtomicBool>,
@@ -427,14 +427,16 @@ impl MicrophonePacketizer {
                         self.pending.clear();
                         continue;
                     }
-                    let mut packet = Vec::with_capacity(656);
-                    packet.extend_from_slice(&self.session.to_be_bytes());
-                    packet.extend_from_slice(&self.sequence.to_be_bytes());
-                    for sample in self.pending.drain(..) {
-                        packet.extend_from_slice(&sample.to_le_bytes());
-                    }
+                    let header = voice_codec::VoiceHeader {
+                        session: self.session,
+                        sequence: self.sequence,
+                    };
+                    let packet = self.encoder.encode(header, &self.pending);
+                    self.pending.clear();
                     self.sequence += 1;
-                    let _ = self.sender.try_send(Bytes::from(packet));
+                    if let Ok(packet) = packet {
+                        let _ = self.sender.try_send(packet);
+                    }
                 }
             }
         }
@@ -461,6 +463,7 @@ pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
         pending: Vec::new(),
         sequence: 0,
         session: rand::random(),
+        encoder: voice_codec::VoiceEncoder::new().unwrap(),
         sender,
         muted: Arc::new(AtomicBool::new(false)),
         deafened: Arc::new(AtomicBool::new(false)),
@@ -502,10 +505,15 @@ impl OutputMixer {
                 while voice.phase >= 1.0 {
                     voice.phase -= 1.0;
                     if voice.samples.is_empty()
-                        && let Some(buffer) = &mut voice.voice_buffer
-                        && let Some(packet) = buffer.pop_packet(now)
+                        && let Some(playback) = &mut voice.voice_playback
+                        && let Some(frame) = playback.buffer.pop_packet(now)
                     {
-                        voice.samples.extend(packet);
+                        let samples = playback
+                            .decoder
+                            .decode(frame.sequence, frame.payload.as_deref());
+                        voice
+                            .samples
+                            .extend(samples.into_iter().map(|value| [value; 2]));
                     }
                     voice.current = voice.samples.pop_front().unwrap_or([0.0; 2]);
                 }
@@ -589,17 +597,37 @@ mod tests {
     #[test]
     fn output_mixer_drains_voice_buffer_in_order_and_mute_clears_it() {
         let mut buffer = crate::voice_buffer::VoiceBuffer::default();
+        let mut encoder = voice_codec::VoiceEncoder::new().unwrap();
+        let mut reference_decoder = voice_codec::VoiceDecoder::new().unwrap();
         let start = std::time::Instant::now() - std::time::Duration::from_secs(1);
-        buffer.insert(0, vec![[0.25; 2]; VOICE_SAMPLES_PER_PACKET], start);
+        let packets = [0u64, 1].map(|sequence| {
+            let input = std::array::from_fn::<_, VOICE_SAMPLES_PER_PACKET, _>(|index| {
+                (16_000.0 * (index as f32 * (0.2 + sequence as f32 * 0.1)).sin()) as i16
+            });
+            let packet = encoder
+                .encode(
+                    voice_codec::VoiceHeader {
+                        session: 1,
+                        sequence,
+                    },
+                    &input,
+                )
+                .unwrap();
+            voice_codec::parse_packet(&packet).unwrap().1
+        });
+        buffer.insert(1, packets[1].clone(), start);
         buffer.insert(
-            1,
-            vec![[0.5; 2]; VOICE_SAMPLES_PER_PACKET],
+            0,
+            packets[0].clone(),
             start + std::time::Duration::from_millis(20),
         );
         let mixer: Mixer = Arc::new(Mutex::new(HashMap::from([(
             "friend".into(),
             PlaybackChannel {
-                voice_buffer: Some(buffer),
+                voice_playback: Some(VoicePlayback {
+                    buffer,
+                    decoder: voice_codec::VoiceDecoder::new().unwrap(),
+                }),
                 ..Default::default()
             },
         )])));
@@ -610,10 +638,13 @@ mod tests {
             channels: 2,
         };
         let mut output = vec![0.0; VOICE_SAMPLES_PER_PACKET * 2];
-        playback.render_output(&mut output, |sample| sample);
-        assert!(output.iter().all(|sample| *sample == 0.25));
-        playback.render_output(&mut output, |sample| sample);
-        assert!(output.iter().all(|sample| *sample == 0.5));
+        for (sequence, packet) in packets.iter().enumerate() {
+            let expected = reference_decoder.decode(sequence as u64, Some(packet));
+            playback.render_output(&mut output, |sample| sample);
+            for (frame, sample) in output.as_chunks::<2>().0.iter().zip(expected) {
+                assert_eq!(*frame, [sample.clamp(-1.0, 1.0); 2]);
+            }
+        }
         mixer
             .lock()
             .unwrap()
@@ -622,7 +653,7 @@ mod tests {
             .set_gain(0.0);
         playback.render_output(&mut output, |sample| sample);
         assert!(output.iter().all(|sample| *sample == 0.0));
-        assert!(mixer.lock().unwrap()["friend"].voice_buffer.is_none());
+        assert!(mixer.lock().unwrap()["friend"].voice_playback.is_none());
     }
     #[test]
     fn friends_can_be_amplified_independently_and_muted_immediately() {
@@ -669,6 +700,7 @@ mod tests {
             pending: Vec::new(),
             sequence: 0,
             session: 123,
+            encoder: voice_codec::VoiceEncoder::new().unwrap(),
             sender,
             muted: Arc::new(AtomicBool::new(false)),
             deafened: Arc::new(AtomicBool::new(false)),
@@ -685,13 +717,15 @@ mod tests {
         assert!(capture.level.load(Ordering::Relaxed) != 0);
         capture.packetize_input(&[0.5; 320], |sample| sample);
         let packet = receiver.try_recv().unwrap();
-        assert_eq!(packet.len(), 656);
-        assert_eq!(u64::from_be_bytes(packet[8..16].try_into().unwrap()), 0);
+        assert_eq!(
+            voice_codec::VoiceHeader::parse(&packet).unwrap().sequence,
+            0
+        );
         for expected_sequence in [1, 2] {
             capture.packetize_input(&[0.01; 320], |sample| sample);
             let packet = receiver.try_recv().unwrap();
             assert_eq!(
-                u64::from_be_bytes(packet[8..16].try_into().unwrap()),
+                voice_codec::VoiceHeader::parse(&packet).unwrap().sequence,
                 expected_sequence
             );
         }
@@ -711,7 +745,7 @@ mod tests {
             Ordering::Relaxed,
         );
         capture.packetize_input(&[0.01; 320], |sample| sample);
-        assert_eq!(receiver.try_recv().unwrap().len(), 656);
+        assert!(voice_codec::VoiceHeader::parse(&receiver.try_recv().unwrap()).is_some());
     }
 
     #[test]
@@ -725,6 +759,7 @@ mod tests {
             pending: vec![],
             sequence: 0,
             session: 123,
+            encoder: voice_codec::VoiceEncoder::new().unwrap(),
             sender,
             muted: muted.clone(),
             deafened: Arc::new(AtomicBool::new(false)),
@@ -739,23 +774,21 @@ mod tests {
         };
         capture.packetize_input(&vec![0.5f32; 1920], |sample| sample);
         let packet = receiver.try_recv().unwrap();
-        assert_eq!(packet.len(), 656);
+        let (header, payload) = voice_codec::parse_packet(&packet).unwrap();
+        assert_eq!(header.sequence, 0);
         assert_eq!(
-            i16::from_le_bytes(packet[16..18].try_into().unwrap()),
-            16383
+            opus_codec::packet_sample_count(&payload, opus_codec::SampleRate::Hz16000).unwrap(),
+            VOICE_SAMPLES_PER_PACKET
         );
+        assert_eq!(f32::from_bits(capture.level.load(Ordering::Relaxed)), 0.5);
         capture
             .input_gain
             .store(2.0f32.to_bits(), Ordering::Relaxed);
         capture.packetize_input(&vec![0.75; 1920], |sample| sample);
         let packet = receiver.try_recv().unwrap();
-        assert_eq!(packet.len(), 656);
-        assert!(
-            packet[16..]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .all(|sample| i16::from_le_bytes(*sample) == i16::MAX)
+        assert_eq!(
+            voice_codec::VoiceHeader::parse(&packet).unwrap().sequence,
+            1
         );
         assert!(capture.input_clipped.swap(false, Ordering::Relaxed));
         assert_eq!(f32::from_bits(capture.level.load(Ordering::Relaxed)), 1.5);
@@ -764,7 +797,10 @@ mod tests {
             .store(0.0f32.to_bits(), Ordering::Relaxed);
         capture.packetize_input(&vec![0.75; 1920], |sample| sample);
         let packet = receiver.try_recv().unwrap();
-        assert!(packet[16..].iter().all(|byte| *byte == 0));
+        assert_eq!(
+            voice_codec::VoiceHeader::parse(&packet).unwrap().sequence,
+            2
+        );
         assert!(!capture.input_clipped.load(Ordering::Relaxed));
         assert_eq!(capture.level.load(Ordering::Relaxed), 0);
         muted.store(true, Ordering::Relaxed);

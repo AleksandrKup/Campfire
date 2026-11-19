@@ -23,6 +23,7 @@ moq-video = { version = "=0.1.23", default-features = false, features = ["captur
 moq-net = "=0.3.23"
 moq-mux = "=0.10.24"
 pulldown-cmark = { version = "0.13", default-features = false }
+opus-codec = "0.2.0"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"

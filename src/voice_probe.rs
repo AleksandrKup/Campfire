@@ -243,12 +243,13 @@ fn run_peer() -> Result<()> {
             if from != peer {
                 continue;
             }
-            ensure!(bytes.len() == 656, "Wrong packet size");
-            let sequence = u64::from_be_bytes(bytes[8..16].try_into()?) as usize;
+            let header =
+                crate::voice_codec::VoiceHeader::parse(&bytes).context("Expected an Opus frame")?;
+            let sequence = usize::try_from(header.sequence)?;
             let expected = packets.get(sequence).context("Wrong packet sequence")?;
             if role == "initiator" {
                 // Compare with the actual sent bytes. Independent sin() calculations
-                // on another CPU/toolchain are not a byte-exact PCM reference.
+                // on another CPU/toolchain are not a byte-exact codec reference.
                 ensure!(bytes == expected, "Echo header mismatch");
             }
             if received.insert(sequence) {
