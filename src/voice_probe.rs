@@ -205,7 +205,7 @@ fn run_peer() -> Result<()> {
         match handle.events.recv_timeout(Duration::from_millis(100)) {
             Ok(network::Event::Members(members)) => {
                 if let Some(peer) = members.iter().find(|m| m.name == peer_name) {
-                    break peer.addr.id.to_string();
+                    break peer.address.id.to_string();
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {

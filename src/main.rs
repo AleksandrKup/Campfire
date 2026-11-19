@@ -5,6 +5,7 @@ mod audio;
 mod contacts;
 mod desktop_audio;
 mod files;
+mod message_time;
 mod network;
 mod screen;
 mod steam;
@@ -54,7 +55,7 @@ fn launch() -> anyhow::Result<()> {
     eframe::run_native(
         "Campfire",
         options,
-        Box::new(move |cc| Ok(Box::new(app::Campfire::new(cc, paths)))),
+        Box::new(move |creation_context| Ok(Box::new(app::Campfire::new(creation_context, paths)))),
     )
     .map_err(|error| anyhow::anyhow!("Не удалось открыть окно: {error}"))
 }

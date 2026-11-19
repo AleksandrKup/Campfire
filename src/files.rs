@@ -18,6 +18,20 @@ pub struct Attachment {
 
 pub type Registry = Arc<RwLock<HashMap<String, (Attachment, PathBuf)>>>;
 
+/// Locate a previously downloaded attachment without contacting its sender.
+/// This restores the local open-file action; it does not revalidate the hash.
+pub fn existing_download(root: &std::path::Path, attachment: &Attachment) -> Option<PathBuf> {
+    if !valid_id(&attachment.id) {
+        return None;
+    }
+    let path = root
+        .join("Received")
+        .join(&attachment.id)
+        .join(safe_name(&attachment.name));
+    let metadata = std::fs::metadata(&path).ok()?;
+    (metadata.is_file() && metadata.len() == attachment.size).then_some(path)
+}
+
 pub async fn prepare(path: PathBuf, root: PathBuf, registry: Registry) -> Result<Attachment> {
     let name = safe_name(
         path.file_name()
@@ -26,44 +40,57 @@ pub async fn prepare(path: PathBuf, root: PathBuf, registry: Registry) -> Result
             .as_ref(),
     );
     let id = crate::network::random_id();
-    let directory = root.join("Outgoing").join(&id);
-    tokio::fs::create_dir_all(&directory).await?;
-    let dest = directory.join(&name);
-    // Keep a private snapshot: the original can be changed or moved after sending.
-    let mut source = tokio::fs::File::open(path).await?;
-    let mut output = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&dest)
-        .await?;
-    let mut digest = Sha256::new();
-    let mut size = 0;
-    let mut buffer = vec![0; 64 * 1024];
-    loop {
-        let count = source.read(&mut buffer).await?;
-        if count == 0 {
-            break;
+    let outgoing = root.join("Outgoing");
+    tokio::fs::create_dir_all(&outgoing).await?;
+    let directory = outgoing.join(&id);
+    tokio::fs::create_dir(&directory).await?;
+    let destination = directory.join(&name);
+    let result = async {
+        // Keep a private snapshot: the original can be changed or moved after sending.
+        let mut source = tokio::fs::File::open(path).await?;
+        let mut output = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destination)
+            .await?;
+        let mut digest = Sha256::new();
+        let mut size = 0;
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            let count = source.read(&mut buffer).await?;
+            if count == 0 {
+                break;
+            }
+            output.write_all(&buffer[..count]).await?;
+            digest.update(&buffer[..count]);
+            size += count as u64;
         }
-        output.write_all(&buffer[..count]).await?;
-        digest.update(&buffer[..count]);
-        size += count as u64;
+        output.sync_all().await?;
+        let attachment = Attachment {
+            id: id.clone(),
+            name,
+            size,
+            sha256: format!("{:x}", digest.finalize()),
+        };
+        tokio::fs::write(
+            directory.join("metadata.json"),
+            serde_json::to_vec(&attachment)?,
+        )
+        .await?;
+        Ok::<_, anyhow::Error>(attachment)
     }
-    output.sync_all().await?;
-    let attachment = Attachment {
-        id: id.clone(),
-        name,
-        size,
-        sha256: format!("{:x}", digest.finalize()),
+    .await;
+    let attachment = match result {
+        Ok(attachment) => attachment,
+        Err(error) => {
+            let _ = tokio::fs::remove_dir_all(&directory).await;
+            return Err(error);
+        }
     };
-    tokio::fs::write(
-        directory.join("metadata.json"),
-        serde_json::to_vec(&attachment)?,
-    )
-    .await?;
     registry
         .write()
         .await
-        .insert(id, (attachment.clone(), dest));
+        .insert(id, (attachment.clone(), destination));
     Ok(attachment)
 }
 
@@ -97,7 +124,7 @@ pub async fn restore(root: &std::path::Path, registry: &Registry) -> Result<()> 
 pub fn serve(connection: Connection, registry: Registry) {
     tokio::spawn(async move {
         let semaphore = Arc::new(tokio::sync::Semaphore::new(2));
-        while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+        while let Ok((mut send_stream, mut receive_stream)) = connection.accept_bi().await {
             let Ok(permit) = semaphore.clone().try_acquire_owned() else {
                 continue;
             };
@@ -105,12 +132,16 @@ pub fn serve(connection: Connection, registry: Registry) {
             tokio::spawn(async move {
                 let _permit = permit;
                 let result = async {
-                    let size = tokio::time::timeout(Duration::from_secs(10), recv.read_u32())
-                        .await?? as usize;
+                    let size =
+                        tokio::time::timeout(Duration::from_secs(10), receive_stream.read_u32())
+                            .await?? as usize;
                     ensure!(size <= 128, "Слишком длинный ID файла");
                     let mut id = vec![0; size];
-                    tokio::time::timeout(Duration::from_secs(10), recv.read_exact(&mut id))
-                        .await??;
+                    tokio::time::timeout(
+                        Duration::from_secs(10),
+                        receive_stream.read_exact(&mut id),
+                    )
+                    .await??;
                     let id = String::from_utf8(id)?;
                     let (attachment, path) = registry
                         .read()
@@ -119,8 +150,8 @@ pub fn serve(connection: Connection, registry: Registry) {
                         .cloned()
                         .context("Файл недоступен")?;
                     let header = serde_json::to_vec(&attachment)?;
-                    send.write_u32(header.len() as u32).await?;
-                    send.write_all(&header).await?;
+                    send_stream.write_u32(header.len() as u32).await?;
+                    send_stream.write_all(&header).await?;
                     let mut file = tokio::fs::File::open(path).await?;
                     let mut buffer = vec![0; 32 * 1024];
                     loop {
@@ -130,18 +161,18 @@ pub fn serve(connection: Connection, registry: Registry) {
                         }
                         tokio::time::timeout(
                             Duration::from_secs(30),
-                            send.write_all(&buffer[..count]),
+                            send_stream.write_all(&buffer[..count]),
                         )
                         .await??;
                         // Yield regularly so file streams cannot monopolize the network task.
                         tokio::task::yield_now().await;
                     }
-                    send.finish()?;
+                    send_stream.finish()?;
                     Ok::<(), anyhow::Error>(())
                 }
                 .await;
                 if result.is_err() {
-                    let _ = send.reset(1u32.into());
+                    let _ = send_stream.reset(1u32.into());
                 }
             });
         }
@@ -154,14 +185,19 @@ pub async fn download(
     root: PathBuf,
 ) -> Result<PathBuf> {
     ensure!(valid_id(&expected.id), "Некорректный ID файла");
-    let (mut send, mut recv) = connection.open_bi().await?;
-    send.write_u32(expected.id.len() as u32).await?;
-    send.write_all(expected.id.as_bytes()).await?;
-    send.finish()?;
-    let len = tokio::time::timeout(Duration::from_secs(15), recv.read_u32()).await?? as usize;
-    ensure!(len < 4096, "Некорректный заголовок файла");
-    let mut header = vec![0; len];
-    tokio::time::timeout(Duration::from_secs(15), recv.read_exact(&mut header)).await??;
+    let (mut send_stream, mut receive_stream) = connection.open_bi().await?;
+    send_stream.write_u32(expected.id.len() as u32).await?;
+    send_stream.write_all(expected.id.as_bytes()).await?;
+    send_stream.finish()?;
+    let length =
+        tokio::time::timeout(Duration::from_secs(15), receive_stream.read_u32()).await?? as usize;
+    ensure!(length < 4096, "Некорректный заголовок файла");
+    let mut header = vec![0; length];
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        receive_stream.read_exact(&mut header),
+    )
+    .await??;
     let actual: Attachment = serde_json::from_slice(&header)?;
     ensure!(actual == expected, "Данные файла не совпали с предложением");
     let directory = root.join("Received").join(&expected.id);
@@ -179,10 +215,12 @@ pub async fn download(
         let mut buffer = vec![0; 64 * 1024];
         while remaining > 0 {
             let limit = remaining.min(buffer.len() as u64) as usize;
-            let count =
-                tokio::time::timeout(Duration::from_secs(30), recv.read(&mut buffer[..limit]))
-                    .await??
-                    .unwrap_or(0);
+            let count = tokio::time::timeout(
+                Duration::from_secs(30),
+                receive_stream.read(&mut buffer[..limit]),
+            )
+            .await??
+            .unwrap_or(0);
             ensure!(count > 0, "Передача прервалась");
             file.write_all(&buffer[..count]).await?;
             digest.update(&buffer[..count]);
@@ -190,7 +228,7 @@ pub async fn download(
         }
         let mut extra = [0; 1];
         ensure!(
-            tokio::time::timeout(Duration::from_secs(15), recv.read(&mut extra))
+            tokio::time::timeout(Duration::from_secs(15), receive_stream.read(&mut extra))
                 .await??
                 .is_none(),
             "Файл больше заявленного"
@@ -219,18 +257,18 @@ pub fn valid_id(id: &str) -> bool {
         && id.len() <= 64
         && id
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 fn safe_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .take(150)
-        .map(|c| {
-            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+        .map(|character| {
+            if character.is_control() || "<>:\"/\\|?*".contains(character) {
                 '_'
             } else {
-                c
+                character
             }
         })
         .collect();
@@ -253,6 +291,47 @@ fn safe_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn downloaded_attachment_is_found_after_restart() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!(
+                "download-restore-test-{}",
+                crate::network::random_id()
+            ));
+        let mut attachment = Attachment {
+            id: "saved_attachment".into(),
+            name: "notes.txt".into(),
+            size: 5,
+            sha256: String::new(),
+        };
+        let directory = root.join("Received").join(&attachment.id);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(safe_name(&attachment.name));
+        std::fs::write(&path, b"hello").unwrap();
+        assert_eq!(existing_download(&root, &attachment), Some(path));
+        attachment.size = 6;
+        assert!(existing_download(&root, &attachment).is_none());
+        attachment.id = "../../outside".into();
+        assert!(existing_download(&root, &attachment).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn failed_snapshot_leaves_no_attachment_directory() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("files-test-{}", crate::network::random_id()));
+        let registry = Registry::default();
+
+        let result = prepare(root.join("missing.txt"), root.clone(), registry.clone()).await;
+        let entries = std::fs::read_dir(root.join("Outgoing")).unwrap().count();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(result.is_err());
+        assert!(registry.read().await.is_empty());
+        assert_eq!(entries, 0);
+    }
+
     #[test]
     fn hostile_names_stay_in_download_directory() {
         for name in [

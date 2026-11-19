@@ -9,17 +9,16 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
-    sync::mpsc as sync,
+    sync::mpsc as standard_channel,
     time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
 };
-
 const ALPN: &[u8] = b"campfire/room/2";
-const MAX_CONTROL: usize = 256 * 1024;
-
+const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
+pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Invite {
     pub version: u8,
@@ -31,7 +30,6 @@ pub struct Invite {
 pub fn default_room_name() -> String {
     "Своя компания".into()
 }
-
 impl Invite {
     pub fn encode(&self) -> Result<String> {
         Ok(format!(
@@ -57,17 +55,16 @@ impl Invite {
         format!("{:x}", Sha256::digest(self.secret.as_bytes()))
     }
 }
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Member {
     pub name: String,
-    pub addr: EndpointAddr,
+    #[serde(rename = "addr")]
+    pub address: EndpointAddr,
     #[serde(default)]
     pub presence: Presence,
     #[serde(default)]
     pub contact: Option<EndpointAddr>,
 }
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Presence {
@@ -78,7 +75,6 @@ pub struct Presence {
     pub speaking: bool,
     pub system_audio: bool,
 }
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub id: String,
@@ -89,9 +85,8 @@ pub struct ChatMessage {
     #[serde(default)]
     pub attachment: Option<crate::files::Attachment>,
 }
-
 #[derive(Clone, Serialize, Deserialize)]
-enum Wire {
+enum RoomMessage {
     Hello { secret: String, member: Member },
     Roster(Vec<Member>),
     Text(ChatMessage),
@@ -103,7 +98,6 @@ enum Wire {
     FriendDeclined,
     Ring,
 }
-
 pub enum Command {
     Text(String),
     Offer(PathBuf),
@@ -131,7 +125,6 @@ pub enum Command {
     },
     Stop,
 }
-
 pub enum Event {
     Ready {
         invite: Invite,
@@ -160,75 +153,71 @@ pub enum Event {
         peer: String,
     },
 }
-
-pub struct Handle {
+pub struct RoomHandle {
     pub commands: mpsc::Sender<Command>,
-    pub events: sync::Receiver<Event>,
+    pub events: standard_channel::Receiver<Event>,
     pub audio: mpsc::Sender<Bytes>,
-    pub audio_events: sync::Receiver<(String, Bytes)>,
+    pub audio_events: standard_channel::Receiver<(String, Bytes)>,
     pub system_audio: mpsc::Sender<Bytes>,
-    pub system_audio_events: sync::Receiver<(String, Bytes)>,
+    pub system_audio_events: standard_channel::Receiver<(String, Bytes)>,
     pub screen: mpsc::Sender<Bytes>,
-    pub screen_events: sync::Receiver<(String, Bytes)>,
+    pub screen_events: standard_channel::Receiver<(String, Bytes)>,
 }
-
-impl Drop for Handle {
+impl Drop for RoomHandle {
     fn drop(&mut self) {
         let _ = self.commands.try_send(Command::Stop);
     }
 }
-
-enum Internal {
+enum InternalRoomEvent {
     Connected {
         member: Member,
         connection: Connection,
-        sender: mpsc::Sender<Wire>,
+        sender: mpsc::Sender<RoomMessage>,
+        accepted: tokio::sync::oneshot::Sender<()>,
     },
-    Received(String, Wire),
+    Received(String, RoomMessage),
     Disconnected(String, usize),
     Failed(String, String),
     Prepared(crate::files::Attachment),
 }
-
-struct Channels {
+struct RoomChannels {
     commands: mpsc::Receiver<Command>,
-    events: sync::Sender<Event>,
+    events: standard_channel::Sender<Event>,
     audio: mpsc::Receiver<Bytes>,
-    audio_events: sync::SyncSender<(String, Bytes)>,
+    audio_events: standard_channel::SyncSender<(String, Bytes)>,
     system_audio: mpsc::Receiver<Bytes>,
-    system_audio_events: sync::SyncSender<(String, Bytes)>,
+    system_audio_events: standard_channel::SyncSender<(String, Bytes)>,
     screen: mpsc::Receiver<Bytes>,
-    screen_events: sync::SyncSender<(String, Bytes)>,
+    screen_events: standard_channel::SyncSender<(String, Bytes)>,
 }
-
-pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: bool) -> Handle {
-    let (commands, rx) = mpsc::channel(64);
-    let (events, events_rx) = sync::channel();
-    let (audio, audio_rx) = mpsc::channel(8);
-    let (audio_events, audio_events_rx) = sync::sync_channel(128);
-    let (system_audio, system_audio_rx) = mpsc::channel(16);
-    let (system_audio_events, system_audio_events_rx) = sync::sync_channel(256);
-    let (screen, screen_rx) = mpsc::channel(8);
-    let (screen_events, screen_events_rx) = sync::sync_channel(64);
+pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: bool) -> RoomHandle {
+    let (commands, receiver) = mpsc::channel(64);
+    let (events, event_receiver) = standard_channel::channel();
+    let (audio, audio_receiver) = mpsc::channel(8);
+    let (audio_events, audio_event_receiver) = standard_channel::sync_channel(128);
+    let (system_audio, system_audio_receiver) = mpsc::channel(16);
+    let (system_audio_events, system_audio_event_receiver) = standard_channel::sync_channel(256);
+    let (screen, screen_receiver) = mpsc::channel(8);
+    let (screen_events, screen_event_receiver) = standard_channel::sync_channel(64);
     std::thread::spawn(move || {
         let result = (|| -> Result<()> {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
                 .build()?;
-            runtime.block_on(run(
+            runtime.block_on(run_room_service(
                 settings,
                 name,
                 invite,
                 local,
-                Channels {
-                    commands: rx,
+                RoomChannels {
+                    commands: receiver,
                     events: events.clone(),
-                    audio: audio_rx,
+                    audio: audio_receiver,
                     audio_events,
-                    system_audio: system_audio_rx,
+                    system_audio: system_audio_receiver,
                     system_audio_events,
-                    screen: screen_rx,
+                    screen: screen_receiver,
                     screen_events,
                 },
             ))
@@ -237,26 +226,25 @@ pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: boo
             let _ = events.send(Event::Status(format!("Ошибка сети: {error:#}")));
         }
     });
-    Handle {
+    RoomHandle {
         commands,
-        events: events_rx,
+        events: event_receiver,
         audio,
-        audio_events: audio_events_rx,
+        audio_events: audio_event_receiver,
         system_audio,
-        system_audio_events: system_audio_events_rx,
+        system_audio_events: system_audio_event_receiver,
         screen,
-        screen_events: screen_events_rx,
+        screen_events: screen_event_receiver,
     }
 }
-
-async fn run(
+async fn run_room_service(
     settings: PathBuf,
     name: String,
     initial: Option<Invite>,
     local: bool,
-    channels: Channels,
+    channels: RoomChannels,
 ) -> Result<()> {
-    let Channels {
+    let RoomChannels {
         mut commands,
         events,
         mut audio,
@@ -300,12 +288,14 @@ async fn run(
     }
     let mut own = Member {
         name: name.chars().take(40).collect(),
-        addr: endpoint.addr(),
+        address: endpoint.addr(),
         presence: Presence::default(),
         contact: None,
     };
     let own_id = endpoint.id().to_string();
-    let is_host = initial.as_ref().is_none_or(|i| i.host.id == endpoint.id());
+    let is_host = initial
+        .as_ref()
+        .is_none_or(|peer_index| peer_index.host.id == endpoint.id());
     let mut invite = initial.unwrap_or_else(|| Invite {
         version: 1,
         host: endpoint.addr(),
@@ -315,12 +305,13 @@ async fn run(
     if is_host {
         invite.host = endpoint.addr();
     }
-    let hello = Wire::Hello {
+    let hello = RoomMessage::Hello {
         secret: invite.secret.clone(),
         member: own.clone(),
     };
     let (internal, mut incoming) = mpsc::channel(256);
-    let mut peers: BTreeMap<String, (Member, Connection, mpsc::Sender<Wire>)> = BTreeMap::new();
+    let mut peers: BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)> =
+        BTreeMap::new();
     let mut connecting = HashSet::new();
     let registry = crate::files::Registry::default();
     let mut viewers = HashSet::new();
@@ -332,7 +323,7 @@ async fn run(
     crate::files::restore(&files_root, &registry).await?;
     if !is_host {
         connecting.insert(invite.host.id.to_string());
-        dial(
+        connect_to_member(
             endpoint.clone(),
             invite.host.clone(),
             hello.clone(),
@@ -347,174 +338,368 @@ async fn run(
     let mut refresh = tokio::time::interval(Duration::from_secs(4));
     loop {
         tokio::select! {
-            Some(packet)=system_audio.recv()=>{
-                for id in &viewers {if let Some((_,connection,_))=peers.get(id){let _=connection.send_datagram(packet.clone());}}
-            },
-            Some(frame)=screen.recv()=>{
-                for id in &viewers {if let Some(tx)=video_links.get(id) {let _=tokio::sync::broadcast::Sender::<Bytes>::send(tx,frame.clone());}}
-                let _=screen_events.try_send((own_id.clone(),frame));
-            },
+            Some(packet)=system_audio.recv() => {
+                for id in &viewers {
+                    if let Some((_, connection, _)) = peers.get(id) {
+                        let _ = connection.send_datagram(packet.clone());
+                    }
+                }
+            }
+            Some(frame)=screen.recv() => {
+                for id in &viewers {
+                    if let Some(sender) = video_links.get(id) {
+                        let _ =
+                            tokio::sync::broadcast::Sender::<Bytes>::send(sender, frame.clone());
+                    }
+                }
+                let _ = screen_events.try_send((own_id.clone(), frame));
+            }
             Some(packet) = audio.recv() => {
-                for (_,connection,_) in peers.values() { let _ = connection.send_datagram(packet.clone()); }
-            },
+                for (_, connection, _) in peers.values() {
+                    let _ = connection.send_datagram(packet.clone());
+                }
+            }
             command = commands.recv() => match command {
                 Some(Command::Text(text)) => {
-                    ensure!(text.len() <= 16_384, "Сообщение слишком длинное");
-                    if text.trim().is_empty() { continue; }
-                    let message = ChatMessage { id: random_id(), author: own_id.clone(), name: own.name.clone(), text, timestamp: timestamp(), attachment:None };
-                    for (_, _, tx) in peers.values() {
-                        if tx.try_send(Wire::Text(message.clone())).is_err() {
-                            let _ = events.send(Event::Status("Очередь отправки заполнена: сообщение могло не дойти".into()));
+                    if text.len() > MAX_CHAT_MESSAGE_BYTES {
+                        let _ = events.send(Event::Status("Сообщение слишком длинное".into()));
+                        continue;
+                    }
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    let message = ChatMessage {
+                        id: random_id(),
+                        author: own_id.clone(),
+                        name: own.name.clone(),
+                        text,
+                        timestamp: timestamp(),
+                        attachment: None,
+                    };
+                    for (_, _, sender) in peers.values() {
+                        if sender.try_send(RoomMessage::Text(message.clone())).is_err() {
+                            let _ = events.send(Event::Status(
+                                "Очередь отправки заполнена: сообщение могло не дойти".into(),
+                            ));
                         }
                     }
                     let _ = events.send(Event::Message(message));
                 }
                 Some(Command::Offer(path)) => {
-                    let registry=registry.clone();let root=files_root.clone();let tx=internal.clone();let events=events.clone();
+                    let registry = registry.clone();
+                    let root = files_root.clone();
+                    let sender = internal.clone();
+                    let events = events.clone();
                     tokio::spawn(async move {
-                        match crate::files::prepare(path,root,registry).await {
-                            Ok(attachment)=>{let _=tx.send(Internal::Prepared(attachment)).await;},
-                            Err(error)=>{let _=events.send(Event::Status(format!("Файл не отправлен: {error:#}")));},
+                        match crate::files::prepare(path, root, registry).await {
+                            Ok(attachment) => {
+                                let _ = sender.send(InternalRoomEvent::Prepared(attachment)).await;
+                            }
+                            Err(error) => {
+                                let _ = events
+                                    .send(Event::Status(format!("Файл не отправлен: {error:#}")));
+                            }
                         }
                     });
                 }
-                Some(Command::Watch {peer,enabled})=>{
-                    if let Some((_,_,tx))=peers.get(&peer) {let _=tx.try_send(Wire::Watch(enabled));}
+                Some(Command::Watch { peer, enabled }) => {
+                    if let Some((_, _, sender)) = peers.get(&peer) {
+                        let _ = sender.try_send(RoomMessage::Watch(enabled));
+                    }
                 }
-                Some(Command::Presence(presence))=>{
-                    own.presence=presence.clone();
-                    for (_,_,tx) in peers.values(){let _=tx.try_send(Wire::Presence(presence.clone()));}
-                    let mut members=vec![own.clone()];members.extend(peers.values().map(|(m,_,_)|m.clone()));
-                    let _=events.send(Event::Members(members));
+                Some(Command::Presence(presence)) => {
+                    own.presence = presence.clone();
+                    for (_, _, sender) in peers.values() {
+                        let _ = sender.try_send(RoomMessage::Presence(presence.clone()));
+                    }
+                    let mut members = vec![own.clone()];
+                    members.extend(peers.values().map(|(member, _, _)| member.clone()));
+                    let _ = events.send(Event::Members(members));
                 }
-                Some(Command::Contact(addr))=>{
-                    own.contact=Some(addr.clone());for (_,_,tx)in peers.values(){let _=tx.try_send(Wire::Contact(addr.clone()));}
+                Some(Command::Contact(address)) => {
+                    own.contact = Some(address.clone());
+                    for (_, _, sender) in peers.values() {
+                        let _ = sender.try_send(RoomMessage::Contact(address.clone()));
+                    }
                 }
-                Some(Command::FriendRequest{peer,profile})=>{if let Some((_,_,tx))=peers.get(&peer){let _=tx.try_send(Wire::FriendRequest(profile));}}
-                Some(Command::FriendAccepted{peer,profile})=>{if let Some((_,_,tx))=peers.get(&peer){let _=tx.try_send(Wire::FriendAccepted(profile));}}
-                Some(Command::FriendDeclined{peer})=>{if let Some((_,_,tx))=peers.get(&peer){let _=tx.try_send(Wire::FriendDeclined);}}
-                Some(Command::Ring)=>{for(_,_,tx)in peers.values(){let _=tx.try_send(Wire::Ring);}}
-                Some(Command::Download {peer,attachment}) => {
-                    if let Some((_,connection,_))=peers.get(&peer) {
-                        let connection=connection.clone();let root=files_root.clone();let events=events.clone();
+                Some(Command::FriendRequest { peer, profile }) => {
+                    if let Some((_, _, sender)) = peers.get(&peer) {
+                        let _ = sender.try_send(RoomMessage::FriendRequest(profile));
+                    }
+                }
+                Some(Command::FriendAccepted { peer, profile }) => {
+                    if let Some((_, _, sender)) = peers.get(&peer) {
+                        let _ = sender.try_send(RoomMessage::FriendAccepted(profile));
+                    }
+                }
+                Some(Command::FriendDeclined { peer }) => {
+                    if let Some((_, _, sender)) = peers.get(&peer) {
+                        let _ = sender.try_send(RoomMessage::FriendDeclined);
+                    }
+                }
+                Some(Command::Ring) => {
+                    for (_, _, sender) in peers.values() {
+                        let _ = sender.try_send(RoomMessage::Ring);
+                    }
+                }
+                Some(Command::Download { peer, attachment }) => {
+                    if let Some((_, connection, _)) = peers.get(&peer) {
+                        let connection = connection.clone();
+                        let root = files_root.clone();
+                        let events = events.clone();
                         tokio::spawn(async move {
-                            let id=attachment.id.clone();
-                            match crate::files::download(connection,attachment,root).await {
-                                Ok(path)=>{let _=events.send(Event::FileSaved {id,path});},
-                                Err(error)=>{let _=events.send(Event::Status(format!("Ошибка скачивания: {error:#}")));},
+                            let id = attachment.id.clone();
+                            match crate::files::download(connection, attachment, root).await {
+                                Ok(path) => {
+                                    let _ = events.send(Event::FileSaved { id, path });
+                                }
+                                Err(error) => {
+                                    let _ = events.send(Event::Status(format!(
+                                        "Ошибка скачивания: {error:#}"
+                                    )));
+                                }
                             }
                         });
-                    } else {let _=events.send(Event::Status("Отправитель файла сейчас не в сети".into()));}
+                    } else {
+                        let _ =
+                            events.send(Event::Status("Отправитель файла сейчас не в сети".into()));
+                    }
                 }
                 Some(Command::Stop) | None => break,
             },
-            Some(inc) = endpoint.accept() => {
-                let hello = hello.clone(); let tx = internal.clone();
+            Some(incoming_connection) = endpoint.accept() => {
+                let hello = hello.clone();
+                let sender = internal.clone();
                 tokio::spawn(async move {
                     match tokio::time::timeout(Duration::from_secs(12), async {
-                        let conn = inc.await?;
-                        setup(conn, false, hello, tx.clone()).await
-                    }).await {
-                        Ok(Ok(())) => {},
-                        Ok(Err(error)) => { let _ = tx.send(Internal::Failed(String::new(), format!("Входящее соединение: {error:#}"))).await; },
-                        Err(_) => {},
+                        let connection = incoming_connection.await?;
+                        establish_room_connection(connection, false, hello, sender.clone()).await
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            let _ = sender
+                                .send(InternalRoomEvent::Failed(
+                                    String::new(),
+                                    format!("Входящее соединение: {error:#}"),
+                                ))
+                                .await;
+                        }
+                        Err(_) => {}
                     }
                 });
-            },
+            }
             Some(event) = incoming.recv() => match event {
-                Internal::Connected { member, connection, sender } => {
-                    let id = member.addr.id.to_string();
+                InternalRoomEvent::Connected {
+                    member,
+                    connection,
+                    sender,
+                    accepted,
+                } => {
+                    let id = member.address.id.to_string();
                     connecting.remove(&id);
-                    if peers.contains_key(&id) { connection.close(0u32.into(), b"duplicate"); continue; }
-                    crate::files::serve(connection.clone(),registry.clone());
-                    let (video_tx,video_rx)=tokio::sync::broadcast::channel(16);
-                    crate::video_wire::send(connection.clone(),video_rx);
-                    crate::video_wire::receive(connection.clone(),id.clone(),screen_events.clone());
-                    video_links.insert(id.clone(),video_tx);
-                    let audio_conn = connection.clone();
-                    let audio_tx = audio_events.clone();
+                    if peers.contains_key(&id) {
+                        connection.close(0u32.into(), b"duplicate");
+                        continue;
+                    }
+                    // Start reading control messages only for the connection kept in the roster.
+                    if accepted.send(()).is_err() {
+                        connection.close(0u32.into(), b"setup cancelled");
+                        continue;
+                    }
+                    crate::files::serve(connection.clone(), registry.clone());
+                    let (video_sender, video_receiver) = tokio::sync::broadcast::channel(16);
+                    crate::video_wire::send_stream(connection.clone(), video_receiver);
+                    crate::video_wire::receive(
+                        connection.clone(),
+                        id.clone(),
+                        screen_events.clone(),
+                    );
+                    video_links.insert(id.clone(), video_sender);
+                    let audio_connection = connection.clone();
+                    let audio_sender = audio_events.clone();
                     let audio_id = id.clone();
-                    let system_tx=system_audio_events.clone();
+                    let system_audio_sender = system_audio_events.clone();
                     tokio::spawn(async move {
-                        while let Ok(packet) = audio_conn.read_datagram().await {
-                            if packet.len() == 656 { let _ = audio_tx.try_send((audio_id.clone(),packet)); }
-                            else if packet.len()==980 && &packet[..4]==b"CFA2" {let _=system_tx.try_send((audio_id.clone(),packet));}
+                        while let Ok(packet) = audio_connection.read_datagram().await {
+                            if packet.len() == 656 {
+                                let _ = audio_sender.try_send((audio_id.clone(), packet));
+                            } else if packet.len() == 980 && &packet[..4] == b"CFA2" {
+                                let _ = system_audio_sender.try_send((audio_id.clone(), packet));
+                            }
                         }
                     });
-                    let _=sender.try_send(Wire::Presence(own.presence.clone()));
-                    if let Some(addr)=&own.contact{let _=sender.try_send(Wire::Contact(addr.clone()));}
+                    let _ = sender.try_send(RoomMessage::Presence(own.presence.clone()));
+                    if let Some(address) = &own.contact {
+                        let _ = sender.try_send(RoomMessage::Contact(address.clone()));
+                    }
                     peers.insert(id, (member, connection, sender));
                     let mut members = vec![own.clone()];
-                    members.extend(peers.values().map(|(m,_,_)|m.clone()));
+                    members.extend(peers.values().map(|(member, _, _)| member.clone()));
                     let _ = events.send(Event::Members(members.clone()));
-                    if is_host { broadcast_roster(&peers, &members); }
+                    if is_host {
+                        broadcast_roster(&peers, &members);
+                    }
                 }
-                Internal::Received(id, Wire::Text(mut message)) => {
-                    if let Some((member,_,_)) = peers.get(&id)
-                        && message.text.len() <= 16_384 && message.id.len() <= 64 && message.attachment.as_ref().is_none_or(|a|crate::files::valid_id(&a.id) && a.name.len()<1024 && a.sha256.len()==64) {
-                            message.author = id; message.name = member.name.clone();
-                            let _ = events.send(Event::Message(message));
-                        }
+                InternalRoomEvent::Received(id, RoomMessage::Text(mut message)) => {
+                    if let Some((member, _, _)) = peers.get(&id)
+                        && message.text.len() <= 16_384
+                        && message.id.len() <= 64
+                        && message.attachment.as_ref().is_none_or(|attachment| {
+                            crate::files::valid_id(&attachment.id)
+                                && attachment.name.len() < 1024
+                                && attachment.sha256.len() == 64
+                        })
+                    {
+                        message.author = id;
+                        message.name = member.name.clone();
+                        let _ = events.send(Event::Message(message));
+                    }
                 }
-                Internal::Prepared(attachment)=>{
-                    let message=ChatMessage {id:random_id(),author:own_id.clone(),name:own.name.clone(),text:String::new(),timestamp:timestamp(),attachment:Some(attachment)};
-                    for (_,_,tx) in peers.values() {let _=tx.try_send(Wire::Text(message.clone()));}
-                    let _=events.send(Event::Message(message));
+                InternalRoomEvent::Prepared(attachment) => {
+                    let message = ChatMessage {
+                        id: random_id(),
+                        author: own_id.clone(),
+                        name: own.name.clone(),
+                        text: String::new(),
+                        timestamp: timestamp(),
+                        attachment: Some(attachment),
+                    };
+                    for (_, _, sender) in peers.values() {
+                        let _ = sender.try_send(RoomMessage::Text(message.clone()));
+                    }
+                    let _ = events.send(Event::Message(message));
                 }
-                Internal::Received(id,Wire::Watch(watch))=>{if watch {viewers.insert(id);}else{viewers.remove(&id);}},
-                Internal::Received(id,Wire::Presence(presence))=>{
-                    if let Some((member,_,_))=peers.get_mut(&id){member.presence=presence;}
-                    let mut members=vec![own.clone()];members.extend(peers.values().map(|(m,_,_)|m.clone()));
-                    let _=events.send(Event::Members(members));
+                InternalRoomEvent::Received(id, RoomMessage::Watch(watch)) => {
+                    if watch {
+                        viewers.insert(id);
+                    } else {
+                        viewers.remove(&id);
+                    }
                 }
-                Internal::Received(id,Wire::Contact(addr))=>{
-                    if let Some((member,_,_))=peers.get_mut(&id){member.contact=Some(addr);}
-                    let mut members=vec![own.clone()];members.extend(peers.values().map(|(m,_,_)|m.clone()));let _=events.send(Event::Members(members));
+                InternalRoomEvent::Received(id, RoomMessage::Presence(presence)) => {
+                    if let Some((member, _, _)) = peers.get_mut(&id) {
+                        member.presence = presence;
+                    }
+                    let mut members = vec![own.clone()];
+                    members.extend(peers.values().map(|(member, _, _)| member.clone()));
+                    let _ = events.send(Event::Members(members));
                 }
-                Internal::Received(id,Wire::FriendRequest(mut profile))=>{
-                    if let Some((member,_,_))=peers.get(&id) && profile.token.len()==43 && member.contact.as_ref().is_some_and(|addr|addr.id==profile.addr.id){profile.name=member.name.clone();profile.room_peer=id.clone();let _=events.send(Event::FriendRequest{peer:id,profile});}
+                InternalRoomEvent::Received(id, RoomMessage::Contact(address)) => {
+                    if let Some((member, _, _)) = peers.get_mut(&id) {
+                        member.contact = Some(address);
+                    }
+                    let mut members = vec![own.clone()];
+                    members.extend(peers.values().map(|(member, _, _)| member.clone()));
+                    let _ = events.send(Event::Members(members));
                 }
-                Internal::Received(id,Wire::FriendAccepted(mut profile))=>{
-                    if let Some((member,_,_))=peers.get(&id) && profile.token.len()==43 && member.contact.as_ref().is_some_and(|addr|addr.id==profile.addr.id){profile.name=member.name.clone();profile.room_peer=id.clone();let _=events.send(Event::FriendAccepted{peer:id,profile});}
+                InternalRoomEvent::Received(id, RoomMessage::FriendRequest(mut profile)) => {
+                    if let Some((member, _, _)) = peers.get(&id)
+                        && profile.token.len() == 43
+                        && member
+                            .contact
+                            .as_ref()
+                            .is_some_and(|address| address.id == profile.address.id)
+                    {
+                        profile.name = member.name.clone();
+                        profile.room_peer = id.clone();
+                        let _ = events.send(Event::FriendRequest { peer: id, profile });
+                    }
                 }
-                Internal::Received(id,Wire::Ring)=>{if let Some((member,_,_))=peers.get(&id){let _=events.send(Event::Ring{peer:id,name:member.name.clone()});}}
-                Internal::Received(id,Wire::FriendDeclined)=>{let _=events.send(Event::FriendDeclined{peer:id});}
-                Internal::Received(id, Wire::Roster(members)) if id == invite.host.id.to_string() && !is_host => {
+                InternalRoomEvent::Received(id, RoomMessage::FriendAccepted(mut profile)) => {
+                    if let Some((member, _, _)) = peers.get(&id)
+                        && profile.token.len() == 43
+                        && member
+                            .contact
+                            .as_ref()
+                            .is_some_and(|address| address.id == profile.address.id)
+                    {
+                        profile.name = member.name.clone();
+                        profile.room_peer = id.clone();
+                        let _ = events.send(Event::FriendAccepted { peer: id, profile });
+                    }
+                }
+                InternalRoomEvent::Received(id, RoomMessage::Ring) => {
+                    if let Some((member, _, _)) = peers.get(&id) {
+                        let _ = events.send(Event::Ring {
+                            peer: id,
+                            name: member.name.clone(),
+                        });
+                    }
+                }
+                InternalRoomEvent::Received(id, RoomMessage::FriendDeclined) => {
+                    let _ = events.send(Event::FriendDeclined { peer: id });
+                }
+                InternalRoomEvent::Received(id, RoomMessage::Roster(members))
+                    if id == invite.host.id.to_string() && !is_host =>
+                {
                     for member in members {
-                        let id = member.addr.id.to_string();
-                        if id != own_id && own_id > id && !peers.contains_key(&id) && connecting.insert(id) {
-                            dial(endpoint.clone(), member.addr, hello.clone(), internal.clone());
+                        let id = member.address.id.to_string();
+                        if id != own_id
+                            && own_id > id
+                            && !peers.contains_key(&id)
+                            && connecting.insert(id)
+                        {
+                            connect_to_member(
+                                endpoint.clone(),
+                                member.address,
+                                hello.clone(),
+                                internal.clone(),
+                            );
                         }
                     }
                 }
-                Internal::Disconnected(id,connection_id) => {
-                    if peers.get(&id).is_none_or(|(_,c,_)|c.stable_id()!=connection_id) {continue;}
-                    viewers.remove(&id);video_links.remove(&id);
+                InternalRoomEvent::Disconnected(id, connection_id) => {
+                    if peers
+                        .get(&id)
+                        .is_none_or(|(_, connection, _)| connection.stable_id() != connection_id)
+                    {
+                        continue;
+                    }
+                    viewers.remove(&id);
+                    video_links.remove(&id);
                     if peers.remove(&id).is_some() {
                         let mut members = vec![own.clone()];
-                        members.extend(peers.values().map(|(m,_,_)|m.clone()));
+                        members.extend(peers.values().map(|(member, _, _)| member.clone()));
                         let _ = events.send(Event::Members(members.clone()));
-                        if is_host { broadcast_roster(&peers, &members); }
+                        if is_host {
+                            broadcast_roster(&peers, &members);
+                        }
                     }
                 }
-                Internal::Failed(id, error) => { connecting.remove(&id); let _ = events.send(Event::Status(error)); }
-                _ => {},
+                InternalRoomEvent::Failed(id, error) => {
+                    connecting.remove(&id);
+                    let _ = events.send(Event::Status(error));
+                }
+                _ => {}
             },
             _ = refresh.tick() => {
                 if is_host {
-                    let mut members = vec![Member { name: own.name.clone(), addr: endpoint.addr(),presence:own.presence.clone(),contact:own.contact.clone() }];
-                    members.extend(peers.values().map(|(m,_,_)|m.clone()));
+                    let mut members = vec![Member {
+                        name: own.name.clone(),
+                        address: endpoint.addr(),
+                        presence: own.presence.clone(),
+                        contact: own.contact.clone(),
+                    }];
+                    members.extend(peers.values().map(|(member, _, _)| member.clone()));
                     broadcast_roster(&peers, &members);
-                } else if !peers.contains_key(&invite.host.id.to_string()) && connecting.insert(invite.host.id.to_string()) {
-                    dial(endpoint.clone(), invite.host.clone(), hello.clone(), internal.clone());
+                } else if !peers.contains_key(&invite.host.id.to_string())
+                    && connecting.insert(invite.host.id.to_string())
+                {
+                    connect_to_member(
+                        endpoint.clone(),
+                        invite.host.clone(),
+                        hello.clone(),
+                        internal.clone(),
+                    );
                 }
-            },
+            }
         }
     }
     endpoint.close().await;
     Ok(())
 }
-
 trait WriteKey {
     fn write_all_sync(&mut self, bytes: &[u8]) -> std::io::Result<()>;
 }
@@ -524,131 +709,203 @@ impl WriteKey for std::fs::File {
         self.sync_all()
     }
 }
-
 fn broadcast_roster(
-    peers: &BTreeMap<String, (Member, Connection, mpsc::Sender<Wire>)>,
+    peers: &BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)>,
     members: &[Member],
 ) {
-    for (_, _, tx) in peers.values() {
-        let _ = tx.try_send(Wire::Roster(members.to_vec()));
+    for (_, _, sender) in peers.values() {
+        let _ = sender.try_send(RoomMessage::Roster(members.to_vec()));
     }
 }
-
-fn dial(endpoint: Endpoint, addr: EndpointAddr, hello: Wire, internal: mpsc::Sender<Internal>) {
+fn connect_to_member(
+    endpoint: Endpoint,
+    address: EndpointAddr,
+    hello: RoomMessage,
+    internal: mpsc::Sender<InternalRoomEvent>,
+) {
     tokio::spawn(async move {
-        let id = addr.id.to_string();
+        let id = address.id.to_string();
         let result = tokio::time::timeout(Duration::from_secs(12), async {
-            let conn = endpoint.connect(addr, ALPN).await?;
-            setup(conn, true, hello, internal.clone()).await
+            let connection = endpoint.connect(address, ALPN).await?;
+            establish_room_connection(connection, true, hello, internal.clone()).await
         })
         .await;
         let error = match result {
             Ok(Ok(())) => return,
-            Ok(Err(e)) => format!("Подключение: {e:#}"),
+            Ok(Err(error)) => format!("Подключение: {error:#}"),
             Err(_) => "Время подключения истекло".into(),
         };
-        let _ = internal.send(Internal::Failed(id, error)).await;
+        let _ = internal.send(InternalRoomEvent::Failed(id, error)).await;
     });
 }
-
-async fn setup(
-    conn: Connection,
+async fn establish_room_connection(
+    connection: Connection,
     outgoing: bool,
-    hello: Wire,
-    internal: mpsc::Sender<Internal>,
+    hello: RoomMessage,
+    internal: mpsc::Sender<InternalRoomEvent>,
 ) -> Result<()> {
-    let (mut send, mut recv) = if outgoing {
-        conn.open_bi().await?
+    let (mut send_stream, mut receive_stream) = if outgoing {
+        connection.open_bi().await?
     } else {
-        conn.accept_bi().await?
+        connection.accept_bi().await?
     };
     if outgoing {
-        write_wire(&mut send, &hello).await?;
+        write_wire(&mut send_stream, &hello).await?;
     }
-    let remote = read_wire(&mut recv).await?;
+    let remote = read_wire(&mut receive_stream).await?;
     let (
-        Wire::Hello {
+        RoomMessage::Hello {
             secret: expected, ..
         },
-        Wire::Hello { secret, mut member },
+        RoomMessage::Hello { secret, mut member },
     ) = (&hello, remote)
     else {
         bail!("Ожидалось приветствие");
     };
     ensure!(*expected == secret, "Приглашение не подходит к комнате");
     ensure!(
-        member.addr.id == conn.remote_id(),
+        member.address.id == connection.remote_id(),
         "Идентичность не совпала"
     );
     if !outgoing {
-        write_wire(&mut send, &hello).await?;
+        write_wire(&mut send_stream, &hello).await?;
     }
     member.name = member.name.chars().take(40).collect();
-    let id = conn.remote_id().to_string();
-    let (tx, mut rx) = mpsc::channel(128);
+    let id = connection.remote_id().to_string();
+    let (sender, mut receiver) = mpsc::channel(128);
+    let (accepted, admission) = tokio::sync::oneshot::channel();
     internal
-        .send(Internal::Connected {
+        .send(InternalRoomEvent::Connected {
             member,
-            connection: conn.clone(),
-            sender: tx,
+            connection: connection.clone(),
+            sender,
+            accepted,
         })
         .await?;
+    if admission.await.is_err() {
+        return Ok(());
+    }
     tokio::spawn(async move {
         let reader = async {
             loop {
-                let msg = read_wire(&mut recv).await?;
-                internal.send(Internal::Received(id.clone(), msg)).await?;
+                let message = read_wire(&mut receive_stream).await?;
+                internal
+                    .send(InternalRoomEvent::Received(id.clone(), message))
+                    .await?;
             }
             #[allow(unreachable_code)]
             Ok::<(), anyhow::Error>(())
         };
         let writer = async {
-            while let Some(msg) = rx.recv().await {
-                write_wire(&mut send, &msg).await?;
+            while let Some(message) = receiver.recv().await {
+                write_wire(&mut send_stream, &message).await?;
             }
             Ok::<(), anyhow::Error>(())
         };
-        tokio::select! { _ = reader => {}, _ = writer => {}, _ = conn.closed() => {} }
+        tokio::select! {
+            _ = reader => {}
+            _ = writer => {}
+            _ = connection.closed() => {}
+        }
         let _ = internal
-            .send(Internal::Disconnected(id, conn.stable_id()))
+            .send(InternalRoomEvent::Disconnected(id, connection.stable_id()))
             .await;
-        conn.close(0u32.into(), b"link ended");
+        connection.close(0u32.into(), b"link ended");
     });
     Ok(())
 }
-
-async fn write_wire(send: &mut SendStream, value: &Wire) -> Result<()> {
+async fn write_wire(send_stream: &mut SendStream, value: &RoomMessage) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
-    ensure!(bytes.len() <= MAX_CONTROL, "Слишком большой пакет");
-    send.write_u32(bytes.len() as u32).await?;
-    send.write_all(&bytes).await?;
+    ensure!(
+        bytes.len() <= MAX_CONTROL_PACKET_BYTES,
+        "Слишком большой пакет"
+    );
+    send_stream.write_u32(bytes.len() as u32).await?;
+    send_stream.write_all(&bytes).await?;
     Ok(())
 }
-
-async fn read_wire(recv: &mut RecvStream) -> Result<Wire> {
-    let len = recv.read_u32().await? as usize;
-    ensure!(len <= MAX_CONTROL, "Слишком большой пакет");
-    let mut bytes = vec![0; len];
-    recv.read_exact(&mut bytes).await?;
+async fn read_wire(receive_stream: &mut RecvStream) -> Result<RoomMessage> {
+    let length = receive_stream.read_u32().await? as usize;
+    ensure!(length <= MAX_CONTROL_PACKET_BYTES, "Слишком большой пакет");
+    let mut bytes = vec![0; length];
+    receive_stream.read_exact(&mut bytes).await?;
     Ok(serde_json::from_slice(&bytes)?)
 }
-
 pub fn timestamp() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
 }
-
 pub fn random_id() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn event_matching(handle: &Handle, predicate: impl Fn(&Event) -> bool) -> Event {
+    #[test]
+    fn readable_member_address_preserves_room_wire_format() {
+        let address = EndpointAddr::new(SecretKey::generate().public());
+        let member = Member {
+            name: "Test member".into(),
+            address: address.clone(),
+            presence: Presence::default(),
+            contact: None,
+        };
+        let serialized = serde_json::to_value(member).unwrap();
+        assert!(serialized.get("addr").is_some());
+        assert!(serialized.get("address").is_none());
+        let restored: Member = serde_json::from_value(serialized).unwrap();
+        assert_eq!(restored.address, address);
+    }
+    #[test]
+    fn oversized_message_does_not_disconnect_room() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("oversized-message-test-{}", random_id()));
+        let host_directory = root.join("host");
+        let guest_directory = root.join("guest");
+        std::fs::create_dir_all(&host_directory).unwrap();
+        std::fs::create_dir_all(&guest_directory).unwrap();
+        let host = start(host_directory, "Host".into(), None, true);
+        let Event::Ready { invite, .. } =
+            event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        let guest = start(guest_directory, "Guest".into(), Some(invite), true);
+        event_matching(
+            &guest,
+            |event| matches!(event, Event::Members(members) if members.len() == 2),
+        );
+        event_matching(
+            &host,
+            |event| matches!(event, Event::Members(members) if members.len() == 2),
+        );
+        host.commands
+            .blocking_send(Command::Text("x".repeat(16_385)))
+            .unwrap();
+        event_matching(
+            &host,
+            |event| matches!(event, Event::Status(status) if status.contains("Сообщение слишком длинное")),
+        );
+        guest
+            .commands
+            .blocking_send(Command::Text("still connected".into()))
+            .unwrap();
+        event_matching(
+            &host,
+            |event| matches!(event, Event::Message(message) if message.text == "still connected"),
+        );
+        host.commands
+            .blocking_send(Command::Text("reply after rejection".into()))
+            .unwrap();
+        event_matching(
+            &guest,
+            |event| matches!(event, Event::Message(message) if message.text == "reply after rejection"),
+        );
+    }
+    fn event_matching(handle: &RoomHandle, predicate: impl Fn(&Event) -> bool) -> Event {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
             assert!(
@@ -662,101 +919,236 @@ mod tests {
             }
         }
     }
-
+    #[tokio::test]
+    async fn discarded_link_does_not_emit_room_events() {
+        let host = Endpoint::builder(presets::Minimal)
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let guest = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+        let hello = |endpoint: &Endpoint, name: &str| RoomMessage::Hello {
+            secret: "local room".into(),
+            member: Member {
+                name: name.into(),
+                address: endpoint.addr(),
+                presence: Presence::default(),
+                contact: None,
+            },
+        };
+        let (events, mut incoming) = mpsc::channel(8);
+        let host_addr = host.addr();
+        let host_hello = hello(&host, "Host");
+        let handshake = tokio::spawn(async move {
+            let connection = host.accept().await.unwrap().await.unwrap();
+            establish_room_connection(connection, false, host_hello, events)
+                .await
+                .unwrap();
+        });
+        let connection = guest.connect(host_addr, ALPN).await.unwrap();
+        let (mut send_stream, mut receive_stream) = connection.open_bi().await.unwrap();
+        write_wire(&mut send_stream, &hello(&guest, "Guest"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_wire(&mut receive_stream).await.unwrap(),
+            RoomMessage::Hello { .. }
+        ));
+        let Some(InternalRoomEvent::Connected { accepted, .. }) = incoming.recv().await else {
+            panic!("Expected a pending connection");
+        };
+        write_wire(
+            &mut send_stream,
+            &RoomMessage::Presence(Presence::default()),
+        )
+        .await
+        .unwrap();
+        // This is what the roster does with a second link for an already active key.
+        drop(accepted);
+        handshake.await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), incoming.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    #[test]
+    fn concurrent_guest_with_same_key_uses_one_roster_entry() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("room-rejoin-test-{}", random_id()));
+        let host_settings = root.join("host");
+        let guest_settings = root.join("guest");
+        std::fs::create_dir_all(&host_settings).unwrap();
+        std::fs::create_dir_all(&guest_settings).unwrap();
+        let host = start(host_settings, "Host".into(), None, true);
+        let Event::Ready { invite, .. } =
+            event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        let first = start(
+            guest_settings.clone(),
+            "First guest".into(),
+            Some(invite.clone()),
+            true,
+        );
+        let Event::Ready { own_id, .. } =
+            event_matching(&first, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        event_matching(
+            &host,
+            |event| matches!(event, Event::Members(members) if members.len() == 2),
+        );
+        let reconnecting = start(guest_settings, "Returning guest".into(), Some(invite), true);
+        let Event::Ready {
+            own_id: rejoining_id,
+            ..
+        } = event_matching(&reconnecting, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(rejoining_id, own_id);
+        first
+            .commands
+            .blocking_send(Command::Text("first link".into()))
+            .unwrap();
+        event_matching(&host, |event| match event {
+            Event::Message(message) => message.author == own_id && message.text == "first link",
+            Event::Members(members) => {
+                assert!(members.len() <= 2, "A duplicate guest appeared");
+                false
+            }
+            _ => false,
+        });
+        drop(first);
+        event_matching(&host, |event| {
+            let Event::Members(members) = event else {
+                return false;
+            };
+            assert!(
+                members.len() <= 2,
+                "A duplicate guest appeared during reconnect"
+            );
+            members.iter().any(|member| {
+                member.address.id.to_string() == own_id && member.name == "Returning guest"
+            })
+        });
+        host.commands
+            .blocking_send(Command::Text("host sees returning link".into()))
+            .unwrap();
+        event_matching(
+            &reconnecting,
+            |event| matches!(event, Event::Message(message) if message.text == "host sees returning link"),
+        );
+        reconnecting
+            .commands
+            .blocking_send(Command::Text("returning link".into()))
+            .unwrap();
+        event_matching(
+            &host,
+            |event| matches!(event, Event::Message(message) if message.author == own_id && message.text == "returning link"),
+        );
+    }
     #[test]
     fn room_friend_requests_presence_and_ringing() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join(format!("room-social-test-{}", random_id()));
-        let a_dir = root.join("a");
-        let b_dir = root.join("b");
-        std::fs::create_dir_all(&a_dir).unwrap();
-        std::fs::create_dir_all(&b_dir).unwrap();
-        let a = start(a_dir, "Alice".into(), None, true);
+        let alice_directory = root.join("a");
+        let bob_directory = root.join("b");
+        std::fs::create_dir_all(&alice_directory).unwrap();
+        std::fs::create_dir_all(&bob_directory).unwrap();
+        let alice = start(alice_directory, "Alice".into(), None, true);
         let Event::Ready {
             invite,
-            own_id: a_id,
-        } = event_matching(&a, |event| matches!(event, Event::Ready { .. }))
+            own_id: alice_id,
+        } = event_matching(&alice, |event| matches!(event, Event::Ready { .. }))
         else {
             unreachable!()
         };
-        let b = start(b_dir, "Bob".into(), Some(invite), true);
-        let Event::Ready { own_id: b_id, .. } =
-            event_matching(&b, |event| matches!(event, Event::Ready { .. }))
+        let bob = start(bob_directory, "Bob".into(), Some(invite), true);
+        let Event::Ready { own_id: bob_id, .. } =
+            event_matching(&bob, |event| matches!(event, Event::Ready { .. }))
         else {
             unreachable!()
         };
         event_matching(
-            &a,
+            &alice,
             |event| matches!(event,Event::Members(members)if members.len()==2),
         );
         event_matching(
-            &b,
+            &bob,
             |event| matches!(event,Event::Members(members)if members.len()==2),
         );
-        let a_contact = EndpointAddr::new(a_id.parse().unwrap());
-        let b_contact = EndpointAddr::new(b_id.parse().unwrap());
-        a.commands
-            .blocking_send(Command::Contact(a_contact.clone()))
+        let alice_contact = EndpointAddr::new(alice_id.parse().unwrap());
+        let bob_contact = EndpointAddr::new(bob_id.parse().unwrap());
+        alice
+            .commands
+            .blocking_send(Command::Contact(alice_contact.clone()))
             .unwrap();
-        b.commands
-            .blocking_send(Command::Contact(b_contact.clone()))
+        bob.commands
+            .blocking_send(Command::Contact(bob_contact.clone()))
             .unwrap();
         event_matching(
-            &a,
-            |event| matches!(event,Event::Members(members)if members.iter().any(|m|m.addr.id.to_string()==b_id&&m.contact.is_some())),
+            &alice,
+            |event| matches!(event,Event::Members(members)if members.iter().any(|member|member.address.id.to_string()==bob_id&&member.contact.is_some())),
         );
         event_matching(
-            &b,
-            |event| matches!(event,Event::Members(members)if members.iter().any(|m|m.addr.id.to_string()==a_id&&m.contact.is_some())),
+            &bob,
+            |event| matches!(event,Event::Members(members)if members.iter().any(|member|member.address.id.to_string()==alice_id&&member.contact.is_some())),
         );
         let token = "a".repeat(43);
-        a.commands
+        alice
+            .commands
             .blocking_send(Command::FriendRequest {
-                peer: b_id.clone(),
+                peer: bob_id.clone(),
                 profile: crate::contacts::Friend {
                     name: "Spoofed name".into(),
-                    addr: a_contact,
+                    address: alice_contact,
                     room_peer: "spoof".into(),
                     token: token.clone(),
                 },
             })
             .unwrap();
         let Event::FriendRequest { peer, profile } =
-            event_matching(&b, |event| matches!(event, Event::FriendRequest { .. }))
+            event_matching(&bob, |event| matches!(event, Event::FriendRequest { .. }))
         else {
             unreachable!()
         };
-        assert_eq!(peer, a_id);
+        assert_eq!(peer, alice_id);
         assert_eq!(profile.name, "Alice");
-        assert_eq!(profile.room_peer, a_id);
-        b.commands
+        assert_eq!(profile.room_peer, alice_id);
+        bob.commands
             .blocking_send(Command::FriendAccepted {
-                peer: a_id.clone(),
+                peer: alice_id.clone(),
                 profile: crate::contacts::Friend {
                     name: "Spoofed".into(),
-                    addr: b_contact,
+                    address: bob_contact,
                     room_peer: "spoof".into(),
                     token: profile.token,
                 },
             })
             .unwrap();
-        let Event::FriendAccepted { peer, profile } =
-            event_matching(&a, |event| matches!(event, Event::FriendAccepted { .. }))
-        else {
+        let Event::FriendAccepted { peer, profile } = event_matching(&alice, |event| {
+            matches!(event, Event::FriendAccepted { .. })
+        }) else {
             unreachable!()
         };
-        assert_eq!(peer, b_id);
+        assert_eq!(peer, bob_id);
         assert_eq!(profile.name, "Bob");
         assert_eq!(profile.token, token);
-        a.commands.blocking_send(Command::Ring).unwrap();
+        alice.commands.blocking_send(Command::Ring).unwrap();
         let Event::Ring { name, .. } =
-            event_matching(&b, |event| matches!(event, Event::Ring { .. }))
+            event_matching(&bob, |event| matches!(event, Event::Ring { .. }))
         else {
             unreachable!()
         };
         assert_eq!(name, "Alice");
-        b.commands
+        bob.commands
             .blocking_send(Command::Presence(Presence {
                 voice: true,
                 sharing: true,
@@ -765,11 +1157,81 @@ mod tests {
             }))
             .unwrap();
         event_matching(
-            &a,
-            |event| matches!(event,Event::Members(members)if members.iter().any(|m|m.addr.id.to_string()==b_id&&m.presence.voice&&m.presence.sharing&&m.presence.system_audio)),
+            &alice,
+            |event| matches!(event,Event::Members(members)if members.iter().any(|member|member.address.id.to_string()==bob_id&&member.presence.voice&&member.presence.sharing&&member.presence.system_audio)),
         );
     }
-
+    #[test]
+    fn room_identity_persists_across_rejoins_and_is_independent_of_nickname() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("room-identity-test-{}", random_id()));
+        let host_settings = root.join("host");
+        let guest_settings = root.join("guest");
+        let fresh_settings = root.join("fresh");
+        for settings in [&host_settings, &guest_settings, &fresh_settings] {
+            std::fs::create_dir_all(settings).unwrap();
+        }
+        let host = start(host_settings, "Host".into(), None, true);
+        let Event::Ready { invite, .. } =
+            event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        let guest = start(
+            guest_settings.clone(),
+            "Guest".into(),
+            Some(invite.clone()),
+            true,
+        );
+        let Event::Ready { own_id, .. } =
+            event_matching(&guest, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        event_matching(
+            &host,
+            |event| matches!(event, Event::Members(members) if members.len() == 2),
+        );
+        drop(guest);
+        event_matching(
+            &host,
+            |event| matches!(event, Event::Members(members) if members.len() == 1),
+        );
+        let rejoined = start(guest_settings, "Renamed".into(), Some(invite), true);
+        let Event::Ready {
+            own_id: rejoined_id,
+            ..
+        } = event_matching(&rejoined, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(rejoined_id, own_id);
+        let Event::Members(members) = event_matching(
+            &host,
+            |event| matches!(event, Event::Members(members) if members.len() == 2),
+        ) else {
+            unreachable!()
+        };
+        assert_eq!(
+            members
+                .iter()
+                .filter(|member| member.address.id.to_string() == rejoined_id)
+                .count(),
+            1
+        );
+        assert!(members.iter().any(|member| {
+            member.address.id.to_string() == rejoined_id && member.name == "Renamed"
+        }));
+        let fresh = start(fresh_settings, "Renamed".into(), None, true);
+        let Event::Ready {
+            own_id: fresh_id, ..
+        } = event_matching(&fresh, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        assert_ne!(fresh_id, rejoined_id);
+    }
     #[test]
     fn eleven_peers_form_mesh_and_exchange_messages() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -803,12 +1265,12 @@ mod tests {
         }
         let mut counts = vec![1; handles.len()];
         let deadline = std::time::Instant::now() + Duration::from_secs(35);
-        while counts.iter().any(|&n| n != 11) {
-            for (i, handle) in handles.iter().enumerate() {
+        while counts.iter().any(|&member_count| member_count != 11) {
+            for (peer_index, handle) in handles.iter().enumerate() {
                 while let Ok(event) = handle.events.try_recv() {
                     match event {
-                        Event::Members(members) => counts[i] = members.len(),
-                        Event::Status(status) => eprintln!("peer {i}: {status}"),
+                        Event::Members(members) => counts[peer_index] = members.len(),
+                        Event::Status(status) => eprintln!("peer {peer_index}: {status}"),
                         _ => {}
                     }
                 }
@@ -819,26 +1281,29 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
-        for (i, handle) in handles.iter().enumerate() {
+        for (peer_index, handle) in handles.iter().enumerate() {
             handle
                 .commands
-                .blocking_send(Command::Text(format!("hello-{i}")))
+                .blocking_send(Command::Text(format!("hello-{peer_index}")))
                 .unwrap();
         }
         let mut messages = vec![HashSet::new(); handles.len()];
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while messages.iter().any(|set| set.len() != 11) {
-            for (i, handle) in handles.iter().enumerate() {
+            for (peer_index, handle) in handles.iter().enumerate() {
                 while let Ok(event) = handle.events.try_recv() {
                     if let Event::Message(message) = event {
-                        messages[i].insert(message.text);
+                        messages[peer_index].insert(message.text);
                     }
                 }
             }
             assert!(
                 std::time::Instant::now() < deadline,
                 "Missing messages: {:?}",
-                messages.iter().map(|s| s.len()).collect::<Vec<_>>()
+                messages
+                    .iter()
+                    .map(|message_set| message_set.len())
+                    .collect::<Vec<_>>()
             );
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -851,7 +1316,9 @@ mod tests {
                 .unwrap();
             assert_eq!(received, packet);
         }
-        let payload: Vec<u8> = (0..2 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+        let payload: Vec<u8> = (0..2 * 1024 * 1024)
+            .map(|peer_index| (peer_index % 251) as u8)
+            .collect();
         let original = root.join("test attachment.bin");
         std::fs::write(&original, &payload).unwrap();
         handles[0]
@@ -904,7 +1371,7 @@ mod tests {
             })
             .unwrap();
         // Video transport: 4K metadata, ordered GOPs and sixty paced packets.
-        let keyframe = crate::video::Packet {
+        let keyframe = crate::video::EncodedVideoPacket {
             session: 1,
             sequence: 0,
             timestamp: 0,
@@ -929,7 +1396,7 @@ mod tests {
         }
         let mut received_video = 0;
         for sequence in 1..=60u64 {
-            let frame = crate::video::Packet {
+            let frame = crate::video::EncodedVideoPacket {
                 session: 1,
                 sequence,
                 timestamp: sequence * 1_000_000 / 60,
@@ -991,12 +1458,12 @@ mod tests {
         let mut received = vec![false; handles.len()];
         let deadline = std::time::Instant::now() + Duration::from_secs(8);
         while received.iter().any(|got| !got) {
-            for (i, handle) in handles.iter().enumerate() {
+            for (peer_index, handle) in handles.iter().enumerate() {
                 while let Ok(event) = handle.events.try_recv() {
                     if let Event::Message(message) = event
                         && message.text == "host-left"
                     {
-                        received[i] = true;
+                        received[peer_index] = true;
                     }
                 }
             }
