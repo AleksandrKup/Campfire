@@ -45,6 +45,7 @@ impl Permit {
     }
 
     pub(super) fn verify(&self, invite: &Invite, member: PublicKey) -> Result<()> {
+        invite.validate()?;
         let now = timestamp();
         ensure!(
             self.version == 2 && self.room == invite.room_id() && self.member == member,
@@ -78,6 +79,7 @@ impl Admission {
         invite: Invite,
         identity: SecretKey,
     ) -> Result<Self> {
+        invite.validate()?;
         let directory = settings.join("RoomAdmission");
         std::fs::create_dir_all(&directory)?;
         let approved_path = directory.join(format!("{}.approved.json", invite.room_id()));
@@ -190,6 +192,19 @@ mod tests {
         };
         let permit = Permit::issue(&invite, &host, member);
         permit.verify(&invite, member).unwrap();
+        assert!(
+            Invite::parse(
+                &invite
+                    .encode()
+                    .unwrap()
+                    .replacen("campfire2:", "campfire1:", 1)
+            )
+            .is_err()
+        );
+        let mut obsolete = invite.clone();
+        obsolete.version = 1;
+        assert!(obsolete.encode().is_err());
+        assert!(permit.verify(&obsolete, member).is_err());
         assert!(
             permit
                 .verify(&invite, SecretKey::generate().public())

@@ -201,9 +201,7 @@ impl Campfire {
                                 .margin(egui::Margin::symmetric(12, 10))
                                 .hint_text("Вставьте приглашение из Campfire"),
                         );
-                        if let Ok(invite) = Invite::parse(&self.invite_input) {
-                            interface.label(if invite.version == 2 { "Первый вход требует подтверждения создателя комнаты." } else { "Старая комната: любой владелец приглашения может войти без подтверждения." });
-                        }
+                        interface.label("Первый вход требует подтверждения создателя комнаты.");
                         (
                             field,
                             "Войти в комнату",
@@ -217,7 +215,11 @@ impl Campfire {
                 if self.invalid_room_invite && self.room_entry == RoomEntry::Join {
                     interface.colored_label(
                         RED,
-                        "Приглашение не распознано. Проверьте, что скопировали его целиком.",
+                        if self.invite_input.trim().starts_with("campfire1:") {
+                            "Приглашение устарело. Создайте новую комнату и отправьте новое приглашение."
+                        } else {
+                            "Приглашение не распознано. Проверьте, что скопировали его целиком."
+                        },
                     );
                 }
                 let enter = self.room_entry == RoomEntry::Create

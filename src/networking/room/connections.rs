@@ -5,6 +5,11 @@ use anyhow::{Result, bail, ensure};
 use iroh::{Endpoint, EndpointAddr, endpoint::Connection};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
+#[derive(Clone)]
+pub(super) struct Handshake {
+    pub(super) secret: String,
+    pub(super) member: Member,
+}
 pub(super) fn broadcast_roster(
     peers: &BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)>,
     members: &[Member],
@@ -16,24 +21,15 @@ pub(super) fn broadcast_roster(
 pub(super) fn connect_to_member(
     endpoint: Endpoint,
     address: EndpointAddr,
-    hello: RoomMessage,
+    hello: Handshake,
     internal: mpsc::Sender<InternalRoomEvent>,
-    admission: Option<Arc<super::admission::Admission>>,
+    admission: Arc<super::admission::Admission>,
 ) {
     tokio::spawn(async move {
         let id = address.id.to_string();
-        let lifetime = if admission.is_some() {
-            Duration::from_secs(140)
-        } else {
-            Duration::from_secs(12)
-        };
+        let lifetime = Duration::from_secs(140);
         let result = tokio::time::timeout(lifetime, async {
-            let protocol = if admission.is_some() {
-                super::APPROVAL_ALPN
-            } else {
-                ALPN
-            };
-            let connection = endpoint.connect(address, protocol).await?;
+            let connection = endpoint.connect(address, ALPN).await?;
             establish_connection(connection, true, hello, internal.clone(), admission).await
         })
         .await;
@@ -45,22 +41,12 @@ pub(super) fn connect_to_member(
         let _ = internal.send(InternalRoomEvent::Failed(id, error)).await;
     });
 }
-#[cfg(test)]
-pub(super) async fn establish_room_connection(
-    connection: Connection,
-    outgoing: bool,
-    hello: RoomMessage,
-    internal: mpsc::Sender<InternalRoomEvent>,
-) -> Result<()> {
-    establish_connection(connection, outgoing, hello, internal, None).await
-}
-
 pub(super) async fn establish_connection(
     connection: Connection,
     outgoing: bool,
-    hello: RoomMessage,
+    hello: Handshake,
     internal: mpsc::Sender<InternalRoomEvent>,
-    admission: Option<Arc<super::admission::Admission>>,
+    admission: Arc<super::admission::Admission>,
 ) -> Result<()> {
     let result =
         establish_handshake(connection.clone(), outgoing, hello, internal, admission).await;
@@ -73,44 +59,29 @@ pub(super) async fn establish_connection(
 async fn establish_handshake(
     connection: Connection,
     outgoing: bool,
-    hello: RoomMessage,
+    hello: Handshake,
     internal: mpsc::Sender<InternalRoomEvent>,
-    admission: Option<Arc<super::admission::Admission>>,
+    admission: Arc<super::admission::Admission>,
 ) -> Result<()> {
     let (mut send_stream, mut receive_stream) = if outgoing {
         connection.open_bi().await?
     } else {
         connection.accept_bi().await?
     };
-    let RoomMessage::Hello {
-        secret: expected,
-        member: own,
-    } = &hello
-    else {
-        bail!("Некорректное приветствие");
-    };
+    let expected = &hello.secret;
+    let own = &hello.member;
     let secure_hello = |grant| RoomMessage::SecureHello {
         secret: expected.clone(),
         member: own.clone(),
-        permit: admission
-            .as_ref()
-            .and_then(|admission| admission.own_permit()),
+        permit: admission.own_permit(),
         grant,
     };
     if outgoing {
-        write_wire(
-            &mut send_stream,
-            &if admission.is_some() {
-                secure_hello(None)
-            } else {
-                hello.clone()
-            },
-        )
-        .await?;
+        write_wire(&mut send_stream, &secure_hello(None)).await?;
     }
     let remote = read_wire(&mut receive_stream).await?;
-    let (secret, mut member, permit, grant) = match (admission.is_some(), remote) {
-        (true, RoomMessage::AdmissionRejected) => {
+    let (secret, mut member, permit, grant) = match remote {
+        RoomMessage::AdmissionRejected => {
             let _ = internal
                 .send(InternalRoomEvent::AdmissionRejected(
                     connection.remote_id().to_string(),
@@ -118,16 +89,12 @@ async fn establish_handshake(
                 .await;
             bail!("Вход не подтверждён. Для нового запроса выйдите и подключитесь к комнате снова");
         }
-        (false, RoomMessage::Hello { secret, member }) => (secret, member, None, None),
-        (
-            true,
-            RoomMessage::SecureHello {
-                secret,
-                member,
-                permit,
-                grant,
-            },
-        ) => (secret, member, permit, grant),
+        RoomMessage::SecureHello {
+            secret,
+            member,
+            permit,
+            grant,
+        } => (secret, member, permit, grant),
         _ => bail!("Версия допуска в комнату не совпала"),
     };
     ensure!(*expected == secret, "Приглашение не подходит к комнате");
@@ -136,7 +103,7 @@ async fn establish_handshake(
         "Идентичность не совпала"
     );
     member.name = member.name.chars().take(40).collect();
-    let granted = if let Some(admission) = &admission {
+    let granted = {
         let granted = match admission
             .authorize(&member, permit.as_ref(), &internal)
             .await
@@ -156,19 +123,9 @@ async fn establish_handshake(
             admission.remember_permit(grant)?;
         }
         granted
-    } else {
-        None
     };
     if !outgoing {
-        write_wire(
-            &mut send_stream,
-            &if admission.is_some() {
-                secure_hello(granted)
-            } else {
-                hello
-            },
-        )
-        .await?;
+        write_wire(&mut send_stream, &secure_hello(granted)).await?;
     }
     let id = connection.remote_id().to_string();
     let (sender, mut receiver) = mpsc::channel(128);

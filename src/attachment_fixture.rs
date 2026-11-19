@@ -61,7 +61,12 @@ fn run_attachment_fixture(gallery: bool) -> Result<()> {
     } else {
         None
     };
-    let host = room::start_legacy(settings, "Тестовый отправитель".into(), None, true);
+    let host = room::start_automatically_approved_fixture(
+        settings,
+        "Тестовый отправитель".into(),
+        None,
+        true,
+    );
     let invite = loop {
         if let Event::Ready { mut invite, .. } =
             host.events.recv_timeout(Duration::from_secs(10))?

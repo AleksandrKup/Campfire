@@ -182,13 +182,13 @@ fn signed_admission_forms_a_mesh_and_cannot_be_bypassed_via_a_neighbor() {
         // No downgrade: a v2 room never accepts the old ALPN.
         assert!(
             attacker
-                .connect(first_address.clone(), super::ALPN)
+                .connect(first_address.clone(), b"campfire/room/3")
                 .await
                 .is_err()
         );
         for permit in [None, Some(copied_permit)] {
             let connection = attacker
-                .connect(first_address.clone(), super::APPROVAL_ALPN)
+                .connect(first_address.clone(), super::ALPN)
                 .await
                 .unwrap();
             let (mut send_stream, mut receive_stream) = connection.open_bi().await.unwrap();

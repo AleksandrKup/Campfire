@@ -138,7 +138,7 @@ fn friends_presence_is_authenticated_and_survives_outside_rooms() {
     }
     assert!(connected);
     let invite = crate::networking::room::Invite {
-        version: 1,
+        version: 2,
         host: bob_address,
         secret: "x".repeat(43),
         name: "Test call".into(),

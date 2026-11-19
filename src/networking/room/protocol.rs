@@ -20,23 +20,32 @@ pub fn default_room_name() -> String {
     "Своя компания".into()
 }
 impl Invite {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.version == 2 && self.secret.len() == 43,
+            "Приглашение устарело или повреждено. Создайте новую комнату"
+        );
+        Ok(())
+    }
     pub fn encode(&self) -> Result<String> {
+        self.validate()?;
         Ok(format!(
-            "campfire1:{}",
+            "campfire2:{}",
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?)
         ))
     }
     pub fn parse(text: &str) -> Result<Self> {
         ensure!(text.len() < 32_768, "Слишком длинное приглашение");
+        ensure!(
+            !text.trim().starts_with("campfire1:"),
+            "Приглашение устарело. Создайте новую комнату и отправьте новое приглашение"
+        );
         let raw = text
             .trim()
-            .strip_prefix("campfire1:")
-            .context("Нужно приглашение campfire1:…")?;
+            .strip_prefix("campfire2:")
+            .context("Нужно приглашение campfire2:…")?;
         let invite: Self = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(raw)?)?;
-        ensure!(
-            matches!(invite.version, 1 | 2) && invite.secret.len() == 43,
-            "Неизвестный формат приглашения"
-        );
+        invite.validate()?;
         Ok(invite)
     }
     pub fn room_id(&self) -> String {
@@ -92,10 +101,6 @@ pub(super) enum RoomMessage {
         member: Member,
         permit: Option<super::admission::Permit>,
         grant: Option<super::admission::Permit>,
-    },
-    Hello {
-        secret: String,
-        member: Member,
     },
     Roster(Vec<Member>),
     Text(ChatMessage),

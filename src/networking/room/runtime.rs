@@ -28,7 +28,6 @@ pub(super) async fn run_room_service(
     name: String,
     initial: Option<Invite>,
     local: bool,
-    creation_version: u8,
     channels: RoomChannels,
 ) -> Result<()> {
     let RoomChannels {
@@ -66,15 +65,7 @@ pub(super) async fn run_room_service(
     };
     let endpoint = builder
         .secret_key(secret_key.clone())
-        .alpns(vec![if initial
-            .as_ref()
-            .map_or(creation_version, |invite| invite.version)
-            == 2
-        {
-            super::APPROVAL_ALPN.to_vec()
-        } else {
-            ALPN.to_vec()
-        }])
+        .alpns(vec![ALPN.to_vec()])
         .bind()
         .await?;
     if !local {
@@ -93,7 +84,7 @@ pub(super) async fn run_room_service(
         .as_ref()
         .is_none_or(|peer_index| peer_index.host.id == endpoint.id());
     let mut invite = initial.unwrap_or_else(|| Invite {
-        version: creation_version,
+        version: 2,
         host: endpoint.addr(),
         secret: URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()),
         name: default_room_name(),
@@ -101,20 +92,16 @@ pub(super) async fn run_room_service(
     if is_host {
         invite.host = endpoint.addr();
     }
-    let admission = if invite.version == 2 {
-        Some(std::sync::Arc::new(super::admission::Admission::load(
-            &settings,
-            invite.clone(),
-            secret_key,
-        )?))
-    } else {
-        None
-    };
+    let admission = std::sync::Arc::new(super::admission::Admission::load(
+        &settings,
+        invite.clone(),
+        secret_key,
+    )?);
     let mut pending_admissions: std::collections::HashMap<
         String,
         (String, tokio::sync::oneshot::Sender<bool>),
     > = std::collections::HashMap::new();
-    let hello = RoomMessage::Hello {
+    let hello = super::connections::Handshake {
         secret: invite.secret.clone(),
         member: own.clone(),
     };
@@ -151,7 +138,7 @@ pub(super) async fn run_room_service(
         own_id: own_id.clone(),
     });
     let _ = events.send(Event::Members(vec![own.clone()]));
-    if !is_host && admission.is_some() {
+    if !is_host {
         let _ = events.send(Event::Status(
             "Подключение: первый вход требует подтверждения создателя…".into(),
         ));
@@ -379,7 +366,7 @@ pub(super) async fn run_room_service(
                 let sender = internal.clone();
                 let admission = admission.clone();
                 tokio::spawn(async move {
-                    let lifetime = if admission.is_some() { Duration::from_secs(140) } else { Duration::from_secs(12) };
+                    let lifetime = Duration::from_secs(140);
                     match tokio::time::timeout(lifetime, async {
                         let connection = incoming_connection.await?;
                         establish_connection(connection, false, hello, sender.clone(), admission).await

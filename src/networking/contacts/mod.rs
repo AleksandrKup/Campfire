@@ -17,7 +17,7 @@ use protocol::{
     ContactMessage, ContactReply, ContactRequest, exchange_contact_message,
     exchange_contact_message_with_signal,
 };
-const ALPN: &[u8] = b"campfire/contacts/2";
+const ALPN: &[u8] = b"campfire/contacts/3";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Friend {
     pub name: String,
@@ -271,6 +271,9 @@ async fn run_contact_service(
                             };
                             ensure!(consistent, "Неверное состояние вызова");
                         }
+                        if let ContactMessage::Call(invite) = &request.body {
+                            invite.validate()?;
+                        }
                         write_contact_message(
                             &mut send_stream,
                             &ContactReply {
@@ -291,10 +294,6 @@ async fn run_contact_service(
                         match request.body {
                             ContactMessage::Ping => {}
                             ContactMessage::Call(invite) => {
-                                ensure!(
-                                    invite.secret.len() == 43 && invite.version == 1,
-                                    "Неверное приглашение"
-                                );
                                 let _ = events.send(Event::Call {
                                     id: remote,
                                     name: friend.name,

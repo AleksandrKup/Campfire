@@ -18,8 +18,7 @@ mod runtime;
 mod tests;
 use protocol::RoomMessage;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
-const ALPN: &[u8] = b"campfire/room/3";
-const APPROVAL_ALPN: &[u8] = b"campfire/room/4";
+const ALPN: &[u8] = b"campfire/room/4";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -167,24 +166,6 @@ struct RoomChannels {
     screen_events: standard_channel::SyncSender<(String, Bytes)>,
 }
 pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: bool) -> RoomHandle {
-    start_with_version(settings, name, invite, local, 2)
-}
-#[cfg(test)]
-pub(crate) fn start_legacy(
-    settings: PathBuf,
-    name: String,
-    invite: Option<Invite>,
-    local: bool,
-) -> RoomHandle {
-    start_with_version(settings, name, invite, local, 1)
-}
-fn start_with_version(
-    settings: PathBuf,
-    name: String,
-    invite: Option<Invite>,
-    local: bool,
-    creation_version: u8,
-) -> RoomHandle {
     let (commands, receiver) = mpsc::channel(64);
     let (events, event_receiver) = standard_channel::channel();
     let (audio, audio_receiver) = mpsc::channel(8);
@@ -204,7 +185,6 @@ fn start_with_version(
                 name,
                 invite,
                 local,
-                creation_version,
                 RoomChannels {
                     commands: receiver,
                     events: events.clone(),
@@ -240,4 +220,32 @@ pub fn timestamp() -> u64 {
 }
 pub fn random_id() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>())
+}
+
+#[cfg(test)]
+pub(crate) fn start_automatically_approved_fixture(
+    settings: PathBuf,
+    name: String,
+    invite: Option<Invite>,
+    local: bool,
+) -> RoomHandle {
+    let mut handle = start(settings, name, invite, local);
+    let (events, receiver) = standard_channel::channel();
+    let original = std::mem::replace(&mut handle.events, receiver);
+    let commands = handle.commands.clone();
+    std::thread::spawn(move || {
+        while let Ok(event) = original.recv() {
+            if let Event::AdmissionRequested { id, .. } = event {
+                if commands
+                    .blocking_send(Command::AdmissionDecision { id, allow: true })
+                    .is_err()
+                {
+                    break;
+                }
+            } else if events.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    handle
 }
