@@ -48,6 +48,7 @@ pub(crate) struct Settings {
     input_device: String,
     output_device: String,
     microphone_gain_percent: u16,
+    voice_activation: crate::voice_activation::VoiceActivation,
     push_to_talk: bool,
     talk_shortcut: crate::talk_shortcut::TalkShortcut,
     last_invite: String,
@@ -78,6 +79,7 @@ impl Default for Settings {
             input_device: String::new(),
             output_device: String::new(),
             microphone_gain_percent: 100,
+            voice_activation: crate::voice_activation::VoiceActivation::default(),
             push_to_talk: false,
             talk_shortcut: crate::talk_shortcut::TalkShortcut::default(),
             last_invite: String::new(),
@@ -276,6 +278,7 @@ impl Campfire {
             .join(" ");
         settings.talk_shortcut.normalize();
         settings.microphone_gain_percent = settings.microphone_gain_percent.min(200);
+        settings.voice_activation.normalize();
         settings.panel_widths.normalize();
         settings.notification_sounds.volume_percent =
             settings.notification_sounds.volume_percent.min(100);
@@ -445,6 +448,7 @@ impl Campfire {
         }
         if let Some(audio) = &self.audio {
             audio.microphone_gain(self.settings.microphone_gain_percent);
+            audio.set_voice_activation(self.effective_voice_activation());
         }
         Ok(())
     }
@@ -1008,10 +1012,13 @@ impl Campfire {
             );
             audio.deafened.store(self.deafened, Ordering::Relaxed);
             audio.microphone_gain(self.settings.microphone_gain_percent);
+            audio.set_voice_activation(self.effective_voice_activation());
             if audio.input_clipped.swap(false, Ordering::Relaxed) {
                 self.last_microphone_clip = Some(Instant::now());
             }
-            if f32::from_bits(audio.level.load(Ordering::Relaxed)) > 0.025 {
+            if audio.transmitting.load(Ordering::Relaxed)
+                && f32::from_bits(audio.level.load(Ordering::Relaxed)) > 0.025
+            {
                 self.last_spoke = Instant::now();
             }
             while let Ok(error) = audio.errors.try_recv() {
@@ -2871,7 +2878,15 @@ impl Campfire {
             interface.colored_label(RED, "Перегрузка микрофона — уменьшите усиление");
         }
     }
+    fn effective_voice_activation(&self) -> crate::voice_activation::VoiceActivation {
+        let mut activation = self.settings.voice_activation;
+        activation.enabled &= !self.settings.push_to_talk;
+        activation
+    }
     fn draw_microphone_check(&mut self, interface: &mut egui::Ui) {
+        if let Some(check) = &self.microphone_check {
+            check.set_voice_activation(self.effective_voice_activation());
+        }
         interface.add_space(10.0);
         interface.label("Проверка микрофона");
         interface.small("Наденьте наушники: локальное прослушивание на 25%, до 30 секунд. Друзья этот звук не получают.");
@@ -2893,6 +2908,7 @@ impl Campfire {
                 &self.settings.input_device,
                 &self.settings.output_device,
                 self.settings.microphone_gain_percent,
+                self.effective_voice_activation(),
             ));
         }
         if self.in_voice {
@@ -3129,6 +3145,13 @@ impl Campfire {
                     interface
                         .small("Работает и при фокусе на игре. F11 занят полноэкранным режимом.");
                     interface.small("Устройства меняются после переподключения к звонку");
+                    if crate::voice_activation::controls(
+                        interface,
+                        &mut self.settings.voice_activation,
+                        self.settings.push_to_talk,
+                    ) {
+                        self.settings_changed_at = Some(Instant::now());
+                    }
                     self.draw_microphone_check(interface);
                     interface.separator();
                     interface.heading("Звуки уведомлений");

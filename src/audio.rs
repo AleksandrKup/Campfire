@@ -61,6 +61,8 @@ pub struct Audio {
     pub deafened: Arc<AtomicBool>,
     pub level: Arc<AtomicU32>,
     input_gain: Arc<AtomicU32>,
+    voice_activation: Arc<AtomicU32>,
+    pub transmitting: Arc<AtomicBool>,
     pub input_clipped: Arc<AtomicBool>,
     pub errors: std::sync::mpsc::Receiver<String>,
     error_sender: std::sync::mpsc::Sender<String>,
@@ -127,6 +129,10 @@ impl Audio {
             deafened,
             level,
             input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            voice_activation: Arc::new(AtomicU32::new(
+                crate::voice_activation::VoiceActivation::default().encode(),
+            )),
+            transmitting: Arc::new(AtomicBool::new(false)),
             input_clipped: Arc::new(AtomicBool::new(false)),
             errors,
             error_sender,
@@ -140,6 +146,7 @@ impl Audio {
     ) -> Result<()> {
         self.input.take();
         self.level.store(0, Ordering::Relaxed);
+        self.transmitting.store(false, Ordering::Relaxed);
         self.input_clipped.store(false, Ordering::Relaxed);
         if !enabled {
             return Ok(());
@@ -164,6 +171,9 @@ impl Audio {
             deafened: self.deafened.clone(),
             level: self.level.clone(),
             input_gain: self.input_gain.clone(),
+            voice_activation: self.voice_activation.clone(),
+            activation_gate: crate::voice_activation::ActivationGate::default(),
+            transmitting: self.transmitting.clone(),
             input_clipped: self.input_clipped.clone(),
         };
         let sender = self.error_sender.clone();
@@ -206,6 +216,10 @@ impl Audio {
             (percent.min(200) as f32 / 100.0).to_bits(),
             Ordering::Relaxed,
         );
+    }
+    pub fn set_voice_activation(&self, preferences: crate::voice_activation::VoiceActivation) {
+        self.voice_activation
+            .store(preferences.encode(), Ordering::Relaxed);
     }
     pub fn receive(&self, peer: String, bytes: &[u8]) {
         self.receive_with_volume(peer, bytes, 100);
@@ -376,17 +390,25 @@ struct MicrophonePacketizer {
     deafened: Arc<AtomicBool>,
     level: Arc<AtomicU32>,
     input_gain: Arc<AtomicU32>,
+    voice_activation: Arc<AtomicU32>,
+    activation_gate: crate::voice_activation::ActivationGate,
+    transmitting: Arc<AtomicBool>,
     input_clipped: Arc<AtomicBool>,
 }
 impl MicrophonePacketizer {
     fn packetize_input<T: Copy>(&mut self, data: &[T], convert: impl Fn(T) -> f32) {
         if self.muted.load(Ordering::Relaxed) || self.deafened.load(Ordering::Relaxed) {
             self.pending.clear();
+            self.activation_gate.reset();
+            self.transmitting.store(false, Ordering::Relaxed);
             self.level.store(0, Ordering::Relaxed);
             return;
         }
         let mut peak = 0.0f32;
         let gain = f32::from_bits(self.input_gain.load(Ordering::Relaxed));
+        let activation = crate::voice_activation::VoiceActivation::decode(
+            self.voice_activation.load(Ordering::Relaxed),
+        );
         for frame in data.chunks_exact(self.channels) {
             let mono = frame.iter().map(|&sample| convert(sample)).sum::<f32>()
                 / self.channels as f32
@@ -397,6 +419,14 @@ impl MicrophonePacketizer {
                 self.phase -= self.rate;
                 self.pending.push((mono.clamp(-1.0, 1.0) * 32767.0) as i16);
                 if self.pending.len() == VOICE_SAMPLES_PER_PACKET {
+                    let allowed = self
+                        .activation_gate
+                        .permits_packet(&self.pending, activation);
+                    self.transmitting.store(allowed, Ordering::Relaxed);
+                    if !allowed {
+                        self.pending.clear();
+                        continue;
+                    }
                     let mut packet = Vec::with_capacity(656);
                     packet.extend_from_slice(&self.session.to_be_bytes());
                     packet.extend_from_slice(&self.sequence.to_be_bytes());
@@ -436,6 +466,11 @@ pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
         deafened: Arc::new(AtomicBool::new(false)),
         level: Arc::new(AtomicU32::new(0)),
         input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+        voice_activation: Arc::new(AtomicU32::new(
+            crate::voice_activation::VoiceActivation::default().encode(),
+        )),
+        activation_gate: crate::voice_activation::ActivationGate::default(),
+        transmitting: Arc::new(AtomicBool::new(false)),
         input_clipped: Arc::new(AtomicBool::new(false)),
     };
     let samples: Vec<f32> = (0..VOICE_SAMPLE_RATE * 2)
@@ -620,6 +655,66 @@ mod tests {
         assert_eq!(mixer.lock().unwrap()["bob"].gain, 0.5);
     }
     #[test]
+    fn voice_activation_filters_packets_and_mute_clears_the_release_tail() {
+        let (sender, mut receiver) = mpsc::channel(8);
+        let preferences = crate::voice_activation::VoiceActivation {
+            enabled: true,
+            threshold_decibels: -20,
+            release_milliseconds: 40,
+        };
+        let mut capture = MicrophonePacketizer {
+            phase: 0,
+            rate: VOICE_SAMPLE_RATE,
+            channels: 1,
+            pending: Vec::new(),
+            sequence: 0,
+            session: 123,
+            sender,
+            muted: Arc::new(AtomicBool::new(false)),
+            deafened: Arc::new(AtomicBool::new(false)),
+            level: Arc::new(AtomicU32::new(0)),
+            input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            voice_activation: Arc::new(AtomicU32::new(preferences.encode())),
+            activation_gate: crate::voice_activation::ActivationGate::default(),
+            transmitting: Arc::new(AtomicBool::new(false)),
+            input_clipped: Arc::new(AtomicBool::new(false)),
+        };
+        capture.packetize_input(&[0.01; 320], |sample| sample);
+        assert!(receiver.try_recv().is_err());
+        assert!(!capture.transmitting.load(Ordering::Relaxed));
+        assert!(capture.level.load(Ordering::Relaxed) != 0);
+        capture.packetize_input(&[0.5; 320], |sample| sample);
+        let packet = receiver.try_recv().unwrap();
+        assert_eq!(packet.len(), 656);
+        assert_eq!(u64::from_be_bytes(packet[8..16].try_into().unwrap()), 0);
+        for expected_sequence in [1, 2] {
+            capture.packetize_input(&[0.01; 320], |sample| sample);
+            let packet = receiver.try_recv().unwrap();
+            assert_eq!(
+                u64::from_be_bytes(packet[8..16].try_into().unwrap()),
+                expected_sequence
+            );
+        }
+        capture.packetize_input(&[0.01; 320], |sample| sample);
+        assert!(receiver.try_recv().is_err());
+        capture.packetize_input(&[0.5; 320], |sample| sample);
+        assert!(receiver.try_recv().is_ok());
+        capture.packetize_input(&[0.5; 160], |sample| sample);
+        capture.muted.store(true, Ordering::Relaxed);
+        capture.packetize_input(&[0.5; 320], |sample| sample);
+        capture.muted.store(false, Ordering::Relaxed);
+        capture.packetize_input(&[0.01; 320], |sample| sample);
+        assert!(receiver.try_recv().is_err());
+        assert!(!capture.transmitting.load(Ordering::Relaxed));
+        capture.voice_activation.store(
+            crate::voice_activation::VoiceActivation::default().encode(),
+            Ordering::Relaxed,
+        );
+        capture.packetize_input(&[0.01; 320], |sample| sample);
+        assert_eq!(receiver.try_recv().unwrap().len(), 656);
+    }
+
+    #[test]
     fn capture_resampling_gain_clipping_and_mute_preserve_packet_format() {
         let (sender, mut receiver) = mpsc::channel(8);
         let muted = Arc::new(AtomicBool::new(false));
@@ -635,6 +730,11 @@ mod tests {
             deafened: Arc::new(AtomicBool::new(false)),
             level: Arc::new(AtomicU32::new(0)),
             input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            voice_activation: Arc::new(AtomicU32::new(
+                crate::voice_activation::VoiceActivation::default().encode(),
+            )),
+            activation_gate: crate::voice_activation::ActivationGate::default(),
+            transmitting: Arc::new(AtomicBool::new(false)),
             input_clipped: Arc::new(AtomicBool::new(false)),
         };
         capture.packetize_input(&vec![0.5f32; 1920], |sample| sample);

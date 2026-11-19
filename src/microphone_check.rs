@@ -18,6 +18,7 @@ enum CheckEvent {
 struct CheckLevels {
     peak: AtomicU32,
     gain_percent: AtomicU32,
+    voice_activation: AtomicU32,
     clipped: AtomicBool,
     #[cfg(test)]
     received_packets: std::sync::atomic::AtomicUsize,
@@ -36,13 +37,19 @@ pub struct MicrophoneCheck {
 }
 
 impl MicrophoneCheck {
-    pub fn start(input_device: &str, output_device: &str, gain_percent: u16) -> Self {
+    pub fn start(
+        input_device: &str,
+        output_device: &str,
+        gain_percent: u16,
+        activation: crate::voice_activation::VoiceActivation,
+    ) -> Self {
         Self::start_monitor(
             input_device,
             output_device,
             25,
             Duration::from_secs(30),
             gain_percent,
+            activation,
         )
     }
 
@@ -52,11 +59,13 @@ impl MicrophoneCheck {
         volume_percent: u16,
         maximum_duration: Duration,
         gain_percent: u16,
+        activation: crate::voice_activation::VoiceActivation,
     ) -> Self {
         let (stop, stopping) = mpsc::channel();
         let (events, receiving) = mpsc::channel();
         let levels = Arc::new(CheckLevels {
             gain_percent: AtomicU32::new(gain_percent.min(200) as u32),
+            voice_activation: AtomicU32::new(activation.encode()),
             ..Default::default()
         });
         let worker_levels = levels.clone();
@@ -71,6 +80,9 @@ impl MicrophoneCheck {
                 }
                 let (sender, mut packets) = tokio::sync::mpsc::channel(8);
                 audio.microphone_gain(worker_levels.gain_percent.load(Ordering::Relaxed) as u16);
+                audio.set_voice_activation(crate::voice_activation::VoiceActivation::decode(
+                    worker_levels.voice_activation.load(Ordering::Relaxed),
+                ));
                 audio.microphone(sender, &input, true)?;
                 audio.muted.store(false, Ordering::Relaxed);
                 let started = Instant::now();
@@ -89,6 +101,9 @@ impl MicrophoneCheck {
                     }
                     audio
                         .microphone_gain(worker_levels.gain_percent.load(Ordering::Relaxed) as u16);
+                    audio.set_voice_activation(crate::voice_activation::VoiceActivation::decode(
+                        worker_levels.voice_activation.load(Ordering::Relaxed),
+                    ));
                     if audio.input_clipped.swap(false, Ordering::Relaxed) {
                         worker_levels.clipped.store(true, Ordering::Relaxed);
                     }
@@ -138,6 +153,11 @@ impl MicrophoneCheck {
             .gain_percent
             .store(percent.min(200) as u32, Ordering::Relaxed);
     }
+    pub fn set_voice_activation(&self, activation: crate::voice_activation::VoiceActivation) {
+        self.levels
+            .voice_activation
+            .store(activation.encode(), Ordering::Relaxed);
+    }
     pub fn take_clipped(&self) -> bool {
         self.levels.clipped.swap(false, Ordering::Relaxed)
     }
@@ -183,7 +203,14 @@ mod tests {
             std::env::var("CAMPFIRE_TEST_MICROPHONE").as_deref() == Ok("1"),
             "Set CAMPFIRE_TEST_MICROPHONE=1 to explicitly enable microphone capture"
         );
-        let mut check = MicrophoneCheck::start_monitor("", "", 0, Duration::from_millis(500), 100);
+        let mut check = MicrophoneCheck::start_monitor(
+            "",
+            "",
+            0,
+            Duration::from_millis(500),
+            100,
+            Default::default(),
+        );
         let levels = check.levels.clone();
         let started = Instant::now();
         while levels.received_packets.load(Ordering::Relaxed) < 3
@@ -205,7 +232,14 @@ mod tests {
             levels.peak.load(Ordering::Relaxed) == 0,
             "Monitor did not stop"
         );
-        let mut check = MicrophoneCheck::start_monitor("", "", 0, Duration::from_secs(30), 100);
+        let mut check = MicrophoneCheck::start_monitor(
+            "",
+            "",
+            0,
+            Duration::from_secs(30),
+            100,
+            Default::default(),
+        );
         let levels = check.levels.clone();
         let started = Instant::now();
         while !check.ready() && started.elapsed() < Duration::from_secs(3) {
