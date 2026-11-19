@@ -246,8 +246,9 @@ fn run_peer() -> Result<()> {
             ensure!(bytes.len() == 656, "Wrong packet size");
             let sequence = u64::from_be_bytes(bytes[8..16].try_into()?) as usize;
             let expected = packets.get(sequence).context("Wrong packet sequence")?;
-            ensure!(bytes[16..] == expected[16..], "PCM payload corrupted");
             if role == "initiator" {
+                // Compare with the actual sent bytes. Independent sin() calculations
+                // on another CPU/toolchain are not a byte-exact PCM reference.
                 ensure!(bytes == expected, "Echo header mismatch");
             }
             if received.insert(sequence) {
