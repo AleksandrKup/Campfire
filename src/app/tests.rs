@@ -1,6 +1,78 @@
 use super::{Settings, load_settings};
 
 #[test]
+#[ignore = "Explicit synthetic call grid; no microphone, screen capture or room connection"]
+fn call_tile_layout_ui_fixture() -> anyhow::Result<()> {
+    use eframe::egui;
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    crate::validate_ui_fixture_directory()?;
+    let paths = crate::storage::DataPaths::initialize()?;
+    let profile_path = paths.settings.join("settings.json");
+    let loaded = load_settings(&paths.settings)?;
+    let preferences = crate::ui::window_preferences::WindowPreferences::load(&paths.settings)?;
+    struct GridFixture(super::Campfire);
+    impl eframe::App for GridFixture {
+        fn ui(&mut self, interface: &mut egui::Ui, _: &mut eframe::Frame) {
+            egui::CentralPanel::default().show(interface, |interface| {
+                interface.label("Проверка плиток: правая кнопка — закрепить и переместить. Двойной щелчок по трансляции — увеличить.");
+                interface.checkbox(&mut self.0.settings.only_streams, "Только трансляции");
+                if interface.button("Показать все").clicked() { self.0.focus = None; }
+                let size = interface.available_size();
+                self.0.draw_call_stage(interface, size);
+            });
+            self.0.apply_actions(interface.ctx());
+        }
+        fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+            self.0.save_settings();
+        }
+    }
+    let options = eframe::NativeOptions {
+        persist_window: false,
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Campfire — проверка плиток")
+            .with_inner_size([1050.0, 700.0]),
+        event_loop_builder: Some(Box::new(|builder| {
+            builder.with_any_thread(true);
+        })),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Campfire",
+        options,
+        Box::new(move |creation_context| {
+            let mut app = super::Campfire::new(creation_context, paths, loaded, preferences);
+            app.room.id = Some("call-layout-fixture".into());
+            app.room.members = (1..=3)
+                .map(|index| crate::networking::room::Member {
+                    structured_calls: true,
+                    name: format!("Участник {index}"),
+                    address: iroh::EndpointAddr::new(
+                        iroh::SecretKey::from_bytes(&[index; 32]).public(),
+                    ),
+                    presence: crate::networking::room::Presence {
+                        voice: true,
+                        sharing: index < 3,
+                        ..Default::default()
+                    },
+                    contact: None,
+                })
+                .collect();
+            Ok(Box::new(GridFixture(app)))
+        }),
+    )
+    .map_err(|error| anyhow::anyhow!("Native fixture: {error}"))?;
+    let restored = load_settings(profile_path.parent().unwrap())?;
+    anyhow::ensure!(
+        restored
+            .value
+            .call_layouts
+            .contains_key("call-layout-fixture"),
+        "Arrange or pin a tile before closing"
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "Explicit synthetic admission GUI fixture; loopback only, no microphone"]
 fn admission_controls_ui_fixture() -> anyhow::Result<()> {
     run_admission_fixture(false)

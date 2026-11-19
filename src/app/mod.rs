@@ -1,4 +1,5 @@
 mod actions;
+mod call_layout;
 mod call_view;
 mod calls;
 mod chat;
@@ -79,6 +80,7 @@ pub(crate) struct Settings {
     favorite_rooms: HashSet<String>,
     room_filter: crate::ui::room_views::RoomFilter,
     only_streams: bool,
+    call_layouts: HashMap<String, call_layout::CallLayout>,
     show_members: bool,
     stream_volumes: HashMap<String, StreamVolume>,
     voice_volumes: HashMap<String, u16>,
@@ -114,6 +116,7 @@ impl Default for Settings {
             favorite_rooms: HashSet::new(),
             room_filter: crate::ui::room_views::RoomFilter::All,
             only_streams: false,
+            call_layouts: HashMap::new(),
             show_members: true,
             stream_volumes: HashMap::new(),
             voice_volumes: HashMap::new(),
@@ -208,6 +211,14 @@ type SourceListResult = Result<Vec<(String, crate::media::screen::Source)>, Stri
 enum Tile {
     Stream(Member),
     Person(Member),
+}
+impl Tile {
+    fn key(&self) -> call_layout::TileKey {
+        match self {
+            Self::Stream(member) => call_layout::TileKey::Stream(member.address.id.to_string()),
+            Self::Person(member) => call_layout::TileKey::Person(member.address.id.to_string()),
+        }
+    }
 }
 pub struct Campfire {
     paths: DataPaths,
