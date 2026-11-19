@@ -60,6 +60,8 @@ pub struct Audio {
     pub muted: Arc<AtomicBool>,
     pub deafened: Arc<AtomicBool>,
     pub level: Arc<AtomicU32>,
+    input_gain: Arc<AtomicU32>,
+    pub input_clipped: Arc<AtomicBool>,
     pub errors: std::sync::mpsc::Receiver<String>,
     error_sender: std::sync::mpsc::Sender<String>,
 }
@@ -124,6 +126,8 @@ impl Audio {
             muted,
             deafened,
             level,
+            input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            input_clipped: Arc::new(AtomicBool::new(false)),
             errors,
             error_sender,
         })
@@ -136,6 +140,7 @@ impl Audio {
     ) -> Result<()> {
         self.input.take();
         self.level.store(0, Ordering::Relaxed);
+        self.input_clipped.store(false, Ordering::Relaxed);
         if !enabled {
             return Ok(());
         }
@@ -158,6 +163,8 @@ impl Audio {
             muted: self.muted.clone(),
             deafened: self.deafened.clone(),
             level: self.level.clone(),
+            input_gain: self.input_gain.clone(),
+            input_clipped: self.input_clipped.clone(),
         };
         let sender = self.error_sender.clone();
         let error = move |error: cpal::Error| {
@@ -193,6 +200,12 @@ impl Audio {
         stream.play()?;
         self.input = Some(stream);
         Ok(())
+    }
+    pub fn microphone_gain(&self, percent: u16) {
+        self.input_gain.store(
+            (percent.min(200) as f32 / 100.0).to_bits(),
+            Ordering::Relaxed,
+        );
     }
     pub fn receive(&self, peer: String, bytes: &[u8]) {
         self.receive_with_volume(peer, bytes, 100);
@@ -362,6 +375,8 @@ struct MicrophonePacketizer {
     muted: Arc<AtomicBool>,
     deafened: Arc<AtomicBool>,
     level: Arc<AtomicU32>,
+    input_gain: Arc<AtomicU32>,
+    input_clipped: Arc<AtomicBool>,
 }
 impl MicrophonePacketizer {
     fn packetize_input<T: Copy>(&mut self, data: &[T], convert: impl Fn(T) -> f32) {
@@ -371,9 +386,11 @@ impl MicrophonePacketizer {
             return;
         }
         let mut peak = 0.0f32;
+        let gain = f32::from_bits(self.input_gain.load(Ordering::Relaxed));
         for frame in data.chunks_exact(self.channels) {
-            let mono =
-                frame.iter().map(|&sample| convert(sample)).sum::<f32>() / self.channels as f32;
+            let mono = frame.iter().map(|&sample| convert(sample)).sum::<f32>()
+                / self.channels as f32
+                * gain;
             peak = peak.max(mono.abs());
             self.phase += VOICE_SAMPLE_RATE;
             while self.phase >= self.rate {
@@ -392,6 +409,9 @@ impl MicrophonePacketizer {
             }
         }
         self.level.store(peak.to_bits(), Ordering::Relaxed);
+        if peak >= 1.0 {
+            self.input_clipped.store(true, Ordering::Relaxed);
+        }
     }
 }
 struct OutputMixer {
@@ -415,6 +435,8 @@ pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
         muted: Arc::new(AtomicBool::new(false)),
         deafened: Arc::new(AtomicBool::new(false)),
         level: Arc::new(AtomicU32::new(0)),
+        input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+        input_clipped: Arc::new(AtomicBool::new(false)),
     };
     let samples: Vec<f32> = (0..VOICE_SAMPLE_RATE * 2)
         .map(|sample_index| {
@@ -598,7 +620,7 @@ mod tests {
         assert_eq!(mixer.lock().unwrap()["bob"].gain, 0.5);
     }
     #[test]
-    fn capture_resamples_and_mute_blocks_transmission() {
+    fn capture_resampling_gain_clipping_and_mute_preserve_packet_format() {
         let (sender, mut receiver) = mpsc::channel(8);
         let muted = Arc::new(AtomicBool::new(false));
         let mut capture = MicrophonePacketizer {
@@ -612,6 +634,8 @@ mod tests {
             muted: muted.clone(),
             deafened: Arc::new(AtomicBool::new(false)),
             level: Arc::new(AtomicU32::new(0)),
+            input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            input_clipped: Arc::new(AtomicBool::new(false)),
         };
         capture.packetize_input(&vec![0.5f32; 1920], |sample| sample);
         let packet = receiver.try_recv().unwrap();
@@ -620,6 +644,29 @@ mod tests {
             i16::from_le_bytes(packet[16..18].try_into().unwrap()),
             16383
         );
+        capture
+            .input_gain
+            .store(2.0f32.to_bits(), Ordering::Relaxed);
+        capture.packetize_input(&vec![0.75; 1920], |sample| sample);
+        let packet = receiver.try_recv().unwrap();
+        assert_eq!(packet.len(), 656);
+        assert!(
+            packet[16..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|sample| i16::from_le_bytes(*sample) == i16::MAX)
+        );
+        assert!(capture.input_clipped.swap(false, Ordering::Relaxed));
+        assert_eq!(f32::from_bits(capture.level.load(Ordering::Relaxed)), 1.5);
+        capture
+            .input_gain
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+        capture.packetize_input(&vec![0.75; 1920], |sample| sample);
+        let packet = receiver.try_recv().unwrap();
+        assert!(packet[16..].iter().all(|byte| *byte == 0));
+        assert!(!capture.input_clipped.load(Ordering::Relaxed));
+        assert_eq!(capture.level.load(Ordering::Relaxed), 0);
         muted.store(true, Ordering::Relaxed);
         capture.packetize_input(&vec![0.5; 1920], |sample| sample);
         assert!(receiver.try_recv().is_err());

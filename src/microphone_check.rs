@@ -2,7 +2,7 @@ use anyhow::Result;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc,
     },
     thread::JoinHandle,
@@ -17,6 +17,8 @@ enum CheckEvent {
 #[derive(Default)]
 struct CheckLevels {
     peak: AtomicU32,
+    gain_percent: AtomicU32,
+    clipped: AtomicBool,
     #[cfg(test)]
     received_packets: std::sync::atomic::AtomicUsize,
 }
@@ -34,8 +36,14 @@ pub struct MicrophoneCheck {
 }
 
 impl MicrophoneCheck {
-    pub fn start(input_device: &str, output_device: &str) -> Self {
-        Self::start_monitor(input_device, output_device, 25, Duration::from_secs(30))
+    pub fn start(input_device: &str, output_device: &str, gain_percent: u16) -> Self {
+        Self::start_monitor(
+            input_device,
+            output_device,
+            25,
+            Duration::from_secs(30),
+            gain_percent,
+        )
     }
 
     fn start_monitor(
@@ -43,10 +51,14 @@ impl MicrophoneCheck {
         output_device: &str,
         volume_percent: u16,
         maximum_duration: Duration,
+        gain_percent: u16,
     ) -> Self {
         let (stop, stopping) = mpsc::channel();
         let (events, receiving) = mpsc::channel();
-        let levels = Arc::new(CheckLevels::default());
+        let levels = Arc::new(CheckLevels {
+            gain_percent: AtomicU32::new(gain_percent.min(200) as u32),
+            ..Default::default()
+        });
         let worker_levels = levels.clone();
         let input = input_device.to_owned();
         let output = output_device.to_owned();
@@ -58,6 +70,7 @@ impl MicrophoneCheck {
                     return Ok(());
                 }
                 let (sender, mut packets) = tokio::sync::mpsc::channel(8);
+                audio.microphone_gain(worker_levels.gain_percent.load(Ordering::Relaxed) as u16);
                 audio.microphone(sender, &input, true)?;
                 audio.muted.store(false, Ordering::Relaxed);
                 let started = Instant::now();
@@ -73,6 +86,11 @@ impl MicrophoneCheck {
                     }
                     if let Ok(error) = audio.errors.try_recv() {
                         anyhow::bail!(error);
+                    }
+                    audio
+                        .microphone_gain(worker_levels.gain_percent.load(Ordering::Relaxed) as u16);
+                    if audio.input_clipped.swap(false, Ordering::Relaxed) {
+                        worker_levels.clipped.store(true, Ordering::Relaxed);
                     }
                     while let Ok(packet) = packets.try_recv() {
                         audio.receive_with_volume(
@@ -114,6 +132,14 @@ impl MicrophoneCheck {
 
     pub fn level(&self) -> f32 {
         f32::from_bits(self.levels.peak.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+    }
+    pub fn set_gain(&self, percent: u16) {
+        self.levels
+            .gain_percent
+            .store(percent.min(200) as u32, Ordering::Relaxed);
+    }
+    pub fn take_clipped(&self) -> bool {
+        self.levels.clipped.swap(false, Ordering::Relaxed)
     }
 
     pub fn ready(&self) -> bool {
@@ -157,7 +183,7 @@ mod tests {
             std::env::var("CAMPFIRE_TEST_MICROPHONE").as_deref() == Ok("1"),
             "Set CAMPFIRE_TEST_MICROPHONE=1 to explicitly enable microphone capture"
         );
-        let mut check = MicrophoneCheck::start_monitor("", "", 0, Duration::from_millis(500));
+        let mut check = MicrophoneCheck::start_monitor("", "", 0, Duration::from_millis(500), 100);
         let levels = check.levels.clone();
         let started = Instant::now();
         while levels.received_packets.load(Ordering::Relaxed) < 3
@@ -179,7 +205,7 @@ mod tests {
             levels.peak.load(Ordering::Relaxed) == 0,
             "Monitor did not stop"
         );
-        let mut check = MicrophoneCheck::start_monitor("", "", 0, Duration::from_secs(30));
+        let mut check = MicrophoneCheck::start_monitor("", "", 0, Duration::from_secs(30), 100);
         let levels = check.levels.clone();
         let started = Instant::now();
         while !check.ready() && started.elapsed() < Duration::from_secs(3) {

@@ -47,6 +47,7 @@ pub(crate) struct Settings {
     name: String,
     input_device: String,
     output_device: String,
+    microphone_gain_percent: u16,
     push_to_talk: bool,
     talk_shortcut: crate::talk_shortcut::TalkShortcut,
     last_invite: String,
@@ -76,6 +77,7 @@ impl Default for Settings {
             name: String::new(),
             input_device: String::new(),
             output_device: String::new(),
+            microphone_gain_percent: 100,
             push_to_talk: false,
             talk_shortcut: crate::talk_shortcut::TalkShortcut::default(),
             last_invite: String::new(),
@@ -192,6 +194,7 @@ pub struct Campfire {
     search: String,
     audio: Option<crate::audio::Audio>,
     microphone_check: Option<crate::microphone_check::MicrophoneCheck>,
+    last_microphone_clip: Option<Instant>,
     in_voice: bool,
     muted: bool,
     deafened: bool,
@@ -268,6 +271,7 @@ impl Campfire {
             .collect::<Vec<_>>()
             .join(" ");
         settings.talk_shortcut.normalize();
+        settings.microphone_gain_percent = settings.microphone_gain_percent.min(200);
         settings.panel_widths.normalize();
         settings.notification_sounds.volume_percent =
             settings.notification_sounds.volume_percent.min(100);
@@ -345,6 +349,7 @@ impl Campfire {
             search: String::new(),
             audio: None,
             microphone_check: None,
+            last_microphone_clip: None,
             in_voice: false,
             muted: false,
             deafened: false,
@@ -430,6 +435,9 @@ impl Campfire {
     fn ensure_audio_output(&mut self) -> anyhow::Result<()> {
         if self.audio.is_none() {
             self.audio = Some(crate::audio::Audio::open(&self.settings.output_device)?);
+        }
+        if let Some(audio) = &self.audio {
+            audio.microphone_gain(self.settings.microphone_gain_percent);
         }
         Ok(())
     }
@@ -989,6 +997,10 @@ impl Campfire {
                 Ordering::Relaxed,
             );
             audio.deafened.store(self.deafened, Ordering::Relaxed);
+            audio.microphone_gain(self.settings.microphone_gain_percent);
+            if audio.input_clipped.swap(false, Ordering::Relaxed) {
+                self.last_microphone_clip = Some(Instant::now());
+            }
             if f32::from_bits(audio.level.load(Ordering::Relaxed)) > 0.025 {
                 self.last_spoke = Instant::now();
             }
@@ -2755,6 +2767,57 @@ impl Campfire {
                     .show(interface, |interface| self.draw_chat(interface));
             });
     }
+    fn draw_microphone_gain(&mut self, interface: &mut egui::Ui) {
+        let slider = egui::Slider::new(&mut self.settings.microphone_gain_percent, 0..=200)
+            .text("Усиление микрофона")
+            .suffix("%");
+        if interface.add(slider).changed() {
+            self.settings_changed_at = Some(Instant::now());
+            if let Some(check) = &self.microphone_check {
+                check.set_gain(self.settings.microphone_gain_percent);
+            }
+        }
+        if self.in_voice
+            && let Some(audio) = &self.audio
+        {
+            let level = f32::from_bits(audio.level.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+            interface.add(egui::ProgressBar::new(level).text("Уровень микрофона"));
+        }
+        if self
+            .last_microphone_clip
+            .is_some_and(|time| time.elapsed() < Duration::from_millis(700))
+        {
+            interface.colored_label(RED, "Перегрузка микрофона — уменьшите усиление");
+        }
+    }
+    fn draw_microphone_check(&mut self, interface: &mut egui::Ui) {
+        interface.add_space(10.0);
+        interface.label("Проверка микрофона");
+        interface.small("Наденьте наушники: локальное прослушивание на 25%, до 30 секунд. Друзья этот звук не получают.");
+        if let Some(check) = &self.microphone_check {
+            let text = if check.ready() {
+                "Уровень микрофона"
+            } else {
+                "Подключаем устройство…"
+            };
+            interface.add(egui::ProgressBar::new(check.level()).text(text));
+            if interface.button("Остановить проверку").clicked() {
+                self.microphone_check.take();
+            }
+        } else if interface
+            .add_enabled(!self.in_voice, egui::Button::new("Проверить микрофон"))
+            .clicked()
+        {
+            self.microphone_check = Some(crate::microphone_check::MicrophoneCheck::start(
+                &self.settings.input_device,
+                &self.settings.output_device,
+                self.settings.microphone_gain_percent,
+            ));
+        }
+        if self.in_voice {
+            interface.small("Для локальной проверки сначала выйдите из голосового канала.");
+        }
+    }
     fn dialogs(&mut self, context: &egui::Context) {
         self.incoming_dialogs(context);
         self.outgoing_call_dialog(context);
@@ -2932,6 +2995,7 @@ impl Campfire {
                     interface.add_space(12.0);
                     interface.separator();
                     interface.heading("Голос и звук");
+                    self.draw_microphone_gain(interface);
                     device_picker(
                         interface,
                         "input",
@@ -2984,25 +3048,7 @@ impl Campfire {
                     interface
                         .small("Работает и при фокусе на игре. F11 занят полноэкранным режимом.");
                     interface.small("Устройства меняются после переподключения к звонку");
-                    interface.add_space(10.0);
-                    interface.label("Проверка микрофона");
-                    interface.small("Наденьте наушники: локальное прослушивание на 25%, до 30 секунд. Друзья этот звук не получают.");
-                    if let Some(check) = &self.microphone_check {
-                        interface.add(egui::ProgressBar::new(check.level()).text(
-                            if check.ready() { "Уровень микрофона" } else { "Подключаем устройство…" }
-                        ));
-                        if interface.button("Остановить проверку").clicked() {
-                            self.microphone_check.take();
-                        }
-                    } else if interface.add_enabled(!self.in_voice,
-                        egui::Button::new("Проверить микрофон")).clicked() {
-                        self.microphone_check = Some(crate::microphone_check::MicrophoneCheck::start(
-                            &self.settings.input_device, &self.settings.output_device,
-                        ));
-                    }
-                    if self.in_voice {
-                        interface.small("Для локальной проверки сначала выйдите из голосового канала.");
-                    }
+                    self.draw_microphone_check(interface);
                     interface.separator();
                     interface.heading("Звуки уведомлений");
                     let previous_notifications = self.settings.notification_sounds;
@@ -3075,6 +3121,9 @@ impl eframe::App for Campfire {
             self.microphone_check.take();
         }
         if let Some(check) = &mut self.microphone_check {
+            if check.take_clipped() {
+                self.last_microphone_clip = Some(Instant::now());
+            }
             match check.poll() {
                 Ok(true) => {}
                 Ok(false) => {
@@ -3356,6 +3405,7 @@ mod tests {
         let loaded = load_settings(&directory).unwrap();
         assert_eq!(loaded.value.schema_version, 1);
         assert_eq!(loaded.value.name, "Legacy");
+        assert_eq!(loaded.value.microphone_gain_percent, 100);
         crate::storage::save_json(&path, &loaded.value).unwrap();
         let value: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -3374,15 +3424,17 @@ mod tests {
         assert!(restored.close_to_tray);
     }
     #[test]
-    fn individual_voice_volumes_survive_profile_reload_and_rename() {
+    fn saved_audio_gains_survive_profile_reload_and_rename() {
         let mut settings = Settings::default();
         settings.voice_volumes.insert("alice-key".into(), 200);
         settings.voice_volumes.insert("bob-key".into(), 35);
+        settings.microphone_gain_percent = 200;
         settings.name = "Renamed profile".into();
         let restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert_eq!(restored.voice_volumes["alice-key"], 200);
         assert_eq!(restored.voice_volumes["bob-key"], 35);
+        assert_eq!(restored.microphone_gain_percent, 200);
         assert_eq!(restored.voice_volumes.get("new-friend"), None);
     }
 
