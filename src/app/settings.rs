@@ -188,7 +188,9 @@ impl Campfire {
                     self.status = "Каталог лицензий сохранён".into();
                 }
                 Ok(None) => {}
-                Err(error) => self.status = format!("Не удалось сохранить лицензии: {error:#}"),
+                Err(error) => {
+                    self.status = format!("Не удалось обновить сведения о лицензиях: {error:#}")
+                }
             },
         );
         settings_ui::section(interface, "Анимации", |interface| {

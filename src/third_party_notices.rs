@@ -9,6 +9,7 @@ use std::{
 };
 
 const EMBEDDED: &str = include_str!("../assets/licenses/third-party.json");
+mod changes;
 static CATALOG: LazyLock<Catalog> =
     LazyLock::new(|| serde_json::from_str(EMBEDDED).expect("Invalid bundled third-party notices"));
 
@@ -46,10 +47,10 @@ struct ReferenceLicense {
     text: String,
 }
 
-#[derive(Default)]
 pub struct NoticeBrowser {
     query: String,
     selected: Option<usize>,
+    changes: changes::CatalogChanges,
 }
 
 fn draw_document(interface: &mut egui::Ui, identifier: impl egui::AsIdSalt, text: &str) {
@@ -68,7 +69,20 @@ fn draw_document(interface: &mut egui::Ui, identifier: impl egui::AsIdSalt, text
 }
 
 impl NoticeBrowser {
+    pub fn load(settings: &Path) -> Self {
+        Self {
+            query: String::new(),
+            selected: None,
+            changes: changes::CatalogChanges::load(settings),
+        }
+    }
+
+    pub fn notification(&self) -> Option<String> {
+        self.changes.notification()
+    }
+
     pub fn draw(&mut self, interface: &mut egui::Ui, settings: &Path) -> Result<Option<PathBuf>> {
+        self.changes.draw(interface, settings)?;
         interface.label(format!(
             "{} зависимостей Windows: библиотеки, инструменты сборки и тестов.",
             CATALOG.packages.len()
