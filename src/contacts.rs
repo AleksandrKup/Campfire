@@ -200,27 +200,58 @@ async fn run_contact_service(
                     *profile.write().await = name.chars().take(40).collect()
                 }
                 Some(Command::Call { friend, invite, call_id }) => {
-                    if let Some(friend) = friends.read().await.iter().find(|candidate| candidate.address.id.to_string() == friend).cloned() {
+                    let recipient = friends.read().await.iter()
+                        .find(|candidate| candidate.address.id.to_string() == friend)
+                        .cloned();
+                    if let Some(friend) = recipient {
                         let endpoint = endpoint.clone();
                         let events = events.clone();
                         tokio::spawn(async move {
-                            let signal = call_id.as_ref().map(|call_id| CallSignal { call_id: call_id.clone(), outcome: CallOutcome::Ringing });
-                            match exchange_contact_message_with_signal(&endpoint, &friend, ContactMessage::Call(invite), signal).await {
+                            let signal = call_id.as_ref().map(|call_id| CallSignal {
+                                call_id: call_id.clone(),
+                                outcome: CallOutcome::Ringing,
+                            });
+                            match exchange_contact_message_with_signal(
+                                &endpoint, &friend, ContactMessage::Call(invite), signal,
+                            ).await {
                                 Ok(reply) => {
-                                    if let Some(call_id) = call_id { let _ = events.send(Event::CallDelivered { id: friend.address.id.to_string(), call_id, structured: reply.structured_calls }); }
+                                    if let Some(call_id) = call_id {
+                                        let _ = events.send(Event::CallDelivered {
+                                            id: friend.address.id.to_string(),
+                                            call_id,
+                                            structured: reply.structured_calls,
+                                        });
+                                    }
                                 }
                                 Err(_) => {
-                                    if let Some(call_id) = call_id { let _ = events.send(Event::CallFailed { id: friend.address.id.to_string(), call_id }); }
-                                    else { let _ = events.send(Event::Status(format!("{} сейчас недоступен", friend.name))); }
+                                    if let Some(call_id) = call_id {
+                                        let _ = events.send(Event::CallFailed {
+                                            id: friend.address.id.to_string(),
+                                            call_id,
+                                        });
+                                    } else {
+                                        let _ = events.send(Event::Status(format!(
+                                            "{} сейчас недоступен", friend.name,
+                                        )));
+                                    }
                                 }
                             }
                         });
+                    } else if let Some(call_id) = call_id {
+                        let _ = events.send(Event::CallFailed { id: friend, call_id });
                     }
                 }
                 Some(Command::Answer { friend, accepted, signal }) => {
-                    if let Some(friend) = friends.read().await.iter().find(|candidate| candidate.address.id.to_string() == friend).cloned() {
+                    let recipient = friends.read().await.iter()
+                        .find(|candidate| candidate.address.id.to_string() == friend)
+                        .cloned();
+                    if let Some(friend) = recipient {
                         let endpoint = endpoint.clone();
-                        tokio::spawn(async move { let _ = exchange_contact_message_with_signal(&endpoint, &friend, ContactMessage::Answer(accepted), signal).await; });
+                        tokio::spawn(async move {
+                            let _ = exchange_contact_message_with_signal(
+                                &endpoint, &friend, ContactMessage::Answer(accepted), signal,
+                            ).await;
+                        });
                     }
                 }
                 Some(Command::Stop) | None => break,
@@ -251,7 +282,10 @@ async fn run_contact_service(
                             ensure!(signal.is_valid(), "Неверный идентификатор вызова");
                             let consistent = match &request.body {
                                 ContactMessage::Call(_) => signal.outcome == CallOutcome::Ringing,
-                                ContactMessage::Answer(accepted) => signal.outcome != CallOutcome::Ringing && *accepted == (signal.outcome == CallOutcome::Accepted),
+                                ContactMessage::Answer(accepted) => {
+                                    signal.outcome != CallOutcome::Ringing
+                                        && *accepted == (signal.outcome == CallOutcome::Accepted)
+                                }
                                 ContactMessage::Ping => false,
                             };
                             ensure!(consistent, "Неверное состояние вызова");

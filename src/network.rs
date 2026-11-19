@@ -122,7 +122,9 @@ pub enum Command {
     FriendDeclined {
         peer: String,
     },
-    Ring,
+    Ring {
+        call_id: String,
+    },
     CallSignal {
         peer: String,
         signal: CallSignal,
@@ -455,8 +457,13 @@ async fn run_room_service(
                         let _ = sender.try_send(RoomMessage::FriendDeclined);
                     }
                 }
-                Some(Command::Ring) => {
-                    let call_id = random_id();
+                Some(Command::Ring { call_id }) => {
+                    if !(CallSignal {
+                        call_id: call_id.clone(),
+                        outcome: CallOutcome::Ringing,
+                    }).is_valid() {
+                        continue;
+                    }
                     let mut targets = Vec::new();
                     let mut eligible = 0;
                     for (member, _, sender) in peers.values() {
@@ -1213,7 +1220,12 @@ mod tests {
         assert_eq!(peer, bob_id);
         assert_eq!(profile.name, "Bob");
         assert_eq!(profile.token, token);
-        alice.commands.blocking_send(Command::Ring).unwrap();
+        alice
+            .commands
+            .blocking_send(Command::Ring {
+                call_id: random_id(),
+            })
+            .unwrap();
         let Event::Ring { name, call_id, .. } =
             event_matching(&bob, |event| matches!(event, Event::Ring { .. }))
         else {

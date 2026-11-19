@@ -230,7 +230,7 @@ pub struct Campfire {
     pending_friend_call: Option<String>,
     outgoing_calls: crate::call_states::OutgoingCalls,
     cancelled_incoming: crate::call_states::CancelledIncomingCalls,
-    room_call_queued: bool,
+    queued_room_call: Option<String>,
     join_voice_when_ready: bool,
     settings_changed_at: Option<Instant>,
     window_preferences: crate::window_preferences::WindowPreferences,
@@ -380,7 +380,7 @@ impl Campfire {
             pending_friend_call: None,
             outgoing_calls: crate::call_states::OutgoingCalls::default(),
             cancelled_incoming: crate::call_states::CancelledIncomingCalls::default(),
-            room_call_queued: false,
+            queued_room_call: None,
             join_voice_when_ready: false,
             settings_changed_at: None,
             window_preferences,
@@ -666,7 +666,7 @@ impl Campfire {
         }
         self.pending_friend_call = None;
         self.join_voice_when_ready = false;
-        self.room_call_queued = false;
+        self.queued_room_call = None;
     }
     fn answer_call(&mut self, outcome: CallOutcome) -> anyhow::Result<()> {
         let Some(call) = self.incoming_call.take() else {
@@ -1238,7 +1238,17 @@ impl Campfire {
                     self.receive_call_answer(CallTarget::RoomPeer(peer), Some(signal), false)
                 }
                 Event::OutgoingRoomCall { call_id, targets } => {
-                    self.room_call_queued = false;
+                    if self.queued_room_call.as_ref() != Some(&call_id) {
+                        for member in targets {
+                            let _ = self.send_call_outcome(
+                                &CallTarget::RoomPeer(member.address.id.to_string()),
+                                Some(call_id.clone()),
+                                CallOutcome::Cancelled,
+                            );
+                        }
+                        continue;
+                    }
+                    self.queued_room_call = None;
                     for member in targets {
                         let target = CallTarget::RoomPeer(member.address.id.to_string());
                         self.outgoing_calls.start(
@@ -1415,15 +1425,18 @@ impl Campfire {
                         }
                     }
                     Action::CallRoom => {
-                        if !self.room_call_queued
+                        if self.queued_room_call.is_none()
                             && !self.outgoing_calls.entries.iter().any(|(target, call)| {
                                 matches!(target, CallTarget::RoomPeer(_)) && call.phase.active()
                             })
                         {
                             self.join_voice_channel()?;
                             if let Some(handle) = &self.handle {
-                                handle.commands.try_send(Command::Ring)?;
-                                self.room_call_queued = true;
+                                let call_id = network::random_id();
+                                handle.commands.try_send(Command::Ring {
+                                    call_id: call_id.clone(),
+                                })?;
+                                self.queued_room_call = Some(call_id);
                             }
                         }
                     }
