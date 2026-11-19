@@ -156,6 +156,10 @@ pub enum Event {
         id: String,
         path: PathBuf,
     },
+    DownloadStarted {
+        id: String,
+        progress: std::sync::Arc<crate::file_transfer::TransferProgress>,
+    },
     FriendRequest {
         peer: String,
         profile: crate::contacts::Friend,
@@ -217,6 +221,10 @@ struct RoomChannels {
     system_audio_events: standard_channel::SyncSender<(String, Bytes)>,
     screen: mpsc::Receiver<Bytes>,
     screen_events: standard_channel::SyncSender<(String, Bytes)>,
+}
+struct ActiveDownload {
+    progress: std::sync::Arc<crate::file_transfer::TransferProgress>,
+    worker: tokio::task::JoinHandle<()>,
 }
 pub fn start(settings: PathBuf, name: String, invite: Option<Invite>, local: bool) -> RoomHandle {
     let (commands, receiver) = mpsc::channel(64);
@@ -345,6 +353,8 @@ async fn run_room_service(
     let registry = crate::files::Registry::default();
     let mut viewers = HashSet::new();
     let mut video_links = std::collections::HashMap::new();
+    let mut downloads: std::collections::HashMap<String, ActiveDownload> =
+        std::collections::HashMap::new();
     let files_root = settings
         .parent()
         .context("Не найдена DataCampfire")?
@@ -517,24 +527,36 @@ async fn run_room_service(
                     }
                 }
                 Some(Command::Download { peer, attachment }) => {
+                    downloads.retain(|_, download| !download.worker.is_finished());
+                    if let Some(download) = downloads.get(&attachment.id) {
+                        let _ = events.send(Event::DownloadStarted { id: attachment.id, progress: download.progress.clone() });
+                        continue;
+                    }
+                    let progress = std::sync::Arc::new(crate::file_transfer::TransferProgress::new(attachment.size));
+                    let _ = events.send(Event::DownloadStarted { id: attachment.id.clone(), progress: progress.clone() });
                     if let Some((_, connection, _)) = peers.get(&peer) {
                         let connection = connection.clone();
                         let root = files_root.clone();
                         let events = events.clone();
-                        tokio::spawn(async move {
+                        let transfer_progress = progress.clone();
+                        let id = attachment.id.clone();
+                        let worker = tokio::spawn(async move {
                             let id = attachment.id.clone();
-                            match crate::files::download(connection, attachment, root).await {
+                            match crate::files::download(connection, attachment, root, transfer_progress.clone()).await {
                                 Ok(path) => {
                                     let _ = events.send(Event::FileSaved { id, path });
                                 }
                                 Err(error) => {
-                                    let _ = events.send(Event::Status(format!(
-                                        "Ошибка скачивания: {error:#}"
-                                    )));
+                                    let status = if transfer_progress.snapshot().phase == crate::file_transfer::TransferPhase::Cancelled {
+                                        "Скачивание отменено".into()
+                                    } else { format!("Ошибка скачивания: {error:#}") };
+                                    let _ = events.send(Event::Status(status));
                                 }
                             }
                         });
+                        downloads.insert(id, ActiveDownload { progress, worker });
                     } else {
+                        progress.fail(&anyhow::anyhow!("Отправитель файла сейчас не в сети"));
                         let _ =
                             events.send(Event::Status("Отправитель файла сейчас не в сети".into()));
                     }
@@ -784,6 +806,12 @@ async fn run_room_service(
                 }
             }
         }
+    }
+    for download in downloads.values() {
+        download.progress.cancel();
+    }
+    for (_, download) in downloads {
+        let _ = download.worker.await;
     }
     endpoint.close().await;
     Ok(())
@@ -1522,6 +1550,7 @@ mod tests {
                 attachment,
             })
             .unwrap();
+        let mut transfer: Option<std::sync::Arc<crate::file_transfer::TransferProgress>> = None;
         loop {
             match handles[1]
                 .events
@@ -1530,8 +1559,15 @@ mod tests {
             {
                 Event::FileSaved { path, .. } => {
                     assert_eq!(std::fs::read(path).unwrap(), payload);
+                    let snapshot = transfer.as_ref().unwrap().snapshot();
+                    assert_eq!(
+                        snapshot.phase,
+                        crate::file_transfer::TransferPhase::Complete
+                    );
+                    assert_eq!(snapshot.received, payload.len() as u64);
                     break;
                 }
+                Event::DownloadStarted { progress, .. } => transfer = Some(progress),
                 Event::Status(status) if status.starts_with("Ошибка скачивания") => {
                     panic!("{status}")
                 }

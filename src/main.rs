@@ -11,6 +11,7 @@ mod contacts;
 mod desktop_audio;
 mod desktop_integration;
 mod file_drop;
+mod file_transfer;
 mod files;
 mod friend_views;
 mod fullscreen_controls;

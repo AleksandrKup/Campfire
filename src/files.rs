@@ -183,54 +183,127 @@ pub async fn download(
     connection: Connection,
     expected: Attachment,
     root: PathBuf,
+    progress: Arc<crate::file_transfer::TransferProgress>,
 ) -> Result<PathBuf> {
-    ensure!(valid_id(&expected.id), "Некорректный ID файла");
-    let (mut send_stream, mut receive_stream) = connection.open_bi().await?;
-    send_stream.write_u32(expected.id.len() as u32).await?;
-    send_stream.write_all(expected.id.as_bytes()).await?;
-    send_stream.finish()?;
-    let length =
-        tokio::time::timeout(Duration::from_secs(15), receive_stream.read_u32()).await?? as usize;
-    ensure!(length < 4096, "Некорректный заголовок файла");
-    let mut header = vec![0; length];
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        receive_stream.read_exact(&mut header),
+    let result = async {
+        ensure!(valid_id(&expected.id), "Некорректный ID файла");
+        let receive_stream = tokio::select! {
+            biased;
+            _ = progress.cancelled() => return Err(crate::file_transfer::cancellation_error()),
+            result = async {
+                let (mut send_stream, receive_stream) = connection.open_bi().await?;
+                send_stream.write_u32(expected.id.len() as u32).await?;
+                send_stream.write_all(expected.id.as_bytes()).await?;
+                send_stream.finish()?;
+                Ok::<_, anyhow::Error>(receive_stream)
+            } => result?,
+        };
+        receive_download(receive_stream, &expected, root, &progress).await
+    }
+    .await;
+    if let Err(error) = &result {
+        progress.fail(error);
+    }
+    result
+}
+
+async fn receive_download(
+    receive_stream: impl tokio::io::AsyncRead + Unpin,
+    expected: &Attachment,
+    root: PathBuf,
+    progress: &crate::file_transfer::TransferProgress,
+) -> Result<PathBuf> {
+    receive_download_with_open(
+        receive_stream,
+        expected,
+        root,
+        progress,
+        |path| async move {
+            tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .await
+        },
     )
-    .await??;
-    let actual: Attachment = serde_json::from_slice(&header)?;
-    ensure!(actual == expected, "Данные файла не совпали с предложением");
+    .await
+}
+
+async fn read_with_cancellation<T>(
+    progress: &crate::file_transfer::TransferProgress,
+    timeout: Duration,
+    read: impl std::future::Future<Output = std::io::Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        _ = progress.cancelled() => Err(crate::file_transfer::cancellation_error()),
+        result = tokio::time::timeout(timeout, read) => Ok(result??),
+    }
+}
+
+async fn receive_download_with_open<OpenFile>(
+    mut receive_stream: impl tokio::io::AsyncRead + Unpin,
+    expected: &Attachment,
+    root: PathBuf,
+    progress: &crate::file_transfer::TransferProgress,
+    open_file: impl FnOnce(PathBuf) -> OpenFile,
+) -> Result<PathBuf>
+where
+    OpenFile: std::future::Future<Output = std::io::Result<tokio::fs::File>>,
+{
+    ensure!(valid_id(&expected.id), "Некорректный ID файла");
     let directory = root.join("Received").join(&expected.id);
-    tokio::fs::create_dir_all(&directory).await?;
     let final_path = directory.join(safe_name(&expected.name));
     let temporary = directory.join(format!("{}.part", crate::network::random_id()));
-    let result = async {
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .await?;
+    let receive = async {
+        let length =
+            read_with_cancellation(progress, Duration::from_secs(15), receive_stream.read_u32())
+                .await? as usize;
+        ensure!(length < 4096, "Некорректный заголовок файла");
+        let mut header = vec![0; length];
+        read_with_cancellation(
+            progress,
+            Duration::from_secs(15),
+            receive_stream.read_exact(&mut header),
+        )
+        .await?;
+        let actual: Attachment = serde_json::from_slice(&header)?;
+        ensure!(
+            &actual == expected,
+            "Данные файла не совпали с предложением"
+        );
+        tokio::fs::create_dir_all(&directory).await?;
+        progress.receiving();
+        // Native filesystem operations must finish before cleanup. Cancelling
+        // their futures cannot stop Tokio's already queued blocking work.
+        let mut file = open_file(temporary.clone()).await?;
         let mut digest = Sha256::new();
         let mut remaining = expected.size;
         let mut buffer = vec![0; 64 * 1024];
         while remaining > 0 {
             let limit = remaining.min(buffer.len() as u64) as usize;
-            let count = tokio::time::timeout(
+            let count = read_with_cancellation(
+                progress,
                 Duration::from_secs(30),
                 receive_stream.read(&mut buffer[..limit]),
             )
-            .await??
-            .unwrap_or(0);
+            .await?;
             ensure!(count > 0, "Передача прервалась");
             file.write_all(&buffer[..count]).await?;
+            file.flush().await?;
             digest.update(&buffer[..count]);
             remaining -= count as u64;
+            progress.advance(count);
         }
         let mut extra = [0; 1];
         ensure!(
-            tokio::time::timeout(Duration::from_secs(15), receive_stream.read(&mut extra))
-                .await??
-                .is_none(),
+            read_with_cancellation(
+                progress,
+                Duration::from_secs(15),
+                receive_stream.read(&mut extra)
+            )
+            .await?
+                == 0,
             "Файл больше заявленного"
         );
         ensure!(
@@ -239,16 +312,34 @@ pub async fn download(
         );
         file.sync_all().await?;
         drop(file);
-        // A fresh download gets its own ID directory; never replace a previous file silently.
-        ensure!(!final_path.exists(), "Этот файл уже скачан");
-        tokio::fs::rename(&temporary, &final_path).await?;
         Ok::<(), anyhow::Error>(())
+    };
+    let result = receive.await;
+    let result = match result {
+        Ok(()) if progress.begin_saving() => {
+            // Finalization is deliberately uncancellable: an in-flight native
+            // rename must not be reported as cancelled after committing a file.
+            async {
+                ensure!(!final_path.exists(), "Этот файл уже скачан");
+                tokio::fs::rename(&temporary, &final_path).await?;
+                Ok(())
+            }
+            .await
+        }
+        Ok(()) => Err(crate::file_transfer::cancellation_error()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
+        if let Err(cleanup) = tokio::fs::remove_file(&temporary).await
+            && cleanup.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(anyhow::Error::new(cleanup).context(format!(
+                "Не удалось удалить временный файл после ошибки: {error}"
+            )));
+        }
+        return Err(error);
     }
-    .await;
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&temporary).await;
-    }
-    result?;
+    progress.complete();
     Ok(final_path)
 }
 
@@ -291,6 +382,196 @@ fn safe_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn transfer_fixture(payload: &[u8]) -> (PathBuf, Attachment) {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("transfer-test-{}", crate::network::random_id()));
+        let attachment = Attachment {
+            id: crate::network::random_id(),
+            name: "fixture.bin".into(),
+            size: payload.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(payload)),
+        };
+        (root, attachment)
+    }
+    async fn fixture_header(writer: &mut tokio::io::DuplexStream, attachment: &Attachment) {
+        let header = serde_json::to_vec(attachment).unwrap();
+        writer.write_u32(header.len() as u32).await.unwrap();
+        writer.write_all(&header).await.unwrap();
+    }
+    #[tokio::test]
+    async fn cancellation_waits_for_in_flight_file_creation_before_cleanup() {
+        let (root, attachment) = transfer_fixture(b"payload");
+        let header = serde_json::to_vec(&attachment).unwrap();
+        let mut stream = (header.len() as u32).to_be_bytes().to_vec();
+        stream.extend_from_slice(&header);
+        let progress = Arc::new(crate::file_transfer::TransferProgress::new(attachment.size));
+        let receiver_progress = progress.clone();
+        let receiver_root = root.clone();
+        let attachment_id = attachment.id.clone();
+        let (started, opening) = tokio::sync::oneshot::channel();
+        let (resume, resumed) = std::sync::mpsc::channel();
+        let (finished, created) = tokio::sync::oneshot::channel();
+        let mut receiver = tokio::spawn(async move {
+            receive_download_with_open(
+                std::io::Cursor::new(stream),
+                &attachment,
+                receiver_root,
+                &receiver_progress,
+                |path| async move {
+                    // Model Tokio's non-cancellable native operation. The file
+                    // is created only after cancellation has been requested.
+                    tokio::task::spawn_blocking(move || {
+                        let _ = started.send(());
+                        resumed.recv_timeout(Duration::from_secs(5)).unwrap();
+                        let result = std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(path);
+                        let _ = finished.send(());
+                        result.map(tokio::fs::File::from_std)
+                    })
+                    .await
+                    .unwrap()
+                },
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), opening)
+            .await
+            .unwrap()
+            .unwrap();
+        progress.cancel();
+        let early = tokio::time::timeout(Duration::from_millis(100), &mut receiver).await;
+        let waited_for_creation = early.is_err();
+        resume.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), created)
+            .await
+            .unwrap()
+            .unwrap();
+        let result = match early {
+            Ok(result) => result.unwrap(),
+            Err(_) => tokio::time::timeout(Duration::from_secs(5), receiver)
+                .await
+                .unwrap()
+                .unwrap(),
+        };
+        assert!(result.is_err());
+        let remaining = std::fs::read_dir(root.join("Received").join(attachment_id))
+            .unwrap()
+            .count();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            waited_for_creation,
+            "Cancellation dropped an in-flight file creation"
+        );
+        assert_eq!(
+            remaining, 0,
+            "Cancellation left a late-created partial file"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_a_stalled_partial_file_and_removes_it() {
+        let (root, attachment) = transfer_fixture(&vec![7; 128 * 1024]);
+        let (reader, mut writer) = tokio::io::duplex(1024);
+        let offered = attachment.clone();
+        let sender = tokio::spawn(async move {
+            fixture_header(&mut writer, &offered).await;
+            writer.write_all(&[7; 1024]).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let progress = crate::file_transfer::TransferProgress::new(attachment.size);
+        let cancel = async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while progress.snapshot().received == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            progress.cancel();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                receive_download(reader, &attachment, root.clone(), &progress),
+                cancel
+            )
+        })
+        .await
+        .unwrap();
+        sender.abort();
+        assert!(result.is_err());
+        let directory = root.join("Received").join(&attachment.id);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn verified_download_reports_actual_bytes_and_keeps_an_existing_copy() {
+        let payload = vec![3; 128 * 1024];
+        let (root, attachment) = transfer_fixture(&payload);
+        let (reader, mut writer) = tokio::io::duplex(1024);
+        let offered = attachment.clone();
+        let sent = payload.clone();
+        let sender = tokio::spawn(async move {
+            fixture_header(&mut writer, &offered).await;
+            writer.write_all(&sent).await.unwrap();
+        });
+        let progress = crate::file_transfer::TransferProgress::new(attachment.size);
+        let path = receive_download(reader, &attachment, root.clone(), &progress)
+            .await
+            .unwrap();
+        sender.await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), payload);
+        assert_eq!(
+            progress.snapshot().phase,
+            crate::file_transfer::TransferPhase::Complete
+        );
+        assert_eq!(progress.snapshot().received, attachment.size);
+        assert!(path.starts_with(&root));
+        let (reader, mut writer) = tokio::io::duplex(1024);
+        let offered = attachment.clone();
+        let sender = tokio::spawn(async move {
+            fixture_header(&mut writer, &offered).await;
+            writer.write_all(&payload).await.unwrap();
+        });
+        let retry = crate::file_transfer::TransferProgress::new(attachment.size);
+        assert!(
+            receive_download(reader, &attachment, root.clone(), &retry)
+                .await
+                .is_err()
+        );
+        sender.await.unwrap();
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            1
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn corrupt_payload_never_becomes_a_downloaded_file() {
+        let (root, attachment) = transfer_fixture(b"good");
+        let (reader, mut writer) = tokio::io::duplex(1024);
+        let offered = attachment.clone();
+        let sender = tokio::spawn(async move {
+            fixture_header(&mut writer, &offered).await;
+            writer.write_all(b"evil").await.unwrap();
+        });
+        let progress = crate::file_transfer::TransferProgress::new(attachment.size);
+        assert!(
+            receive_download(reader, &attachment, root.clone(), &progress)
+                .await
+                .is_err()
+        );
+        sender.await.unwrap();
+        assert_eq!(
+            std::fs::read_dir(root.join("Received").join(attachment.id))
+                .unwrap()
+                .count(),
+            0
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn downloaded_attachment_is_found_after_restart() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
