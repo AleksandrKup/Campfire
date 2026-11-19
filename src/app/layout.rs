@@ -351,6 +351,7 @@ impl Campfire {
         if self.settings_dialog {
             self.draw_settings(context);
         }
+        self.draw_message_change_dialogs(context);
         if !self.settings_dialog {
             self.microphone_check.take();
         }

@@ -104,7 +104,9 @@ fn read_record(
 
 fn decode_message(bytes: &[u8]) -> Option<ChatMessage> {
     let message: ChatMessage = serde_json::from_slice(bytes).ok()?;
-    if message.id.is_empty()
+    if message.is_deleted()
+        || message.validate_revision().is_err()
+        || message.id.is_empty()
         || message.id.len() > 64
         || message.author.len() > 128
         || message.name.chars().take(41).count() > 40
@@ -317,6 +319,7 @@ mod tests {
             let mut file = File::create(directory.join(format!("{room_id}.jsonl"))).unwrap();
             for index in 0..65 {
                 let message = ChatMessage {
+                    revision: None,
                     id: format!("message-{index}"),
                     author: "author".into(),
                     name: "Алиса".into(),

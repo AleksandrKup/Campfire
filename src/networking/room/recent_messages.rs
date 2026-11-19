@@ -25,6 +25,26 @@ pub(super) struct RecentMessages {
     bytes: usize,
 }
 impl RecentMessages {
+    pub(super) fn apply_change(
+        &mut self,
+        author: &str,
+        change: &crate::chat::revisions::MessageChange,
+    ) {
+        for entry in &mut self.messages {
+            if entry.message.author == author
+                && entry.message.id == change.message_id
+                && change.apply_to(author, &mut entry.message).unwrap_or(false)
+            {
+                let bytes = serde_json::to_vec(&entry.message)
+                    .expect("Serializable message")
+                    .len();
+                self.bytes = self.bytes.saturating_sub(entry.bytes).saturating_add(bytes);
+                entry.bytes = bytes;
+            }
+        }
+        self.trim(Instant::now());
+    }
+
     pub(super) fn remember<'a>(
         &mut self,
         message: &ChatMessage,
@@ -73,6 +93,41 @@ impl RecentMessages {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replay_uses_the_latest_revision_and_a_deleted_message_never_restores_its_body() {
+        use crate::chat::revisions::{MessageChange, MessageOperation};
+        let mut message: ChatMessage = serde_json::from_value(serde_json::json!({"id":"message","author":"author","name":"Друг","text":"Исходный","timestamp":0})).unwrap();
+        let mut recent = RecentMessages::default();
+        let recipients = ["original-peer".to_owned()];
+        recent.remember(&message, recipients.iter());
+        let edit = MessageChange::new(
+            &message,
+            &message.author,
+            MessageOperation::Edit {
+                text: "Новая версия".into(),
+            },
+        )
+        .unwrap();
+        recent.apply_change(&message.author, &edit);
+        edit.apply_to("author", &mut message).unwrap();
+        let (sender, mut receiver) = mpsc::channel(8);
+        recent.replay("new-peer", &sender);
+        assert!(receiver.try_recv().is_err());
+        recent.replay("original-peer", &sender);
+        let RoomMessage::Text(replayed) = receiver.try_recv().unwrap() else {
+            panic!("Expected replay snapshot");
+        };
+        assert_eq!(replayed.text, "Новая версия");
+        let deletion =
+            MessageChange::new(&message, &message.author, MessageOperation::Delete).unwrap();
+        recent.apply_change(&message.author, &deletion);
+        recent.apply_change(&message.author, &edit);
+        recent.replay("original-peer", &sender);
+        let RoomMessage::Text(replayed) = receiver.try_recv().unwrap() else {
+            panic!("Expected replay snapshot");
+        };
+        assert!(replayed.is_deleted() && replayed.text.is_empty());
+    }
     #[test]
     fn replay_is_bounded_keeps_ids_and_never_discloses_older_messages_to_a_new_recipient() {
         let mut recent = RecentMessages::default();

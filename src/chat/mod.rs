@@ -2,3 +2,4 @@ mod identity;
 pub(crate) use identity::MessageKey;
 pub(crate) mod media;
 pub(crate) mod replies;
+pub(crate) mod revisions;

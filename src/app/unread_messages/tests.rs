@@ -26,6 +26,7 @@ struct UnreadFixture {
 
 fn fixture_message(index: usize, author: &str) -> ChatMessage {
     ChatMessage {
+        revision: None,
         id: format!("message-{index:04}"),
         author: author.into(),
         name: "Игрок".into(),

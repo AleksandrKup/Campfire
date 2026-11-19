@@ -336,6 +336,7 @@ pub(super) async fn run_room_service(
                         text = media.fallback();
                     }
                     let message = ChatMessage {
+                        revision: None,
                         id: random_id(),
                         author: own_id.clone(),
                         name: own.name.clone(),
@@ -354,6 +355,19 @@ pub(super) async fn run_room_service(
                         }
                     }
                     let _ = events.send(Event::Message(message));
+                }
+                Some(Command::ChangeMessage(change)) => {
+                    if change.validate().is_err() {
+                        let _ = events.send(Event::Status("Некорректная правка сообщения".into()));
+                        continue;
+                    }
+                    recent_messages.apply_change(&own_id, &change);
+                    for (_, _, sender) in peers.values() {
+                        if sender.try_send(RoomMessage::ChangeMessage(change.clone())).is_err() {
+                            let _ = events.send(Event::Status("Очередь отправки заполнена: правка могла не дойти".into()));
+                        }
+                    }
+                    let _ = events.send(Event::MessageChanged { author: own_id.clone(), change });
                 }
                 Some(Command::Offer(path)) => {
                     let registry = registry.clone();
@@ -641,10 +655,16 @@ pub(super) async fn run_room_service(
                         broadcast_roster(&peers, &members);
                     }
                 }
+                InternalRoomEvent::Received(id, _, RoomMessage::ChangeMessage(change)) => {
+                    if peers.contains_key(&id) && change.validate().is_ok() {
+                        let _ = events.send(Event::MessageChanged { author: id, change });
+                    }
+                }
                 InternalRoomEvent::Received(id, _, RoomMessage::Text(mut message)) => {
                     if let Some((member, _, _)) = peers.get(&id)
                         && message.text.len() <= MAX_CHAT_MESSAGE_BYTES
                         && message.id.len() <= 64
+                        && message.validate_revision().is_ok()
                         && message.attachment.as_ref().is_none_or(|attachment| {
                             crate::networking::files::valid_id(&attachment.id)
                                 && attachment.name.len() < 1024
@@ -664,6 +684,7 @@ pub(super) async fn run_room_service(
                 }
                 InternalRoomEvent::Prepared(attachment) => {
                     let message = ChatMessage {
+                        revision: None,
                         id: random_id(),
                         author: own_id.clone(),
                         name: own.name.clone(),

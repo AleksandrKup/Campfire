@@ -232,12 +232,16 @@ impl Campfire {
                     }
                     self.room.members = members;
                 }
+                Event::MessageChanged { author, change } => {
+                    self.receive_message_change(author, change)
+                }
                 Event::Message(message) => {
                     if !self
                         .chat
                         .seen
                         .insert(crate::chat::MessageKey::from(&message))
                     {
+                        self.receive_message_snapshot(message);
                         continue;
                     }
                     if message.author == self.room.own_id
