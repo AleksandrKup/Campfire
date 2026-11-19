@@ -1,4 +1,4 @@
-use super::{Audio, NoiseSuppression, capture_processing::CaptureProcessing};
+use super::{Audio, CaptureEffects, capture_processing::CaptureProcessing};
 use crate::media::voice_codec::{
     self, FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET, SAMPLE_RATE as VOICE_SAMPLE_RATE,
 };
@@ -27,7 +27,7 @@ pub(super) struct MicrophonePacketizer {
     pub(super) activation_gate: crate::media::voice_activation::ActivationGate,
     pub(super) transmitting: Arc<AtomicBool>,
     pub(super) input_clipped: Arc<AtomicBool>,
-    pub(super) noise_suppression: Arc<AtomicU8>,
+    pub(super) capture_effects: Arc<AtomicU8>,
     pub(super) processing: CaptureProcessing,
 }
 impl MicrophonePacketizer {
@@ -55,10 +55,10 @@ impl MicrophonePacketizer {
             activation_gate: crate::media::voice_activation::ActivationGate::default(),
             transmitting: audio.transmitting.clone(),
             input_clipped: audio.input_clipped.clone(),
-            noise_suppression: audio.noise_suppression.clone(),
+            capture_effects: audio.capture_effects.clone(),
             processing: CaptureProcessing::new(
                 audio.echo_reference.clone(),
-                NoiseSuppression::decode(audio.noise_suppression.load(Ordering::Relaxed)),
+                CaptureEffects::decode(audio.capture_effects.load(Ordering::Relaxed)),
             ),
         })
     }
@@ -93,7 +93,7 @@ impl MicrophonePacketizer {
                     self.processing.process(
                         &mut self.pending,
                         capture_delay_ms,
-                        NoiseSuppression::decode(self.noise_suppression.load(Ordering::Relaxed)),
+                        CaptureEffects::decode(self.capture_effects.load(Ordering::Relaxed)),
                     );
                     let allowed = self
                         .activation_gate
@@ -144,8 +144,8 @@ pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
         activation_gate: crate::media::voice_activation::ActivationGate::default(),
         transmitting: Arc::new(AtomicBool::new(false)),
         input_clipped: Arc::new(AtomicBool::new(false)),
-        noise_suppression: Arc::new(AtomicU8::default()),
-        processing: CaptureProcessing::new(Default::default(), NoiseSuppression::Off),
+        capture_effects: Arc::new(AtomicU8::default()),
+        processing: CaptureProcessing::new(Default::default(), CaptureEffects::default()),
     };
     let samples: Vec<f32> = (0..VOICE_SAMPLE_RATE * 2)
         .map(|sample_index| {

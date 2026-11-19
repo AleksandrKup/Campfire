@@ -33,7 +33,7 @@ impl Campfire {
             audio.deafened.store(self.call.deafened, Ordering::Relaxed);
             audio.microphone_gain(self.settings.microphone_gain_percent);
             audio.set_echo_cancellation(self.settings.echo_cancellation);
-            audio.set_noise_suppression(self.settings.noise_suppression);
+            audio.set_capture_effects(self.capture_effects());
             audio.set_voice_activation(self.effective_voice_activation());
             if audio.input_clipped.swap(false, Ordering::Relaxed) {
                 self.last_microphone_clip = Some(Instant::now());

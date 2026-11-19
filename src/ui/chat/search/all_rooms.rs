@@ -271,6 +271,9 @@ impl AllRoomsSearch {
         {
             self.search(context, directory);
         }
+        if !active {
+            self.changed_at = None;
+        }
         if self.changed_at.is_some() {
             context.request_repaint_after(Duration::from_millis(100));
         }

@@ -15,6 +15,7 @@ mod missed_calls;
 mod networking;
 mod notification_sounds;
 mod profile_backup;
+mod profile_import;
 mod steam;
 mod storage;
 mod talk_shortcut;
@@ -43,7 +44,11 @@ fn launch() -> anyhow::Result<()> {
 
 fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
     let _instance_lock = paths.lock_instance()?;
-    let loaded_settings = app::load_settings(&paths.settings)?;
+    let restored_profile = profile_import::apply_pending(&paths.settings)?;
+    let mut loaded_settings = app::load_settings(&paths.settings)?;
+    if restored_profile {
+        loaded_settings.notice = Some("Профиль восстановлен из резервной копии. Прежние настройки и ключи сохранены в Settings/Recovery.".into());
+    }
     let window_preferences = ui::window_preferences::WindowPreferences::load(&paths.settings)?;
     let options = eframe::NativeOptions {
         persist_window: false,

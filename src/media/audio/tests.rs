@@ -275,10 +275,10 @@ fn voice_activation_filters_packets_and_mute_clears_the_release_tail() {
         activation_gate: crate::media::voice_activation::ActivationGate::default(),
         transmitting: Arc::new(AtomicBool::new(false)),
         input_clipped: Arc::new(AtomicBool::new(false)),
-        noise_suppression: Arc::new(AtomicU8::default()),
+        capture_effects: Arc::new(AtomicU8::default()),
         processing: capture_processing::CaptureProcessing::new(
             Default::default(),
-            NoiseSuppression::Off,
+            CaptureEffects::default(),
         ),
     };
     capture.packetize_input(&[0.01; 320], 0, |sample| sample);
@@ -341,10 +341,10 @@ fn capture_resampling_gain_clipping_and_mute_preserve_packet_format() {
         activation_gate: crate::media::voice_activation::ActivationGate::default(),
         transmitting: Arc::new(AtomicBool::new(false)),
         input_clipped: Arc::new(AtomicBool::new(false)),
-        noise_suppression: Arc::new(AtomicU8::default()),
+        capture_effects: Arc::new(AtomicU8::default()),
         processing: capture_processing::CaptureProcessing::new(
             Default::default(),
-            NoiseSuppression::Off,
+            CaptureEffects::default(),
         ),
     };
     capture.packetize_input(&vec![0.5f32; 1920], 0, |sample| sample);

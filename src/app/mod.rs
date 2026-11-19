@@ -11,6 +11,7 @@ mod lifecycle;
 mod navigation;
 mod people;
 mod profile_backup;
+mod profile_import;
 mod rooms;
 mod settings;
 mod sharing;
@@ -71,6 +72,7 @@ pub(crate) struct Settings {
     microphone_gain_percent: u16,
     echo_cancellation: bool,
     noise_suppression: NoiseSuppression,
+    automatic_gain: bool,
     voice_activation: crate::media::voice_activation::VoiceActivation,
     push_to_talk: bool,
     talk_shortcut: crate::talk_shortcut::TalkShortcut,
@@ -112,6 +114,7 @@ impl Default for Settings {
             microphone_gain_percent: 100,
             echo_cancellation: false,
             noise_suppression: NoiseSuppression::Off,
+            automatic_gain: false,
             voice_activation: crate::media::voice_activation::VoiceActivation::default(),
             push_to_talk: false,
             talk_shortcut: crate::talk_shortcut::TalkShortcut::default(),
@@ -178,6 +181,15 @@ pub(crate) fn load_settings(
     Ok(loaded)
 }
 
+pub(crate) fn validate_import_settings(json: &str) -> anyhow::Result<String> {
+    let settings: Settings = serde_json::from_str(json)?;
+    anyhow::ensure!(
+        settings.schema_version <= 1,
+        "Профиль создан более новой версией Campfire. Обновите приложение"
+    );
+    Ok(settings.name)
+}
+
 enum Action {
     ExportDiagnostics,
     Create,
@@ -242,6 +254,7 @@ pub struct Campfire {
     diagnostic_report: Option<std::path::PathBuf>,
     profile_backup: profile_backup::ProfileBackup,
     all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch,
+    profile_import: profile_import::ProfileImport,
     room: rooms::RoomSession,
     chat: chat::ChatState,
     call: calls::CallState,
@@ -373,6 +386,7 @@ impl Campfire {
             diagnostic_report: None,
             profile_backup: profile_backup::ProfileBackup::default(),
             all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch::default(),
+            profile_import: profile_import::ProfileImport::default(),
             room: rooms::RoomSession::new(),
             chat,
             call: calls::CallState::new(),

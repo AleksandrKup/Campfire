@@ -31,7 +31,7 @@ impl Campfire {
             interface,
             "Резервная копия профиля",
             |interface| {
-                interface.label("Настройки и ключи сохраняются в DataCampfire/Backups.");
+                interface.label("Настройки и ключи сохраняются в DataCampfire/Backups. Переписки и файлы в копию не входят.");
                 if let Some(password) = self
                     .profile_backup
                     .form

@@ -42,7 +42,7 @@ impl BackupForm {
     }
 }
 
-fn password_field(interface: &mut egui::Ui, password: &mut String, hint: &str) {
+pub(crate) fn password_field(interface: &mut egui::Ui, password: &mut String, hint: &str) {
     let mut field = egui::TextEdit::singleline(password)
         .password(true)
         .char_limit(128)

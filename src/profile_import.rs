@@ -1,0 +1,326 @@
+use age::secrecy::SecretString;
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use std::{fs, io::Read, path::Path};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::profile_backup::{
+    MAX_PROFILE_CIPHERTEXT_BYTES, MAX_PROFILE_PLAINTEXT_BYTES, MAX_SCRYPT_WORK_FACTOR,
+};
+const PENDING_PROFILE: &str = "profile-import.pending.json";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Payload<'a> {
+    format: &'a str,
+    version: u32,
+    #[serde(borrow)]
+    settings: &'a RawValue,
+    room_key: [u8; 32],
+    contacts_key: [u8; 32],
+}
+
+impl Drop for Payload<'_> {
+    fn drop(&mut self) {
+        self.room_key.zeroize();
+        self.contacts_key.zeroize();
+    }
+}
+
+pub(crate) struct PreparedProfile {
+    payload: Zeroizing<String>,
+    pub(crate) name: String,
+    pub(crate) room_identity: String,
+    pub(crate) contacts_identity: String,
+}
+
+impl PreparedProfile {
+    fn validate(payload: Zeroizing<String>) -> Result<Self> {
+        let decoded = decode(&payload)?;
+        let name = crate::app::validate_import_settings(decoded.settings.get())?;
+        let room_identity = iroh::SecretKey::from_bytes(&decoded.room_key)
+            .public()
+            .to_string();
+        let contacts_identity = iroh::SecretKey::from_bytes(&decoded.contacts_key)
+            .public()
+            .to_string();
+        drop(decoded);
+        Ok(Self {
+            payload,
+            name,
+            room_identity,
+            contacts_identity,
+        })
+    }
+}
+
+fn decode(payload: &str) -> Result<Payload<'_>> {
+    ensure!(
+        payload.len() as u64 <= MAX_PROFILE_PLAINTEXT_BYTES,
+        "Профиль слишком большой"
+    );
+    let decoded: Payload<'_> =
+        serde_json::from_str(payload).context("Повреждено содержимое профиля")?;
+    ensure!(
+        decoded.format == "campfire-profile",
+        "Это не резервная копия Campfire"
+    );
+    ensure!(
+        decoded.version == 1,
+        "Неподдерживаемая версия резервной копии. Обновите Campfire"
+    );
+    Ok(decoded)
+}
+
+/// Decrypt and authenticate the entire stream before exposing a preview.
+pub(crate) fn inspect(path: &Path, password: SecretString) -> Result<PreparedProfile> {
+    let ciphertext = read_bounded(
+        fs::File::open(path).context("Не удалось открыть копию")?,
+        MAX_PROFILE_CIPHERTEXT_BYTES,
+    )?;
+    let decryptor =
+        age::Decryptor::new(&ciphertext[..]).context("Не удалось прочитать зашифрованную копию")?;
+    ensure!(
+        decryptor.is_scrypt(),
+        "Для этой копии требуется пароль Campfire"
+    );
+    let mut identity = age::scrypt::Identity::new(password);
+    identity.set_max_work_factor(MAX_SCRYPT_WORK_FACTOR);
+    let reader = match decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)) {
+        Ok(reader) => reader,
+        Err(age::DecryptError::ExcessiveWork { required, .. }) => {
+            anyhow::bail!(
+                "Сложность шифрования этой копии превышает поддерживаемый предел ({required} вместо максимум {MAX_SCRYPT_WORK_FACTOR}). Пароль не проверялся; профиль не изменён"
+            );
+        }
+        Err(error) => return Err(error).context("Неверный пароль или повреждённая копия"),
+    };
+    let mut plaintext = read_bounded(reader, MAX_PROFILE_PLAINTEXT_BYTES)
+        .context("Не удалось проверить целостность копии")?;
+    let text = match String::from_utf8(std::mem::take(&mut *plaintext)) {
+        Ok(text) => Zeroizing::new(text),
+        Err(error) => {
+            error.into_bytes().zeroize();
+            anyhow::bail!("Неверный формат профиля");
+        }
+    };
+    PreparedProfile::validate(text)
+}
+
+fn read_bounded(reader: impl Read, maximum_bytes: u64) -> Result<Zeroizing<Vec<u8>>> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    reader.take(maximum_bytes + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= maximum_bytes,
+        "Профиль слишком большой"
+    );
+    Ok(bytes)
+}
+
+/// The running session keeps its old identity until it exits. A complete journal
+/// is committed only after the previous profile has been preserved.
+pub(crate) fn schedule(directory: &Path, prepared: &PreparedProfile) -> Result<std::path::PathBuf> {
+    PreparedProfile::validate(Zeroizing::new(prepared.payload.to_string()))?;
+    let journal = directory.join(PENDING_PROFILE);
+    ensure!(
+        !journal.try_exists()?,
+        "Восстановление уже запланировано. Перезапустите Campfire"
+    );
+    let recovery = directory.join("Recovery").join(format!(
+        "profile-before-import-{}",
+        crate::networking::room::random_id()
+    ));
+    fs::create_dir_all(&recovery).context("Не удалось сохранить прежний профиль")?;
+    for filename in [
+        "settings.json",
+        "settings.backup.json",
+        "identity.key",
+        "contacts.key",
+    ] {
+        let source = directory.join(filename);
+        match fs::read(&source) {
+            Ok(bytes) => {
+                crate::storage::write_atomically(&recovery.join(filename), &Zeroizing::new(bytes))?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("Не удалось сохранить прежний профиль"),
+        }
+    }
+    crate::storage::write_atomically(&journal, prepared.payload.as_bytes())
+        .context("Не удалось запланировать восстановление")?;
+    Ok(recovery)
+}
+
+/// Must run under the application lock, before loading settings or opening any
+/// network endpoint. Failed writes leave the journal intact; startup stops and
+/// retries the entire transaction next time instead of using mixed identities.
+pub(crate) fn apply_pending(directory: &Path) -> Result<bool> {
+    let journal = directory.join(PENDING_PROFILE);
+    let file = match fs::File::open(&journal) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("Журнал восстановления недоступен"),
+    };
+    let bytes = read_bounded(file, MAX_PROFILE_PLAINTEXT_BYTES)?;
+    let text = std::str::from_utf8(&bytes).context("Журнал восстановления повреждён")?;
+    let payload = decode(text)?;
+    crate::app::validate_import_settings(payload.settings.get())?;
+    for (filename, content) in [
+        ("identity.key", payload.room_key.as_slice()),
+        ("contacts.key", payload.contacts_key.as_slice()),
+        ("settings.json", payload.settings.get().as_bytes()),
+        ("settings.backup.json", payload.settings.get().as_bytes()),
+    ] {
+        crate::storage::write_atomically(&directory.join(filename), content)
+            .context("Восстановление не завершено. Освободите место и проверьте доступ к DataCampfire, затем запустите Campfire снова")?;
+    }
+    fs::remove_file(&journal).context("Не удалось завершить восстановление профиля")?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::DataPaths;
+
+    #[test]
+    #[ignore = "Explicit synthetic profile import GUI fixture; no real keys, chats or microphone"]
+    fn profile_import_ui_fixture() -> Result<()> {
+        crate::validate_ui_fixture_directory()?;
+        let paths = DataPaths::initialize()?;
+        fs::write(paths.settings.join("identity.key"), [51; 32])?;
+        fs::write(paths.settings.join("contacts.key"), [53; 32])?;
+        let backup = crate::profile_backup::export(
+            &paths,
+            r#"{"name":"Восстановленный тестовый профиль","close_to_tray":false,"voice_volumes":{"synthetic-friend":175}}"#,
+            SecretString::from("synthetic-import-password".to_owned()),
+        )?;
+        ensure!(backup.is_file(), "Fixture backup missing");
+        fs::write(paths.settings.join("identity.key"), [61; 32])?;
+        fs::write(paths.settings.join("contacts.key"), [63; 32])?;
+        fs::write(
+            paths.settings.join("settings.json"),
+            br#"{"name":"Import fixture","close_to_tray":false}"#,
+        )?;
+        crate::run_interface(paths.clone())?;
+        ensure!(
+            paths.settings.join(PENDING_PROFILE).is_file(),
+            "Confirm import before closing this fixture"
+        );
+        ensure!(
+            fs::read(paths.settings.join("identity.key"))? == [61; 32],
+            "Identity changed before restart"
+        );
+        let _lock = paths.lock_instance()?;
+        ensure!(apply_pending(&paths.settings)?, "Import was not applied");
+        let restored = fs::read_to_string(paths.settings.join("settings.json"))?;
+        ensure!(
+            crate::app::validate_import_settings(&restored)? == "Восстановленный тестовый профиль",
+            "Wrong restored profile"
+        );
+        ensure!(
+            fs::read(paths.settings.join("identity.key"))? == [51; 32],
+            "Wrong restored identity"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn authenticated_import_preserves_old_profile_and_applies_only_on_next_start() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("profile-import-{}", rand::random::<u64>()));
+        let paths = DataPaths {
+            settings: root.join("Settings"),
+            chats: root.join("Chats"),
+            files: root.join("Files"),
+            root,
+        };
+        fs::create_dir_all(&paths.settings)?;
+        fs::create_dir_all(&paths.chats)?;
+        fs::create_dir_all(&paths.files)?;
+        fs::write(paths.chats.join("history.jsonl"), b"keep-chat")?;
+        fs::write(paths.files.join("attachment.bin"), b"keep-file")?;
+        fs::write(paths.settings.join("identity.key"), [11; 32])?;
+        fs::write(paths.settings.join("contacts.key"), [13; 32])?;
+        let password = || SecretString::from("synthetic-import-password".to_owned());
+        let backup = crate::profile_backup::export(
+            &paths,
+            r#"{"name":"Восстановленный профиль","voice_volumes":{"friend":170}}"#,
+            password(),
+        )?;
+        fs::write(paths.settings.join("identity.key"), [21; 32])?;
+        fs::write(paths.settings.join("contacts.key"), [23; 32])?;
+        fs::write(
+            paths.settings.join("settings.json"),
+            br#"{"name":"current"}"#,
+        )?;
+        assert!(inspect(&backup, SecretString::from("incorrect-password".to_owned())).is_err());
+        let mut damaged = fs::read(&backup)?;
+        *damaged.last_mut().unwrap() ^= 1;
+        let damaged_path = paths.root.join("damaged.age");
+        fs::write(&damaged_path, damaged)?;
+        assert!(inspect(&damaged_path, password()).is_err());
+        let mut excessive_work = fs::read(&backup)?;
+        let factor = excessive_work
+            .windows(4)
+            .position(|bytes| bytes == b" 18\n")
+            .context("Missing export work factor")?;
+        excessive_work[factor + 1..factor + 3].copy_from_slice(b"21");
+        let expensive_path = paths.root.join("excessive-work.age");
+        fs::write(&expensive_path, excessive_work)?;
+        let failure = inspect(&expensive_path, password())
+            .err()
+            .context("Expected work factor rejection")?;
+        assert!(failure.to_string().contains("Сложность шифрования"));
+        assert!(!paths.settings.join(PENDING_PROFILE).exists());
+        let prepared = inspect(&backup, password())?;
+        assert_eq!(prepared.name, "Восстановленный профиль");
+        let recovery = schedule(&paths.settings, &prepared)?;
+        assert!(schedule(&paths.settings, &prepared).is_err());
+        assert_eq!(fs::read(paths.settings.join("identity.key"))?, [21; 32]);
+        assert_eq!(fs::read(recovery.join("contacts.key"))?, [23; 32]);
+        assert!(apply_pending(&paths.settings)?);
+        assert!(!apply_pending(&paths.settings)?);
+        assert_eq!(fs::read(paths.settings.join("identity.key"))?, [11; 32]);
+        assert_eq!(fs::read(paths.settings.join("contacts.key"))?, [13; 32]);
+        let restored: serde_json::Value =
+            serde_json::from_slice(&fs::read(paths.settings.join("settings.json"))?)?;
+        assert_eq!(restored["voice_volumes"]["friend"], 170);
+        assert_eq!(
+            fs::read(paths.settings.join("settings.json"))?,
+            fs::read(paths.settings.join("settings.backup.json"))?
+        );
+        assert_eq!(fs::read(paths.chats.join("history.jsonl"))?, b"keep-chat");
+        assert_eq!(fs::read(paths.files.join("attachment.bin"))?, b"keep-file");
+        fs::remove_dir_all(paths.root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_transaction_is_replayed_and_invalid_profiles_do_not_write_keys() -> Result<()> {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("profile-journal-{}", rand::random::<u64>()));
+        fs::create_dir_all(&directory)?;
+        let payload = serde_json::json!({"format":"campfire-profile","version":1,"settings":{"schema_version":2},"room_key":vec![7;32],"contacts_key":vec![9;32]});
+        fs::write(
+            directory.join(PENDING_PROFILE),
+            serde_json::to_vec(&payload)?,
+        )?;
+        assert!(apply_pending(&directory).is_err());
+        assert!(!directory.join("identity.key").exists());
+        let mut valid = payload;
+        valid["settings"]["schema_version"] = 1.into();
+        fs::write(directory.join(PENDING_PROFILE), serde_json::to_vec(&valid)?)?;
+        fs::create_dir(directory.join("contacts.key"))?;
+        assert!(apply_pending(&directory).is_err());
+        assert!(directory.join(PENDING_PROFILE).is_file());
+        fs::remove_dir(directory.join("contacts.key"))?;
+        assert!(apply_pending(&directory)?);
+        assert_eq!(fs::read(directory.join("contacts.key"))?, [9; 32]);
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+}
