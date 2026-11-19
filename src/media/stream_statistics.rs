@@ -67,7 +67,7 @@ pub struct StreamStatistics {
     pub frames_per_second: AtomicU64,
     pub width: AtomicU64,
     pub height: AtomicU64,
-    pub(crate) target_megabits_per_second: AtomicU64,
+    pub(crate) target_bits_per_second: AtomicU64,
     pub(crate) bitrate_adjustment_unavailable: AtomicBool,
     bytes: AtomicU64,
     bits_per_second: AtomicU64,
@@ -121,14 +121,14 @@ impl StreamStatistics {
     }
     pub fn details(&self, sending: bool) -> String {
         if sending {
-            let target = self.target_megabits_per_second.load(Ordering::Relaxed);
+            let target = self.target_bits_per_second.load(Ordering::Relaxed) as f64 / 1_000_000.0;
             let adaptation = if self.bitrate_adjustment_unavailable.load(Ordering::Relaxed) {
                 "\nАвтоподстройка битрейта недоступна."
             } else {
                 ""
             };
             format!(
-                "{}\nЦель кодера: {target} Мбит/с{adaptation}\nКадров подготовлено: {}\nВ очередь передано: {} байт\nБитрейт одного видеопотока с заголовками Campfire; не суммарный uplink. Пропуски до кодировщика не измеряются.",
+                "{}\nЦель кодера на зрителя: {target:.2} Мбит/с{adaptation}\nКадров подготовлено: {}\nВ очередь передано: {} байт\nБитрейт одного видеопотока с заголовками Campfire; не суммарный uplink. Пропуски до кодировщика не измеряются.",
                 self.label(),
                 self.frames.load(Ordering::Relaxed),
                 self.bytes.load(Ordering::Relaxed)

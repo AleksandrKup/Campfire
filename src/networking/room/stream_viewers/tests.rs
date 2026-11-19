@@ -42,15 +42,20 @@ fn viewer_lists_follow_each_publisher_and_clear_on_unwatch_disconnect_and_stop()
         has_viewers(members, host_id, true, &[alice_id, bob_id])
             && has_viewers(members, alice_id, true, &[bob_id])
     });
+    assert_eq!(host.video_send_pressure.feedback().viewers, 2);
+    assert_eq!(alice.video_send_pressure.feedback().viewers, 1);
     watch(&alice, host_id, false);
     wait_for_viewers(&host, host_id, true, &[bob_id]);
+    assert_eq!(host.video_send_pressure.feedback().viewers, 1);
     watch(&alice, host_id, true);
     wait_for_viewers(&host, host_id, true, &[alice_id, bob_id]);
     alice.stop_and_wait().unwrap();
     drop(alice);
     wait_for_viewers(&host, host_id, true, &[bob_id]);
+    assert_eq!(host.video_send_pressure.feedback().viewers, 1);
     set_sharing(&host, false);
     wait_for_viewers(&bob, host_id, false, &[]);
+    assert_eq!(host.video_send_pressure.feedback().viewers, 0);
     set_sharing(&host, true);
     wait_for_viewers(&bob, host_id, true, &[]);
     bob.stop_and_wait().unwrap();
