@@ -378,16 +378,16 @@ pub fn devices() -> (DeviceList, DeviceList) {
     let host = cpal::default_host();
     let inputs = host
         .input_devices()
-        .map(|device| {
-            device
+        .map(|available_devices| {
+            available_devices
                 .filter_map(|device| Some((device.id().ok()?.to_string(), device.to_string())))
                 .collect()
         })
         .unwrap_or_default();
     let outputs = host
         .output_devices()
-        .map(|device| {
-            device
+        .map(|available_devices| {
+            available_devices
                 .filter_map(|device| Some((device.id().ok()?.to_string(), device.to_string())))
                 .collect()
         })

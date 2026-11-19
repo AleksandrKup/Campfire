@@ -65,7 +65,7 @@ fn from_vdf(text: &str) -> Option<String> {
     accounts
         .into_iter()
         .next()
-        .map(|left_account| left_account.3)
+        .map(|selected_account| selected_account.3)
 }
 fn tokenize(text: &str) -> Option<Vec<String>> {
     let mut chars = text.chars().peekable();
