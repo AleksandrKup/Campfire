@@ -1,9 +1,17 @@
 use super::Campfire;
+use crate::media::audio::NoiseSuppression;
 use crate::ui::settings as settings_ui;
 use crate::ui::theme::RED;
 use eframe::egui;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+
+const NOISE_SUPPRESSION_OPTIONS: [(NoiseSuppression, &str); 4] = [
+    (NoiseSuppression::Off, "Выключено"),
+    (NoiseSuppression::Low, "Слабое"),
+    (NoiseSuppression::Moderate, "Среднее"),
+    (NoiseSuppression::High, "Сильное"),
+];
 
 impl Campfire {
     fn draw_microphone_gain(&mut self, interface: &mut egui::Ui) {
@@ -73,6 +81,7 @@ impl Campfire {
                         &self.settings.output_device,
                         self.settings.microphone_gain_percent,
                         self.effective_voice_activation(),
+                        self.settings.noise_suppression,
                     ));
             }
         }
@@ -104,6 +113,24 @@ impl Campfire {
                     },
                 ) {
                     self.settings_changed_at = Some(Instant::now());
+                }
+                interface.separator();
+                if settings_ui::row(
+                    interface,
+                    "Шумоподавление",
+                    "Уменьшает фоновый шум. Результат можно услышать при проверке микрофона.",
+                    |interface, width| {
+                        noise_suppression_picker(
+                            interface,
+                            width,
+                            &mut self.settings.noise_suppression,
+                        )
+                    },
+                ) {
+                    self.settings_changed_at = Some(Instant::now());
+                    if let Some(check) = &self.microphone_check {
+                        check.set_noise_suppression(self.settings.noise_suppression);
+                    }
                 }
             },
         );
@@ -226,6 +253,27 @@ impl Campfire {
             },
         );
     }
+}
+
+fn noise_suppression_picker(
+    interface: &mut egui::Ui,
+    width: f32,
+    selected: &mut NoiseSuppression,
+) -> bool {
+    let previous = *selected;
+    let selected_label = NOISE_SUPPRESSION_OPTIONS
+        .iter()
+        .find(|(level, _)| *level == previous)
+        .map_or("", |(_, label)| *label);
+    egui::ComboBox::from_id_salt("microphone_noise_suppression")
+        .width(width)
+        .selected_text(selected_label)
+        .show_ui(interface, |interface| {
+            for (level, label) in NOISE_SUPPRESSION_OPTIONS {
+                interface.selectable_value(selected, level, label);
+            }
+        });
+    *selected != previous
 }
 
 fn device_picker(

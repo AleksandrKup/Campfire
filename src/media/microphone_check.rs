@@ -1,8 +1,10 @@
+use crate::media::audio::{Audio, NoiseSuppression};
+use crate::media::voice_activation::VoiceActivation;
 use anyhow::Result;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
         mpsc,
     },
     thread::JoinHandle,
@@ -19,9 +21,22 @@ struct CheckLevels {
     peak: AtomicU32,
     gain_percent: AtomicU32,
     voice_activation: AtomicU32,
+    noise_suppression: AtomicU8,
     clipped: AtomicBool,
     #[cfg(test)]
     received_packets: std::sync::atomic::AtomicUsize,
+}
+
+impl CheckLevels {
+    fn apply(&self, audio: &Audio) {
+        audio.microphone_gain(self.gain_percent.load(Ordering::Relaxed) as u16);
+        audio.set_voice_activation(VoiceActivation::decode(
+            self.voice_activation.load(Ordering::Relaxed),
+        ));
+        audio.set_noise_suppression(NoiseSuppression::decode(
+            self.noise_suppression.load(Ordering::Relaxed),
+        ));
+    }
 }
 
 /// Owns a local monitor worker. It has no room handle or network sender.
@@ -41,7 +56,8 @@ impl MicrophoneCheck {
         input_device: &str,
         output_device: &str,
         gain_percent: u16,
-        activation: crate::media::voice_activation::VoiceActivation,
+        activation: VoiceActivation,
+        noise_suppression: NoiseSuppression,
     ) -> Self {
         Self::start_monitor(
             input_device,
@@ -50,6 +66,7 @@ impl MicrophoneCheck {
             Duration::from_secs(30),
             gain_percent,
             activation,
+            noise_suppression,
         )
     }
 
@@ -59,13 +76,15 @@ impl MicrophoneCheck {
         volume_percent: u16,
         maximum_duration: Duration,
         gain_percent: u16,
-        activation: crate::media::voice_activation::VoiceActivation,
+        activation: VoiceActivation,
+        noise_suppression: NoiseSuppression,
     ) -> Self {
         let (stop, stopping) = mpsc::channel();
         let (events, receiving) = mpsc::channel();
         let levels = Arc::new(CheckLevels {
             gain_percent: AtomicU32::new(gain_percent.min(200) as u32),
             voice_activation: AtomicU32::new(activation.encode()),
+            noise_suppression: AtomicU8::new(noise_suppression as u8),
             ..Default::default()
         });
         let worker_levels = levels.clone();
@@ -73,18 +92,13 @@ impl MicrophoneCheck {
         let output = output_device.to_owned();
         let worker = std::thread::spawn(move || {
             let result = (|| -> Result<()> {
-                let mut audio = crate::media::audio::Audio::open(&output)?;
+                let mut audio = Audio::open(&output)?;
                 // A cancelled startup must not subsequently open a microphone.
                 if !matches!(stopping.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                     return Ok(());
                 }
                 let (sender, mut packets) = tokio::sync::mpsc::channel(8);
-                audio.microphone_gain(worker_levels.gain_percent.load(Ordering::Relaxed) as u16);
-                audio.set_voice_activation(
-                    crate::media::voice_activation::VoiceActivation::decode(
-                        worker_levels.voice_activation.load(Ordering::Relaxed),
-                    ),
-                );
+                worker_levels.apply(&audio);
                 audio.microphone(sender, &input, true)?;
                 audio.muted.store(false, Ordering::Relaxed);
                 let started = Instant::now();
@@ -101,13 +115,7 @@ impl MicrophoneCheck {
                     if let Ok(error) = audio.errors.try_recv() {
                         anyhow::bail!(error);
                     }
-                    audio
-                        .microphone_gain(worker_levels.gain_percent.load(Ordering::Relaxed) as u16);
-                    audio.set_voice_activation(
-                        crate::media::voice_activation::VoiceActivation::decode(
-                            worker_levels.voice_activation.load(Ordering::Relaxed),
-                        ),
-                    );
+                    worker_levels.apply(&audio);
                     if audio.input_clipped.swap(false, Ordering::Relaxed) {
                         worker_levels.clipped.store(true, Ordering::Relaxed);
                     }
@@ -157,13 +165,15 @@ impl MicrophoneCheck {
             .gain_percent
             .store(percent.min(200) as u32, Ordering::Relaxed);
     }
-    pub fn set_voice_activation(
-        &self,
-        activation: crate::media::voice_activation::VoiceActivation,
-    ) {
+    pub fn set_voice_activation(&self, activation: VoiceActivation) {
         self.levels
             .voice_activation
             .store(activation.encode(), Ordering::Relaxed);
+    }
+    pub fn set_noise_suppression(&self, level: NoiseSuppression) {
+        self.levels
+            .noise_suppression
+            .store(level as u8, Ordering::Relaxed);
     }
     pub fn take_clipped(&self) -> bool {
         self.levels.clipped.swap(false, Ordering::Relaxed)
@@ -217,6 +227,7 @@ mod tests {
             Duration::from_millis(500),
             100,
             Default::default(),
+            NoiseSuppression::Off,
         );
         let levels = check.levels.clone();
         let started = Instant::now();
@@ -246,6 +257,7 @@ mod tests {
             Duration::from_secs(30),
             100,
             Default::default(),
+            NoiseSuppression::Off,
         );
         let levels = check.levels.clone();
         let started = Instant::now();

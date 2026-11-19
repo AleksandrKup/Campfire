@@ -21,6 +21,7 @@ mod voice_settings;
 mod tests;
 
 use crate::call_states::CallTarget;
+use crate::media::audio::NoiseSuppression;
 use crate::networking::room::{Invite, Member};
 use crate::storage::DataPaths;
 use crate::ui::settings::SettingsPage;
@@ -68,6 +69,7 @@ pub(crate) struct Settings {
     output_device: String,
     microphone_gain_percent: u16,
     echo_cancellation: bool,
+    noise_suppression: NoiseSuppression,
     voice_activation: crate::media::voice_activation::VoiceActivation,
     push_to_talk: bool,
     talk_shortcut: crate::talk_shortcut::TalkShortcut,
@@ -107,6 +109,7 @@ impl Default for Settings {
             output_device: String::new(),
             microphone_gain_percent: 100,
             echo_cancellation: false,
+            noise_suppression: NoiseSuppression::Off,
             voice_activation: crate::media::voice_activation::VoiceActivation::default(),
             push_to_talk: false,
             talk_shortcut: crate::talk_shortcut::TalkShortcut::default(),
