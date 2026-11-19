@@ -1,6 +1,21 @@
 use super::{Settings, load_settings};
 
 #[test]
+fn room_nicknames_survive_profile_reload_without_changing_global_name() {
+    let settings: Settings = serde_json::from_str(
+        r#"{"name":"Общее имя","room_nicknames":{"room-a":"Костёр","room-b":"Игра"}}"#,
+    )
+    .unwrap();
+    let restored: Settings =
+        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert_eq!(restored.room_display_name(Some("room-a")), "Костёр");
+    assert_eq!(restored.room_display_name(Some("room-b")), "Игра");
+    assert_eq!(restored.room_display_name(Some("room-c")), "Общее имя");
+    assert_eq!(restored.room_display_name(None), "Общее имя");
+    assert_eq!(restored.name, "Общее имя");
+}
+
+#[test]
 #[ignore = "Explicit synthetic call grid; no microphone, screen capture or room connection"]
 fn call_tile_layout_ui_fixture() -> anyhow::Result<()> {
     use eframe::egui;

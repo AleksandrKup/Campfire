@@ -17,6 +17,90 @@ fn text_command(text: impl Into<String>) -> Command {
         reply_to: None,
     }
 }
+
+#[test]
+fn live_room_nickname_updates_the_authenticated_member_and_new_messages() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("room-nickname-{}", random_id()));
+    for profile in ["host", "guest"] {
+        std::fs::create_dir_all(root.join(profile)).unwrap();
+    }
+    let host = start(root.join("host"), "Host".into(), None, true);
+    let Event::Ready { invite, .. } =
+        event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    let guest = start(root.join("guest"), "Guest".into(), Some(invite), true);
+    let Event::Ready {
+        own_id: guest_id, ..
+    } = event_matching(&guest, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    event_matching(
+        &host,
+        |event| matches!(event, Event::Members(members) if members.len() == 2),
+    );
+    guest
+        .commands
+        .blocking_send(Command::Presence(Presence {
+            display_name: Some("  Игровой друг\n  ".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+    let Event::Members(members) = event_matching(
+        &host,
+        |event| matches!(event, Event::Members(members) if members.iter().any(|member| member.address.id.to_string() == guest_id && member.name == "Игровой друг")),
+    ) else {
+        unreachable!()
+    };
+    assert!(members.iter().any(|member| member.name == "Host"));
+    guest
+        .commands
+        .blocking_send(text_command("После смены ника"))
+        .unwrap();
+    let Event::Message(message) = event_matching(
+        &host,
+        |event| matches!(event, Event::Message(message) if message.text == "После смены ника"),
+    ) else {
+        unreachable!()
+    };
+    assert_eq!(message.name, "Игровой друг");
+    assert_eq!(message.author, guest_id);
+    guest
+        .commands
+        .blocking_send(Command::Presence(Presence {
+            display_name: Some("Guest".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+    event_matching(
+        &host,
+        |event| matches!(event, Event::Members(members) if members.iter().any(|member| member.address.id.to_string() == guest_id && member.name == "Guest")),
+    );
+    drop(guest);
+    drop(host);
+    std::thread::sleep(Duration::from_millis(100));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn room_display_names_bound_unicode_and_ignore_control_characters() {
+    assert_eq!(normalized_display_name(" \r\n\t "), None);
+    let name = normalized_display_name(&"ё\n".repeat(90)).unwrap();
+    assert_eq!(name.chars().count(), 40);
+    assert!(!name.chars().any(char::is_control));
+    let presence: Presence = serde_json::from_str(r#"{"voice":true}"#).unwrap();
+    assert!(presence.display_name.is_none());
+    assert!(
+        serde_json::to_value(Presence::default())
+            .unwrap()
+            .get("display_name")
+            .is_none()
+    );
+}
 #[test]
 fn readable_member_address_preserves_room_wire_format() {
     let address = EndpointAddr::new(SecretKey::generate().public());

@@ -138,9 +138,10 @@ impl Campfire {
         self.room.pending_name = name;
         self.chat.clear_history();
         self.save_settings();
+        let room_id = invite.as_ref().map(Invite::room_id);
         self.room.handle = Some(room::start(
             self.paths.settings.clone(),
-            self.settings.name.trim().to_owned(),
+            self.settings.room_display_name(room_id.as_deref()),
             invite,
             false,
         ));
