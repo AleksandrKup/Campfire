@@ -499,31 +499,7 @@ impl Campfire {
     }
 
     pub(super) fn incoming_dialogs(&mut self, context: &egui::Context) {
-        if let Some((_, profile)) = &self.friend_request {
-            let name = profile.name.clone();
-            let mut open = true;
-            egui::Window::new("Запрос в друзья")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .default_width(370.0)
-                .show(context, |interface| {
-                    interface.label(format!("{name} хочет добавить тебя в друзья"));
-                    interface.add_space(12.0);
-                    interface.horizontal(|interface| {
-                        if interface.button("Принять").clicked() {
-                            self.actions.push(Action::AcceptFriend);
-                        }
-                        if interface.button("Отклонить").clicked() {
-                            self.actions.push(Action::DeclineFriend);
-                        }
-                    });
-                });
-            if !open {
-                self.actions.push(Action::DeclineFriend);
-            }
-        }
+        self.draw_friend_request_dialog(context);
         if let Some(call) = &self.call.incoming_call {
             let name = call.name.clone();
             let room = call

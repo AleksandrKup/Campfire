@@ -134,8 +134,13 @@ pub(super) enum RoomMessage {
     Presence(Presence),
     Contact(EndpointAddr),
     FriendRequest(crate::networking::contacts::Friend),
-    FriendAccepted(crate::networking::contacts::Friend),
-    FriendDeclined,
+    FriendAccepted {
+        request_token: String,
+        profile: crate::networking::contacts::Friend,
+    },
+    FriendDeclined(String),
+    FriendCancelled(String),
+    FriendDecisionAck(String),
     Ring,
     CallSignal(CallSignal),
 }

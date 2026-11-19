@@ -210,50 +210,11 @@ impl Campfire {
                         })?;
                         self.save_settings();
                     }
-                    Action::AddFriend(peer) => {
-                        anyhow::ensure!(
-                            !self.settings.blocks_room_peer(&peer),
-                            "Сначала разблокируйте контакт в списке друзей"
-                        );
-                        use base64::Engine;
-                        let token = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                            .encode(rand::random::<[u8; 32]>());
-                        let profile = self.own_contact(token.clone())?;
-                        if let Some(handle) = &self.room.handle {
-                            handle.commands.try_send(Command::FriendRequest {
-                                peer: peer.clone(),
-                                profile,
-                            })?;
-                            self.pending_friends.insert(peer, token);
-                            self.status = "Запрос в друзья отправлен".into();
-                        }
-                    }
-                    Action::AcceptFriend => {
-                        if let Some((peer, profile)) = self.friend_request.take() {
-                            anyhow::ensure!(
-                                !self
-                                    .settings
-                                    .blocked_contacts
-                                    .contains_key(&profile.address.id.to_string())
-                                    && !self.settings.blocks_room_peer(&peer),
-                                "Контакт заблокирован"
-                            );
-                            let own = self.own_contact(profile.token.clone())?;
-                            if let Some(handle) = &self.room.handle {
-                                handle
-                                    .commands
-                                    .try_send(Command::FriendAccepted { peer, profile: own })?;
-                            }
-                            self.store_friend(profile);
-                        }
-                    }
-                    Action::DeclineFriend => {
-                        if let Some((peer, _)) = self.friend_request.take()
-                            && let Some(handle) = &self.room.handle
-                        {
-                            let _ = handle.commands.try_send(Command::FriendDeclined { peer });
-                        }
-                    }
+                    Action::AddFriend(peer) => self.start_friend_request(&peer)?,
+                    Action::AcceptFriend => self.decide_friend_request(true)?,
+                    Action::DeclineFriend => self.decide_friend_request(false)?,
+                    Action::ShowFriendRequest(id) => self.friend_request = Some(id),
+                    Action::CancelFriendRequest(id) => self.cancel_friend_request(&id),
                     Action::CallRoom => {
                         if self.call.queued_room_call.is_none()
                             && !self

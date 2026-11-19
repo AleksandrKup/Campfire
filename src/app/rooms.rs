@@ -151,6 +151,8 @@ impl Campfire {
     }
 
     pub(super) fn leave_room(&mut self) {
+        self.request_deliveries.clear();
+        self.friend_request = None;
         self.remember_draft();
         self.chat.close_room();
         self.profile_card = None;

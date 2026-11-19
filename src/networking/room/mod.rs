@@ -23,7 +23,7 @@ pub use invitations::InvitationLifetime;
 use protocol::RoomMessage;
 pub(crate) use protocol::normalized_display_name;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
-const ALPN: &[u8] = b"campfire/room/5";
+const ALPN: &[u8] = b"campfire/room/6";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -57,10 +57,20 @@ pub enum Command {
     },
     FriendAccepted {
         peer: String,
+        request_token: String,
         profile: crate::networking::contacts::Friend,
     },
     FriendDeclined {
         peer: String,
+        request_token: String,
+    },
+    FriendCancelled {
+        peer: String,
+        request_token: String,
+    },
+    FriendDecisionAck {
+        peer: String,
+        request_token: String,
     },
     Ring {
         call_id: String,
@@ -109,6 +119,7 @@ pub enum Event {
     },
     FriendAccepted {
         peer: String,
+        request_token: String,
         profile: crate::networking::contacts::Friend,
     },
     Ring {
@@ -126,6 +137,15 @@ pub enum Event {
     },
     FriendDeclined {
         peer: String,
+        request_token: String,
+    },
+    FriendCancelled {
+        peer: String,
+        request_token: String,
+    },
+    FriendDecisionAck {
+        peer: String,
+        request_token: String,
     },
 }
 pub struct RoomHandle {

@@ -263,14 +263,24 @@ pub(super) async fn run_room_service(
                         let _ = sender.try_send(RoomMessage::FriendRequest(profile));
                     }
                 }
-                Some(Command::FriendAccepted { peer, profile }) => {
+                Some(Command::FriendAccepted { peer, request_token, profile }) => {
                     if let Some((_, _, sender)) = peers.get(&peer) {
-                        let _ = sender.try_send(RoomMessage::FriendAccepted(profile));
+                        let _ = sender.try_send(RoomMessage::FriendAccepted { request_token, profile });
                     }
                 }
-                Some(Command::FriendDeclined { peer }) => {
+                Some(Command::FriendDeclined { peer, request_token }) => {
                     if let Some((_, _, sender)) = peers.get(&peer) {
-                        let _ = sender.try_send(RoomMessage::FriendDeclined);
+                        let _ = sender.try_send(RoomMessage::FriendDeclined(request_token));
+                    }
+                }
+                Some(Command::FriendCancelled { peer, request_token }) => {
+                    if let Some((_, _, sender)) = peers.get(&peer) {
+                        let _ = sender.try_send(RoomMessage::FriendCancelled(request_token));
+                    }
+                }
+                Some(Command::FriendDecisionAck { peer, request_token }) => {
+                    if let Some((_, _, sender)) = peers.get(&peer) {
+                        let _ = sender.try_send(RoomMessage::FriendDecisionAck(request_token));
                     }
                 }
                 Some(Command::Ring { call_id }) => {
@@ -557,9 +567,10 @@ pub(super) async fn run_room_service(
                         let _ = events.send(Event::FriendRequest { peer: id, profile });
                     }
                 }
-                InternalRoomEvent::Received(id, RoomMessage::FriendAccepted(mut profile)) => {
+                InternalRoomEvent::Received(id, RoomMessage::FriendAccepted { request_token, mut profile }) => {
                     if let Some((member, _, _)) = peers.get(&id)
                         && profile.token.len() == 43
+                        && request_token.len() == 43
                         && member
                             .contact
                             .as_ref()
@@ -567,7 +578,7 @@ pub(super) async fn run_room_service(
                     {
                         profile.name = member.name.clone();
                         profile.room_peer = id.clone();
-                        let _ = events.send(Event::FriendAccepted { peer: id, profile });
+                        let _ = events.send(Event::FriendAccepted { peer: id, request_token, profile });
                     }
                 }
                 InternalRoomEvent::Received(id, RoomMessage::Ring) => {
@@ -587,8 +598,20 @@ pub(super) async fn run_room_service(
                         let _ = events.send(event);
                     }
                 }
-                InternalRoomEvent::Received(id, RoomMessage::FriendDeclined) => {
-                    let _ = events.send(Event::FriendDeclined { peer: id });
+                InternalRoomEvent::Received(id, RoomMessage::FriendDeclined(request_token)) => {
+                    if request_token.len() == 43 {
+                        let _ = events.send(Event::FriendDeclined { peer: id, request_token });
+                    }
+                }
+                InternalRoomEvent::Received(id, RoomMessage::FriendCancelled(request_token)) => {
+                    if request_token.len() == 43 {
+                        let _ = events.send(Event::FriendCancelled { peer: id, request_token });
+                    }
+                }
+                InternalRoomEvent::Received(id, RoomMessage::FriendDecisionAck(request_token)) => {
+                    if request_token.len() == 43 {
+                        let _ = events.send(Event::FriendDecisionAck { peer: id, request_token });
+                    }
                 }
                 InternalRoomEvent::Received(id, RoomMessage::Roster(members))
                     if id == invite.host.id.to_string() && !is_host =>

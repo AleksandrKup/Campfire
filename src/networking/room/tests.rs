@@ -532,6 +532,7 @@ fn room_friend_requests_presence_and_ringing() {
     bob.commands
         .blocking_send(Command::FriendAccepted {
             peer: alice_id.clone(),
+            request_token: token.clone(),
             profile: crate::networking::contacts::Friend {
                 name: "Spoofed".into(),
                 address: bob_contact,
@@ -540,14 +541,71 @@ fn room_friend_requests_presence_and_ringing() {
             },
         })
         .unwrap();
-    let Event::FriendAccepted { peer, profile } = event_matching(&alice, |event| {
+    let Event::FriendAccepted {
+        peer,
+        request_token,
+        profile,
+    } = event_matching(&alice, |event| {
         matches!(event, Event::FriendAccepted { .. })
-    }) else {
+    })
+    else {
         unreachable!()
     };
     assert_eq!(peer, bob_id);
     assert_eq!(profile.name, "Bob");
     assert_eq!(profile.token, token);
+    assert_eq!(request_token, token);
+    alice
+        .commands
+        .blocking_send(Command::FriendCancelled {
+            peer: bob_id.clone(),
+            request_token: token.clone(),
+        })
+        .unwrap();
+    let Event::FriendCancelled {
+        peer,
+        request_token,
+    } = event_matching(&bob, |event| matches!(event, Event::FriendCancelled { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(peer, alice_id);
+    assert_eq!(request_token, token);
+    bob.commands
+        .blocking_send(Command::FriendDeclined {
+            peer: alice_id.clone(),
+            request_token: token.clone(),
+        })
+        .unwrap();
+    let Event::FriendDeclined {
+        peer,
+        request_token,
+    } = event_matching(&alice, |event| {
+        matches!(event, Event::FriendDeclined { .. })
+    })
+    else {
+        unreachable!()
+    };
+    assert_eq!(peer, bob_id);
+    assert_eq!(request_token, token);
+    alice
+        .commands
+        .blocking_send(Command::FriendDecisionAck {
+            peer: bob_id.clone(),
+            request_token: token.clone(),
+        })
+        .unwrap();
+    let Event::FriendDecisionAck {
+        peer,
+        request_token,
+    } = event_matching(&bob, |event| {
+        matches!(event, Event::FriendDecisionAck { .. })
+    })
+    else {
+        unreachable!()
+    };
+    assert_eq!(peer, alice_id);
+    assert_eq!(request_token, token);
     alice
         .commands
         .blocking_send(Command::Ring {

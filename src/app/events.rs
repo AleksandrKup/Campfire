@@ -303,33 +303,13 @@ impl Campfire {
                     self.chat.file_verifications.insert(id, status);
                 }
                 Event::FriendRequest { peer, profile } => {
-                    if self
-                        .settings
-                        .blocked_contacts
-                        .contains_key(&profile.address.id.to_string())
-                        || self.settings.blocks_room_peer(&peer)
-                    {
-                        if let Some(handle) = &self.room.handle {
-                            let _ = handle.commands.try_send(Command::FriendDeclined { peer });
-                        }
-                        continue;
-                    }
-                    if !self
-                        .settings
-                        .friends
-                        .iter()
-                        .any(|friend| friend.address.id == profile.address.id)
-                    {
-                        self.friend_request = Some((peer, profile));
-                    }
+                    self.receive_friend_request(peer, profile)
                 }
-                Event::FriendAccepted { peer, profile } => {
-                    if self.pending_friends.get(&peer) == Some(&profile.token) {
-                        self.pending_friends.remove(&peer);
-                        self.store_friend(profile);
-                        self.status = "Друг добавлен".into();
-                    }
-                }
+                Event::FriendAccepted {
+                    peer,
+                    request_token,
+                    profile,
+                } => self.receive_friend_acceptance(&peer, &request_token, profile),
                 Event::Ring {
                     peer,
                     name,
@@ -366,10 +346,18 @@ impl Campfire {
                         );
                     }
                 }
-                Event::FriendDeclined { peer } => {
-                    self.pending_friends.remove(&peer);
-                    self.status = "Запрос в друзья отклонён".into();
-                }
+                Event::FriendDeclined {
+                    peer,
+                    request_token,
+                } => self.receive_friend_decision(&peer, &request_token, false),
+                Event::FriendCancelled {
+                    peer,
+                    request_token,
+                } => self.receive_friend_decision(&peer, &request_token, true),
+                Event::FriendDecisionAck {
+                    peer,
+                    request_token,
+                } => self.receive_friend_decision_ack(&peer, &request_token),
             }
         }
         if self.room.presence_tick.elapsed() >= Duration::from_millis(100) {
