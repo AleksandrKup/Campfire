@@ -1,14 +1,13 @@
 use super::Campfire;
 use crate::call_states::{CallOutcome, CallTarget};
-use crate::networking::room::{self, ChatMessage, Command, Event, Presence};
-use std::fs::OpenOptions;
-use std::io::Write;
+use crate::networking::room::{self, Command, Event, Presence};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 impl Campfire {
     pub(super) fn poll_events(&mut self) {
         self.poll_contacts();
+        self.poll_history_retention();
         self.apply_audio_device_preferences();
         self.poll_pending_share();
         if let Some(receiver) = &self.source_loading
@@ -151,33 +150,8 @@ impl Campfire {
                     {
                         self.status = error.to_string();
                     }
-                    if let Some(id) = &self.room.id {
-                        match std::fs::read_to_string(self.paths.chats.join(format!("{id}.jsonl")))
-                        {
-                            Ok(text) => {
-                                for line in text.lines() {
-                                    if let Ok(message) = serde_json::from_str::<ChatMessage>(line)
-                                        && self.chat.seen.insert(message.id.clone())
-                                    {
-                                        if message.author != self.room.own_id
-                                            && let Some(attachment) = &message.attachment
-                                            && let Some(path) =
-                                                crate::networking::files::existing_download(
-                                                    &self.paths.files,
-                                                    attachment,
-                                                )
-                                        {
-                                            self.chat
-                                                .downloaded
-                                                .insert(attachment.id.clone(), path);
-                                        }
-                                        self.chat.messages.push(message);
-                                    }
-                                }
-                            }
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                            Err(_) => self.status = "Не удалось прочитать историю сообщений".into(),
-                        }
+                    if let Some(id) = self.room.id.clone() {
+                        self.load_room_history(&id);
                     }
                 }
                 Event::ConnectionStatus(status) => {
@@ -266,21 +240,16 @@ impl Campfire {
                     {
                         self.status.clear();
                     }
-                    if let Some(room) = &self.room.id {
-                        let result = (|| -> anyhow::Result<()> {
-                            let mut file = OpenOptions::new()
-                                .create(true)
-                                .append(true)
-                                .open(self.paths.chats.join(format!("{room}.jsonl")))?;
-                            serde_json::to_writer(&mut file, &message)?;
-                            file.write_all(b"\n")?;
-                            Ok(())
-                        })();
-                        if let Err(error) = result {
-                            eprintln!("history: {error:#}");
-                            self.status = "Не удалось сохранить сообщение".into();
-                        }
+                    let received_at = room::timestamp();
+                    if let Some(room) = &self.room.id
+                        && let Err(error) = self.history_storage.append(room, &message, received_at)
+                    {
+                        eprintln!("history: {error:#}");
+                        self.status = "Не удалось сохранить сообщение".into();
                     }
+                    self.chat
+                        .received_at
+                        .insert(crate::history::MessageKey::from(&message), received_at);
                     self.chat.messages.push(message);
                 }
                 Event::Status(status) => self.status = status,

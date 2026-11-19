@@ -10,8 +10,10 @@ use std::{
 };
 
 pub(super) struct ChatState {
+    pub(super) history_room: Option<String>,
     pub(super) messages: Vec<ChatMessage>,
     pub(super) seen: HashSet<String>,
+    pub(super) received_at: HashMap<crate::history::MessageKey, u64>,
     pub(super) downloaded: HashMap<String, std::path::PathBuf>,
     pub(super) downloads:
         HashMap<String, Arc<crate::networking::files::progress::TransferProgress>>,
@@ -26,10 +28,59 @@ pub(super) struct ChatState {
 }
 
 impl ChatState {
+    pub(super) fn discard_old_history(&mut self, cutoff: u64) {
+        let received_at = &self.received_at;
+        self.messages.retain(|message| {
+            received_at
+                .get(&crate::history::MessageKey::from(message))
+                .copied()
+                .unwrap_or(message.timestamp)
+                >= cutoff
+        });
+        let retained_keys: HashSet<_> = self
+            .messages
+            .iter()
+            .map(crate::history::MessageKey::from)
+            .collect();
+        self.received_at
+            .retain(|key, _| retained_keys.contains(key));
+        let retained_ids: HashSet<_> = self
+            .messages
+            .iter()
+            .map(|message| message.id.as_str())
+            .collect();
+        self.seen.retain(|id| retained_ids.contains(id.as_str()));
+        if self.reply_to.as_ref().is_some_and(|reference| {
+            !self
+                .messages
+                .iter()
+                .any(|message| reference.key() == (message.author.as_str(), message.id.as_str()))
+        }) {
+            self.reply_to = None;
+        }
+        if self
+            .message_scroll_target
+            .as_ref()
+            .is_some_and(|id| !retained_ids.contains(id.as_str()))
+        {
+            self.message_scroll_target = None;
+        }
+        if self
+            .message_highlight
+            .as_ref()
+            .is_some_and(|(id, _)| !retained_ids.contains(id.as_str()))
+        {
+            self.message_highlight = None;
+        }
+        self.history_search.reset_room();
+        self.attachments.reset_room();
+    }
     pub(super) fn new(media_directory: std::path::PathBuf) -> Self {
         Self {
+            history_room: None,
             messages: vec![],
             seen: HashSet::new(),
+            received_at: HashMap::new(),
             downloaded: HashMap::new(),
             downloads: HashMap::new(),
             file_verifications: HashMap::new(),
@@ -44,8 +95,10 @@ impl ChatState {
     }
 
     pub(super) fn clear_history(&mut self) {
+        self.history_room = None;
         self.messages.clear();
         self.seen.clear();
+        self.received_at.clear();
         self.downloaded.clear();
         self.downloads.clear();
         self.file_verifications.clear();
