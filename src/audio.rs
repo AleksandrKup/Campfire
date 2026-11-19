@@ -13,7 +13,7 @@ use std::{
 };
 use tokio::sync::mpsc;
 const VOICE_SAMPLE_RATE: u32 = 16_000;
-const VOICE_SAMPLES_PER_PACKET: usize = 320;
+const VOICE_SAMPLES_PER_PACKET: usize = crate::voice_buffer::VOICE_PACKET_SAMPLES;
 struct PlaybackChannel {
     samples: VecDeque<[f32; 2]>,
     current: [f32; 2],
@@ -22,6 +22,7 @@ struct PlaybackChannel {
     phase: f64,
     rate: u32,
     gain: f32,
+    voice_buffer: Option<crate::voice_buffer::VoiceBuffer>,
 }
 impl Default for PlaybackChannel {
     fn default() -> Self {
@@ -33,6 +34,7 @@ impl Default for PlaybackChannel {
             phase: 0.0,
             rate: VOICE_SAMPLE_RATE,
             gain: 1.0,
+            voice_buffer: None,
         }
     }
 }
@@ -46,6 +48,7 @@ impl PlaybackChannel {
         if self.gain == 0.0 {
             self.samples.clear();
             self.current = [0.0; 2];
+            self.voice_buffer = None;
         }
     }
 }
@@ -255,9 +258,18 @@ impl Audio {
         }
         if voice.session != session {
             voice.samples.clear();
+            voice.current = [0.0; 2];
+            voice.voice_buffer = None;
             voice.sequence = None;
             voice.phase = 0.0;
             voice.session = session;
+        }
+        if voice_gain.is_some() {
+            voice
+                .voice_buffer
+                .get_or_insert_with(Default::default)
+                .insert(sequence, samples.collect(), std::time::Instant::now());
+            return;
         }
         if let Some(last) = voice.sequence {
             if sequence <= last {
@@ -407,12 +419,19 @@ impl OutputMixer {
             return;
         };
         let deafened = self.deafened.load(Ordering::Relaxed);
+        let now = std::time::Instant::now();
         for frame in data.chunks_exact_mut(self.channels) {
             let mut mixed = [0.0f32; 2];
             for voice in voices.values_mut() {
                 voice.phase += voice.rate as f64 / self.output_rate as f64;
                 while voice.phase >= 1.0 {
                     voice.phase -= 1.0;
+                    if voice.samples.is_empty()
+                        && let Some(buffer) = &mut voice.voice_buffer
+                        && let Some(packet) = buffer.pop_packet(now)
+                    {
+                        voice.samples.extend(packet);
+                    }
                     voice.current = voice.samples.pop_front().unwrap_or([0.0; 2]);
                 }
                 mixed[0] += voice.current[0] * voice.gain;
@@ -457,6 +476,44 @@ pub fn devices() -> (DeviceList, DeviceList) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn output_mixer_drains_voice_buffer_in_order_and_mute_clears_it() {
+        let mut buffer = crate::voice_buffer::VoiceBuffer::default();
+        let start = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        buffer.insert(0, vec![[0.25; 2]; VOICE_SAMPLES_PER_PACKET], start);
+        buffer.insert(
+            1,
+            vec![[0.5; 2]; VOICE_SAMPLES_PER_PACKET],
+            start + std::time::Duration::from_millis(20),
+        );
+        let mixer: Mixer = Arc::new(Mutex::new(HashMap::from([(
+            "friend".into(),
+            PlaybackChannel {
+                voice_buffer: Some(buffer),
+                ..Default::default()
+            },
+        )])));
+        let mut playback = OutputMixer {
+            mixer: mixer.clone(),
+            deafened: Arc::new(AtomicBool::new(false)),
+            output_rate: VOICE_SAMPLE_RATE,
+            channels: 2,
+        };
+        let mut output = vec![0.0; VOICE_SAMPLES_PER_PACKET * 2];
+        playback.render_output(&mut output, |sample| sample);
+        assert!(output.iter().all(|sample| *sample == 0.25));
+        playback.render_output(&mut output, |sample| sample);
+        assert!(output.iter().all(|sample| *sample == 0.5));
+        mixer
+            .lock()
+            .unwrap()
+            .get_mut("friend")
+            .unwrap()
+            .set_gain(0.0);
+        playback.render_output(&mut output, |sample| sample);
+        assert!(output.iter().all(|sample| *sample == 0.0));
+        assert!(mixer.lock().unwrap()["friend"].voice_buffer.is_none());
+    }
     #[test]
     fn friends_can_be_amplified_independently_and_muted_immediately() {
         let mixer: Mixer = Arc::new(Mutex::new(HashMap::new()));
