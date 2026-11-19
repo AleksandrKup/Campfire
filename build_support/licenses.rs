@@ -1,0 +1,78 @@
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, fs, io};
+
+pub fn validate() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = fs::read("assets/licenses/third-party.json")?;
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err(io::Error::other("Notices exceed 32 MiB").into());
+    }
+    let catalog: Value = serde_json::from_slice(&bytes)?;
+    if catalog["schema_version"] != 1
+        || catalog["target"] != std::env::var("TARGET")?
+        || catalog["cargo_lock_sha256"] != format!("{:x}", Sha256::digest(fs::read("Cargo.lock")?))
+    {
+        return Err(io::Error::other(
+            "Notices catalog is stale; run tools/export-third-party-notices.ps1",
+        )
+        .into());
+    }
+    let array = |field: &str| {
+        catalog[field]
+            .as_array()
+            .ok_or_else(|| io::Error::other(format!("Missing notices {field}")))
+    };
+    let mut texts = HashSet::new();
+    for document in array("texts")? {
+        let text = document["text"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("Notice text missing"))?;
+        let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+        if document["sha256"] != digest || !texts.insert(digest) {
+            return Err(io::Error::other("Notice checksum mismatch or duplicate").into());
+        }
+    }
+    let mut references = HashSet::new();
+    for document in array("reference_licenses")? {
+        let text = document["text"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("Reference text missing"))?;
+        if document["sha256"] != format!("{:x}", Sha256::digest(text.as_bytes())) {
+            return Err(io::Error::other("Reference checksum mismatch").into());
+        }
+        references.insert(
+            document["identifier"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("Reference ID missing"))?,
+        );
+    }
+    let mut packages = HashSet::new();
+    for package in array("packages")? {
+        if !packages.insert((package["name"].as_str(), package["version"].as_str())) {
+            return Err(io::Error::other("Duplicate notice package").into());
+        }
+        let notices = package["notices"]
+            .as_array()
+            .ok_or_else(|| io::Error::other("Notices missing"))?;
+        let declared_references = package["reference_license_ids"]
+            .as_array()
+            .ok_or_else(|| io::Error::other("Reference IDs missing"))?;
+        if notices.is_empty() && declared_references.is_empty() {
+            return Err(io::Error::other("Package has no license text").into());
+        }
+        for notice in notices {
+            if !notice["sha256"]
+                .as_str()
+                .is_some_and(|digest| texts.contains(digest))
+            {
+                return Err(io::Error::other("Notice document absent").into());
+            }
+        }
+        for reference in declared_references {
+            if !reference.as_str().is_some_and(|id| references.contains(id)) {
+                return Err(io::Error::other("Reference document absent").into());
+            }
+        }
+    }
+    Ok(())
+}

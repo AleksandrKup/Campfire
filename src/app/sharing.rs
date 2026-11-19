@@ -3,8 +3,19 @@ use crate::media::screen::{PendingSharing, ShareQuality, Sharing, Source};
 use crate::networking::room::Command;
 use bytes::Bytes;
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc::{Sender, error::TrySendError};
 
 const SOURCE_PREPARATION_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn unwatch_needs_retry(commands: &Sender<Command>, peer: &str) -> bool {
+    matches!(
+        commands.try_send(Command::Watch {
+            peer: peer.to_owned(),
+            enabled: false,
+        }),
+        Err(TrySendError::Full(_))
+    )
+}
 
 pub(super) struct PendingShare {
     video: PendingSharing,
@@ -26,8 +37,8 @@ impl Campfire {
         self.update_own_stream_player();
     }
 
-    fn remove_stream_player(&mut self, id: &str) {
-        self.players.remove(id);
+    fn remove_stream_player(&mut self, id: &str) -> bool {
+        let was_playing = self.players.remove(id).is_some();
         self.frames.remove(id);
         if let Some(mut renderer) = self.renderers.remove(id)
             && let Some(graphics_context) = &self.graphics_context
@@ -37,15 +48,16 @@ impl Campfire {
         if self.focus.as_deref() == Some(id) {
             self.focus = None;
         }
+        was_playing
     }
 
     pub(super) fn remove_view(&mut self, id: &str) {
-        self.remove_stream_player(id);
-        if let Some(handle) = &self.room.handle {
-            let _ = handle.commands.try_send(Command::Watch {
-                peer: id.to_owned(),
-                enabled: false,
-            });
+        let was_watching = self.remove_stream_player(id) && id != self.room.own_id;
+        if was_watching
+            && let Some(handle) = &self.room.handle
+            && unwatch_needs_retry(&handle.commands, id)
+        {
+            self.room.pending_unwatches.insert(id.to_owned());
         }
         if let Some(audio) = &self.call.audio {
             audio.stream_volume(id, 0.0);
@@ -70,15 +82,27 @@ impl Campfire {
 
     pub(super) fn watch_stream(&mut self, id: String) -> anyhow::Result<()> {
         self.ensure_audio_output()?;
+        let handle = self
+            .room
+            .handle
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Комната не подключена"))?;
+        handle.commands.try_send(Command::Watch {
+            peer: id.clone(),
+            enabled: true,
+        })?;
+        self.room.pending_unwatches.remove(&id);
         self.ensure_stream_player(id.clone());
-        if let Some(handle) = &self.room.handle {
-            handle.commands.try_send(Command::Watch {
-                peer: id.clone(),
-                enabled: true,
-            })?;
-        }
         self.apply_stream_volume(&id);
         Ok(())
+    }
+
+    pub(super) fn retry_pending_unwatches(&mut self) {
+        if let Some(handle) = &self.room.handle {
+            self.room
+                .pending_unwatches
+                .retain(|peer| unwatch_needs_retry(&handle.commands, peer));
+        }
     }
 
     pub(super) fn apply_stream_volume(&self, id: &str) {

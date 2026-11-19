@@ -21,6 +21,7 @@ mod settings;
 mod share_preview;
 mod sharing;
 mod shortcuts;
+mod stream_viewers;
 mod voice_settings;
 
 mod network_settings;
@@ -308,6 +309,7 @@ pub struct Campfire {
     history_storage: crate::history::HistoryStorage,
     history_retention: history_retention::HistoryRetentionState,
     diagnostic_report: Option<std::path::PathBuf>,
+    notice_browser: crate::third_party_notices::NoticeBrowser,
     profile_backup: profile_backup::ProfileBackup,
     all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch,
     profile_import: profile_import::ProfileImport,
@@ -455,6 +457,7 @@ impl Campfire {
             history_storage,
             history_retention,
             diagnostic_report: None,
+            notice_browser: crate::third_party_notices::NoticeBrowser::default(),
             profile_backup: profile_backup::ProfileBackup::default(),
             all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch::default(),
             profile_import: profile_import::ProfileImport::default(),
