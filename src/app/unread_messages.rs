@@ -6,10 +6,14 @@ mod tests;
 
 impl Campfire {
     pub(super) fn mark_room_read(&mut self, room_id: &str) {
-        let last = (self.chat.history_room.as_deref() == Some(room_id))
-            .then(|| self.chat.messages.last())
-            .flatten();
-        if self.settings.read_markers.read_all(room_id, last) {
+        let changed = if self.chat.history_room.as_deref() == Some(room_id) {
+            self.settings
+                .read_markers
+                .read_all(room_id, self.chat.messages.last())
+        } else {
+            self.settings.read_markers.read_unloaded(room_id)
+        };
+        if changed {
             self.settings_changed_at.get_or_insert_with(Instant::now);
         }
     }
