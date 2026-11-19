@@ -142,6 +142,7 @@ pub enum Command {
         peer: String,
         attachment: crate::files::Attachment,
     },
+    VerifyFile(crate::files::Attachment),
     Stop,
 }
 pub enum Event {
@@ -159,6 +160,10 @@ pub enum Event {
     DownloadStarted {
         id: String,
         progress: std::sync::Arc<crate::file_transfer::TransferProgress>,
+    },
+    FileVerified {
+        id: String,
+        result: Result<(), String>,
     },
     FriendRequest {
         peer: String,
@@ -355,6 +360,9 @@ async fn run_room_service(
     let mut video_links = std::collections::HashMap::new();
     let mut downloads: std::collections::HashMap<String, ActiveDownload> =
         std::collections::HashMap::new();
+    let mut verifications: std::collections::HashMap<String, tokio::task::JoinHandle<()>> =
+        std::collections::HashMap::new();
+    let verification_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
     let files_root = settings
         .parent()
         .context("Не найдена DataCampfire")?
@@ -560,6 +568,23 @@ async fn run_room_service(
                         let _ =
                             events.send(Event::Status("Отправитель файла сейчас не в сети".into()));
                     }
+                }
+                Some(Command::VerifyFile(attachment)) => {
+                    verifications.retain(|_, worker| !worker.is_finished());
+                    if verifications.contains_key(&attachment.id) { continue; }
+                    let id = attachment.id.clone();
+                    let root = files_root.clone();
+                    let events = events.clone();
+                    let slots = verification_slots.clone();
+                    let worker = tokio::spawn(async move {
+                        let result = async {
+                            let _permit = slots.acquire_owned().await?;
+                            crate::files::verify_download(&root, &attachment).await
+                        }.await;
+                        let _ = events.send(Event::FileVerified { id: attachment.id,
+                            result: result.map_err(|error: anyhow::Error| format!("{error:#}")) });
+                    });
+                    verifications.insert(id, worker);
                 }
                 Some(Command::Stop) | None => break,
             },
@@ -809,6 +834,12 @@ async fn run_room_service(
     }
     for download in downloads.values() {
         download.progress.cancel();
+    }
+    for worker in verifications.values() {
+        worker.abort();
+    }
+    for (_, worker) in verifications {
+        let _ = worker.await;
     }
     for (_, download) in downloads {
         let _ = download.worker.await;
@@ -1547,7 +1578,7 @@ mod tests {
             .commands
             .blocking_send(Command::Download {
                 peer: author,
-                attachment,
+                attachment: attachment.clone(),
             })
             .unwrap();
         let mut transfer: Option<std::sync::Arc<crate::file_transfer::TransferProgress>> = None;
@@ -1572,6 +1603,21 @@ mod tests {
                     panic!("{status}")
                 }
                 _ => {}
+            }
+        }
+        handles[1]
+            .commands
+            .blocking_send(Command::VerifyFile(attachment.clone()))
+            .unwrap();
+        loop {
+            if let Event::FileVerified { id, result } = handles[1]
+                .events
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+            {
+                assert_eq!(id, attachment.id);
+                assert!(result.is_ok(), "{result:?}");
+                break;
             }
         }
         let host_id = invite.host.id.to_string();
