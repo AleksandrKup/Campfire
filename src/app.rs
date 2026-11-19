@@ -1,3 +1,4 @@
+use crate::call_states::{CallOutcome, CallPhase, CallSignal, CallTarget};
 use crate::{
     network::{self, ChatMessage, Command, Event, Invite, Member, Presence, RoomHandle},
     storage::DataPaths,
@@ -130,7 +131,7 @@ enum Action {
     Join,
     SelectRoom(usize),
     LeaveRoom,
-    ToggleVoice,
+    JoinVoice,
     EndCall,
     ToggleMute,
     ToggleDeafen,
@@ -154,13 +155,16 @@ enum Action {
     DeclineFriend,
     CallRoom,
     CallFriend(String),
+    CancelInvitation(CallTarget),
+    DismissInvitation(CallTarget),
     AcceptCall,
     DeclineCall,
 }
 struct IncomingCall {
     name: String,
     invite: Option<Invite>,
-    friend: Option<String>,
+    target: CallTarget,
+    call_id: Option<String>,
     expires: Instant,
 }
 type SourceListResult = Result<Vec<(String, crate::screen::Source)>, String>;
@@ -223,7 +227,10 @@ pub struct Campfire {
     friends_page: bool,
     incoming_call: Option<IncomingCall>,
     ring_tick: Instant,
-    pending_call: Option<String>,
+    pending_friend_call: Option<String>,
+    outgoing_calls: crate::call_states::OutgoingCalls,
+    cancelled_incoming: crate::call_states::CancelledIncomingCalls,
+    queued_room_call: Option<String>,
     join_voice_when_ready: bool,
     settings_changed_at: Option<Instant>,
     window_preferences: crate::window_preferences::WindowPreferences,
@@ -370,7 +377,10 @@ impl Campfire {
             friends_page: false,
             incoming_call: None,
             ring_tick: Instant::now() - Duration::from_secs(5),
-            pending_call: None,
+            pending_friend_call: None,
+            outgoing_calls: crate::call_states::OutgoingCalls::default(),
+            cancelled_incoming: crate::call_states::CancelledIncomingCalls::default(),
+            queued_room_call: None,
             join_voice_when_ready: false,
             settings_changed_at: None,
             window_preferences,
@@ -419,7 +429,8 @@ impl Campfire {
     }
     fn join_voice_channel(&mut self) -> anyhow::Result<()> {
         if self.in_voice {
-            self.end_call();
+            self.voice_page = true;
+            self.friends_page = false;
             return Ok(());
         }
         self.ensure_audio_output()?;
@@ -445,6 +456,7 @@ impl Campfire {
         self.remove_view(&own);
     }
     fn end_call(&mut self) {
+        self.cancel_pending_invitations();
         self.talk_gate = crate::talk_shortcut::TalkGate::default();
         self.stop_share();
         self.in_voice = false;
@@ -606,28 +618,236 @@ impl Campfire {
                 self.settings.friends.clone(),
             ));
     }
-    fn answer_call(&mut self, accepted: bool) -> anyhow::Result<()> {
+    fn send_call_outcome(
+        &self,
+        target: &CallTarget,
+        call_id: Option<String>,
+        outcome: CallOutcome,
+    ) -> anyhow::Result<()> {
+        let signal = call_id.map(|call_id| CallSignal { call_id, outcome });
+        match target {
+            CallTarget::Contact(friend) => {
+                self.contacts
+                    .commands
+                    .try_send(crate::contacts::Command::Answer {
+                        friend: friend.clone(),
+                        accepted: outcome == CallOutcome::Accepted,
+                        signal,
+                    })?
+            }
+            CallTarget::RoomPeer(peer) => {
+                if let Some(signal) = signal
+                    && let Some(handle) = &self.handle
+                {
+                    handle.commands.try_send(Command::CallSignal {
+                        peer: peer.clone(),
+                        signal,
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn cancel_pending_invitations(&mut self) {
+        let targets = self
+            .outgoing_calls
+            .entries
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        for target in targets {
+            if let Some(signal) = self.outgoing_calls.cancel(&target) {
+                let _ = self.send_call_outcome(&target, Some(signal.call_id), signal.outcome);
+            }
+        }
+        self.outgoing_calls.entries.clear();
+        if let Some(call) = self.incoming_call.take() {
+            let _ = self.send_call_outcome(&call.target, call.call_id, CallOutcome::Declined);
+        }
+        self.pending_friend_call = None;
+        self.join_voice_when_ready = false;
+        self.queued_room_call = None;
+    }
+    fn answer_call(&mut self, outcome: CallOutcome) -> anyhow::Result<()> {
         let Some(call) = self.incoming_call.take() else {
             return Ok(());
         };
         if let Some(audio) = &self.audio {
             audio.remove_peer("__ring");
         }
-        if let Some(friend) = call.friend {
-            let _ = self
-                .contacts
-                .commands
-                .try_send(crate::contacts::Command::Answer { friend, accepted });
+        if let Err(error) = self.send_call_outcome(&call.target, call.call_id.clone(), outcome) {
+            self.status = error.to_string();
         }
-        if accepted {
+        if outcome == CallOutcome::Accepted {
             if let Some(invite) = call.invite
                 && self.room_id.as_ref() != Some(&invite.room_id())
             {
                 self.connect(Some(invite), None);
                 self.join_voice_when_ready = true;
-            } else if !self.in_voice {
+            } else {
                 self.join_voice_channel()?;
             }
+        }
+        Ok(())
+    }
+    fn receive_call(
+        &mut self,
+        target: CallTarget,
+        name: String,
+        invite: Option<Invite>,
+        call_id: Option<String>,
+    ) {
+        if let Some(id) = &call_id
+            && self
+                .cancelled_incoming
+                .contains(&target, id, Instant::now())
+        {
+            return;
+        }
+        if self.in_voice
+            && invite
+                .as_ref()
+                .is_none_or(|invite| self.room_id.as_ref() == Some(&invite.room_id()))
+        {
+            let _ = self.send_call_outcome(&target, call_id, CallOutcome::Accepted);
+            return;
+        }
+        if let Some(current) = &self.incoming_call
+            && current.target == target
+            && current.call_id == call_id
+        {
+            return;
+        }
+        if self.in_voice
+            || self.incoming_call.is_some()
+            || self
+                .outgoing_calls
+                .entries
+                .values()
+                .any(|call| call.phase.active())
+        {
+            let _ = self.send_call_outcome(&target, call_id, CallOutcome::Busy);
+            return;
+        }
+        self.incoming_call = Some(IncomingCall {
+            name,
+            invite,
+            target,
+            call_id,
+            expires: Instant::now() + Duration::from_secs(30),
+        });
+        self.ring_tick = Instant::now() - Duration::from_secs(5);
+    }
+    fn receive_call_answer(
+        &mut self,
+        target: CallTarget,
+        signal: Option<CallSignal>,
+        accepted: bool,
+    ) {
+        if let Some(signal) = &signal
+            && matches!(
+                signal.outcome,
+                CallOutcome::Cancelled | CallOutcome::Expired
+            )
+        {
+            self.cancelled_incoming.remember(
+                target.clone(),
+                signal.call_id.clone(),
+                Instant::now(),
+            );
+            if self.incoming_call.as_ref().is_some_and(|call| {
+                call.target == target && call.call_id.as_ref() == Some(&signal.call_id)
+            }) {
+                self.incoming_call = None;
+                if let Some(audio) = &self.audio {
+                    audio.remove_peer("__ring");
+                }
+            }
+        }
+        self.outgoing_calls
+            .answer(&target, signal.as_ref(), accepted);
+    }
+    fn clear_disconnected_incoming(&mut self, target: &CallTarget) {
+        if self
+            .incoming_call
+            .as_ref()
+            .is_some_and(|call| &call.target == target)
+        {
+            if let Some(call) = self.incoming_call.take()
+                && let Some(call_id) = call.call_id
+            {
+                self.cancelled_incoming
+                    .remember(target.clone(), call_id, Instant::now());
+            }
+            if let Some(audio) = &self.audio {
+                audio.remove_peer("__ring");
+            }
+        }
+    }
+    fn send_friend_invitation(&mut self, friend: &str) -> anyhow::Result<()> {
+        let target = CallTarget::Contact(friend.into());
+        let Some(call) = self
+            .outgoing_calls
+            .entries
+            .get(&target)
+            .filter(|call| call.phase.active())
+        else {
+            return Ok(());
+        };
+        let call_id = call.call_id.clone();
+        let invite = Invite::parse(&self.invite_output)?;
+        if let Err(error) = self
+            .contacts
+            .commands
+            .try_send(crate::contacts::Command::Call {
+                friend: friend.into(),
+                invite,
+                call_id: Some(call_id.clone()),
+            })
+        {
+            self.outgoing_calls.failed(&target, &call_id);
+            return Err(error.into());
+        }
+        Ok(())
+    }
+    fn call_friend(&mut self, id: String) -> anyhow::Result<()> {
+        let friend = self
+            .settings
+            .friends
+            .iter()
+            .find(|friend| friend.address.id.to_string() == id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Друг не найден"))?;
+        if self.members.iter().any(|member| {
+            member.address.id.to_string() == friend.room_peer && member.presence.voice
+        }) {
+            return self.join_voice_channel();
+        }
+        let target = CallTarget::Contact(id.clone());
+        if self.outgoing_calls.active(&target) {
+            self.voice_page = true;
+            return Ok(());
+        }
+        anyhow::ensure!(
+            self.friend_online.get(&id) == Some(&true),
+            "Друг сейчас не в сети"
+        );
+        anyhow::ensure!(
+            self.pending_friend_call.is_none(),
+            "Комната для звонка ещё подключается"
+        );
+        let call_id = network::random_id();
+        if self.room_id.is_none() {
+            self.connect(None, Some(format!("Звонок с {}", friend.name)));
+            self.outgoing_calls
+                .start(target, friend.name, call_id, Instant::now(), None);
+            self.pending_friend_call = Some(id);
+            self.join_voice_when_ready = true;
+        } else {
+            self.join_voice_channel()?;
+            self.outgoing_calls
+                .start(target, friend.name, call_id, Instant::now(), None);
+            self.send_friend_invitation(&id)?;
         }
         Ok(())
     }
@@ -647,6 +867,9 @@ impl Campfire {
                     address,
                 } => {
                     self.friend_online.insert(id.clone(), online);
+                    if !online {
+                        self.clear_disconnected_incoming(&CallTarget::Contact(id.clone()));
+                    }
                     let mut changed = false;
                     if let Some(friend) = self
                         .settings
@@ -676,42 +899,33 @@ impl Campfire {
                             ));
                     }
                 }
-                crate::contacts::Event::Call { id, name, invite } => {
-                    if self.in_voice && self.room_id.as_ref() == Some(&invite.room_id()) {
-                        let _ = self
-                            .contacts
-                            .commands
-                            .try_send(crate::contacts::Command::Answer {
-                                friend: id,
-                                accepted: true,
-                            });
-                    } else {
-                        self.incoming_call = Some(IncomingCall {
-                            name,
-                            invite: Some(invite),
-                            friend: Some(id),
-                            expires: Instant::now() + Duration::from_secs(30),
-                        });
-                        self.ring_tick = Instant::now() - Duration::from_secs(5);
+                crate::contacts::Event::Call {
+                    id,
+                    name,
+                    invite,
+                    call_id,
+                } => self.receive_call(CallTarget::Contact(id), name, Some(invite), call_id),
+                crate::contacts::Event::Answer {
+                    id,
+                    accepted,
+                    signal,
+                } => self.receive_call_answer(CallTarget::Contact(id), signal, accepted),
+                crate::contacts::Event::CallDelivered {
+                    id,
+                    call_id,
+                    structured,
+                } => {
+                    let target = CallTarget::Contact(id);
+                    if let Some(signal) =
+                        self.outgoing_calls.delivered(&target, &call_id, structured)
+                    {
+                        let _ =
+                            self.send_call_outcome(&target, Some(signal.call_id), signal.outcome);
                     }
                 }
-                crate::contacts::Event::Answer { id, accepted } => {
-                    let name = self
-                        .settings
-                        .friends
-                        .iter()
-                        .find(|friend| friend.address.id.to_string() == id)
-                        .map(|friend| friend.name.as_str())
-                        .unwrap_or("Друг");
-                    self.status = format!(
-                        "{name} {} вызов",
-                        if accepted {
-                            "принял"
-                        } else {
-                            "отклонил"
-                        }
-                    );
-                }
+                crate::contacts::Event::CallFailed { id, call_id } => self
+                    .outgoing_calls
+                    .failed(&CallTarget::Contact(id), &call_id),
                 crate::contacts::Event::Status(status) => self.status = status,
             }
         }
@@ -720,7 +934,18 @@ impl Campfire {
             .as_ref()
             .is_some_and(|call| Instant::now() >= call.expires)
         {
-            let _ = self.answer_call(false);
+            let _ = self.answer_call(CallOutcome::Expired);
+        }
+        for (target, signal) in self.outgoing_calls.expire(Instant::now()) {
+            let _ = self.send_call_outcome(&target, Some(signal.call_id), signal.outcome);
+        }
+        if self.pending_friend_call.as_ref().is_some_and(|friend| {
+            !self
+                .outgoing_calls
+                .active(&CallTarget::Contact(friend.clone()))
+        }) {
+            self.pending_friend_call = None;
+            self.join_voice_when_ready = false;
         }
         if self.incoming_call.is_some() && self.ring_tick.elapsed() > Duration::from_secs(3) {
             if self.settings.notification_sounds.ringtone
@@ -854,14 +1079,10 @@ impl Campfire {
                             self.status = error.to_string();
                         }
                     }
-                    if let Some(friend) = self.pending_call.take() {
-                        let _ = self
-                            .contacts
-                            .commands
-                            .try_send(crate::contacts::Command::Call {
-                                friend,
-                                invite: invite.clone(),
-                            });
+                    if let Some(friend) = self.pending_friend_call.take()
+                        && let Err(error) = self.send_friend_invitation(&friend)
+                    {
+                        self.status = error.to_string();
                     }
                     if let Some(id) = &self.room_id {
                         match std::fs::read_to_string(self.paths.chats.join(format!("{id}.jsonl")))
@@ -901,6 +1122,12 @@ impl Campfire {
                         .map(|member| member.address.id.to_string())
                         .collect::<Vec<_>>();
                     for id in removed {
+                        let target = CallTarget::RoomPeer(id.clone());
+                        self.clear_disconnected_incoming(&target);
+                        if let Some(call) = self.outgoing_calls.entries.get(&target) {
+                            let call_id = call.call_id.clone();
+                            self.outgoing_calls.failed(&target, &call_id);
+                        }
                         self.remove_view(&id);
                         if let Some(audio) = &self.audio {
                             audio.remove_peer(&id);
@@ -931,6 +1158,25 @@ impl Campfire {
                             sound,
                             self.settings.notification_sounds.volume_percent,
                         );
+                    }
+                    for member in &members {
+                        if member.presence.voice {
+                            let peer = member.address.id.to_string();
+                            self.outgoing_calls.answer(
+                                &CallTarget::RoomPeer(peer.clone()),
+                                None,
+                                true,
+                            );
+                            for friend in &self.settings.friends {
+                                if friend.room_peer == peer {
+                                    self.outgoing_calls.answer(
+                                        &CallTarget::Contact(friend.address.id.to_string()),
+                                        None,
+                                        true,
+                                    );
+                                }
+                            }
+                        }
                     }
                     self.members = members;
                 }
@@ -983,21 +1229,37 @@ impl Campfire {
                         self.status = "Друг добавлен".into();
                     }
                 }
-                Event::Ring { peer, name } => {
-                    if !self.in_voice {
-                        let friend = self
-                            .settings
-                            .friends
-                            .iter()
-                            .find(|friend| friend.room_peer == peer)
-                            .map(|friend| friend.address.id.to_string());
-                        self.incoming_call = Some(IncomingCall {
-                            name,
-                            invite: None,
-                            friend,
-                            expires: Instant::now() + Duration::from_secs(30),
-                        });
-                        self.ring_tick = Instant::now() - Duration::from_secs(5);
+                Event::Ring {
+                    peer,
+                    name,
+                    call_id,
+                } => self.receive_call(CallTarget::RoomPeer(peer), name, None, call_id),
+                Event::CallAnswered { peer, signal } => {
+                    self.receive_call_answer(CallTarget::RoomPeer(peer), Some(signal), false)
+                }
+                Event::OutgoingRoomCall { call_id, targets } => {
+                    if self.queued_room_call.as_ref() != Some(&call_id) {
+                        for member in targets {
+                            let _ = self.send_call_outcome(
+                                &CallTarget::RoomPeer(member.address.id.to_string()),
+                                Some(call_id.clone()),
+                                CallOutcome::Cancelled,
+                            );
+                        }
+                        continue;
+                    }
+                    self.queued_room_call = None;
+                    for member in targets {
+                        let target = CallTarget::RoomPeer(member.address.id.to_string());
+                        self.outgoing_calls.start(
+                            target.clone(),
+                            member.name,
+                            call_id.clone(),
+                            Instant::now(),
+                            Some(member.structured_calls),
+                        );
+                        self.outgoing_calls
+                            .delivered(&target, &call_id, member.structured_calls);
                     }
                 }
                 Event::FriendDeclined { peer } => {
@@ -1055,7 +1317,7 @@ impl Campfire {
                         }
                     }
                     Action::LeaveRoom => self.leave_room(),
-                    Action::ToggleVoice => self.join_voice_channel()?,
+                    Action::JoinVoice => self.join_voice_channel()?,
                     Action::EndCall => self.end_call(),
                     Action::ToggleMute => self.muted = !self.muted,
                     Action::ToggleDeafen => self.deafened = !self.deafened,
@@ -1163,43 +1425,44 @@ impl Campfire {
                         }
                     }
                     Action::CallRoom => {
-                        if !self.in_voice {
+                        if self.queued_room_call.is_none()
+                            && !self.outgoing_calls.entries.iter().any(|(target, call)| {
+                                matches!(target, CallTarget::RoomPeer(_)) && call.phase.active()
+                            })
+                        {
                             self.join_voice_channel()?;
-                        }
-                        if let Some(handle) = &self.handle {
-                            handle.commands.try_send(Command::Ring)?;
-                            self.status = "Звоним участникам комнаты…".into();
-                        }
-                    }
-                    Action::CallFriend(id) => {
-                        anyhow::ensure!(
-                            self.friend_online.get(&id) == Some(&true),
-                            "Друг сейчас не в сети"
-                        );
-                        if self.room_id.is_none() {
-                            let name = self
-                                .settings
-                                .friends
-                                .iter()
-                                .find(|friend| friend.address.id.to_string() == id)
-                                .map(|friend| format!("Звонок с {}", friend.name))
-                                .unwrap_or_else(network::default_room_name);
-                            self.connect(None, Some(name));
-                            self.pending_call = Some(id);
-                            self.join_voice_when_ready = true;
-                        } else {
-                            if !self.in_voice {
-                                self.join_voice_channel()?;
+                            if let Some(handle) = &self.handle {
+                                let call_id = network::random_id();
+                                handle.commands.try_send(Command::Ring {
+                                    call_id: call_id.clone(),
+                                })?;
+                                self.queued_room_call = Some(call_id);
                             }
-                            let invite = Invite::parse(&self.invite_output)?;
-                            self.contacts
-                                .commands
-                                .try_send(crate::contacts::Command::Call { friend: id, invite })?;
-                            self.status = "Звоним другу…".into();
                         }
                     }
-                    Action::AcceptCall => self.answer_call(true)?,
-                    Action::DeclineCall => self.answer_call(false)?,
+                    Action::CallFriend(id) => self.call_friend(id)?,
+                    Action::CancelInvitation(target) => {
+                        if let Some(signal) = self.outgoing_calls.cancel(&target) {
+                            let _ = self.send_call_outcome(
+                                &target,
+                                Some(signal.call_id),
+                                signal.outcome,
+                            );
+                        }
+                        if let CallTarget::Contact(id) = &target
+                            && self.pending_friend_call.as_ref() == Some(id)
+                        {
+                            self.pending_friend_call = None;
+                            self.join_voice_when_ready = false;
+                        }
+                    }
+                    Action::DismissInvitation(target) => {
+                        if !self.outgoing_calls.active(&target) {
+                            self.outgoing_calls.entries.remove(&target);
+                        }
+                    }
+                    Action::AcceptCall => self.answer_call(CallOutcome::Accepted)?,
+                    Action::DeclineCall => self.answer_call(CallOutcome::Declined)?,
                 }
                 Ok(())
             })();
@@ -1507,7 +1770,7 @@ impl Campfire {
                                 self.voice_page = true;
                                 self.friends_page = false;
                                 if !self.in_voice {
-                                    self.actions.push(Action::ToggleVoice);
+                                    self.actions.push(Action::JoinVoice);
                                 }
                             }
                         });
@@ -1836,7 +2099,7 @@ impl Campfire {
                         && self.handle.is_some()
                         && interface.button("Подключиться к голосовой").clicked()
                     {
-                        self.actions.push(Action::ToggleVoice);
+                        self.actions.push(Action::JoinVoice);
                     }
                     interface.label(
                         RichText::new("Можно общаться, играть и показывать экран друзьям")
@@ -2260,6 +2523,40 @@ impl Campfire {
             });
         });
     }
+    fn outgoing_call_dialog(&mut self, context: &egui::Context) {
+        if self.outgoing_calls.entries.is_empty() {
+            return;
+        }
+        egui::Window::new("Приглашения в звонок")
+            .default_width(290.0)
+            .anchor(egui::Align2::RIGHT_TOP, [-18.0, 70.0])
+            .resizable(false)
+            .show(context, |interface| {
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(interface, |interface| {
+                        for (target, call) in &self.outgoing_calls.entries {
+                            interface.label(RichText::new(&call.name).strong());
+                            interface.label(RichText::new(call.phase.label()).color(
+                                match call.phase {
+                                    CallPhase::Accepted => GREEN,
+                                    CallPhase::Unreachable => RED,
+                                    _ => TEXT,
+                                },
+                            ));
+                            if call.phase.active() {
+                                if interface.small_button("Отменить приглашение").clicked()
+                                {
+                                    self.actions.push(Action::CancelInvitation(target.clone()));
+                                }
+                            } else if interface.small_button("Скрыть").clicked() {
+                                self.actions.push(Action::DismissInvitation(target.clone()));
+                            }
+                            interface.separator();
+                        }
+                    });
+            });
+    }
     fn incoming_dialogs(&mut self, context: &egui::Context) {
         if let Some((_, profile)) = &self.friend_request {
             let name = profile.name.clone();
@@ -2445,6 +2742,7 @@ impl Campfire {
     }
     fn dialogs(&mut self, context: &egui::Context) {
         self.incoming_dialogs(context);
+        self.outgoing_call_dialog(context);
         if self.room_dialog {
             let mut open = true;
             egui::Window::new("Добавить комнату")

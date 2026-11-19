@@ -1,3 +1,4 @@
+use crate::call_states::{CallOutcome, CallSignal};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
@@ -57,6 +58,8 @@ impl Invite {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Member {
+    #[serde(default)]
+    pub structured_calls: bool,
     pub name: String,
     #[serde(rename = "addr")]
     pub address: EndpointAddr,
@@ -97,6 +100,7 @@ enum RoomMessage {
     FriendAccepted(crate::contacts::Friend),
     FriendDeclined,
     Ring,
+    CallSignal(CallSignal),
 }
 pub enum Command {
     Text(String),
@@ -118,7 +122,13 @@ pub enum Command {
     FriendDeclined {
         peer: String,
     },
-    Ring,
+    Ring {
+        call_id: String,
+    },
+    CallSignal {
+        peer: String,
+        signal: CallSignal,
+    },
     Download {
         peer: String,
         attachment: crate::files::Attachment,
@@ -148,6 +158,15 @@ pub enum Event {
     Ring {
         peer: String,
         name: String,
+        call_id: Option<String>,
+    },
+    OutgoingRoomCall {
+        call_id: String,
+        targets: Vec<Member>,
+    },
+    CallAnswered {
+        peer: String,
+        signal: CallSignal,
     },
     FriendDeclined {
         peer: String,
@@ -287,6 +306,7 @@ async fn run_room_service(
         let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
     }
     let mut own = Member {
+        structured_calls: true,
         name: name.chars().take(40).collect(),
         address: endpoint.addr(),
         presence: Presence::default(),
@@ -437,9 +457,52 @@ async fn run_room_service(
                         let _ = sender.try_send(RoomMessage::FriendDeclined);
                     }
                 }
-                Some(Command::Ring) => {
-                    for (_, _, sender) in peers.values() {
-                        let _ = sender.try_send(RoomMessage::Ring);
+                Some(Command::Ring { call_id }) => {
+                    if !(CallSignal {
+                        call_id: call_id.clone(),
+                        outcome: CallOutcome::Ringing,
+                    }).is_valid() {
+                        continue;
+                    }
+                    let mut targets = Vec::new();
+                    let mut eligible = 0;
+                    for (member, _, sender) in peers.values() {
+                        if member.presence.voice {
+                            continue;
+                        }
+                        eligible += 1;
+                        let message = if member.structured_calls {
+                            RoomMessage::CallSignal(CallSignal {
+                                call_id: call_id.clone(),
+                                outcome: CallOutcome::Ringing,
+                            })
+                        } else {
+                            RoomMessage::Ring
+                        };
+                        if sender.try_send(message).is_ok() {
+                            targets.push(member.clone());
+                        }
+                    }
+                    if !targets.is_empty() {
+                        let _ = events.send(Event::OutgoingRoomCall { call_id, targets });
+                    } else {
+                        let _ = events.send(Event::OutgoingRoomCall { call_id, targets });
+                        let message = if eligible > 0 {
+                            "Не удалось отправить вызов"
+                        } else if peers.is_empty() {
+                            "В комнате пока нет других участников"
+                        } else {
+                            "Все уже участвуют в звонке"
+                        };
+                        let _ = events.send(Event::Status(message.into()));
+                    }
+                }
+                Some(Command::CallSignal { peer, signal }) => {
+                    if signal.is_valid()
+                        && let Some((member, _, sender)) = peers.get(&peer)
+                        && member.structured_calls
+                    {
+                        let _ = sender.try_send(RoomMessage::CallSignal(signal));
                     }
                 }
                 Some(Command::Download { peer, attachment }) => {
@@ -625,7 +688,16 @@ async fn run_room_service(
                         let _ = events.send(Event::Ring {
                             peer: id,
                             name: member.name.clone(),
+                            call_id: None,
                         });
+                    }
+                }
+                InternalRoomEvent::Received(id, RoomMessage::CallSignal(signal)) => {
+                    if signal.is_valid() && let Some((member, _, _)) = peers.get(&id) {
+                        let event = if signal.outcome == CallOutcome::Ringing {
+                            Event::Ring { peer: id, name: member.name.clone(), call_id: Some(signal.call_id) }
+                        } else { Event::CallAnswered { peer: id, signal } };
+                        let _ = events.send(event);
                     }
                 }
                 InternalRoomEvent::Received(id, RoomMessage::FriendDeclined) => {
@@ -677,6 +749,7 @@ async fn run_room_service(
             _ = refresh.tick() => {
                 if is_host {
                     let mut members = vec![Member {
+            structured_calls: true,
                         name: own.name.clone(),
                         address: endpoint.addr(),
                         presence: own.presence.clone(),
@@ -847,6 +920,7 @@ mod tests {
     fn readable_member_address_preserves_room_wire_format() {
         let address = EndpointAddr::new(SecretKey::generate().public());
         let member = Member {
+            structured_calls: true,
             name: "Test member".into(),
             address: address.clone(),
             presence: Presence::default(),
@@ -857,6 +931,10 @@ mod tests {
         assert!(serialized.get("address").is_none());
         let restored: Member = serde_json::from_value(serialized).unwrap();
         assert_eq!(restored.address, address);
+        let mut legacy = serde_json::to_value(restored).unwrap();
+        legacy.as_object_mut().unwrap().remove("structured_calls");
+        let legacy: Member = serde_json::from_value(legacy).unwrap();
+        assert!(!legacy.structured_calls);
     }
     #[test]
     fn oversized_message_does_not_disconnect_room() {
@@ -930,6 +1008,7 @@ mod tests {
         let hello = |endpoint: &Endpoint, name: &str| RoomMessage::Hello {
             secret: "local room".into(),
             member: Member {
+                structured_calls: true,
                 name: name.into(),
                 address: endpoint.addr(),
                 presence: Presence::default(),
@@ -1141,13 +1220,48 @@ mod tests {
         assert_eq!(peer, bob_id);
         assert_eq!(profile.name, "Bob");
         assert_eq!(profile.token, token);
-        alice.commands.blocking_send(Command::Ring).unwrap();
-        let Event::Ring { name, .. } =
+        alice
+            .commands
+            .blocking_send(Command::Ring {
+                call_id: random_id(),
+            })
+            .unwrap();
+        let Event::Ring { name, call_id, .. } =
             event_matching(&bob, |event| matches!(event, Event::Ring { .. }))
         else {
             unreachable!()
         };
         assert_eq!(name, "Alice");
+        let call_id = call_id.unwrap();
+        let Event::OutgoingRoomCall {
+            targets,
+            call_id: outgoing_id,
+        } = event_matching(&alice, |event| {
+            matches!(event, Event::OutgoingRoomCall { .. })
+        })
+        else {
+            unreachable!()
+        };
+        assert_eq!(outgoing_id, call_id);
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].structured_calls);
+        bob.commands
+            .blocking_send(Command::CallSignal {
+                peer: alice_id.clone(),
+                signal: CallSignal {
+                    call_id: call_id.clone(),
+                    outcome: CallOutcome::Declined,
+                },
+            })
+            .unwrap();
+        let Event::CallAnswered { peer, signal } =
+            event_matching(&alice, |event| matches!(event, Event::CallAnswered { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(peer, bob_id);
+        assert_eq!(signal.call_id, call_id);
+        assert_eq!(signal.outcome, CallOutcome::Declined);
         bob.commands
             .blocking_send(Command::Presence(Presence {
                 voice: true,

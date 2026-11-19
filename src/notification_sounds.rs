@@ -96,6 +96,7 @@ mod tests {
     #[test]
     fn participant_sounds_ignore_speaking_and_batch_roster_changes() {
         let member = |name: &str| Member {
+            structured_calls: true,
             name: name.into(),
             address: iroh::EndpointAddr::new(iroh::SecretKey::generate().public()),
             presence: crate::network::Presence {

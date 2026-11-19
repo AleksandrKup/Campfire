@@ -1,3 +1,4 @@
+use crate::call_states::{CallOutcome, CallSignal};
 use anyhow::{Context, Result, ensure};
 use iroh::{
     Endpoint, EndpointAddr, SecretKey,
@@ -29,10 +30,12 @@ pub enum Command {
     Call {
         friend: String,
         invite: crate::network::Invite,
+        call_id: Option<String>,
     },
     Answer {
         friend: String,
         accepted: bool,
+        signal: Option<CallSignal>,
     },
     Stop,
 }
@@ -48,10 +51,21 @@ pub enum Event {
         id: String,
         name: String,
         invite: crate::network::Invite,
+        call_id: Option<String>,
     },
     Answer {
         id: String,
         accepted: bool,
+        signal: Option<CallSignal>,
+    },
+    CallDelivered {
+        id: String,
+        call_id: String,
+        structured: bool,
+    },
+    CallFailed {
+        id: String,
+        call_id: String,
     },
     Status(String),
 }
@@ -74,9 +88,13 @@ enum ContactMessage {
 struct ContactRequest {
     token: String,
     body: ContactMessage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call_signal: Option<CallSignal>,
 }
 #[derive(Serialize, Deserialize)]
 struct ContactReply {
+    #[serde(default)]
+    structured_calls: bool,
     name: String,
     #[serde(rename = "addr")]
     address: EndpointAddr,
@@ -181,40 +199,58 @@ async fn run_contact_service(
                 Some(Command::Name(name)) => {
                     *profile.write().await = name.chars().take(40).collect()
                 }
-                Some(Command::Call { friend, invite }) => {
-                    if let Some(friend) = friends
-                        .read()
-                        .await
-                        .iter()
+                Some(Command::Call { friend, invite, call_id }) => {
+                    let recipient = friends.read().await.iter()
                         .find(|candidate| candidate.address.id.to_string() == friend)
-                        .cloned()
-                    {
+                        .cloned();
+                    if let Some(friend) = recipient {
                         let endpoint = endpoint.clone();
                         let events = events.clone();
                         tokio::spawn(async move {
-                            if exchange_contact_message(&endpoint, &friend, ContactMessage::Call(invite))
-                                .await
-                                .is_err()
-                            {
-                                let _ = events.send(Event::Status(format!(
-                                    "{} сейчас недоступен",
-                                    friend.name
-                                )));
+                            let signal = call_id.as_ref().map(|call_id| CallSignal {
+                                call_id: call_id.clone(),
+                                outcome: CallOutcome::Ringing,
+                            });
+                            match exchange_contact_message_with_signal(
+                                &endpoint, &friend, ContactMessage::Call(invite), signal,
+                            ).await {
+                                Ok(reply) => {
+                                    if let Some(call_id) = call_id {
+                                        let _ = events.send(Event::CallDelivered {
+                                            id: friend.address.id.to_string(),
+                                            call_id,
+                                            structured: reply.structured_calls,
+                                        });
+                                    }
+                                }
+                                Err(_) => {
+                                    if let Some(call_id) = call_id {
+                                        let _ = events.send(Event::CallFailed {
+                                            id: friend.address.id.to_string(),
+                                            call_id,
+                                        });
+                                    } else {
+                                        let _ = events.send(Event::Status(format!(
+                                            "{} сейчас недоступен", friend.name,
+                                        )));
+                                    }
+                                }
                             }
                         });
+                    } else if let Some(call_id) = call_id {
+                        let _ = events.send(Event::CallFailed { id: friend, call_id });
                     }
                 }
-                Some(Command::Answer { friend, accepted }) => {
-                    if let Some(friend) = friends
-                        .read()
-                        .await
-                        .iter()
+                Some(Command::Answer { friend, accepted, signal }) => {
+                    let recipient = friends.read().await.iter()
                         .find(|candidate| candidate.address.id.to_string() == friend)
-                        .cloned()
-                    {
+                        .cloned();
+                    if let Some(friend) = recipient {
                         let endpoint = endpoint.clone();
                         tokio::spawn(async move {
-                            let _ = exchange_contact_message(&endpoint, &friend, ContactMessage::Answer(accepted)).await;
+                            let _ = exchange_contact_message_with_signal(
+                                &endpoint, &friend, ContactMessage::Answer(accepted), signal,
+                            ).await;
                         });
                     }
                 }
@@ -242,9 +278,22 @@ async fn run_contact_service(
                             })
                             .cloned()
                             .context("Неизвестный друг")?;
+                        if let Some(signal) = &request.call_signal {
+                            ensure!(signal.is_valid(), "Неверный идентификатор вызова");
+                            let consistent = match &request.body {
+                                ContactMessage::Call(_) => signal.outcome == CallOutcome::Ringing,
+                                ContactMessage::Answer(accepted) => {
+                                    signal.outcome != CallOutcome::Ringing
+                                        && *accepted == (signal.outcome == CallOutcome::Accepted)
+                                }
+                                ContactMessage::Ping => false,
+                            };
+                            ensure!(consistent, "Неверное состояние вызова");
+                        }
                         write_contact_message(
                             &mut send_stream,
                             &ContactReply {
+                                structured_calls: true,
                                 name: profile.read().await.clone(),
                                 address: endpoint.addr(),
                             },
@@ -269,12 +318,14 @@ async fn run_contact_service(
                                     id: remote,
                                     name: friend.name,
                                     invite,
+                                    call_id: request.call_signal.map(|signal| signal.call_id),
                                 });
                             }
                             ContactMessage::Answer(accepted) => {
                                 let _ = events.send(Event::Answer {
                                     id: remote,
                                     accepted,
+                                    signal: request.call_signal,
                                 });
                             }
                         }
@@ -338,9 +389,17 @@ async fn exchange_contact_message(
     friend: &Friend,
     body: ContactMessage,
 ) -> Result<ContactReply> {
+    exchange_contact_message_with_signal(endpoint, friend, body, None).await
+}
+async fn exchange_contact_message_with_signal(
+    endpoint: &Endpoint,
+    friend: &Friend,
+    body: ContactMessage,
+    signal: Option<CallSignal>,
+) -> Result<ContactReply> {
     tokio::time::timeout(Duration::from_secs(3), async {
         let connection = endpoint.connect(friend.address.clone(), ALPN).await?;
-        let result = exchange_on_connection(&connection, friend, body).await;
+        let result = exchange_on_connection(&connection, friend, body, signal).await;
         connection.close(0u32.into(), b"done");
         result
     })
@@ -350,6 +409,7 @@ async fn exchange_on_connection(
     connection: &Connection,
     friend: &Friend,
     body: ContactMessage,
+    signal: Option<CallSignal>,
 ) -> Result<ContactReply> {
     let (mut send_stream, mut receive_stream) = connection.open_bi().await?;
     write_contact_message(
@@ -357,6 +417,7 @@ async fn exchange_on_connection(
         &ContactRequest {
             token: friend.token.clone(),
             body,
+            call_signal: signal,
         },
     )
     .await?;
@@ -386,6 +447,42 @@ async fn read_contact_message<T: DeserializeOwned>(stream: &mut RecvStream) -> R
 mod tests {
     use super::*;
     #[test]
+    fn call_metadata_preserves_legacy_contact_messages() {
+        #[derive(Deserialize)]
+        struct LegacyRequest {
+            token: String,
+            body: ContactMessage,
+        }
+        let request = ContactRequest {
+            token: "test-token".into(),
+            body: ContactMessage::Answer(false),
+            call_signal: Some(CallSignal {
+                call_id: crate::network::random_id(),
+                outcome: CallOutcome::Busy,
+            }),
+        };
+        let legacy: LegacyRequest =
+            serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
+        assert_eq!(legacy.token, "test-token");
+        assert!(matches!(legacy.body, ContactMessage::Answer(false)));
+        let request = ContactRequest {
+            token: "test-token".into(),
+            body: ContactMessage::Ping,
+            call_signal: None,
+        };
+        assert!(
+            serde_json::to_value(request)
+                .unwrap()
+                .get("call_signal")
+                .is_none()
+        );
+        let unknown: CallSignal = serde_json::from_value(
+            serde_json::json!({"call_id":crate::network::random_id(),"outcome":"FutureState"}),
+        )
+        .unwrap();
+        assert!(!unknown.is_valid());
+    }
+    #[test]
     fn readable_address_name_preserves_contact_wire_format() {
         let address = EndpointAddr::new(SecretKey::generate().public());
         let friend = Friend {
@@ -400,6 +497,7 @@ mod tests {
         let restored: Friend = serde_json::from_value(serialized).unwrap();
         assert_eq!(restored.address, address);
         let reply = ContactReply {
+            structured_calls: true,
             name: "Test reply".into(),
             address: address.clone(),
         };
@@ -407,6 +505,17 @@ mod tests {
         assert!(serialized.get("addr").is_some());
         let restored: ContactReply = serde_json::from_value(serialized).unwrap();
         assert_eq!(restored.address, address);
+    }
+    fn matching_event(service: &Service, predicate: impl Fn(&Event) -> bool) -> Event {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            if let Ok(event) = service.events.recv_timeout(Duration::from_millis(100))
+                && predicate(&event)
+            {
+                return event;
+            }
+        }
+        panic!("Expected contact event did not arrive");
     }
     fn ready(service: &Service) -> EndpointAddr {
         loop {
@@ -474,7 +583,8 @@ mod tests {
             .commands
             .blocking_send(Command::Call {
                 friend: invite.host.id.to_string(),
-                invite,
+                invite: invite.clone(),
+                call_id: None,
             })
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(6);
@@ -489,6 +599,71 @@ mod tests {
             }
         }
         assert!(rang);
+        for outcome in [
+            CallOutcome::Accepted,
+            CallOutcome::Declined,
+            CallOutcome::Busy,
+            CallOutcome::Expired,
+            CallOutcome::Cancelled,
+        ] {
+            let call_id = crate::network::random_id();
+            alice
+                .commands
+                .blocking_send(Command::Call {
+                    friend: invite.host.id.to_string(),
+                    invite: invite.clone(),
+                    call_id: Some(call_id.clone()),
+                })
+                .unwrap();
+            let Event::Call {
+                id: caller,
+                call_id: Some(received_id),
+                ..
+            } = matching_event(&bob, |event| {
+                matches!(
+                    event,
+                    Event::Call {
+                        call_id: Some(_),
+                        ..
+                    }
+                )
+            })
+            else {
+                unreachable!()
+            };
+            assert_eq!(received_id, call_id);
+            let Event::CallDelivered {
+                call_id: delivered_id,
+                structured,
+                ..
+            } = matching_event(&alice, |event| matches!(event, Event::CallDelivered { .. }))
+            else {
+                unreachable!()
+            };
+            assert!(structured);
+            assert_eq!(delivered_id, call_id);
+            bob.commands
+                .blocking_send(Command::Answer {
+                    friend: caller,
+                    accepted: outcome == CallOutcome::Accepted,
+                    signal: Some(CallSignal {
+                        call_id: call_id.clone(),
+                        outcome,
+                    }),
+                })
+                .unwrap();
+            let Event::Answer {
+                signal: Some(signal),
+                accepted,
+                ..
+            } = matching_event(&alice, |event| matches!(event, Event::Answer { .. }))
+            else {
+                unreachable!()
+            };
+            assert_eq!(signal.call_id, call_id);
+            assert_eq!(signal.outcome, outcome);
+            assert_eq!(accepted, outcome == CallOutcome::Accepted);
+        }
         drop(bob);
         let deadline = Instant::now() + Duration::from_secs(6);
         let mut offline = false;

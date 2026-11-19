@@ -2,6 +2,7 @@
 
 mod app;
 mod audio;
+mod call_states;
 mod chat_drafts;
 mod contacts;
 mod desktop_audio;
