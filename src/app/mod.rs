@@ -69,6 +69,7 @@ pub(crate) struct Settings {
     notification_sounds: crate::notification_sounds::NotificationPreferences,
     name: String,
     input_device: String,
+    profile_presence: crate::profile_presence::ProfilePresence,
     room_nicknames: HashMap<String, String>,
     output_device: String,
     microphone_gain_percent: u16,
@@ -113,6 +114,7 @@ impl Default for Settings {
             notification_sounds: crate::notification_sounds::NotificationPreferences::default(),
             name: String::new(),
             input_device: String::new(),
+            profile_presence: crate::profile_presence::ProfilePresence::default(),
             room_nicknames: HashMap::new(),
             output_device: String::new(),
             microphone_gain_percent: 100,
@@ -145,6 +147,12 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    fn contact_profile(&self) -> crate::networking::contacts::Profile {
+        crate::networking::contacts::Profile {
+            name: self.name.clone(),
+            presence: self.profile_presence.normalized(),
+        }
+    }
     fn room_display_name(&self, room_id: Option<&str>) -> String {
         room_id
             .and_then(|room_id| self.room_nicknames.get(room_id))
@@ -313,10 +321,12 @@ pub struct Campfire {
     contacts: crate::networking::contacts::Service,
     contact_address: Option<iroh::EndpointAddr>,
     friend_online: HashMap<String, bool>,
+    friend_presences: HashMap<String, crate::profile_presence::ProfilePresence>,
     friend_request: Option<String>,
     request_deliveries: HashMap<String, Instant>,
     contact_removal: Option<(String, bool)>,
     contact_list_dirty: bool,
+    contact_profile_dirty: bool,
     friends_page: bool,
     missed_calls_dialog: bool,
     settings_changed_at: Option<Instant>,
@@ -373,7 +383,7 @@ impl Campfire {
         let (input_devices, output_devices) = crate::media::audio::devices();
         let contacts = crate::networking::contacts::start(
             paths.settings.clone(),
-            settings.name.clone(),
+            settings.contact_profile(),
             settings.friends.clone(),
             false,
         );
@@ -452,10 +462,12 @@ impl Campfire {
             contacts,
             contact_address: None,
             friend_online: HashMap::new(),
+            friend_presences: HashMap::new(),
             friend_request: None,
             request_deliveries: HashMap::new(),
             contact_removal: None,
             contact_list_dirty: false,
+            contact_profile_dirty: false,
             friends_page: false,
             missed_calls_dialog: false,
             settings_changed_at: None,

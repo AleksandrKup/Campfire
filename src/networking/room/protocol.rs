@@ -79,6 +79,7 @@ pub struct Member {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Presence {
+    pub profile: crate::profile_presence::ProfilePresence,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     pub voice: bool,

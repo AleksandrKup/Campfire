@@ -46,6 +46,17 @@ impl Campfire {
     }
 
     pub(super) fn poll_contacts(&mut self) {
+        if self.contact_profile_dirty
+            && self
+                .contacts
+                .commands
+                .try_send(crate::networking::contacts::Command::Profile(
+                    self.settings.contact_profile(),
+                ))
+                .is_ok()
+        {
+            self.contact_profile_dirty = false;
+        }
         if self.contact_list_dirty
             && self
                 .contacts
@@ -70,11 +81,18 @@ impl Campfire {
                     online,
                     name,
                     address,
+                    presence,
                 } => {
                     if !self.settings.accepts_contact(&id) {
                         continue;
                     }
-                    self.friend_online.insert(id.clone(), online);
+                    self.friend_online
+                        .insert(id.clone(), presence.visible_to_friends(online));
+                    if online {
+                        self.friend_presences.insert(id.clone(), presence);
+                    } else {
+                        self.friend_presences.remove(&id);
+                    }
                     if !online {
                         self.clear_disconnected_incoming(&CallTarget::Contact(id.clone()));
                     }
@@ -168,6 +186,7 @@ impl Campfire {
             && self.call.ring_tick.elapsed() > Duration::from_secs(3)
         {
             if self.settings.notification_sounds.ringtone
+                && self.settings.profile_presence.mode.allows_ringtone()
                 && self.settings.notification_sounds.volume_percent > 0
                 && self.ensure_audio_output().is_ok()
                 && let Some(audio) = &self.call.audio

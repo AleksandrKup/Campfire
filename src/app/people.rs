@@ -61,14 +61,37 @@ impl Campfire {
                         self.contact_address.as_ref().map(|address| address.id),
                     ));
                 }
-                let presence = if self.call.in_voice {
-                    "В голосовой"
-                } else if self.room.handle.is_some() {
-                    "В сети"
-                } else {
-                    "Не в комнате"
-                };
-                interface.label(RichText::new(presence).size(12.0).color(MUTED));
+                let mode = self.settings.profile_presence.mode;
+                interface.menu_button(
+                    RichText::new(mode.label())
+                        .size(12.0)
+                        .color(crate::ui::presence::color(mode)),
+                    |interface| {
+                        for choice in crate::profile_presence::PresenceMode::ALL {
+                            if interface
+                                .selectable_value(
+                                    &mut self.settings.profile_presence.mode,
+                                    choice,
+                                    choice.label(),
+                                )
+                                .changed()
+                            {
+                                self.settings_changed_at = Some(Instant::now());
+                                interface.close();
+                            }
+                        }
+                        if !self.settings.profile_presence.status.is_empty() {
+                            interface.separator();
+                            interface.label(&self.settings.profile_presence.status);
+                        }
+                        if interface.button("Настроить текст статуса").clicked()
+                        {
+                            self.settings_page = crate::ui::settings::SettingsPage::Profile;
+                            self.settings_dialog = true;
+                            interface.close();
+                        }
+                    },
+                );
             });
         });
         interface.horizontal(|interface| {
@@ -136,22 +159,29 @@ impl Campfire {
                                             contact_identity,
                                         ));
                                 }
-                                let status = if member.presence.sharing {
-                                    "Демонстрирует экран"
+                                let activity = if member.presence.sharing {
+                                    Some("Демонстрирует экран")
                                 } else if member.presence.muted {
-                                    "Микрофон выключен"
+                                    Some("Микрофон выключен")
                                 } else if member.presence.voice {
-                                    "В голосовой комнате"
+                                    Some("В голосовой комнате")
                                 } else {
-                                    "В сети"
+                                    None
                                 };
-                                interface.label(RichText::new(status).size(10.0).color(
-                                    if member.presence.sharing {
-                                        GREEN
-                                    } else {
-                                        MUTED
-                                    },
-                                ));
+                                if let Some(activity) = activity {
+                                    interface.label(RichText::new(activity).size(10.0).color(
+                                        if member.presence.sharing {
+                                            GREEN
+                                        } else {
+                                            MUTED
+                                        },
+                                    ));
+                                }
+                                crate::ui::presence::show(
+                                    interface,
+                                    &member.presence.profile.in_shared_room(),
+                                    true,
+                                );
                                 if id != self.room.own_id {
                                     crate::ui::connection_status::show(
                                         interface,
@@ -264,8 +294,7 @@ impl Campfire {
                     let friend_id = friend.address.id.to_string();
                     let is_online = self.friend_online.get(&friend_id) == Some(&true);
                     let is_favorite = self.settings.favorite_friends.contains(&friend.address.id.to_string());
-                    let status_text = if is_online { "В сети" } else { "Не в сети" };
-                    let status_color = if is_online { GREEN } else { MUTED };
+                    let presence = self.friend_presences.get(&friend_id).cloned().unwrap_or_default();
                     egui::Frame::new().inner_margin(12).show(interface, |interface| {
                         interface.horizontal(|interface| {
                             controls::avatar(interface, &friend.name, &friend_id, 42.0, false);
@@ -277,7 +306,7 @@ impl Campfire {
                                         Some(friend.address.id),
                                     ));
                                 }
-                                interface.label(RichText::new(status_text).color(status_color));
+                                crate::ui::presence::show(interface, &presence, is_online);
                             });
                             interface.with_layout(egui::Layout::right_to_left(egui::Align::Center), |interface| {
                                 interface.menu_button("Ещё", |interface| {
@@ -297,7 +326,7 @@ impl Campfire {
                                         self.actions.push(Action::VoiceVolume(friend.room_peer.clone()));
                                     }
                                 });
-                                if interface.add_enabled(is_online, egui::Button::new("Позвонить")).clicked() {
+                                if interface.button("Позвонить").clicked() {
                                     self.actions.push(Action::CallFriend(friend_id.clone()));
                                 }
                             });

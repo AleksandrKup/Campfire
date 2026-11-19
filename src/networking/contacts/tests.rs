@@ -21,6 +21,7 @@ fn call_metadata_preserves_legacy_contact_messages() {
             call_id: crate::networking::room::random_id(),
             outcome: CallOutcome::Busy,
         }),
+        presence: ProfilePresence::default(),
     };
     let legacy: LegacyRequest =
         serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
@@ -30,6 +31,7 @@ fn call_metadata_preserves_legacy_contact_messages() {
         token: "test-token".into(),
         body: ContactMessage::Ping,
         call_signal: None,
+        presence: ProfilePresence::default(),
     };
     assert!(
         serde_json::to_value(request)
@@ -61,6 +63,7 @@ fn readable_address_name_preserves_contact_wire_format() {
         structured_calls: true,
         name: "Test reply".into(),
         address: address.clone(),
+        presence: ProfilePresence::default(),
     };
     let serialized = serde_json::to_value(reply).unwrap();
     assert!(serialized.get("addr").is_some());
@@ -223,6 +226,41 @@ fn friends_presence_is_authenticated_and_survives_outside_rooms() {
         }
     }
     assert!(connected);
+    for mode in [
+        crate::profile_presence::PresenceMode::Away,
+        crate::profile_presence::PresenceMode::DoNotDisturb,
+        crate::profile_presence::PresenceMode::Online,
+        crate::profile_presence::PresenceMode::Invisible,
+    ] {
+        let presence = ProfilePresence {
+            mode,
+            status: format!("Проверка {mode:?}"),
+        };
+        let expected = presence.for_contacts();
+        alice
+            .commands
+            .blocking_send(Command::Profile(Profile {
+                name: "Alice".into(),
+                presence,
+            }))
+            .unwrap();
+        let event = matching_event(&bob, |event| {
+            matches!(event, Event::Online { online: true, presence, .. }
+            if presence == &expected)
+        });
+        if let Event::Online {
+            online, presence, ..
+        } = event
+        {
+            assert_eq!(
+                presence.visible_to_friends(online),
+                mode != crate::profile_presence::PresenceMode::Invisible
+            );
+            if mode == crate::profile_presence::PresenceMode::Invisible {
+                assert!(presence.status.is_empty());
+            }
+        }
+    }
     let room_creator = SecretKey::generate();
     let invite = crate::networking::room::Invite::create(
         room_creator.public().into(),
