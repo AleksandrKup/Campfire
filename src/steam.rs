@@ -55,23 +55,32 @@ fn from_vdf(text: &str) -> Option<String> {
             ))
         })
         .collect::<Vec<_>>();
-    accounts.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(b.2)));
-    accounts.into_iter().next().map(|a| a.3)
+    accounts.sort_by(|left_account, right_account| {
+        right_account
+            .0
+            .cmp(&left_account.0)
+            .then(right_account.1.cmp(&left_account.1))
+            .then(left_account.2.cmp(right_account.2))
+    });
+    accounts
+        .into_iter()
+        .next()
+        .map(|selected_account| selected_account.3)
 }
 fn tokenize(text: &str) -> Option<Vec<String>> {
     let mut chars = text.chars().peekable();
     let mut tokens = vec![];
-    while let Some(ch) = chars.next() {
-        match ch {
+    while let Some(character) = chars.next() {
+        match character {
             '\u{feff}' => {}
-            c if c.is_whitespace() => {}
-            '{' | '}' => tokens.push(ch.to_string()),
+            character if character.is_whitespace() => {}
+            '{' | '}' => tokens.push(character.to_string()),
             '/' => {
                 if chars.next() != Some('/') {
                     return None;
                 }
-                for c in chars.by_ref() {
-                    if c == '\n' {
+                for character in chars.by_ref() {
+                    if character == '\n' {
                         break;
                     }
                 }
@@ -79,19 +88,19 @@ fn tokenize(text: &str) -> Option<Vec<String>> {
             '"' => {
                 let mut value = String::new();
                 let mut closed = false;
-                while let Some(c) = chars.next() {
-                    if c == '"' {
+                while let Some(character) = chars.next() {
+                    if character == '"' {
                         closed = true;
                         break;
                     }
-                    if c == '\\' {
+                    if character == '\\' {
                         value.push(match chars.next()? {
                             'n' => '\n',
                             't' => '\t',
                             other => other,
                         });
                     } else {
-                        value.push(c);
+                        value.push(character);
                     }
                 }
                 if !closed {
