@@ -115,28 +115,29 @@ impl Sharing {
                         };
                         let (width, height) = (capture.width(), capture.height());
                         validate_dimensions(width, height)?;
-                        let mut encoder = VideoEncoder::new(
+                        let mut encoder = Some(VideoEncoder::new(
                             width,
                             height,
                             frames_per_second,
                             megabits_per_second,
-                        )?;
+                        )?);
                         counters.width.store(width.into(), Ordering::Relaxed);
                         counters.height.store(height.into(), Ordering::Relaxed);
-                        loop {
+                        while let Some(mut active_encoder) = encoder.take() {
                             let frame = tokio::select! {
                                 _=stopped.changed() => return Ok(()),
                                 frame=capture.read() => frame?,
                             };
-                            let capture_ended = frame.is_none();
                             let packets = if let Some(frame) = frame {
                                 anyhow::ensure!(
                                     frame.size().width == width && frame.size().height == height,
                                     "Размер источника изменился"
                                 );
-                                encoder.encode(&frame)?
+                                let packets = active_encoder.encode(&frame)?;
+                                encoder = Some(active_encoder);
+                                packets
                             } else {
-                                encoder.flush()?
+                                active_encoder.flush()?
                             };
                             for packet in packets {
                                 if waiting.is_some() {
@@ -159,9 +160,6 @@ impl Sharing {
                                 }
                                 counters.record_packet(length);
                                 counters.record_frame(width, height);
-                            }
-                            if capture_ended {
-                                break;
                             }
                         }
                         // A resized source is reopened at its new native geometry.
