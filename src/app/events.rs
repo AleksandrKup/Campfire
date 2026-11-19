@@ -8,6 +8,7 @@ impl Campfire {
     pub(super) fn poll_events(&mut self) {
         self.poll_contacts();
         self.poll_history_retention();
+        self.reconcile_unread_after_cleanup();
         self.apply_audio_device_preferences();
         self.poll_pending_share();
         self.retry_pending_unwatches();
@@ -232,7 +233,11 @@ impl Campfire {
                     self.room.members = members;
                 }
                 Event::Message(message) => {
-                    if !self.chat.seen.insert(message.id.clone()) {
+                    if !self
+                        .chat
+                        .seen
+                        .insert(crate::chat::MessageKey::from(&message))
+                    {
                         continue;
                     }
                     if message.author == self.room.own_id
@@ -242,6 +247,14 @@ impl Campfire {
                         self.status.clear();
                     }
                     let received_at = room::timestamp();
+                    if let Some(room_id) = &self.room.id
+                        && self
+                            .settings
+                            .read_markers
+                            .receive(room_id, &message, &self.room.own_id)
+                    {
+                        self.settings_changed_at.get_or_insert_with(Instant::now);
+                    }
                     if let Some(room) = &self.room.id
                         && let Err(error) = self.history_storage.append(room, &message, received_at)
                     {
@@ -250,7 +263,7 @@ impl Campfire {
                     }
                     self.chat
                         .received_at
-                        .insert(crate::history::MessageKey::from(&message), received_at);
+                        .insert(crate::chat::MessageKey::from(&message), received_at);
                     self.chat.messages.push(message);
                 }
                 Event::Status(status) => self.status = status,

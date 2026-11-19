@@ -60,6 +60,22 @@ impl Campfire {
                         if active { SIDEBAR_COLOR } else { TEXT },
                     );
                     let favorite = self.settings.favorite_rooms.contains(room.id);
+                    let unread = self.settings.read_markers.count(room.id);
+                    if unread > 0 {
+                        let center = rect.right_top() + egui::vec2(-5.0, 6.0);
+                        interface.painter().circle_filled(center, 12.0, RED);
+                        interface.painter().text(
+                            center,
+                            egui::Align2::CENTER_CENTER,
+                            if unread > 99 {
+                                "99+".into()
+                            } else {
+                                unread.to_string()
+                            },
+                            egui::FontId::proportional(10.0),
+                            TEXT,
+                        );
+                    }
                     if favorite {
                         interface.painter().text(
                             rect.right_bottom() - egui::vec2(8.0, 8.0),
@@ -70,6 +86,11 @@ impl Campfire {
                         );
                     }
                     response.context_menu(|interface| {
+                        if unread > 0 && interface.button("Отметить прочитанным").clicked()
+                        {
+                            self.actions.push(Action::MarkRoomRead(room.id.into()));
+                            interface.close();
+                        }
                         if interface
                             .button(if favorite {
                                 "Убрать из избранного"
@@ -83,7 +104,12 @@ impl Campfire {
                             interface.close();
                         }
                     });
-                    if response.on_hover_text(room.name).clicked() && !active {
+                    let tooltip = if unread > 0 {
+                        format!("{} · непрочитанных: {unread}", room.name)
+                    } else {
+                        room.name.into()
+                    };
+                    if response.on_hover_text(tooltip).clicked() && !active {
                         self.actions.push(Action::SelectRoom(room.index));
                     }
                 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::history::MessageKey;
+use crate::chat::MessageKey;
 
 #[test]
 #[ignore = "Explicit pending retention confirmation; no approval, room or microphone"]
@@ -107,25 +107,28 @@ fn live_history_cleanup_uses_receipt_times_and_discards_stale_reply_and_navigati
     let root = test_root();
     let mut chat = super::super::chat::ChatState::new(root.join("Media"));
     let old: crate::networking::room::ChatMessage = serde_json::from_value(serde_json::json!({
-            "id":"old","author":"author","name":"Друг","text":"Старое","timestamp":10_000}))
+            "id":"shared-id","author":"first-author","name":"Друг","text":"Старое","timestamp":10_000}))
     .unwrap();
     let fresh: crate::networking::room::ChatMessage = serde_json::from_value(serde_json::json!({
-            "id":"fresh","author":"author","name":"Друг","text":"Новое","timestamp":1}))
+            "id":"shared-id","author":"second-author","name":"Друг","text":"Новое","timestamp":1}))
     .unwrap();
     chat.received_at.insert(MessageKey::from(&old), 10);
     chat.received_at.insert(MessageKey::from(&fresh), 100);
-    chat.seen.extend([old.id.clone(), fresh.id.clone()]);
+    chat.seen
+        .extend([MessageKey::from(&old), MessageKey::from(&fresh)]);
+    assert_eq!(chat.seen.len(), 2);
+    assert!(!chat.seen.insert(MessageKey::from(&old)));
     chat.reply_to = Some(crate::chat::replies::ReplyReference::new(
         &old.author,
         &old.id,
     ));
-    chat.message_scroll_target = Some(old.id.clone());
-    chat.message_highlight = Some((old.id.clone(), Instant::now()));
+    chat.message_scroll_target = Some(MessageKey::from(&old));
+    chat.message_highlight = Some((MessageKey::from(&old), Instant::now()));
     chat.draft = "Черновик остаётся".into();
     chat.messages.extend([old, fresh]);
     chat.discard_old_history(50);
     assert_eq!(chat.messages.len(), 1);
-    assert_eq!(chat.messages[0].id, "fresh");
+    assert_eq!(chat.messages[0].author, "second-author");
     assert_eq!(chat.seen.len(), 1);
     assert_eq!(chat.received_at.len(), 1);
     assert!(chat.reply_to.is_none());
@@ -154,9 +157,9 @@ fn changing_policy_preserves_committed_prunes_even_when_the_new_policy_cannot_be
         storage.append(&room_id, &message, 0).unwrap();
         let mut chat = super::super::chat::ChatState::new(root.join("Media"));
         chat.history_room = Some(room_id.clone());
-        chat.seen.insert(message.id.clone());
+        chat.seen.insert(MessageKey::from(&message));
         chat.received_at.insert(MessageKey::from(&message), 0);
-        chat.message_scroll_target = Some(message.id.clone());
+        chat.message_scroll_target = Some(MessageKey::from(&message));
         chat.messages.push(message);
         chat.draft = "Сохранить черновик".into();
         let mut search = crate::ui::chat::search::all_rooms::AllRoomsSearch::default();

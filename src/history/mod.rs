@@ -13,20 +13,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct MessageKey {
-    author: String,
-    id: String,
-}
-impl From<&ChatMessage> for MessageKey {
-    fn from(message: &ChatMessage) -> Self {
-        Self {
-            author: message.author.clone(),
-            id: message.id.clone(),
-        }
-    }
-}
-
 #[derive(Deserialize)]
 pub(crate) struct HistoryRecord {
     #[serde(flatten)]

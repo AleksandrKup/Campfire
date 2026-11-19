@@ -1,3 +1,4 @@
+use super::call_layout::collect_call_tiles;
 use super::people::voice_volume_controls;
 use super::{Action, Campfire, Tile};
 use crate::call_states::CallPhase;
@@ -56,6 +57,21 @@ impl Campfire {
             {
                 self.actions.push(Action::ShowShare);
             }
+            if self.sharing.is_some()
+                && controls::icon_button(
+                    interface,
+                    Icon::Eye,
+                    !self.settings.hide_own_stream,
+                    if self.settings.hide_own_stream {
+                        "Показать свою трансляцию у себя"
+                    } else {
+                        "Скрыть свою трансляцию у себя"
+                    },
+                )
+                .clicked()
+            {
+                self.actions.push(Action::ToggleOwnStream);
+            }
             if controls::icon_button(interface, Icon::Hangup, true, "Отключиться от звонка")
                 .clicked()
             {
@@ -84,22 +100,12 @@ impl Campfire {
     }
 
     pub(super) fn draw_call_stage(&mut self, interface: &mut egui::Ui, size: Vec2) {
-        let members = self.room.members.clone();
-        let mut tiles = vec![];
-        for member in &members {
-            if member.presence.sharing
-                || member.address.id.to_string() == self.room.own_id && self.sharing.is_some()
-            {
-                tiles.push(Tile::Stream(member.clone()));
-            }
-        }
-        if !self.settings.only_streams {
-            for member in &members {
-                if member.presence.voice {
-                    tiles.push(Tile::Person(member.clone()));
-                }
-            }
-        }
+        let mut tiles = collect_call_tiles(
+            &self.room.members,
+            &self.room.own_id,
+            self.sharing.is_some() && !self.settings.hide_own_stream,
+            self.settings.only_streams,
+        );
         if let Some(focus) = &self.focus {
             tiles.retain(
                 |tile| matches!(tile,Tile::Stream(member)if member.address.id.to_string()==*focus),
@@ -217,6 +223,11 @@ impl Campfire {
                 self.stream_viewers_menu(interface, &member);
                 if interface.button("Увеличить трансляцию").clicked() {
                     self.actions.push(Action::Focus(id.clone()));
+                    interface.close();
+                }
+                if own && interface.button("Скрыть трансляцию у себя").clicked()
+                {
+                    self.actions.push(Action::ToggleOwnStream);
                     interface.close();
                 }
                 if !own
@@ -352,7 +363,7 @@ impl Campfire {
                         interface.label(statistics.details(own));
                     });
             }
-            if !self.players.contains_key(&id) {
+            if !own && !self.players.contains_key(&id) {
                 interface.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(egui::Rect::from_center_size(

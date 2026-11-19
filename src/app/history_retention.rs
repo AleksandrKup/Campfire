@@ -121,17 +121,22 @@ impl Campfire {
     }
     pub(super) fn load_room_history(&mut self, room_id: &str) {
         self.chat.history_room = Some(room_id.into());
+        self.chat.history_own_id.clone_from(&self.room.own_id);
         match self.history_storage.load(room_id) {
             Ok(records) => {
                 for record in records {
                     let received_at = record.received_at();
                     let message = record.message;
-                    if !self.chat.seen.insert(message.id.clone()) {
+                    if !self
+                        .chat
+                        .seen
+                        .insert(crate::chat::MessageKey::from(&message))
+                    {
                         continue;
                     }
                     self.chat
                         .received_at
-                        .insert(crate::history::MessageKey::from(&message), received_at);
+                        .insert(crate::chat::MessageKey::from(&message), received_at);
                     if message.author != self.room.own_id
                         && let Some(attachment) = &message.attachment
                         && let Some(path) = crate::networking::files::existing_download(
@@ -142,6 +147,23 @@ impl Campfire {
                         self.chat.downloaded.insert(attachment.id.clone(), path);
                     }
                     self.chat.messages.push(message);
+                }
+                let previously_tracked = self.settings.read_markers.contains_room(room_id);
+                if self.settings.read_markers.reconcile(
+                    room_id,
+                    &self.chat.messages,
+                    &self.chat.history_own_id,
+                ) {
+                    if previously_tracked {
+                        self.settings_changed_at.get_or_insert_with(Instant::now);
+                    } else {
+                        // Persist the migration/empty-room boundary before any
+                        // newly queued delivery can be appended to history.
+                        self.save_settings();
+                    }
+                }
+                if let Some(key) = self.settings.read_markers.first(room_id) {
+                    self.chat.message_scroll_target = Some(key.clone());
                 }
             }
             Err(error) => {

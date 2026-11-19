@@ -19,11 +19,58 @@ fn unwatch_needs_retry(commands: &Sender<Command>, peer: &str) -> bool {
 
 pub(super) struct PendingShare {
     video: PendingSharing,
-    audio: Option<(Source, tokio::sync::mpsc::Sender<Bytes>)>,
+    audio: Option<(
+        crate::media::desktop_audio::PreparedSource,
+        tokio::sync::mpsc::Sender<Bytes>,
+    )>,
     deadline: Instant,
 }
 
 impl Campfire {
+    pub(super) fn draw_share_audio_source(&mut self, interface: &mut eframe::egui::Ui) {
+        use crate::media::desktop_audio::SourceSelection;
+        use eframe::egui;
+
+        for selection in SourceSelection::ALL {
+            interface.radio_value(
+                &mut self.settings.share_audio_source,
+                selection,
+                selection.label(),
+            );
+        }
+        if self.settings.share_audio_source == SourceSelection::OtherWindow {
+            interface.label("Выбери окно приложения:");
+            egui::ScrollArea::vertical()
+                .id_salt("share_audio_windows")
+                .max_height(90.0)
+                .show(interface, |interface| {
+                    for (name, source) in &self.sources {
+                        if let Source::Window(window) = source {
+                            interface.selectable_value(
+                                &mut self.selected_audio_window,
+                                Some(window.clone()),
+                                name,
+                            );
+                        }
+                    }
+                });
+        }
+        interface.label(match self.settings.share_audio_source {
+            SourceSelection::FollowVideo => {
+                "Для экрана — все приложения, кроме Campfire. Для окна — его приложение \
+                 и дочерние процессы, включая другие окна этого приложения."
+            }
+            SourceSelection::AllApplications => {
+                "Передаётся общий звук приложений, включая их уведомления. \
+                 Звук Campfire исключён, чтобы не возвращать голоса друзьям."
+            }
+            SourceSelection::OtherWindow => {
+                "Передаётся звук выбранного приложения и дочерних процессов, включая \
+                 другие его окна. После перезапуска окно нужно выбрать заново."
+            }
+        });
+    }
+
     pub(super) fn close_share_dialog(&mut self) {
         self.share_dialog = false;
         self.share_preview.take();
@@ -34,18 +81,25 @@ impl Campfire {
         self.pending_share.take();
         self.sharing.take();
         self.desktop_audio.take();
-        let own = self.room.own_id.clone();
-        self.remove_view(&own);
+        self.update_own_stream_player();
     }
 
-    pub(super) fn remove_view(&mut self, id: &str) {
-        let was_watching = self.players.remove(id).is_some() && id != self.room.own_id;
+    fn remove_stream_player(&mut self, id: &str) -> bool {
+        let was_playing = self.players.remove(id).is_some();
         self.frames.remove(id);
         if let Some(mut renderer) = self.renderers.remove(id)
             && let Some(graphics_context) = &self.graphics_context
         {
             renderer.destroy(graphics_context);
         }
+        if self.focus.as_deref() == Some(id) {
+            self.focus = None;
+        }
+        was_playing
+    }
+
+    pub(super) fn remove_view(&mut self, id: &str) {
+        let was_watching = self.remove_stream_player(id) && id != self.room.own_id;
         if was_watching
             && let Some(handle) = &self.room.handle
             && unwatch_needs_retry(&handle.commands, id)
@@ -55,8 +109,21 @@ impl Campfire {
         if let Some(audio) = &self.call.audio {
             audio.stream_volume(id, 0.0);
         }
-        if self.focus.as_deref() == Some(id) {
-            self.focus = None;
+    }
+
+    fn ensure_stream_player(&mut self, id: String) {
+        self.players
+            .entry(id.clone())
+            .or_insert_with(crate::media::video::Player::new);
+        self.renderers.entry(id).or_default();
+    }
+
+    pub(super) fn update_own_stream_player(&mut self) {
+        let own_id = self.room.own_id.clone();
+        if self.sharing.is_some() && !self.settings.hide_own_stream {
+            self.ensure_stream_player(own_id);
+        } else {
+            self.remove_stream_player(&own_id);
         }
     }
 
@@ -72,10 +139,7 @@ impl Campfire {
             enabled: true,
         })?;
         self.room.pending_unwatches.remove(&id);
-        self.players
-            .entry(id.clone())
-            .or_insert_with(crate::media::video::Player::new);
-        self.renderers.entry(id.clone()).or_default();
+        self.ensure_stream_player(id.clone());
         self.apply_stream_volume(&id);
         Ok(())
     }
@@ -113,6 +177,21 @@ impl Campfire {
             "Источник уже подготавливается"
         );
         let source = self.selected_share_source()?;
+        let audio_source = if self.settings.share_audio {
+            let selected_window = self.selected_audio_window.as_deref().filter(|selected| {
+                self.sources.iter().any(
+                    |(_, source)| matches!(source, Source::Window(window) if window == selected),
+                )
+            });
+            Some(
+                self.settings
+                    .share_audio_source
+                    .resolve(&source, selected_window)?
+                    .prepare()?,
+            )
+        } else {
+            None
+        };
         let handle = self
             .room
             .handle
@@ -131,10 +210,7 @@ impl Campfire {
         );
         self.pending_share = Some(PendingShare {
             video,
-            audio: self
-                .settings
-                .share_audio
-                .then(|| (source, handle.system_audio.clone())),
+            audio: audio_source.map(|source| (source, handle.system_audio.clone())),
             deadline: Instant::now() + SOURCE_PREPARATION_TIMEOUT,
         });
         self.close_share_dialog();
@@ -168,11 +244,8 @@ impl Campfire {
         // Stop old producers before the new source can send to the same room.
         self.sharing.take();
         self.desktop_audio.take();
-        self.players
-            .entry(self.room.own_id.clone())
-            .or_insert_with(crate::media::video::Player::new);
-        self.renderers.entry(self.room.own_id.clone()).or_default();
         self.sharing = Some(pending.video.activate());
+        self.update_own_stream_player();
         self.desktop_audio = pending
             .audio
             .map(|(source, sender)| crate::media::desktop_audio::Capture::start(source, sender));

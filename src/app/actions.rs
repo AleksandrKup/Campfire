@@ -125,6 +125,11 @@ impl Campfire {
                     Action::PreviewShare => self.start_share_preview(),
                     Action::StartShare => self.start_share()?,
                     Action::StopShare => self.stop_share(),
+                    Action::ToggleOwnStream => {
+                        self.settings.hide_own_stream = !self.settings.hide_own_stream;
+                        self.update_own_stream_player();
+                        self.settings_changed_at = Some(Instant::now());
+                    }
                     Action::Watch(id) => self.watch_stream(id)?,
                     Action::StopWatch(id) => self.remove_view(&id),
                     Action::StreamMute(id) => {
@@ -161,7 +166,7 @@ impl Campfire {
                     }
                     Action::JumpToMessage {
                         room_id,
-                        message_id,
+                        message_key,
                     } => {
                         if self.room.id.as_ref() == Some(&room_id) {
                             if self.fullscreen {
@@ -170,8 +175,8 @@ impl Campfire {
                             }
                             self.friends_page = false;
                             self.voice_page = false;
-                            self.chat.message_scroll_target = Some(message_id.clone());
-                            self.chat.message_highlight = Some((message_id, Instant::now()));
+                            self.chat.message_scroll_target = Some(message_key.clone());
+                            self.chat.message_highlight = Some((message_key, Instant::now()));
                         }
                     }
                     Action::ToggleFull => {
@@ -191,6 +196,7 @@ impl Campfire {
                         }
                     }
                     Action::Send => self.send_message(),
+                    Action::MarkRoomRead(room_id) => self.mark_room_read(&room_id),
                     Action::ReplyTo(reference) => {
                         if self.room.id.is_some() && self.room.handle.is_some() {
                             if reference.is_valid() {

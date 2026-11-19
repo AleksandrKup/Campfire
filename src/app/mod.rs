@@ -22,6 +22,7 @@ mod share_preview;
 mod sharing;
 mod shortcuts;
 mod stream_viewers;
+mod unread_messages;
 mod voice_settings;
 
 mod network_settings;
@@ -93,10 +94,12 @@ pub(crate) struct Settings {
     #[serde(rename = "screen_mbps")]
     screen_megabits_per_second: u32,
     share_audio: bool,
+    share_audio_source: crate::media::desktop_audio::SourceSelection,
     rooms: Vec<SavedRoom>,
     favorite_rooms: HashSet<String>,
     room_filter: crate::ui::room_views::RoomFilter,
     only_streams: bool,
+    hide_own_stream: bool,
     call_layouts: HashMap<String, call_layout::CallLayout>,
     show_members: bool,
     stream_volumes: HashMap<String, StreamVolume>,
@@ -108,6 +111,7 @@ pub(crate) struct Settings {
     friend_requests: friend_requests::FriendRequests,
     blocked_contacts: HashMap<String, contact_controls::BlockedContact>,
     missed_calls: crate::missed_calls::MissedCalls,
+    read_markers: crate::read_markers::ReadMarkers,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -138,10 +142,12 @@ impl Default for Settings {
             screen_frames_per_second: 60,
             screen_megabits_per_second: 40,
             share_audio: true,
+            share_audio_source: Default::default(),
             rooms: vec![],
             favorite_rooms: HashSet::new(),
             room_filter: crate::ui::room_views::RoomFilter::All,
             only_streams: false,
+            hide_own_stream: false,
             call_layouts: HashMap::new(),
             show_members: true,
             stream_volumes: HashMap::new(),
@@ -153,6 +159,7 @@ impl Default for Settings {
             friend_requests: friend_requests::FriendRequests::default(),
             blocked_contacts: HashMap::new(),
             missed_calls: crate::missed_calls::MissedCalls::default(),
+            read_markers: crate::read_markers::ReadMarkers::default(),
         }
     }
 }
@@ -236,6 +243,7 @@ enum Action {
     PreviewShare,
     StartShare,
     StopShare,
+    ToggleOwnStream,
     Watch(String),
     StopWatch(String),
     StreamMute(String),
@@ -247,6 +255,7 @@ enum Action {
     ToggleFull,
     Attach,
     Send,
+    MarkRoomRead(String),
     ReplyTo(crate::chat::replies::ReplyReference),
     Reveal(std::path::PathBuf),
     SteamName,
@@ -274,7 +283,7 @@ enum Action {
     DismissInvitation(CallTarget),
     JumpToMessage {
         room_id: String,
-        message_id: String,
+        message_key: crate::chat::MessageKey,
     },
     AcceptCall,
     DeclineCall,
@@ -325,6 +334,7 @@ pub struct Campfire {
     desktop_audio: Option<crate::media::desktop_audio::Capture>,
     sources: Vec<(String, crate::media::screen::Source)>,
     selected_source: usize,
+    selected_audio_window: Option<String>,
     source_loading: Option<std::sync::mpsc::Receiver<SourceListResult>>,
     players: HashMap<String, crate::media::video::Player>,
     frames: HashMap<String, Arc<crate::media::video::DecodedVideoFrame>>,
@@ -480,6 +490,7 @@ impl Campfire {
             desktop_audio: None,
             sources: vec![],
             selected_source: 0,
+            selected_audio_window: None,
             source_loading: None,
             players: HashMap::new(),
             frames: HashMap::new(),
