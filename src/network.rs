@@ -771,6 +771,81 @@ mod tests {
     }
 
     #[test]
+    fn room_identity_persists_across_rejoins_and_is_independent_of_nickname() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("room-identity-test-{}", random_id()));
+        let host_settings = root.join("host");
+        let guest_settings = root.join("guest");
+        let fresh_settings = root.join("fresh");
+        for settings in [&host_settings, &guest_settings, &fresh_settings] {
+            std::fs::create_dir_all(settings).unwrap();
+        }
+
+        let host = start(host_settings, "Host".into(), None, true);
+        let Event::Ready { invite, .. } =
+            event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        let guest = start(
+            guest_settings.clone(),
+            "Guest".into(),
+            Some(invite.clone()),
+            true,
+        );
+        let Event::Ready { own_id, .. } =
+            event_matching(&guest, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        event_matching(
+            &host,
+            |event| matches!(event, Event::Members(members) if members.len() == 2),
+        );
+
+        drop(guest);
+        event_matching(
+            &host,
+            |event| matches!(event, Event::Members(members) if members.len() == 1),
+        );
+        let rejoined = start(guest_settings, "Renamed".into(), Some(invite), true);
+        let Event::Ready {
+            own_id: rejoined_id,
+            ..
+        } = event_matching(&rejoined, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(rejoined_id, own_id);
+        let Event::Members(members) = event_matching(
+            &host,
+            |event| matches!(event, Event::Members(members) if members.len() == 2),
+        ) else {
+            unreachable!()
+        };
+        assert_eq!(
+            members
+                .iter()
+                .filter(|member| member.addr.id.to_string() == rejoined_id)
+                .count(),
+            1
+        );
+        assert!(members.iter().any(|member| {
+            member.addr.id.to_string() == rejoined_id && member.name == "Renamed"
+        }));
+
+        let fresh = start(fresh_settings, "Renamed".into(), None, true);
+        let Event::Ready {
+            own_id: fresh_id, ..
+        } = event_matching(&fresh, |event| matches!(event, Event::Ready { .. }))
+        else {
+            unreachable!()
+        };
+        assert_ne!(fresh_id, rejoined_id);
+    }
+
+    #[test]
     fn eleven_peers_form_mesh_and_exchange_messages() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
