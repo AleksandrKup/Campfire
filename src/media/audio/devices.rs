@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use cpal::{
-    SampleFormat, Stream,
+    InputCallbackInfo, OutputCallbackInfo, SampleFormat, Stream,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use std::sync::{
@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 
 use super::Audio;
 use super::capture::MicrophonePacketizer;
+use super::echo::{EchoReference, EchoRender};
 use super::playback::{Mixer, OutputMixer};
 pub(super) struct PreparedOutput {
     pub(super) stream: Stream,
@@ -22,6 +23,7 @@ impl PreparedOutput {
         output_id: &str,
         mixer: Mixer,
         deafened: Arc<AtomicBool>,
+        echo_reference: Arc<EchoReference>,
         error_sender: &std::sync::mpsc::Sender<String>,
     ) -> Result<Self> {
         let host = cpal::default_host();
@@ -40,6 +42,7 @@ impl PreparedOutput {
             deafened: deafened.clone(),
             output_rate: config.sample_rate(),
             channels: config.channels() as usize,
+            echo_render: Some(EchoRender::new(echo_reference, config.sample_rate())),
         };
         let error = move |error: cpal::Error| {
             if error.kind() != cpal::ErrorKind::Xrun {
@@ -50,22 +53,28 @@ impl PreparedOutput {
         let stream = match config.sample_format() {
             SampleFormat::F32 => output.build_output_stream(
                 config.config(),
-                move |data: &mut [f32], _: &_| playback.render_output(data, |sample| sample),
+                move |data: &mut [f32], info: &OutputCallbackInfo| {
+                    playback.render_output(data, playback_delay(info), |sample| sample)
+                },
                 error,
                 None,
             )?,
             SampleFormat::I16 => output.build_output_stream(
                 config.config(),
-                move |data: &mut [i16], _: &_| {
-                    playback.render_output(data, |sample| (sample * 32767.0) as i16)
+                move |data: &mut [i16], info: &OutputCallbackInfo| {
+                    playback.render_output(data, playback_delay(info), |sample| {
+                        (sample * 32767.0) as i16
+                    })
                 },
                 error,
                 None,
             )?,
             SampleFormat::U16 => output.build_output_stream(
                 config.config(),
-                move |data: &mut [u16], _: &_| {
-                    playback.render_output(data, |sample| ((sample + 1.0) * 32767.5) as u16)
+                move |data: &mut [u16], info: &OutputCallbackInfo| {
+                    playback.render_output(data, playback_delay(info), |sample| {
+                        ((sample + 1.0) * 32767.5) as u16
+                    })
                 },
                 error,
                 None,
@@ -116,22 +125,28 @@ impl Audio {
         let stream = match config.sample_format() {
             SampleFormat::F32 => input.build_input_stream(
                 config.config(),
-                move |data: &[f32], _: &_| capture.packetize_input(data, |sample| sample),
+                move |data: &[f32], info: &InputCallbackInfo| {
+                    capture.packetize_input(data, capture_delay(info), |sample| sample)
+                },
                 error,
                 None,
             )?,
             SampleFormat::I16 => input.build_input_stream(
                 config.config(),
-                move |data: &[i16], _: &_| {
-                    capture.packetize_input(data, |sample| sample as f32 / 32768.0)
+                move |data: &[i16], info: &InputCallbackInfo| {
+                    capture.packetize_input(data, capture_delay(info), |sample| {
+                        sample as f32 / 32768.0
+                    })
                 },
                 error,
                 None,
             )?,
             SampleFormat::U16 => input.build_input_stream(
                 config.config(),
-                move |data: &[u16], _: &_| {
-                    capture.packetize_input(data, |sample| (sample as f32 - 32768.0) / 32768.0)
+                move |data: &[u16], info: &InputCallbackInfo| {
+                    capture.packetize_input(data, capture_delay(info), |sample| {
+                        (sample as f32 - 32768.0) / 32768.0
+                    })
                 },
                 error,
                 None,
@@ -140,6 +155,24 @@ impl Audio {
         };
         Ok(stream)
     }
+}
+
+fn playback_delay(info: &OutputCallbackInfo) -> i32 {
+    let timestamps = info.timestamp();
+    timestamps
+        .playback
+        .duration_since(timestamps.callback)
+        .as_millis()
+        .min(500) as i32
+}
+
+fn capture_delay(info: &InputCallbackInfo) -> i32 {
+    let timestamps = info.timestamp();
+    timestamps
+        .callback
+        .duration_since(timestamps.capture)
+        .as_millis()
+        .min(500) as i32
 }
 pub type DeviceList = Vec<(String, String)>;
 pub fn devices() -> (DeviceList, DeviceList) {
