@@ -7,7 +7,7 @@ use iroh::{
     endpoint::{RecvStream, SendStream},
 };
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Invite {
     pub validity: super::invitations::InvitationValidity,
@@ -158,9 +158,87 @@ pub(super) async fn write_wire(send_stream: &mut SendStream, value: &RoomMessage
     Ok(())
 }
 pub(super) async fn read_wire(receive_stream: &mut RecvStream) -> Result<RoomMessage> {
-    let length = receive_stream.read_u32().await? as usize;
-    ensure!(length <= MAX_CONTROL_PACKET_BYTES, "Слишком большой пакет");
-    let mut bytes = vec![0; length];
-    receive_stream.read_exact(&mut bytes).await?;
-    Ok(serde_json::from_slice(&bytes)?)
+    super::super::framing::read_json_packet(receive_stream, MAX_CONTROL_PACKET_BYTES).await
+}
+
+#[cfg(test)]
+mod mutation_tests {
+    use super::*;
+    use iroh::SecretKey;
+
+    fn invitation() -> Invite {
+        // Public synthetic fixture identity, never a saved application profile.
+        let identity = SecretKey::from_bytes(&[17; 32]);
+        let mut invite =
+            Invite::create(identity.public().into(), "s".repeat(43), &identity).unwrap();
+        invite
+            .renew_at(
+                &identity,
+                super::super::InvitationLifetime::OneDay,
+                1_700_000_000,
+            )
+            .unwrap();
+        invite
+    }
+    async fn exercise(cases: usize) {
+        let payloads = [
+            RoomMessage::Ring,
+            RoomMessage::Watch(true),
+            RoomMessage::Presence(Presence::default()),
+            RoomMessage::InvitationUpdated(invitation()),
+        ]
+        .iter()
+        .map(|message| serde_json::to_vec(message).unwrap())
+        .collect();
+        super::super::super::framing::exercise_json_corpus::<RoomMessage>(
+            payloads,
+            MAX_CONTROL_PACKET_BYTES,
+            cases,
+            0xca6f_3001,
+        )
+        .await;
+        let encoded = invitation().encode().unwrap();
+        let raw = serde_json::to_vec(&invitation()).unwrap();
+        let seeds = vec![
+            vec![],
+            encoded.as_bytes().to_vec(),
+            raw,
+            b"campfire1:bad".to_vec(),
+            vec![b'x'; 32_767],
+        ];
+        let mut accepted = 0;
+        for (index, bytes) in
+            crate::parser_mutations::MutationCorpus::new(0xca6f_3002, seeds, cases).enumerate()
+        {
+            let mut texts = vec![String::from_utf8_lossy(&bytes).into_owned()];
+            texts.push(format!("campfire2:{}", URL_SAFE_NO_PAD.encode(&bytes)));
+            for text in texts {
+                if let Ok(invite) = Invite::parse(&text) {
+                    invite.validate().unwrap();
+                    let restored = Invite::parse(&invite.encode().unwrap()).unwrap();
+                    assert_eq!(
+                        restored.room_id(),
+                        invite.room_id(),
+                        "Invitation mutation case={index}"
+                    );
+                    accepted += 1;
+                }
+            }
+        }
+        assert!(accepted > 0);
+        assert!(Invite::parse(&"x".repeat(32_768)).is_err());
+        println!(
+            "Invitation mutation seed={}, cases={cases}, accepted={accepted}",
+            0xca6f_3002u64
+        );
+    }
+    #[tokio::test]
+    async fn room_frame_and_signed_invitation_mutations_keep_parser_invariants() {
+        exercise(5_000).await;
+    }
+    #[tokio::test]
+    #[ignore = "Explicit 100000-case room/invitation campaign; no connections"]
+    async fn extended_room_parser_mutation_campaign() {
+        exercise(100_000).await;
+    }
 }
