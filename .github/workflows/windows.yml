@@ -19,6 +19,8 @@ jobs:
     name: Check and build Windows x64
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
     defaults:
       run:
         shell: pwsh
@@ -27,6 +29,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare Rust
+        id: rust
         run: |
           rustup update stable --no-self-update
           if ($LASTEXITCODE -ne 0) { throw 'Rust update failed' }
@@ -34,6 +37,33 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Rust selection failed' }
           rustup component add rustfmt clippy
           if ($LASTEXITCODE -ne 0) { throw 'Rust components failed' }
+          $compilerIdentity = (& rustc -vV) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'Rust compiler identity unavailable' }
+          $compilerDigest = [System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($compilerIdentity))
+          "fingerprint=$([Convert]::ToHexString($compilerDigest).ToLowerInvariant())" |
+            Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Cache registry and compiled dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            target/debug/deps
+            target/debug/build
+            target/debug/.fingerprint
+            target/release/deps
+            target/release/build
+            target/release/.fingerprint
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ steps.rust.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-${{ steps.rust.outputs.fingerprint }}-
+      - name: Rebuild Campfire from this checkout
+        run: |
+          cargo clean --package campfire
+          if ($LASTEXITCODE -ne 0) { throw 'Debug package cleanup failed' }
+          cargo clean --package campfire --release
+          if ($LASTEXITCODE -ne 0) { throw 'Release package cleanup failed' }
       - name: Formatting
         run: cargo fmt --check
       - name: Clippy
