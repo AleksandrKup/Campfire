@@ -15,6 +15,8 @@ mod media;
 mod missed_calls;
 mod networking;
 mod notification_sounds;
+#[cfg(test)]
+mod parser_mutations;
 mod profile_backup;
 mod profile_import;
 mod profile_presence;
