@@ -51,6 +51,9 @@ impl Campfire {
         if close || page != SettingsPage::Voice {
             self.microphone_check.take();
         }
+        if close || page != SettingsPage::Profile {
+            self.profile_backup.form.clear();
+        }
     }
 
     fn draw_profile_settings(&mut self, interface: &mut egui::Ui) {
@@ -72,6 +75,7 @@ impl Campfire {
                 self.actions.push(Action::SteamName);
             }
         });
+        self.draw_profile_backup(interface);
     }
 
     fn draw_application_settings(&mut self, interface: &mut egui::Ui) {

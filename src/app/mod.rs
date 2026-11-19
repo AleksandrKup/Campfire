@@ -9,6 +9,7 @@ mod layout;
 mod lifecycle;
 mod navigation;
 mod people;
+mod profile_backup;
 mod rooms;
 mod settings;
 mod sharing;
@@ -211,6 +212,7 @@ enum Tile {
 pub struct Campfire {
     paths: DataPaths,
     diagnostic_report: Option<std::path::PathBuf>,
+    profile_backup: profile_backup::ProfileBackup,
     room: rooms::RoomSession,
     chat: chat::ChatState,
     call: calls::CallState,
@@ -340,6 +342,7 @@ impl Campfire {
             exiting: false,
             paths,
             diagnostic_report: None,
+            profile_backup: profile_backup::ProfileBackup::default(),
             room: rooms::RoomSession::new(),
             chat,
             call: calls::CallState::new(),

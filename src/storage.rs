@@ -64,7 +64,7 @@ pub fn save_json<T: serde::Serialize + serde::de::DeserializeOwned>(
     write_atomically(&path.with_extension("backup.json"), &bytes)
 }
 
-fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
     let temporary = path.with_extension(format!("{}.tmp", crate::networking::room::random_id()));
     let result = (|| -> anyhow::Result<()> {
