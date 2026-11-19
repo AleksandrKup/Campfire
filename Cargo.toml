@@ -24,6 +24,7 @@ moq-net = "=0.3.23"
 moq-mux = "=0.10.24"
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 wasapi = "0.27.0"
 windows-registry = "0.6.1"

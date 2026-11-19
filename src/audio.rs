@@ -36,6 +36,19 @@ impl Default for PlaybackChannel {
         }
     }
 }
+impl PlaybackChannel {
+    fn set_gain(&mut self, gain: f32) {
+        self.gain = if gain.is_finite() {
+            gain.clamp(0.0, 2.0)
+        } else {
+            1.0
+        };
+        if self.gain == 0.0 {
+            self.samples.clear();
+            self.current = [0.0; 2];
+        }
+    }
+}
 type Mixer = Arc<Mutex<HashMap<String, PlaybackChannel>>>;
 pub struct Audio {
     input: Option<Stream>,
@@ -179,6 +192,9 @@ impl Audio {
         Ok(())
     }
     pub fn receive(&self, peer: String, bytes: &[u8]) {
+        self.receive_with_volume(peer, bytes, 100);
+    }
+    pub fn receive_with_volume(&self, peer: String, bytes: &[u8], volume_percent: u16) {
         if bytes.len() != 656 || self.deafened.load(Ordering::Relaxed) {
             return;
         }
@@ -192,6 +208,7 @@ impl Audio {
             VOICE_SAMPLE_RATE,
             VOICE_SAMPLES_PER_PACKET,
             samples,
+            Some(f32::from(volume_percent.min(200)) / 100.0),
         );
     }
     pub fn receive_system(&self, peer: &str, bytes: &[u8]) {
@@ -204,7 +221,14 @@ impl Audio {
                 i16::from_le_bytes([sample_bytes[2], sample_bytes[3]]) as f32 / 32768.0,
             ]
         });
-        self.push(format!("screen:{peer}"), &bytes[4..], 48_000, 240, samples);
+        self.push(
+            format!("screen:{peer}"),
+            &bytes[4..],
+            48_000,
+            240,
+            samples,
+            None,
+        );
     }
     fn push(
         &self,
@@ -213,6 +237,7 @@ impl Audio {
         rate: u32,
         count: usize,
         samples: impl Iterator<Item = [f32; 2]>,
+        voice_gain: Option<f32>,
     ) {
         let session = u64::from_be_bytes(bytes[..8].try_into().unwrap());
         let sequence = u64::from_be_bytes(bytes[8..16].try_into().unwrap());
@@ -220,6 +245,9 @@ impl Audio {
             return;
         };
         let voice = mixer.entry(key).or_default();
+        if let Some(gain) = voice_gain {
+            voice.set_gain(gain);
+        }
         voice.rate = rate;
         if voice.gain == 0.0 {
             voice.samples.clear();
@@ -247,13 +275,15 @@ impl Audio {
         voice.samples.extend(samples);
     }
     pub fn stream_volume(&self, peer: &str, volume: f32) {
+        self.set_channel_volume(&format!("screen:{peer}"), volume);
+    }
+    pub fn voice_volume(&self, peer: &str, volume_percent: u16) {
+        self.set_channel_volume(peer, f32::from(volume_percent.min(200)) / 100.0);
+    }
+    fn set_channel_volume(&self, key: &str, volume: f32) {
         if let Ok(mut mixer) = self.mixer.lock() {
-            let voice = mixer.entry(format!("screen:{peer}")).or_default();
-            voice.gain = volume.clamp(0.0, 2.0);
-            if voice.gain == 0.0 {
-                voice.samples.clear();
-                voice.current = [0.0; 2];
-            }
+            let voice = mixer.entry(key.to_owned()).or_default();
+            voice.set_gain(volume);
         }
     }
     pub fn remove_peer(&self, peer: &str) {
@@ -437,6 +467,36 @@ pub fn push_to_talk_pressed() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn friends_can_be_amplified_independently_and_muted_immediately() {
+        let mixer: Mixer = Arc::new(Mutex::new(HashMap::new()));
+        for (peer, gain) in [("alice", 2.0), ("bob", 0.5)] {
+            let mut channel = PlaybackChannel {
+                samples: std::iter::repeat_n([0.125; 2], 320).collect(),
+                ..Default::default()
+            };
+            channel.set_gain(gain);
+            mixer.lock().unwrap().insert(peer.into(), channel);
+        }
+        let mut output = OutputMixer {
+            mixer: mixer.clone(),
+            deafened: Arc::new(AtomicBool::new(false)),
+            output_rate: VOICE_SAMPLE_RATE,
+            channels: 2,
+        };
+        let mut frame = [0.0; 2];
+        output.render_output(&mut frame, |sample| sample);
+        assert_eq!(frame, [0.3125; 2]);
+        mixer
+            .lock()
+            .unwrap()
+            .get_mut("alice")
+            .unwrap()
+            .set_gain(0.0);
+        output.render_output(&mut frame, |sample| sample);
+        assert_eq!(frame, [0.0625; 2]);
+        assert_eq!(mixer.lock().unwrap()["bob"].gain, 0.5);
+    }
     #[test]
     fn capture_resamples_and_mute_blocks_transmission() {
         let (sender, mut receiver) = mpsc::channel(8);

@@ -16,6 +16,7 @@ mod video_gl;
 mod video_wire;
 #[cfg(test)]
 mod voice_probe;
+mod window_preferences;
 
 fn main() {
     if let Err(error) = launch() {
@@ -31,18 +32,15 @@ fn main() {
 
 fn launch() -> anyhow::Result<()> {
     let paths = storage::DataPaths::initialize()?;
-    let instance_lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(paths.root.join("Settings/application.lock"))?;
-    instance_lock.try_lock().map_err(|error| {
-        anyhow::anyhow!("Эта копия Campfire уже запущена или папка данных недоступна: {error}")
-    })?;
+    let _instance_lock = paths.lock_instance()?;
     let options = eframe::NativeOptions {
+        persist_window: false,
+        persistence_path: Some(paths.settings.join("interface.ron")),
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Campfire")
+            .with_maximized(
+                window_preferences::WindowPreferences::load(&paths.settings).is_maximized(),
+            )
             .with_icon(std::sync::Arc::new(eframe::egui::IconData {
                 rgba: include_bytes!("../assets/Campfire.rgba").to_vec(),
                 width: 64,

@@ -9,6 +9,18 @@ pub struct DataPaths {
 }
 
 impl DataPaths {
+    pub fn lock_instance(&self) -> anyhow::Result<fs::File> {
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.root.join("Settings/application.lock"))?;
+        lock.try_lock().map_err(|error| {
+            anyhow::anyhow!("Эта копия Campfire уже запущена или папка данных недоступна: {error}")
+        })?;
+        Ok(lock)
+    }
     pub fn initialize() -> io::Result<Self> {
         let executable = env::current_exe()?;
         let directory = executable.parent().ok_or_else(|| {
@@ -62,6 +74,21 @@ pub fn save_json(path: &std::path::Path, value: &impl serde::Serialize) -> anyho
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_instance_per_directory_allows_separate_portable_profiles() {
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("instance-test-{}", crate::network::random_id()));
+        let first_profile = DataPaths::in_directory(&directory.join("first")).unwrap();
+        let second_profile = DataPaths::in_directory(&directory.join("second")).unwrap();
+        let first_lock = first_profile.lock_instance().unwrap();
+        assert!(first_profile.lock_instance().is_err());
+        let second_lock = second_profile.lock_instance().unwrap();
+        drop(first_lock);
+        let reopened = first_profile.lock_instance().unwrap();
+        drop((reopened, second_lock));
+        fs::remove_dir_all(directory).unwrap();
+    }
     #[test]
     fn failed_settings_replace_removes_temporary_file() {
         let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

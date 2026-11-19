@@ -51,6 +51,7 @@ struct Settings {
     only_streams: bool,
     show_members: bool,
     stream_volumes: HashMap<String, StreamVolume>,
+    voice_volumes: HashMap<String, u16>,
     friends: Vec<crate::contacts::Friend>,
 }
 impl Default for Settings {
@@ -68,6 +69,7 @@ impl Default for Settings {
             only_streams: false,
             show_members: true,
             stream_volumes: HashMap::new(),
+            voice_volumes: HashMap::new(),
             friends: vec![],
         }
     }
@@ -88,6 +90,7 @@ enum Action {
     StopWatch(String),
     StreamMute(String),
     StreamVolume(String),
+    VoiceVolume(String),
     Focus(String),
     ToggleFull,
     Attach,
@@ -170,6 +173,8 @@ pub struct Campfire {
     ring_tick: Instant,
     pending_call: Option<String>,
     join_voice_when_ready: bool,
+    settings_changed_at: Option<Instant>,
+    window_preferences: crate::window_preferences::WindowPreferences,
 }
 impl Campfire {
     pub fn new(creation_context: &eframe::CreationContext<'_>, paths: DataPaths) -> Self {
@@ -196,6 +201,9 @@ impl Campfire {
             settings.screen_frames_per_second = 60;
         }
         settings.screen_megabits_per_second = settings.screen_megabits_per_second.clamp(5, 100);
+        for volume in settings.voice_volumes.values_mut() {
+            *volume = (*volume).min(200);
+        }
         if settings.rooms.is_empty()
             && let Ok(invite) = Invite::parse(&settings.last_invite)
         {
@@ -226,6 +234,9 @@ impl Campfire {
             ),
             egui::TextureOptions::LINEAR,
         );
+        let window_preferences =
+            crate::window_preferences::WindowPreferences::load(&paths.settings);
+        window_preferences.restore(creation_context);
         Self {
             paths,
             settings,
@@ -282,6 +293,8 @@ impl Campfire {
             ring_tick: Instant::now() - Duration::from_secs(5),
             pending_call: None,
             join_voice_when_ready: false,
+            settings_changed_at: None,
+            window_preferences,
         }
     }
     fn save_settings(&mut self) {
@@ -654,7 +667,12 @@ impl Campfire {
                 if self.in_voice
                     && let Some(audio) = &self.audio
                 {
-                    audio.receive(id, &packet);
+                    let volume = self.settings.voice_volumes.get(&id).copied().unwrap_or(100);
+                    if volume == 100 {
+                        audio.receive(id, &packet);
+                    } else {
+                        audio.receive_with_volume(id, &packet, volume);
+                    }
                 }
             }
             while let Ok((id, packet)) = handle.system_audio_events.try_recv() {
@@ -946,6 +964,13 @@ impl Campfire {
                         self.apply_stream_volume(&id);
                     }
                     Action::StreamVolume(id) => self.apply_stream_volume(&id),
+                    Action::VoiceVolume(id) => {
+                        let volume = self.settings.voice_volumes.get(&id).copied().unwrap_or(100);
+                        if let Some(audio) = &self.audio {
+                            audio.voice_volume(&id, volume);
+                        }
+                        self.settings_changed_at = Some(Instant::now());
+                    }
                     Action::Focus(id) => {
                         if self.focus.as_deref() == Some(&id) {
                             self.focus = None;
@@ -1337,8 +1362,67 @@ impl Campfire {
                     if interface.button("+  Добавить комнату").clicked() {
                         self.room_dialog = true;
                     }
+                    self.draw_friend_sidebar(interface);
                 });
             });
+    }
+    fn draw_friend_sidebar(&mut self, interface: &mut egui::Ui) {
+        interface.add_space(16.0);
+        interface.separator();
+        let mut friends = self.settings.friends.clone();
+        friends.sort_by_key(|friend| {
+            (
+                self.friend_online.get(&friend.address.id.to_string()) != Some(&true),
+                friend.name.to_lowercase(),
+            )
+        });
+        let online_count = friends
+            .iter()
+            .filter(|friend| self.friend_online.get(&friend.address.id.to_string()) == Some(&true))
+            .count();
+        interface.label(
+            RichText::new(format!("ДРУЗЬЯ · В СЕТИ {online_count}"))
+                .size(10.0)
+                .color(MUTED),
+        );
+        if friends.is_empty() {
+            interface.small("Сохранённых друзей пока нет");
+        }
+        for friend in friends {
+            let online = self.friend_online.get(&friend.address.id.to_string()) == Some(&true);
+            let label = format!("{} {}", if online { "●" } else { "○" }, friend.name);
+            let response = interface.add(
+                egui::Button::new(RichText::new(label).color(if online { GREEN } else { MUTED }))
+                    .frame(false),
+            );
+            if response.clicked() {
+                self.friends_page = true;
+                self.voice_page = false;
+            }
+            response
+                .on_hover_text(if online {
+                    "В сети · ПКМ: звонок и громкость"
+                } else {
+                    "Не в сети · ПКМ: громкость"
+                })
+                .context_menu(|interface| {
+                    if interface
+                        .add_enabled(online, egui::Button::new("Позвонить"))
+                        .clicked()
+                    {
+                        self.actions
+                            .push(Action::CallFriend(friend.address.id.to_string()));
+                        interface.close();
+                    }
+                    if voice_volume_controls(
+                        interface,
+                        &mut self.settings.voice_volumes,
+                        &friend.room_peer,
+                    ) {
+                        self.actions.push(Action::VoiceVolume(friend.room_peer));
+                    }
+                });
+        }
     }
     fn member_list(&mut self, interface: &mut egui::Ui) {
         egui::Panel::right("members")
@@ -1355,7 +1439,7 @@ impl Campfire {
                 egui::ScrollArea::vertical().show(interface, |interface| {
                     for member in &self.members {
                         let id = member.address.id.to_string();
-                        interface.horizontal(|interface| {
+                        let member_row = interface.horizontal(|interface| {
                             interface_components::avatar(
                                 interface,
                                 &member.name,
@@ -1405,6 +1489,17 @@ impl Campfire {
                                 }
                             });
                         });
+                        if id != self.own_id {
+                            member_row.response.context_menu(|interface| {
+                                if voice_volume_controls(
+                                    interface,
+                                    &mut self.settings.voice_volumes,
+                                    &id,
+                                ) {
+                                    self.actions.push(Action::VoiceVolume(id.clone()));
+                                }
+                            });
+                        }
                         interface.add_space(9.0);
                     }
                 });
@@ -1581,6 +1676,13 @@ impl Campfire {
             egui::Id::new(("calltile", &id, is_stream)),
             egui::Sense::click(),
         );
+        if !is_stream && !own {
+            response.context_menu(|interface| {
+                if voice_volume_controls(interface, &mut self.settings.voice_volumes, &id) {
+                    self.actions.push(Action::VoiceVolume(id.clone()));
+                }
+            });
+        }
         interface
             .painter()
             .rect_filled(rect, 7.0, Color32::from_rgb(37, 39, 46));
@@ -1905,6 +2007,11 @@ impl Campfire {
                                 interface.label(RichText::new(status_text).color(status_color));
                             });
                             interface.with_layout(egui::Layout::right_to_left(egui::Align::Center), |interface| {
+                                interface.menu_button("Громкость", |interface| {
+                                    if voice_volume_controls(interface, &mut self.settings.voice_volumes, &friend.room_peer) {
+                                        self.actions.push(Action::VoiceVolume(friend.room_peer.clone()));
+                                    }
+                                });
                                 if interface.add_enabled(is_online, egui::Button::new("Позвонить")).clicked() {
                                     self.actions.push(Action::CallFriend(friend_id.clone()));
                                 }
@@ -2278,7 +2385,17 @@ impl Campfire {
     }
 }
 impl eframe::App for Campfire {
-    fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
+        if !self.window_preferences.restore_mode(context) {
+            self.window_preferences.observe(frame, self.fullscreen);
+        }
+        if self
+            .settings_changed_at
+            .is_some_and(|changed| changed.elapsed() >= Duration::from_millis(500))
+        {
+            self.settings_changed_at = None;
+            self.save_settings();
+        }
         self.poll_events();
         context.request_repaint_after(Duration::from_millis(
             if !self.players.is_empty() || self.sharing.is_some() {
@@ -2341,6 +2458,7 @@ impl eframe::App for Campfire {
         self.apply_actions(interface.ctx());
     }
     fn on_exit(&mut self, graphics_context: Option<&eframe::glow::Context>) {
+        self.window_preferences.flush();
         self.leave_room();
         if let Some(graphics_context) = graphics_context {
             for (_, mut renderer) in self.renderers.drain() {
@@ -2374,9 +2492,42 @@ fn device_picker(
         });
 }
 
+fn voice_volume_controls(
+    interface: &mut egui::Ui,
+    volumes: &mut HashMap<String, u16>,
+    peer_id: &str,
+) -> bool {
+    interface.label("Громкость голоса");
+    let mut percentage = volumes.get(peer_id).copied().unwrap_or(100).min(200);
+    let mut changed = interface
+        .add(egui::Slider::new(&mut percentage, 0..=200).suffix("%"))
+        .changed();
+    if interface.button("Сбросить на 100%").clicked() {
+        percentage = 100;
+        changed = true;
+    }
+    if changed {
+        volumes.insert(peer_id.to_owned(), percentage);
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn individual_voice_volumes_survive_profile_reload_and_rename() {
+        let mut settings = Settings::default();
+        settings.voice_volumes.insert("alice-key".into(), 200);
+        settings.voice_volumes.insert("bob-key".into(), 35);
+        settings.name = "Renamed profile".into();
+        let restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(restored.voice_volumes["alice-key"], 200);
+        assert_eq!(restored.voice_volumes["bob-key"], 35);
+        assert_eq!(restored.voice_volumes.get("new-friend"), None);
+    }
 
     #[test]
     fn readable_setting_names_preserve_existing_profile_keys() {
