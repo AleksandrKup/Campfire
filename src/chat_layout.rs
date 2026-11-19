@@ -1,0 +1,76 @@
+use crate::{network::ChatMessage, ui_bits};
+use eframe::egui::{self, RichText};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatDensity {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl ChatDensity {
+    pub fn message_gap(self) -> f32 {
+        match self {
+            Self::Comfortable => 6.0,
+            Self::Compact => 1.0,
+        }
+    }
+
+    pub fn message_margin(self) -> i8 {
+        match self {
+            Self::Comfortable => 4,
+            Self::Compact => 2,
+        }
+    }
+}
+
+pub fn show_message(
+    interface: &mut egui::Ui,
+    density: ChatDensity,
+    message: &ChatMessage,
+    draw_attachments: impl FnOnce(&mut egui::Ui),
+) {
+    let time =
+        crate::message_time::format_message_time(message.timestamp, jiff::tz::TimeZone::system());
+    let text = (!message.text.is_empty()
+        && message
+            .media
+            .as_ref()
+            .is_none_or(|media| message.text != media.fallback()))
+    .then_some(message.text.as_str());
+    match density {
+        ChatDensity::Comfortable => {
+            interface.horizontal_top(|interface| {
+                ui_bits::avatar(interface, &message.name, &message.author, 36.0, false);
+                interface.vertical(|interface| {
+                    interface.horizontal_wrapped(|interface| {
+                        header(interface, &message.name, &time);
+                    });
+                    if let Some(text) = text {
+                        interface.label(text);
+                    }
+                    draw_attachments(interface);
+                });
+            });
+        }
+        ChatDensity::Compact => {
+            interface.vertical(|interface| {
+                interface.spacing_mut().item_spacing.y = 2.0;
+                interface.horizontal_wrapped(|interface| {
+                    header(interface, &message.name, &time);
+                    if let Some(text) = text {
+                        interface.label(text);
+                    }
+                });
+                draw_attachments(interface);
+            });
+        }
+    }
+}
+
+fn header(interface: &mut egui::Ui, name: &str, time: &str) {
+    interface.label(RichText::new(name).strong());
+    interface.label(RichText::new(time).size(11.0).color(ui_bits::MUTED));
+}
