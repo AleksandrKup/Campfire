@@ -1,5 +1,9 @@
 use anyhow::Result;
 use bytes::Bytes;
+mod source;
+#[cfg(test)]
+use source::CaptureSource;
+pub(crate) use source::{PreparedSource, SourceSelection};
 use std::{
     collections::VecDeque,
     sync::{
@@ -15,19 +19,14 @@ pub struct Capture {
     pub errors: mpsc::Receiver<String>,
 }
 impl Capture {
-    pub fn start(
-        source: crate::media::screen::Source,
-        sender: tokio::sync::mpsc::Sender<Bytes>,
-    ) -> Self {
+    pub fn start(source: PreparedSource, sender: tokio::sync::mpsc::Sender<Bytes>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let (error_sender, errors) = mpsc::channel();
         let thread = std::thread::spawn(move || {
             if let Err(error) = run(source, sender, flag) {
                 eprintln!("screen audio: {error:#}");
-                let _ = error_sender.send(
-                    "Звук демонстрации недоступен. Проверь аудиоустройство и версию Windows".into(),
-                );
+                let _ = error_sender.send(format!("Звук демонстрации недоступен: {error:#}"));
             }
         });
         Self {
@@ -47,10 +46,11 @@ impl Drop for Capture {
 }
 
 fn run(
-    source: crate::media::screen::Source,
+    source: PreparedSource,
     sender: tokio::sync::mpsc::Sender<Bytes>,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
+    let (process_id, include) = source.target()?;
     wasapi::initialize_mta().ok()?;
     struct ComApartment;
     impl Drop for ComApartment {
@@ -59,25 +59,6 @@ fn run(
         }
     }
     let _com_apartment = ComApartment;
-    let (process_id, include) = match source {
-        moq_video::capture::Source::Window(id) => {
-            let handle = id.strip_prefix("window:").unwrap_or(&id).parse::<usize>()?;
-            let mut process_id = 0;
-            unsafe {
-                windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
-                    windows::Win32::Foundation::HWND(handle as *mut _),
-                    Some(&mut process_id),
-                );
-            }
-            anyhow::ensure!(process_id != 0, "Окно закрыто");
-            if process_id == std::process::id() {
-                (process_id, false)
-            } else {
-                (process_id, true)
-            }
-        }
-        _ => (std::process::id(), false),
-    };
     // Exclude Campfire from whole-desktop loopback, so friends' voices are not echoed back.
     let mut client = wasapi::AudioClient::new_application_loopback_client(process_id, include)?;
     let format = wasapi::WaveFormat::new(32, 32, wasapi::SampleType::Float, 48_000, 2, None);
@@ -131,10 +112,16 @@ fn run(
 mod tests {
     use super::*;
     #[test]
+    fn closed_application_window_fails_before_starting_any_loopback_capture() {
+        let result = CaptureSource::Window("window:0".into()).prepare();
+        assert!(format!("{:#}", result.err().unwrap()).contains("Окно приложения закрыто"));
+    }
+
+    #[test]
     #[ignore = "Requires Windows process loopback audio support"]
     fn system_audio_capture_starts_and_stops_without_microphone() {
         let (sender, _receiver) = tokio::sync::mpsc::channel(16);
-        let capture = Capture::start(crate::media::screen::Source::Display(None), sender);
+        let capture = Capture::start(CaptureSource::AllApplications.prepare().unwrap(), sender);
         std::thread::sleep(std::time::Duration::from_millis(750));
         assert!(
             capture.errors.try_recv().is_err(),

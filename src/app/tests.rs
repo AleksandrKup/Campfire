@@ -1,6 +1,26 @@
 use super::{Settings, load_settings};
 
 #[test]
+fn audio_source_defaults_preserve_legacy_profiles_and_saved_choices() {
+    use crate::media::desktop_audio::SourceSelection;
+    let mut settings: Settings = serde_json::from_str(r#"{"share_audio":false}"#).unwrap();
+    assert!(!settings.share_audio);
+    assert!(settings.share_audio_source == SourceSelection::FollowVideo);
+    settings.share_audio_source = SourceSelection::OtherWindow;
+    let restored: Settings =
+        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert!(!restored.share_audio);
+    assert!(restored.share_audio_source == SourceSelection::OtherWindow);
+    assert!(
+        !serde_json::to_value(&restored)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("selected_audio_window")
+    );
+}
+
+#[test]
 fn profile_presence_defaults_and_custom_status_survive_profile_serialization() {
     let mut settings: Settings = serde_json::from_str(r#"{"name":"Друг"}"#).unwrap();
     assert_eq!(
