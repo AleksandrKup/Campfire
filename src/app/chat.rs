@@ -20,6 +20,7 @@ pub(super) struct ChatState {
     pub(super) reply_to: Option<crate::chat::replies::ReplyReference>,
     pub(super) media_picker: crate::ui::chat::media::ChatMediaPicker,
     pub(super) history_search: crate::ui::chat::search::ChatSearch,
+    pub(super) attachments: crate::ui::chat::attachments::RoomAttachments,
     pub(super) message_scroll_target: Option<String>,
     pub(super) message_highlight: Option<(String, Instant)>,
 }
@@ -36,6 +37,7 @@ impl ChatState {
             reply_to: None,
             media_picker: crate::ui::chat::media::ChatMediaPicker::new(media_directory),
             history_search: crate::ui::chat::search::ChatSearch::default(),
+            attachments: crate::ui::chat::attachments::RoomAttachments::default(),
             message_scroll_target: None,
             message_highlight: None,
         }
@@ -50,6 +52,7 @@ impl ChatState {
     }
 
     pub(super) fn close_room(&mut self) {
+        self.attachments.reset_room();
         self.media_picker.reset_room();
         self.history_search.reset_room();
         self.message_scroll_target = None;

@@ -1,5 +1,6 @@
 pub(crate) mod audio;
 pub(crate) mod desktop_audio;
+pub(crate) mod image_preview;
 pub(crate) mod microphone_check;
 pub(crate) mod screen;
 pub(crate) mod stream_statistics;

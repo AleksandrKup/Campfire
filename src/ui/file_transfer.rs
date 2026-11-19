@@ -87,7 +87,7 @@ pub fn download_button(
         ) && interface.small_button("Повторить скачивание").clicked()
     }
 }
-fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     if bytes >= 1_073_741_824 {
         format!("{:.2} ГБ", bytes as f64 / 1_073_741_824.0)
     } else if bytes >= 1_048_576 {

@@ -31,6 +31,16 @@ impl Drop for FixtureHost {
 #[test]
 #[ignore = "Explicit local attachment GUI fixture; no microphone or real contacts"]
 fn attachment_controls_ui_fixture() -> Result<()> {
+    run_attachment_fixture(false)
+}
+
+#[test]
+#[ignore = "Explicit PNG gallery GUI fixture; no microphone or real contacts"]
+fn attachments_gallery_ui_fixture() -> Result<()> {
+    run_attachment_fixture(true)
+}
+
+fn run_attachment_fixture(gallery: bool) -> Result<()> {
     crate::validate_ui_fixture_directory()?;
     let paths = DataPaths::initialize()?;
     let fixture = paths.settings.join("AttachmentFixture");
@@ -41,6 +51,16 @@ fn attachment_controls_ui_fixture() -> Result<()> {
         .collect();
     let source = fixture.join(format!("attachment-{}.bin", room::random_id()));
     std::fs::write(&source, &payload)?;
+    let picture = fixture.join("gallery-preview.png");
+    let picture_bytes = if gallery {
+        image::RgbaImage::from_fn(640, 360, |horizontal, vertical| {
+            image::Rgba([(horizontal % 256) as u8, (vertical % 256) as u8, 160, 255])
+        })
+        .save(&picture)?;
+        Some(std::fs::read(&picture)?)
+    } else {
+        None
+    };
     let host = room::start(settings, "Тестовый отправитель".into(), None, true);
     let invite = loop {
         if let Event::Ready { mut invite, .. } =
@@ -60,6 +80,8 @@ fn attachment_controls_ui_fixture() -> Result<()> {
     let stopping = stop.clone();
     let offered = Arc::new(Mutex::new(None));
     let captured = offered.clone();
+    let offered_picture = Arc::new(Mutex::new(None));
+    let captured_picture = offered_picture.clone();
     let worker = std::thread::spawn(move || {
         let mut sent = false;
         while !stopping.load(Ordering::Relaxed) {
@@ -69,9 +91,18 @@ fn attachment_controls_ui_fixture() -> Result<()> {
                         .commands
                         .blocking_send(Command::Offer(source.clone()))
                         .is_ok();
+                    if gallery {
+                        let _ = host.commands.blocking_send(Command::Offer(picture.clone()));
+                    }
                 }
-                Ok(Event::Message(message)) if message.attachment.is_some() => {
-                    *captured.lock().unwrap() = message.attachment;
+                Ok(Event::Message(message)) => {
+                    if let Some(attachment) = message.attachment {
+                        if attachment.name.ends_with(".png") {
+                            *captured_picture.lock().unwrap() = Some(attachment);
+                        } else {
+                            *captured.lock().unwrap() = Some(attachment);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -92,5 +123,15 @@ fn attachment_controls_ui_fixture() -> Result<()> {
     let path = files::existing_download(&received, &attachment)
         .context("Complete the fixture download before closing its window")?;
     anyhow::ensure!(std::fs::read(path)? == payload, "Fixture file bytes differ");
+    if let Some(expected) = picture_bytes {
+        let attachment = offered_picture
+            .lock()
+            .unwrap()
+            .clone()
+            .context("PNG was not offered")?;
+        let path = files::existing_download(&received, &attachment)
+            .context("Download the PNG from the gallery before closing")?;
+        anyhow::ensure!(std::fs::read(path)? == expected, "Gallery PNG bytes differ");
+    }
     Ok(())
 }

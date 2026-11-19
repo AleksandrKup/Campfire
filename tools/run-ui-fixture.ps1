@@ -1,7 +1,7 @@
 param(
     [ValidatePattern('^[A-Za-z0-9_-]{1,32}$')][string]$FixtureName = 'smoke',
     [string]$TargetDirectory,
-    [ValidateSet('standard', 'attachments')][string]$Scenario = 'standard',
+    [ValidateSet('standard', 'attachments', 'gallery')][string]$Scenario = 'standard',
     [switch]$Wait
 )
 $ErrorActionPreference = 'Stop'
@@ -41,7 +41,11 @@ try {
     $testList = Join-Path $diagnostics 'tests.log'
     $testError = Join-Path $diagnostics 'tests.stderr.log'
     $listing = Start-Process -FilePath $runner -ArgumentList @('--list') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $testList -RedirectStandardError $testError
-    $testName = if ($Scenario -eq 'attachments') { 'attachment_fixture::attachment_controls_ui_fixture' } else { 'isolated_portable_ui_fixture' }
+    $testName = switch ($Scenario) {
+        'attachments' { 'attachment_fixture::attachment_controls_ui_fixture' }
+        'gallery' { 'attachment_fixture::attachments_gallery_ui_fixture' }
+        default { 'isolated_portable_ui_fixture' }
+    }
     if ($listing.ExitCode -ne 0 -or -not ((Get-Content -LiteralPath $testList) -contains "${testName}: test")) { throw 'Runner does not contain the selected isolated UI fixture' }
     $arguments = @('--exact',$testName,'--ignored','--nocapture')
     $parameters = @{FilePath=$runner;ArgumentList=$arguments;WindowStyle='Hidden';PassThru=$true;RedirectStandardOutput=(Join-Path $diagnostics 'stdout.log');RedirectStandardError=(Join-Path $diagnostics 'stderr.log')}

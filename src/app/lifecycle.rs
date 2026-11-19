@@ -103,6 +103,7 @@ impl eframe::App for Campfire {
             && !self.room_dialog
             && self.profile_card.is_none()
             && !self.chat.history_search.is_open()
+            && !self.chat.attachments.is_open()
             && interface.input(|input_state| input_state.key_pressed(egui::Key::Escape))
             && !self.chat.media_picker.close_panel()
             && self.chat.reply_to.take().is_none()
@@ -147,6 +148,7 @@ impl eframe::App for Campfire {
                 || self.room_dialog
                 || self.file_drop.pending.is_some()
                 || self.chat.history_search.is_open()
+                || self.chat.attachments.is_open()
                 || self.call.incoming_call.is_some()
                 || self.friend_request.is_some();
             let controls_visible =
@@ -202,6 +204,24 @@ impl eframe::App for Campfire {
             }
         }
         self.dialogs(interface.ctx());
+        if !self.settings_dialog
+            && self.call.incoming_call.is_none()
+            && self.friend_request.is_none()
+            && self.file_drop.pending.is_none()
+            && let Some(room_id) = &self.room.id
+            && let Some(message_id) = self.chat.attachments.show(
+                interface.ctx(),
+                &self.chat.messages,
+                &mut self.chat.media_picker,
+                &self.paths.files,
+                &self.room.own_id,
+            )
+        {
+            self.actions.push(Action::JumpToMessage {
+                room_id: room_id.clone(),
+                message_id,
+            });
+        }
         if let Some((room_id, message_id)) = self.chat.history_search.show(
             interface.ctx(),
             self.room

@@ -16,6 +16,7 @@ impl Campfire {
         }
         if self.settings_dialog
             || self.profile_card.is_some()
+            || self.chat.attachments.is_open()
             || self.room_dialog
             || self.share_dialog
             || self.invite_dialog

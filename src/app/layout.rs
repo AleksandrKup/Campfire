@@ -78,6 +78,12 @@ impl Campfire {
                                         self.actions.push(Action::CallRoom);
                                     }
                                     if self.room.id.is_some()
+                                        && !self.friends_page
+                                        && interface.button("Вложения").clicked()
+                                    {
+                                        self.chat.attachments.open();
+                                    }
+                                    if self.room.id.is_some()
                                         && controls::toolbar_icon(
                                             interface,
                                             Icon::Search,

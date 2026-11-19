@@ -3,6 +3,32 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::io::AsyncWriteExt;
 
 use super::*;
+#[test]
+fn local_outgoing_preview_lookup_keeps_received_and_outgoing_separate_and_rejects_traversal() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!(
+            "local-preview-{}",
+            crate::networking::room::random_id()
+        ));
+    let mut attachment = Attachment {
+        id: "image".into(),
+        name: "photo.png".into(),
+        size: 3,
+        sha256: "0".repeat(64),
+    };
+    let outgoing = root.join("Outgoing").join(&attachment.id);
+    std::fs::create_dir_all(&outgoing).unwrap();
+    let saved = outgoing.join(safe_name(&attachment.name));
+    std::fs::write(&saved, b"png").unwrap();
+    assert_eq!(existing_outgoing(&root, &attachment), Some(saved));
+    assert!(existing_download(&root, &attachment).is_none());
+    let foreign = root.join("Foreign");
+    std::fs::create_dir_all(&foreign).unwrap();
+    std::fs::write(foreign.join(safe_name(&attachment.name)), b"png").unwrap();
+    attachment.id = "../Foreign".into();
+    assert!(existing_outgoing(&root, &attachment).is_none());
+}
 #[tokio::test]
 async fn offline_integrity_check_detects_same_size_corruption_without_changing_files() {
     for payload in [b"".as_slice(), b"good".as_slice()] {
