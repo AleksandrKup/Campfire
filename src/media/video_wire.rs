@@ -1,31 +1,25 @@
 use bytes::Bytes;
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, PathId, RecvStream, SendStream};
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
-    time::Duration,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::broadcast,
 };
 
+mod egress;
+
+use egress::VideoPathDelay;
+pub(crate) use egress::{VideoEgressFeedback, VideoSendPressure};
+
 const VIDEO_SEND_TIMEOUT: Duration = Duration::from_millis(250);
 
-#[derive(Default)]
-pub(crate) struct VideoSendPressure(AtomicU64);
-
-impl VideoSendPressure {
-    fn record(&self) {
-        self.0.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(crate) fn total(&self) -> u64 {
-        self.0.load(Ordering::Relaxed)
-    }
+fn selected_path_rtt(connection: &Connection) -> Option<(PathId, Duration)> {
+    let paths = connection.paths();
+    let path = paths.iter().find(|path| path.is_selected())?;
+    Some((path.id(), path.rtt()))
 }
 
 // Each GOP is an ordered QUIC stream. No per-frame stream handshake or ACK wait.
@@ -37,6 +31,8 @@ pub(crate) fn send_stream(
 ) {
     tokio::spawn(async move {
         let mut stream: Option<SendStream> = None;
+        let mut delay = VideoPathDelay::default();
+        let mut selected_path = None;
         loop {
             let bytes = tokio::select! {
                 _ = connection.closed() => break,
@@ -74,6 +70,18 @@ pub(crate) fn send_stream(
             let Some(send_stream) = &mut stream else {
                 continue;
             };
+            let now = Instant::now();
+            if delay.needs_sample(now)
+                && let Some((path, round_trip)) = selected_path_rtt(&connection)
+            {
+                if selected_path != Some(path) {
+                    delay = VideoPathDelay::default();
+                    selected_path = Some(path);
+                }
+                if delay.observe(now, round_trip) {
+                    pressure.record_delay();
+                }
+            }
             let result = tokio::time::timeout(VIDEO_SEND_TIMEOUT, async {
                 send_stream.write_u32(bytes.len() as u32).await?;
                 send_stream.write_all(&bytes).await?;
@@ -171,12 +179,12 @@ mod tests {
         packets.send(Bytes::from_static(b"second"))?;
         send_stream(connected?, writer_queue, pressure.clone());
         tokio::time::timeout(Duration::from_secs(5), async {
-            while pressure.total() == 0 {
+            while pressure.feedback().blocked_writes == 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await?;
-        assert_eq!(pressure.total(), 1);
+        assert_eq!(pressure.feedback().blocked_writes, 1);
         drop(packets);
         drop(accepting_connection);
         tokio::join!(guest.close(), host.close());

@@ -34,7 +34,7 @@ fn hardware_4k60_roundtrip_benchmark() {
         *pixel = ((frame_index / 3840 + frame_index % 3840) % 200 + 16) as u8;
     }
     let surface = moq_video::Surface::I420(I420::new(size, pixels).unwrap());
-    let mut encoder = VideoEncoder::new(3840, 2160, 60, 40).unwrap();
+    let mut encoder = VideoEncoder::new(3840, 2160, 60, 40_000_000).unwrap();
     let mut decoder = VideoDecoder::new();
     let start = Instant::now();
     let mut decoded = 0;
@@ -128,7 +128,7 @@ fn hardware_4k60_p2p_delivery() {
         moq_video::Surface::I420(I420::new(size, pixels).unwrap()),
         moq_net::Timestamp::from_micros(0).unwrap(),
     );
-    let mut encoder = VideoEncoder::new(3840, 2160, 60, 40).unwrap();
+    let mut encoder = VideoEncoder::new(3840, 2160, 60, 40_000_000).unwrap();
     let started = Instant::now();
     for frame_index in 0..180u64 {
         let due = started + Duration::from_nanos(frame_index * 1_000_000_000 / 60);
