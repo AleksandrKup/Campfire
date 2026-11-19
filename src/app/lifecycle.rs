@@ -100,6 +100,7 @@ impl eframe::App for Campfire {
             self.status = status;
         }
         if !self.missed_calls_dialog
+            && self.call.selection.is_none()
             && self.contact_removal.is_none()
             && self.friend_request.is_none()
             && !self.settings_dialog
@@ -155,6 +156,7 @@ impl eframe::App for Campfire {
                 || self.all_history.is_open()
                 || self.chat.attachments.is_open()
                 || self.call.incoming_call.is_some()
+                || self.call.selection.is_some()
                 || self.friend_request.is_some()
                 || self.contact_removal.is_some();
             let controls_visible =

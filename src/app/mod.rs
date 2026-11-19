@@ -1,5 +1,6 @@
 mod actions;
 mod call_layout;
+mod call_selection;
 mod call_view;
 mod calls;
 mod chat;
@@ -253,14 +254,27 @@ enum Action {
     DeclineFriend,
     ShowFriendRequest(String),
     CancelFriendRequest(String),
-    ConfirmContactRemoval { id: String, block: bool },
-    RemoveContact { id: String, block: bool },
+    ConfirmContactRemoval {
+        id: String,
+        block: bool,
+    },
+    RemoveContact {
+        id: String,
+        block: bool,
+    },
     UnblockContact(String),
     CallRoom,
+    StartSelectedCall {
+        room_id: String,
+        targets: Vec<CallTarget>,
+    },
     CallFriend(String),
     CancelInvitation(CallTarget),
     DismissInvitation(CallTarget),
-    JumpToMessage { room_id: String, message_id: String },
+    JumpToMessage {
+        room_id: String,
+        message_id: String,
+    },
     AcceptCall,
     DeclineCall,
 }

@@ -1,6 +1,6 @@
 use super::{Action, Campfire};
 use crate::call_states::{CallOutcome, CallTarget};
-use crate::networking::room::{self, Command, Invite};
+use crate::networking::room::{Command, Invite};
 use crate::ui::controls;
 use eframe::egui;
 use std::time::Instant;
@@ -221,26 +221,9 @@ impl Campfire {
                     Action::DeclineFriend => self.decide_friend_request(false)?,
                     Action::ShowFriendRequest(id) => self.friend_request = Some(id),
                     Action::CancelFriendRequest(id) => self.cancel_friend_request(&id),
-                    Action::CallRoom => {
-                        if self.call.queued_room_call.is_none()
-                            && !self
-                                .call
-                                .outgoing_calls
-                                .entries
-                                .iter()
-                                .any(|(target, call)| {
-                                    matches!(target, CallTarget::RoomPeer(_)) && call.phase.active()
-                                })
-                        {
-                            self.join_voice_channel()?;
-                            if let Some(handle) = &self.room.handle {
-                                let call_id = room::random_id();
-                                handle.commands.try_send(Command::Ring {
-                                    call_id: call_id.clone(),
-                                })?;
-                                self.call.queued_room_call = Some(call_id);
-                            }
-                        }
+                    Action::CallRoom => self.open_call_selection(),
+                    Action::StartSelectedCall { room_id, targets } => {
+                        self.start_selected_call(&room_id, targets)?
                     }
                     Action::CallFriend(id) => self.call_friend(id)?,
                     Action::CancelInvitation(target) => {

@@ -227,6 +227,7 @@ impl Campfire {
         }
         self.incoming_dialogs(context);
         self.outgoing_call_dialog(context);
+        self.draw_call_selection(context);
         if self.room_dialog {
             self.draw_room_entry(context);
         }

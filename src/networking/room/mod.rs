@@ -81,6 +81,7 @@ pub enum Command {
     },
     Ring {
         call_id: String,
+        recipients: Option<std::collections::BTreeSet<String>>,
     },
     CallSignal {
         peer: String,

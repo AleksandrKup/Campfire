@@ -12,6 +12,7 @@ pub(super) struct IncomingCall {
 }
 
 pub(super) struct CallState {
+    pub(super) selection: Option<super::call_selection::CallSelection>,
     pub(super) audio: Option<crate::media::audio::Audio>,
     pub(super) in_voice: bool,
     pub(super) muted: bool,
@@ -30,6 +31,7 @@ pub(super) struct CallState {
 impl CallState {
     pub(super) fn new() -> Self {
         Self {
+            selection: None,
             audio: None,
             in_voice: false,
             muted: false,
@@ -193,6 +195,7 @@ impl Campfire {
         self.call.pending_friend_call = None;
         self.call.join_voice_when_ready = false;
         self.call.queued_room_call = None;
+        self.call.selection = None;
     }
 
     pub(super) fn answer_call(&mut self, outcome: CallOutcome) -> anyhow::Result<()> {

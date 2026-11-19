@@ -280,7 +280,7 @@ pub(super) async fn run_room_service(
                         let _ = sender.try_send(RoomMessage::FriendDecisionAck(request_token));
                     }
                 }
-                Some(Command::Ring { call_id }) => {
+                Some(Command::Ring { call_id, recipients }) => {
                     if !(CallSignal {
                         call_id: call_id.clone(),
                         outcome: CallOutcome::Ringing,
@@ -290,7 +290,7 @@ pub(super) async fn run_room_service(
                     let mut targets = Vec::new();
                     let mut eligible = 0;
                     for (member, _, sender) in peers.values() {
-                        if member.presence.voice {
+                        if member.presence.voice || recipients.as_ref().is_some_and(|selected| !selected.contains(&member.address.id.to_string())) {
                             continue;
                         }
                         eligible += 1;
@@ -312,6 +312,8 @@ pub(super) async fn run_room_service(
                         let _ = events.send(Event::OutgoingRoomCall { call_id, targets });
                         let message = if eligible > 0 {
                             "Не удалось отправить вызов"
+                        } else if recipients.is_some() {
+                            "Выбранные участники недоступны или уже в звонке"
                         } else if peers.is_empty() {
                             "В комнате пока нет других участников"
                         } else {
