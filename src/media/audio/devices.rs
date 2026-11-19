@@ -101,7 +101,12 @@ impl Audio {
         }
         .context("Микрофон не найден")?;
         let config = input.default_input_config()?;
-        let mut capture = MicrophonePacketizer::new(self, sender, config.sample_rate(), config.channels() as usize)?;
+        let mut capture = MicrophonePacketizer::new(
+            self,
+            sender,
+            config.sample_rate(),
+            config.channels() as usize,
+        )?;
         let sender = self.error_sender.clone();
         let error = move |error: cpal::Error| {
             if error.kind() != cpal::ErrorKind::Xrun {

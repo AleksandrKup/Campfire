@@ -1,14 +1,14 @@
+use super::Audio;
 use crate::media::voice_codec::{
     self, FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET, SAMPLE_RATE as VOICE_SAMPLE_RATE,
 };
+use anyhow::{Context, Result};
 use bytes::Bytes;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU32, Ordering},
 };
 use tokio::sync::mpsc;
-use anyhow::{Context, Result};
-use super::Audio;
 
 pub(super) struct MicrophonePacketizer {
     pub(super) phase: u32,
@@ -29,7 +29,12 @@ pub(super) struct MicrophonePacketizer {
     pub(super) input_clipped: Arc<AtomicBool>,
 }
 impl MicrophonePacketizer {
-    pub(super) fn new(audio: &Audio, sender: mpsc::Sender<Bytes>, rate: u32, channels: usize) -> Result<Self> {
+    pub(super) fn new(
+        audio: &Audio,
+        sender: mpsc::Sender<Bytes>,
+        rate: u32,
+        channels: usize,
+    ) -> Result<Self> {
         Ok(Self {
             phase: 0,
             rate,
@@ -37,7 +42,8 @@ impl MicrophonePacketizer {
             pending: Vec::with_capacity(VOICE_SAMPLES_PER_PACKET),
             sequence: 0,
             session: rand::random(),
-            encoder: voice_codec::VoiceEncoder::new().context("Не удалось запустить кодировщик Opus")?,
+            encoder: voice_codec::VoiceEncoder::new()
+                .context("Не удалось запустить кодировщик Opus")?,
             sender,
             muted: audio.muted.clone(),
             deafened: audio.deafened.clone(),

@@ -1,5 +1,5 @@
-use eframe::egui;
 pub use crate::media::voice_activation::VoiceActivation;
+use eframe::egui;
 pub fn controls(
     interface: &mut egui::Ui,
     preferences: &mut VoiceActivation,
@@ -28,4 +28,3 @@ pub fn controls(
     preferences.normalize();
     previous != *preferences
 }
-

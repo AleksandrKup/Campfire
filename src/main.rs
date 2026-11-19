@@ -7,7 +7,6 @@ use media::voice_codec;
 use media::{audio, desktop_audio, microphone_check, screen, video, video_gl};
 use networking::room as network;
 use networking::{contacts, files};
-mod voice_activation;
 mod app;
 mod application_shortcuts;
 #[cfg(test)]
@@ -38,6 +37,7 @@ mod steam;
 mod storage;
 mod talk_shortcut;
 mod ui_bits;
+mod voice_activation;
 #[cfg(test)]
 mod voice_probe;
 mod window_preferences;
