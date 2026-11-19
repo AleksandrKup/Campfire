@@ -14,6 +14,7 @@ use windows::Win32::{
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct WindowGeometry {
+    #[serde(deserialize_with = "deserialize_normal_bounds")]
     normal_bounds: [i32; 4],
     maximized: bool,
 }
@@ -28,6 +29,21 @@ impl WindowGeometry {
     }
 }
 
+fn deserialize_normal_bounds<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<[i32; 4], D::Error> {
+    let bounds = <[i32; 4]>::deserialize(deserializer)?;
+    if !(WindowGeometry {
+        normal_bounds: bounds,
+        maximized: false,
+    })
+    .is_valid()
+    {
+        return Err(serde::de::Error::custom("Недопустимая геометрия окна"));
+    }
+    Ok(bounds)
+}
+
 /// Windows stores the normal rectangle even while the window is maximized.
 /// Reusing Get/SetWindowPlacement also preserves workspace coordinates and lets
 /// Windows move a saved rectangle back onto an available monitor.
@@ -36,21 +52,25 @@ pub struct WindowPreferences {
     geometry: Option<WindowGeometry>,
     changed_at: Option<Instant>,
     pending_mode: Option<bool>,
+    recovery_notice: Option<String>,
 }
 impl WindowPreferences {
-    pub fn load(settings_directory: &Path) -> Self {
+    pub fn load(settings_directory: &Path) -> anyhow::Result<Self> {
         let path = settings_directory.join("window.json");
-        let geometry = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<WindowGeometry>(&bytes).ok())
-            .filter(WindowGeometry::is_valid);
+        let loaded =
+            crate::storage::load_json_recover::<Option<WindowGeometry>>(&path, |_| Ok(()))?;
+        let geometry = loaded.value;
         let pending_mode = geometry.as_ref().map(|geometry| geometry.maximized);
-        Self {
+        Ok(Self {
             path,
             geometry,
             changed_at: None,
             pending_mode,
-        }
+            recovery_notice: loaded.notice,
+        })
+    }
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.recovery_notice.take()
     }
     pub fn restore(&self, window: &impl HasWindowHandle) {
         let (Some(geometry), Some(handle)) = (&self.geometry, native_handle(window)) else {
@@ -151,16 +171,18 @@ mod tests {
         };
         assert!(geometry.is_valid());
         crate::storage::save_json(&directory.join("window.json"), &geometry).unwrap();
-        assert_eq!(WindowPreferences::load(&directory).geometry, Some(geometry));
-        crate::storage::save_json(
-            &directory.join("window.json"),
-            &WindowGeometry {
-                normal_bounds: [i32::MIN, 0, i32::MAX, 0],
-                maximized: false,
-            },
+        assert_eq!(
+            WindowPreferences::load(&directory).unwrap().geometry,
+            Some(geometry)
+        );
+        std::fs::write(
+            directory.join("window.json"),
+            br#"{"normal_bounds":[-2147483648,0,2147483647,0],"maximized":false}"#,
         )
         .unwrap();
-        assert!(WindowPreferences::load(&directory).geometry.is_none());
+        let recovered = WindowPreferences::load(&directory).unwrap();
+        assert!(recovered.geometry.is_some());
+        assert!(recovered.recovery_notice.is_some());
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
