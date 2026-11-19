@@ -209,6 +209,7 @@ pub struct Campfire {
     input_devices: crate::audio::DeviceList,
     output_devices: crate::audio::DeviceList,
     actions: Vec<Action>,
+    file_drop: crate::file_drop::FileDrop,
     room_dialog: bool,
     settings_dialog: bool,
     invite_dialog: bool,
@@ -360,6 +361,7 @@ impl Campfire {
             input_devices,
             output_devices,
             actions: vec![],
+            file_drop: crate::file_drop::FileDrop::default(),
             room_dialog: false,
             settings_dialog: false,
             invite_dialog: false,
@@ -3088,6 +3090,15 @@ impl eframe::App for Campfire {
         ));
     }
     fn ui(&mut self, interface: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let room = self
+            .room_id
+            .as_deref()
+            .filter(|_| self.handle.is_some())
+            .map(|room_id| (room_id, self.room_name.as_str()));
+        let room_open = room.is_some();
+        if let Some(status) = self.file_drop.receive(interface.ctx(), room) {
+            self.status = status;
+        }
         if interface.input(|input_state| input_state.key_pressed(egui::Key::Escape)) {
             if self.fullscreen {
                 self.actions.push(Action::ToggleFull);
@@ -3131,6 +3142,7 @@ impl eframe::App for Campfire {
                 || self.settings_dialog
                 || self.invite_dialog
                 || self.room_dialog
+                || self.file_drop.pending.is_some()
                 || self.incoming_call.is_some()
                 || self.friend_request.is_some();
             let controls_visible =
@@ -3186,6 +3198,23 @@ impl eframe::App for Campfire {
             }
         }
         self.dialogs(interface.ctx());
+        if let Some(pending) = self.file_drop.show(interface.ctx(), room_open) {
+            if self.room_id.as_ref() == Some(&pending.room_id)
+                && let Some(handle) = &self.handle
+            {
+                let (queued, unsent) = pending.enqueue(&handle.commands);
+                self.status = if unsent.is_some() {
+                    format!(
+                        "В очередь добавлено файлов: {queued}. Очередь недоступна; оставшиеся файлы можно отправить повторно"
+                    )
+                } else {
+                    format!("В очередь добавлено файлов: {queued}")
+                };
+                self.file_drop.pending = unsent;
+            } else {
+                self.status = "Комната сменилась. Файлы не отправлены".into();
+            }
+        }
         self.apply_actions(interface.ctx());
     }
     fn on_exit(&mut self, graphics_context: Option<&eframe::glow::Context>) {
