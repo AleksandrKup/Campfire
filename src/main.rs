@@ -9,6 +9,7 @@ mod chat_drafts;
 mod chat_layout;
 mod chat_media;
 mod chat_search;
+mod connection_status;
 mod contacts;
 mod desktop_audio;
 mod desktop_integration;
