@@ -84,8 +84,12 @@ impl Query {
                     .as_ref()
                     .map(|file| file.name.as_str())
                     .unwrap_or("");
-                let content =
-                    format!("{}\n{}\n{}", message.text, message.name, attachment).to_lowercase();
+                let media = message.media.as_ref().map_or("", |media| media.name());
+                let content = format!(
+                    "{}\n{}\n{}\n{}",
+                    message.text, message.name, attachment, media
+                )
+                .to_lowercase();
                 terms
                     .iter()
                     .all(|term| content.contains(term))
@@ -246,6 +250,7 @@ mod tests {
                 size: 1,
                 sha256: String::new(),
             }),
+            media: None,
         }];
         let mut query = Query {
             text: "ёжик отчёт".into(),

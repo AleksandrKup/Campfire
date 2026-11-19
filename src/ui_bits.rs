@@ -1,11 +1,49 @@
 use eframe::egui::{self, Color32, Pos2, Stroke, Vec2};
-pub const BACKGROUND_COLOR: Color32 = Color32::from_rgb(27, 27, 31);
-pub const SIDEBAR_COLOR: Color32 = Color32::from_rgb(19, 19, 22);
-pub const TEXT: Color32 = Color32::from_rgb(237, 237, 241);
-pub const MUTED: Color32 = Color32::from_rgb(149, 151, 161);
-pub const ACCENT: Color32 = Color32::from_rgb(244, 155, 86);
-pub const GREEN: Color32 = Color32::from_rgb(64, 184, 120);
-pub const RED: Color32 = Color32::from_rgb(223, 66, 78);
+pub const BACKGROUND_COLOR: Color32 = Color32::from_rgb(25, 27, 32);
+pub const SIDEBAR_COLOR: Color32 = Color32::from_rgb(18, 20, 24);
+pub const RAIL_COLOR: Color32 = Color32::from_rgb(13, 15, 18);
+pub const SURFACE: Color32 = Color32::from_rgb(34, 37, 43);
+pub const BORDER: Color32 = Color32::from_rgb(75, 81, 93);
+pub const TEXT: Color32 = Color32::from_rgb(243, 245, 248);
+pub const MUTED: Color32 = Color32::from_rgb(181, 190, 203);
+pub const ACCENT: Color32 = Color32::from_rgb(255, 191, 119);
+pub const GREEN: Color32 = Color32::from_rgb(132, 199, 168);
+pub const RED: Color32 = Color32::from_rgb(255, 136, 128);
+
+pub fn apply_theme(context: &egui::Context) {
+    context.set_visuals(egui::Visuals::dark());
+    let mut style = (*context.style_of(egui::Theme::Dark)).clone();
+    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+    style.spacing.button_padding = egui::vec2(9.0, 5.0);
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, egui::FontId::proportional(24.0));
+    style.visuals.panel_fill = BACKGROUND_COLOR;
+    style.visuals.window_fill = SURFACE;
+    style.visuals.window_stroke = Stroke::new(1.0, BORDER);
+    style.visuals.override_text_color = Some(TEXT);
+    style.visuals.selection.bg_fill = Color32::from_rgb(94, 63, 41);
+    style.visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    style.visuals.slider_trailing_fill = true;
+    style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(47, 52, 62);
+    style.visuals.widgets.inactive.weak_bg_fill = style.visuals.widgets.inactive.bg_fill;
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(59, 66, 79);
+    style.visuals.widgets.hovered.weak_bg_fill = style.visuals.widgets.hovered.bg_fill;
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, BORDER);
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    context.set_style_of(egui::Theme::Dark, style);
+}
+
+pub fn primary_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(egui::RichText::new(label).strong().color(RAIL_COLOR))
+        .fill(ACCENT)
+        .corner_radius(8)
+        .min_size(egui::vec2(90.0, 34.0))
+}
 
 #[derive(Clone, Copy)]
 pub enum Icon {
@@ -17,7 +55,6 @@ pub enum Icon {
     Plus,
     Fullscreen,
     People,
-    Send,
     Chat,
     Back,
 }
@@ -28,6 +65,9 @@ pub fn icon_button(
     tooltip: &str,
 ) -> egui::Response {
     let (rect, response) = interface.allocate_exact_size(Vec2::splat(34.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, interface.is_enabled(), tooltip)
+    });
     if active || response.hovered() {
         interface.painter().rect_filled(
             rect,
@@ -35,8 +75,16 @@ pub fn icon_button(
             if active {
                 Color32::from_rgb(73, 36, 40)
             } else {
-                Color32::from_rgb(47, 48, 55)
+                SURFACE
             },
+        );
+    }
+    if response.has_focus() {
+        interface.painter().rect_stroke(
+            rect,
+            7.0,
+            Stroke::new(1.0, ACCENT),
+            egui::StrokeKind::Inside,
         );
     }
     paint_icon(
@@ -163,18 +211,6 @@ pub fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Colo
                 stroke,
             ));
             line([6.0, 3.0], [10.0, 7.0]);
-        }
-        Icon::Send => {
-            painter.add(egui::Shape::closed_line(
-                vec![
-                    center + egui::vec2(-8.0, -8.0),
-                    center + egui::vec2(10.0, 0.0),
-                    center + egui::vec2(-8.0, 8.0),
-                    center + egui::vec2(-4.0, 0.0),
-                ],
-                stroke,
-            ));
-            line([-4.0, 0.0], [8.0, 0.0]);
         }
         Icon::Chat => {
             painter.rect_stroke(

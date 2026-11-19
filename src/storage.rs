@@ -6,6 +6,7 @@ pub struct DataPaths {
     pub chats: PathBuf,
     pub files: PathBuf,
     pub settings: PathBuf,
+    pub bundled_media: PathBuf,
 }
 
 impl DataPaths {
@@ -35,6 +36,7 @@ impl DataPaths {
             chats: root.join("Chats"),
             files: root.join("Files"),
             settings: root.join("Settings"),
+            bundled_media: directory.join("Assets"),
             root,
         };
         for path in [&paths.chats, &paths.files, &paths.settings] {

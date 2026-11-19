@@ -13,9 +13,12 @@ if ($running) {
     throw "Закрой Campfire перед обновлением: $installedExecutable"
 }
 New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
-# Only replace the executable. Existing chats, keys and settings are preserved.
 Copy-Item -LiteralPath $sourceExecutable -Destination $installedExecutable -Force
-foreach ($directory in 'Chats', 'Files', 'Settings') {
+$sourceAssets = Join-Path $PSScriptRoot 'dist\Assets'
+if (Test-Path -LiteralPath $sourceAssets -PathType Container) {
+    Copy-Item -LiteralPath $sourceAssets -Destination $installRoot -Recurse -Force
+}
+foreach ($directory in 'Chats', 'Files', 'Settings', 'Media\Emoji', 'Media\Stickers') {
     New-Item -ItemType Directory -Path (Join-Path $installRoot "DataCampfire\$directory") -Force | Out-Null
 }
 $sourceHash = (Get-FileHash -LiteralPath $sourceExecutable -Algorithm SHA256).Hash
