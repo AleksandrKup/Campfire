@@ -325,6 +325,33 @@ struct Playback {
     output_rate: u32,
     channels: usize,
 }
+
+#[cfg(test)]
+pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
+    let (sender, mut receiver) = mpsc::channel(128);
+    let mut capture = Capture {
+        phase: 0,
+        rate: RATE,
+        channels: 1,
+        pending: Vec::new(),
+        sequence: 0,
+        session: rand::random(),
+        sender,
+        muted: Arc::new(AtomicBool::new(false)),
+        deafened: Arc::new(AtomicBool::new(false)),
+        level: Arc::new(AtomicU32::new(0)),
+    };
+    let samples: Vec<f32> = (0..RATE * 2)
+        .map(|i| (std::f32::consts::TAU * 997.0 * i as f32 / RATE as f32).sin() * 0.05)
+        .collect();
+    capture.push(&samples, |x| x);
+    let mut packets = Vec::new();
+    while let Ok(packet) = receiver.try_recv() {
+        packets.push(packet);
+    }
+    assert_eq!(packets.len(), 100);
+    packets
+}
 impl Playback {
     fn fill<T: Copy>(&mut self, data: &mut [T], convert: impl Fn(f32) -> T) {
         let Ok(mut voices) = self.mixer.try_lock() else {

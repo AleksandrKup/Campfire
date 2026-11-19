@@ -81,6 +81,8 @@ git push -u origin feature/short-task-name
 
 ## Автоматические проверки
 
+Автоматическая звуковая проба без разговоров вручную: [audio-probe.md](audio-probe.md).
+
 Actions запускает форматирование, Clippy, обычные тесты и release-сборку.
 Проверки устройств с #[ignore] не исполняются на облачном runner:
 
