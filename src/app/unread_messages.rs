@@ -1,6 +1,8 @@
 use super::{Action, Campfire};
 use eframe::egui;
 use std::time::Instant;
+#[cfg(test)]
+mod tests;
 
 impl Campfire {
     pub(super) fn mark_room_read(&mut self, room_id: &str) {
