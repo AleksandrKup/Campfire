@@ -179,6 +179,18 @@ impl Campfire {
             }
         });
         self.draw_history_retention_settings(interface);
+        settings_ui::section(
+            interface,
+            "Лицензии библиотек и шрифтов",
+            |interface| match self.notice_browser.draw(interface, &self.paths.settings) {
+                Ok(Some(path)) => {
+                    self.diagnostic_report = Some(path);
+                    self.status = "Каталог лицензий сохранён".into();
+                }
+                Ok(None) => {}
+                Err(error) => self.status = format!("Не удалось сохранить лицензии: {error:#}"),
+            },
+        );
         settings_ui::section(interface, "Анимации", |interface| {
             if settings_ui::row(
                 interface,
