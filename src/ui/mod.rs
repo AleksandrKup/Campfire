@@ -11,6 +11,7 @@ pub(crate) mod panel_widths;
 pub(crate) mod profile_card;
 pub(crate) mod room_views;
 pub(crate) mod settings;
+pub(crate) mod status_banner;
 pub(crate) mod theme;
 pub(crate) mod voice_activation;
 pub(crate) mod window_preferences;

@@ -2,7 +2,7 @@ use super::tests::event_matching;
 use super::{Command, Event, Invite, Member, Presence, RoomHandle, RoomMessage, random_id};
 use std::{path::PathBuf, time::Duration};
 
-fn directory(label: &str) -> PathBuf {
+pub(super) fn directory(label: &str) -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target")
         .join(format!("admission-{label}-{}", random_id()));
@@ -10,7 +10,7 @@ fn directory(label: &str) -> PathBuf {
     root
 }
 
-fn ready(handle: &RoomHandle) -> (Invite, String) {
+pub(super) fn ready(handle: &RoomHandle) -> (Invite, String) {
     let Event::Ready { invite, own_id } =
         event_matching(handle, |event| matches!(event, Event::Ready { .. }))
     else {
@@ -19,7 +19,7 @@ fn ready(handle: &RoomHandle) -> (Invite, String) {
     (invite, own_id)
 }
 
-fn approve(host: &RoomHandle, key: &str) {
+pub(super) fn approve(host: &RoomHandle, key: &str) {
     let Event::AdmissionRequested { id, member } = event_matching(host, |event| {
         matches!(event, Event::AdmissionRequested { .. })
     }) else {
@@ -31,7 +31,7 @@ fn approve(host: &RoomHandle, key: &str) {
         .unwrap();
 }
 
-fn members(handle: &RoomHandle, expected: usize) {
+pub(super) fn members(handle: &RoomHandle, expected: usize) {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     loop {
         match handle.events.recv_timeout(Duration::from_millis(100)) {
@@ -182,7 +182,7 @@ fn signed_admission_forms_a_mesh_and_cannot_be_bypassed_via_a_neighbor() {
         // No downgrade: a v2 room never accepts the old ALPN.
         assert!(
             attacker
-                .connect(first_address.clone(), b"campfire/room/3")
+                .connect(first_address.clone(), b"campfire/room/4")
                 .await
                 .is_err()
         );
@@ -195,7 +195,7 @@ fn signed_admission_forms_a_mesh_and_cannot_be_bypassed_via_a_neighbor() {
             super::protocol::write_wire(
                 &mut send_stream,
                 &RoomMessage::SecureHello {
-                    secret: invite.secret.clone(),
+                    invitation: Box::new(invite.clone()),
                     member: Member {
                         structured_calls: true,
                         name: "First".into(),
@@ -216,7 +216,7 @@ fn signed_admission_forms_a_mesh_and_cannot_be_bypassed_via_a_neighbor() {
                 )
                 .await
                 .unwrap(),
-                Ok(RoomMessage::AdmissionRejected)
+                Ok(RoomMessage::AdmissionRejected { .. })
             ));
         }
         attacker.close().await;

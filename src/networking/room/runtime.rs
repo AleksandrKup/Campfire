@@ -1,5 +1,4 @@
 use super::connections::{broadcast_roster, connect_to_member, establish_connection};
-use super::default_room_name;
 use super::protocol::RoomMessage;
 use super::{
     ALPN, ChatMessage, Command, Event, InternalRoomEvent, Invite, MAX_CHAT_MESSAGE_BYTES, Member,
@@ -83,12 +82,14 @@ pub(super) async fn run_room_service(
     let is_host = initial
         .as_ref()
         .is_none_or(|peer_index| peer_index.host.id == endpoint.id());
-    let mut invite = initial.unwrap_or_else(|| Invite {
-        version: 2,
-        host: endpoint.addr(),
-        secret: URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()),
-        name: default_room_name(),
-    });
+    let mut invite = match initial {
+        Some(invite) => invite,
+        None => Invite::create(
+            endpoint.addr(),
+            URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()),
+            &secret_key,
+        )?,
+    };
     if is_host {
         invite.host = endpoint.addr();
     }
@@ -102,7 +103,6 @@ pub(super) async fn run_room_service(
         (String, tokio::sync::oneshot::Sender<bool>),
     > = std::collections::HashMap::new();
     let hello = super::connections::Handshake {
-        secret: invite.secret.clone(),
         member: own.clone(),
     };
     let (internal, mut incoming) = mpsc::channel(256);
@@ -176,6 +176,16 @@ pub(super) async fn run_room_service(
                 }
             }
             command = commands.recv() => match command {
+                Some(Command::CreateInvitation(lifetime)) => {
+                    match admission.create_invitation(lifetime, endpoint.addr()) {
+                        Ok(updated) => {
+                            invite = updated;
+                            for (_, _, sender) in peers.values() { let _ = sender.try_send(RoomMessage::InvitationUpdated(invite.clone())); }
+                            let _ = events.send(Event::InvitationUpdated(invite.clone()));
+                        }
+                        Err(error) => { let _ = events.send(Event::Status(error.to_string())); }
+                    }
+                }
                 Some(Command::AdmissionDecision { id, allow }) => {
                     if let Some((_, decision)) = pending_admissions.remove(&id) { let _ = decision.send(allow); }
                 }
@@ -387,6 +397,17 @@ pub(super) async fn run_room_service(
                 });
             }
             Some(event) = incoming.recv() => match event {
+                InternalRoomEvent::InvitationUpdated(updated) => {
+                    invite = updated;
+                    let _ = events.send(Event::InvitationUpdated(invite.clone()));
+                }
+                InternalRoomEvent::Received(id, RoomMessage::InvitationUpdated(updated))
+                    if id == invite.host.id.to_string() && !is_host => {
+                    if admission.remember_invitation(updated.clone()).is_ok_and(|changed| changed) {
+                        invite = updated;
+                        let _ = events.send(Event::InvitationUpdated(invite.clone()));
+                    }
+                }
                 InternalRoomEvent::AdmissionRejected(id) => { rejected.insert(id); }
                 InternalRoomEvent::AdmissionRequested { id, member, decision } => {
                     let key = member.address.id.to_string();
@@ -624,6 +645,9 @@ pub(super) async fn run_room_service(
                     }];
                     members.extend(peers.values().map(|(member, _, _)| member.clone()));
                     broadcast_roster(&peers, &members);
+                    for (_, _, sender) in peers.values() {
+                        let _ = sender.try_send(RoomMessage::InvitationUpdated(invite.clone()));
+                    }
                 } else if !peers.contains_key(&invite.host.id.to_string())
                     && !rejected.contains(&invite.host.id.to_string())
                     && connecting.insert(invite.host.id.to_string())
