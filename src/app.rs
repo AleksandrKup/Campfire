@@ -41,6 +41,7 @@ pub(crate) struct Settings {
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
     close_to_tray: bool,
+    panel_widths: crate::panel_widths::PanelWidths,
     name: String,
     input_device: String,
     output_device: String,
@@ -68,6 +69,7 @@ impl Default for Settings {
             schema_version: 1,
             extra: HashMap::new(),
             close_to_tray: true,
+            panel_widths: crate::panel_widths::PanelWidths::default(),
             name: String::new(),
             input_device: String::new(),
             output_device: String::new(),
@@ -254,6 +256,7 @@ impl Campfire {
             .collect::<Vec<_>>()
             .join(" ");
         settings.talk_shortcut.normalize();
+        settings.panel_widths.normalize();
         if settings.name.trim().is_empty() {
             settings.name = crate::steam::nickname().unwrap_or_else(|| "Друг".into());
         }
@@ -1252,9 +1255,83 @@ impl Campfire {
                 }
             });
     }
-    fn draw_channel_sidebar(&mut self, interface: &mut egui::Ui) {
-        egui::Panel::left("channels")
-            .exact_size(250.0)
+    fn resize_sidebar(
+        &mut self,
+        interface: &mut egui::Ui,
+        rectangle: egui::Rect,
+        maximum: f32,
+        channels: bool,
+    ) {
+        let edge = if channels {
+            rectangle.right()
+        } else {
+            rectangle.left()
+        };
+        let handle = egui::Rect::from_min_max(
+            egui::pos2(edge - 4.0, rectangle.top()),
+            egui::pos2(edge + 4.0, rectangle.bottom()),
+        );
+        let response = interface
+            .interact(
+                handle,
+                egui::Id::new(if channels {
+                    "resize_channels"
+                } else {
+                    "resize_members"
+                }),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+            .on_hover_text("Потяни для изменения ширины. Двойной щелчок — стандартная ширина.");
+        if response.hovered() || response.dragged() {
+            interface
+                .painter()
+                .vline(edge, rectangle.y_range(), egui::Stroke::new(1.0, ACCENT));
+        }
+        let press_origin = interface.input(|input| input.pointer.press_origin());
+        if interface.input(|input| input.pointer.primary_pressed())
+            && let Some(origin) = press_origin
+            && handle.contains(origin)
+            && interface.ctx().layer_id_at(origin) == Some(interface.layer_id())
+        {
+            // Input may contain press and motion in the same frame. Use the
+            // press position rather than requiring a prior hover at the edge.
+            if interface.input(|input| input.pointer.primary_down()) {
+                interface.ctx().set_dragged_id(response.id);
+            }
+        }
+        let saved = if channels {
+            &mut self.settings.panel_widths.channels
+        } else {
+            &mut self.settings.panel_widths.members
+        };
+        if response.double_clicked() {
+            *saved = if channels { 250.0 } else { 205.0 };
+            self.settings_changed_at = Some(Instant::now());
+        } else if (interface.ctx().is_being_dragged(response.id) || response.drag_stopped())
+            && let Some(pointer) = interface.input(|input| input.pointer.interact_pos())
+        {
+            let minimum = if channels { 190.0 } else { 160.0 };
+            let width = if channels {
+                pointer.x - rectangle.left()
+            } else {
+                rectangle.right() - pointer.x
+            }
+            .clamp(minimum, maximum);
+            if (*saved - width).abs() > 0.5 {
+                *saved = width;
+                self.settings_changed_at = Some(Instant::now());
+            }
+        }
+    }
+    fn draw_channel_sidebar(&mut self, interface: &mut egui::Ui) -> (egui::Rect, f32) {
+        let maximum = self
+            .settings
+            .panel_widths
+            .channel_maximum(interface.available_width(), self.settings.show_members);
+        let panel = egui::Panel::left("channels")
+            .exact_size(self.settings.panel_widths.channels.min(maximum))
+            .resizable(false)
             .frame(egui::Frame::new().fill(SIDEBAR_COLOR).inner_margin(10))
             .show(interface, |interface| {
                 interface.add_space(4.0);
@@ -1464,6 +1541,7 @@ impl Campfire {
                     self.draw_friend_sidebar(interface);
                 });
             });
+        (panel.response.rect, maximum)
     }
     fn draw_friend_sidebar(&mut self, interface: &mut egui::Ui) {
         interface.add_space(16.0);
@@ -1538,9 +1616,11 @@ impl Campfire {
                 });
         }
     }
-    fn member_list(&mut self, interface: &mut egui::Ui) {
-        egui::Panel::right("members")
-            .exact_size(205.0)
+    fn member_list(&mut self, interface: &mut egui::Ui) -> (egui::Rect, f32) {
+        let maximum = crate::panel_widths::PanelWidths::member_maximum(interface.available_width());
+        let panel = egui::Panel::right("members")
+            .exact_size(self.settings.panel_widths.members.min(maximum))
+            .resizable(false)
             .frame(egui::Frame::new().fill(SIDEBAR_COLOR).inner_margin(12))
             .show(interface, |interface| {
                 interface.add_space(15.0);
@@ -1618,6 +1698,7 @@ impl Campfire {
                     }
                 });
             });
+        (panel.response.rect, maximum)
     }
     fn call_controls(&mut self, interface: &mut egui::Ui) {
         interface.horizontal(|interface| {
@@ -2681,11 +2762,16 @@ impl eframe::App for Campfire {
                 });
         } else {
             self.draw_room_rail(interface);
-            self.draw_channel_sidebar(interface);
-            if self.settings.show_members {
-                self.member_list(interface);
-            }
+            let (channel_rectangle, channel_maximum) = self.draw_channel_sidebar(interface);
+            let members = self
+                .settings
+                .show_members
+                .then(|| self.member_list(interface));
             self.main_content(interface);
+            self.resize_sidebar(interface, channel_rectangle, channel_maximum, true);
+            if let Some((rectangle, maximum)) = members {
+                self.resize_sidebar(interface, rectangle, maximum, false);
+            }
         }
         self.dialogs(interface.ctx());
         self.apply_actions(interface.ctx());
