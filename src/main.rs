@@ -15,6 +15,8 @@ mod file_drop;
 mod game_activity;
 mod global_shortcuts;
 mod history;
+#[cfg(test)]
+mod load_profile;
 mod media;
 mod missed_calls;
 mod networking;
