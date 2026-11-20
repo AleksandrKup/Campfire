@@ -37,7 +37,7 @@ impl AdaptiveBitrate {
         let maximum_bits_per_second = u64::from(maximum_megabits.max(1)) * 1_000_000;
         Self {
             maximum_bits_per_second,
-            total_bits_per_second: maximum_bits_per_second.min(STARTUP_BITS_PER_SECOND),
+            total_bits_per_second: startup_bitrate(maximum_bits_per_second, feedback),
             encoder_bits_per_second: 0,
             last_sample: now,
             last_reduction: None,
@@ -50,6 +50,7 @@ impl AdaptiveBitrate {
     }
 
     pub(super) fn reset_samples(&mut self, now: Instant, feedback: VideoEgressFeedback) {
+        self.apply_new_high_latency(feedback);
         self.last_sample = now;
         self.last_feedback = feedback;
         self.blocked_samples = 0;
@@ -103,7 +104,7 @@ impl AdaptiveBitrate {
 
     fn update_target(&mut self, now: Instant, feedback: VideoEgressFeedback) -> u64 {
         if feedback.viewers == 0 {
-            self.total_bits_per_second = self.maximum_bits_per_second.min(STARTUP_BITS_PER_SECOND);
+            self.total_bits_per_second = startup_bitrate(self.maximum_bits_per_second, feedback);
             self.probing_capacity = true;
             self.last_reduction = None;
             self.reset_samples(now, feedback);
@@ -123,15 +124,7 @@ impl AdaptiveBitrate {
         let congested = feedback.delay_samples != self.last_feedback.delay_samples
             || feedback.loss_samples != self.last_feedback.loss_samples;
         let blocked = feedback.blocked_writes != self.last_feedback.blocked_writes;
-        if self.probing_capacity
-            && feedback.high_latency_path_active
-            && !self.last_feedback.high_latency_path_active
-        {
-            self.total_bits_per_second = self
-                .total_bits_per_second
-                .min(HIGH_LATENCY_STARTUP_BITS_PER_SECOND);
-            self.clear_samples = 0;
-        }
+        self.apply_new_high_latency(feedback);
         self.last_sample = now;
         self.last_feedback = feedback;
 
@@ -174,6 +167,27 @@ impl AdaptiveBitrate {
             }
         }
     }
+
+    fn apply_new_high_latency(&mut self, feedback: VideoEgressFeedback) {
+        if self.probing_capacity
+            && feedback.high_latency_path_active
+            && !self.last_feedback.high_latency_path_active
+        {
+            self.total_bits_per_second = self
+                .total_bits_per_second
+                .min(HIGH_LATENCY_STARTUP_BITS_PER_SECOND);
+            self.clear_samples = 0;
+        }
+    }
+}
+
+fn startup_bitrate(maximum_bits_per_second: u64, feedback: VideoEgressFeedback) -> u64 {
+    let startup_bits_per_second = if feedback.high_latency_path_active {
+        HIGH_LATENCY_STARTUP_BITS_PER_SECOND
+    } else {
+        STARTUP_BITS_PER_SECOND
+    };
+    maximum_bits_per_second.min(startup_bits_per_second)
 }
 
 #[cfg(test)]
@@ -291,6 +305,49 @@ mod tests {
             assert_eq!(adaptive.update_target(sample_at(sample), feedback), 937_500);
         }
         assert_eq!(adaptive.update_target(sample_at(16), feedback), 1_171_875);
+    }
+
+    #[test]
+    fn a_known_slow_path_sets_the_initial_video_budget() {
+        let now = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 2,
+            high_latency_path_active: true,
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(5, now, feedback);
+        assert_eq!(adaptive.update_target(now, feedback), 750_000);
+        feedback.viewers = 0;
+        assert_eq!(
+            adaptive.update_target(now + SAMPLE_PERIOD, feedback),
+            5_000_000
+        );
+        feedback.viewers = 2;
+        assert_eq!(
+            adaptive.update_target(now + SAMPLE_PERIOD, feedback),
+            750_000
+        );
+    }
+
+    #[test]
+    fn resetting_samples_applies_new_high_latency_without_restarting_a_known_path() {
+        let start = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 2,
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(5, start, feedback);
+        assert_eq!(adaptive.update_target(start, feedback), 1_250_000);
+        feedback.high_latency_path_active = true;
+        let reset = start + SAMPLE_PERIOD;
+        adaptive.reset_samples(reset, feedback);
+        assert_eq!(adaptive.update_target(reset, feedback), 750_000);
+        for sample in 1..=u32::from(HIGH_LATENCY_STARTUP_CLEAR_SAMPLES) {
+            adaptive.update_target(reset + SAMPLE_PERIOD * sample, feedback);
+        }
+        let later = reset + SAMPLE_PERIOD * u32::from(HIGH_LATENCY_STARTUP_CLEAR_SAMPLES);
+        adaptive.reset_samples(later, feedback);
+        assert_eq!(adaptive.update_target(later, feedback), 937_500);
     }
 
     #[test]
