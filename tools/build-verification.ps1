@@ -17,9 +17,14 @@ function Get-CampfireBuildSource([string]$ProjectDirectory) {
     [pscustomobject]@{Revision=$revision;Modified=($status.Count -gt 0);Changes=$signature;LockHash=$lockHash}
 }
 
+function Test-CampfireBuildSource($Expected, $Current) {
+    return ($null -ne $Current -and $Expected.Revision -ceq $Current.Revision -and
+        $Expected.Modified -ceq $Current.Modified -and $Expected.Changes -ceq $Current.Changes -and
+        $Expected.LockHash -ceq $Current.LockHash)
+}
+
 function Assert-CampfireBuildManifest($Manifest, $Expected, $Current) {
-    if ($Expected.Revision -cne $Current.Revision -or $Expected.Modified -cne $Current.Modified -or
-        $Expected.Changes -cne $Current.Changes -or $Expected.LockHash -cne $Current.LockHash) {
+    if (-not (Test-CampfireBuildSource $Expected $Current)) {
         throw 'Source changed during compilation; the executable will not be distributed'
     }
     if ($Manifest.schema_version -ne 1 -or $Manifest.application -cne 'Campfire' -or
