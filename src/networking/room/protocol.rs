@@ -51,10 +51,6 @@ impl Invite {
     }
     pub fn parse(text: &str) -> Result<Self> {
         ensure!(text.len() < 32_768, "Слишком длинное приглашение");
-        ensure!(
-            !text.trim().starts_with("campfire1:"),
-            "Приглашение устарело. Создайте новую комнату и отправьте новое приглашение"
-        );
         let trimmed = text.trim();
         let raw = trimmed
             .strip_prefix(INVITATION_PREFIX)
