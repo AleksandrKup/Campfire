@@ -46,13 +46,7 @@ impl Campfire {
             interface.add_space(3.0);
         }
         interface.horizontal(|interface| {
-            controls::avatar(
-                interface,
-                &self.settings.name,
-                &self.room.own_id,
-                32.0,
-                self.room.last_presence.speaking,
-            );
+            self.draw_own_avatar(interface, 32.0, self.room.last_presence.speaking);
             interface.vertical(|interface| {
                 interface.spacing_mut().item_spacing.y = 1.0;
                 if crate::ui::profile_card::name_button(interface, &self.settings.name) {

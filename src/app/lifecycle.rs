@@ -13,6 +13,7 @@ impl eframe::App for Campfire {
 
     fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_global_shortcuts(context);
+        self.poll_avatar_selection();
         if !self.settings_dialog
             || self.call.in_voice
             || context.input(|input| input.viewport().close_requested())
