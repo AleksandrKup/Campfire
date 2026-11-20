@@ -19,6 +19,7 @@ mod history;
 mod load_profile;
 mod media;
 mod missed_calls;
+mod network_resume;
 mod networking;
 mod notification_sounds;
 #[cfg(test)]

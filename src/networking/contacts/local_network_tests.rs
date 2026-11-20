@@ -65,6 +65,32 @@ fn direct_contact_service_authenticates_presence_and_calls_without_external_serv
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        service.commands.send(Command::NetworkChanged).await?;
+        let resumed_presence = ProfilePresence {
+            status: "После возобновления".into(),
+            ..presence.clone()
+        };
+        service
+            .commands
+            .send(Command::Profile(Profile {
+                name: "Receiver".into(),
+                presence: resumed_presence.clone(),
+                avatar: Some(avatar.clone()),
+            }))
+            .await?;
+        let resumed_deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let reply =
+                exchange_contact_message(&endpoint, &recipient, ContactMessage::Ping).await?;
+            if reply.presence == resumed_presence {
+                break;
+            }
+            ensure!(
+                Instant::now() < resumed_deadline,
+                "Contact service did not process resume and profile update"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let mut unauthorized = recipient.clone();
         unauthorized.token = "wrong-token".into();
         assert!(
