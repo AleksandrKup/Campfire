@@ -74,6 +74,12 @@ mod tests {
         assert!(edited.validate().is_err());
         let restored = Invite::parse(&private.encode().unwrap()).unwrap();
         assert_eq!(restored.private_call_members, private.private_call_members);
+        let mut overlong = private.clone();
+        assert!(
+            overlong
+                .renew(&host, super::super::InvitationLifetime::SevenDays)
+                .is_err()
+        );
         let restored = Invite::parse(&shared.encode().unwrap()).unwrap();
         assert_eq!(restored.room_id(), shared.room_id());
         assert!(restored.private_call_members.is_none());

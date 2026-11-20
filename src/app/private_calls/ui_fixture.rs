@@ -76,7 +76,8 @@ impl Fixture {
 }
 impl eframe::App for Fixture {
     fn ui(&mut self, interface: &mut egui::Ui, _: &mut eframe::Frame) {
-        if self.report.lock().unwrap().is_none() {
+        let pending = self.report.lock().unwrap().is_none();
+        if pending {
             let result = self
                 .verify(interface.ctx())
                 .map_err(|error| format!("{error:#}"));
