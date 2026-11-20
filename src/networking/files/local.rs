@@ -149,19 +149,33 @@ pub async fn prepare(path: PathBuf, root: PathBuf, registry: Registry) -> Result
 }
 
 pub async fn restore(root: &std::path::Path, registry: &Registry) -> Result<()> {
+    // A locally written descriptor contains a bounded filename, ID, size and SHA-256.
+    const MAX_DESCRIPTOR_BYTES: usize = 4096;
     let mut entries = match tokio::fs::read_dir(root.join("Outgoing")).await {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
     while let Some(entry) = entries.next_entry().await? {
-        let Ok(bytes) = tokio::fs::read(entry.path().join("metadata.json")).await else {
+        let Ok(file) = tokio::fs::File::open(entry.path().join("metadata.json")).await else {
             continue;
         };
+        let mut bytes = Vec::new();
+        if file
+            .take(MAX_DESCRIPTOR_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .is_err()
+            || bytes.len() > MAX_DESCRIPTOR_BYTES
+        {
+            continue;
+        }
         let Ok(attachment) = serde_json::from_slice::<Attachment>(&bytes) else {
             continue;
         };
-        if !valid_id(&attachment.id) || entry.file_name().to_string_lossy() != attachment.id {
+        if !crate::chat::attachments::valid_metadata(&attachment)
+            || entry.file_name().to_string_lossy() != attachment.id
+        {
             continue;
         }
         let path = entry.path().join(outgoing_snapshot_name(&attachment.name));

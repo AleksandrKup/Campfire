@@ -106,6 +106,30 @@ async fn a_long_outgoing_snapshot_survives_restart_and_keeps_older_downloads_vis
 }
 
 #[tokio::test]
+async fn restoring_outgoing_files_skips_an_oversized_descriptor_and_keeps_the_next_offer() {
+    let fixture = Fixture::new(10);
+    std::fs::create_dir_all(&fixture.root).unwrap();
+    let root = fixture.root.join("Files");
+    let source = fixture.root.join("sample.txt");
+    std::fs::write(&source, &fixture.payload).unwrap();
+    let registry = Registry::default();
+    let damaged = prepare(source.clone(), root.clone(), registry.clone())
+        .await
+        .unwrap();
+    let valid = prepare(source, root.clone(), registry).await.unwrap();
+    let descriptor = root.join("Outgoing").join(damaged.id).join("metadata.json");
+    let mut bytes = std::fs::read(&descriptor).unwrap();
+    bytes.resize(4097, b' ');
+    std::fs::write(&descriptor, bytes).unwrap();
+    let restored = Registry::default();
+    restore(&root, &restored).await.unwrap();
+    let offers = restored.read().await;
+    assert_eq!(offers.len(), 1);
+    assert!(offers.contains_key(&valid.id));
+    assert_eq!(std::fs::metadata(descriptor).unwrap().len(), 4097);
+}
+
+#[tokio::test]
 async fn long_unicode_names_fit_windows_and_previously_valid_names_stay_stable() {
     let fixture = Fixture::new(10);
     std::fs::create_dir_all(&fixture.root).unwrap();
