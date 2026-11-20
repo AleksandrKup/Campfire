@@ -290,11 +290,7 @@ impl Campfire {
                 if self.invalid_room_invite && self.room_entry == RoomEntry::Join {
                     interface.colored_label(
                         danger_color(),
-                        if self.invite_input.trim().starts_with("campfire1:") {
-                            "Приглашение устарело. Создайте новую комнату и отправьте новое приглашение."
-                        } else {
-                            "Приглашение не распознано. Проверьте, что скопировали его целиком."
-                        },
+                        "Приглашение не распознано. Скопируйте новое приглашение campfire:… целиком.",
                     );
                 }
                 let enter = self.room_entry == RoomEntry::Create
