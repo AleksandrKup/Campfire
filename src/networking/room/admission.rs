@@ -17,16 +17,26 @@ pub(super) struct Permit {
     issued: u64,
     expires: u64,
     signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) delegation: Option<super::delegations::AdmissionDelegation>,
 }
 
 impl Permit {
     fn signed_bytes(&self) -> Vec<u8> {
-        let mut bytes = b"campfire/room-admission/2\0".to_vec();
+        let mut bytes = if self.version == 3 {
+            b"campfire/room-admission/3\0".to_vec()
+        } else {
+            b"campfire/room-admission/2\0".to_vec()
+        };
         bytes.push(self.version);
         bytes.extend_from_slice(self.room.as_bytes());
         bytes.extend_from_slice(self.member.as_bytes());
         bytes.extend_from_slice(&self.issued.to_be_bytes());
         bytes.extend_from_slice(&self.expires.to_be_bytes());
+        if let Some(certificate) = &self.delegation {
+            bytes.extend_from_slice(certificate.member.as_bytes());
+            bytes.extend_from_slice(&certificate.digest());
+        }
         bytes
     }
 
@@ -39,17 +49,52 @@ impl Permit {
             issued,
             expires: issued + PERMIT_LIFETIME,
             signature: String::new(),
+            delegation: None,
         };
         permit.signature = URL_SAFE_NO_PAD.encode(host.sign(&permit.signed_bytes()).to_bytes());
         permit
     }
 
+    fn issue_delegated(
+        invite: &Invite,
+        identity: &SecretKey,
+        member: PublicKey,
+        certificate: super::delegations::AdmissionDelegation,
+    ) -> Result<Self> {
+        certificate.verify(invite.host.id, &invite.room_id())?;
+        ensure!(
+            invite.private_call_members.is_none()
+                && certificate.member == identity.public()
+                && certificate.active_at(timestamp()),
+            "Нет действующих полномочий допуска"
+        );
+        let issued = timestamp();
+        let mut permit = Self {
+            version: 3,
+            room: invite.room_id(),
+            member,
+            issued,
+            expires: issued
+                .saturating_add(PERMIT_LIFETIME)
+                .min(certificate.expires_at),
+            signature: String::new(),
+            delegation: Some(certificate),
+        };
+        permit.signature = URL_SAFE_NO_PAD.encode(identity.sign(&permit.signed_bytes()).to_bytes());
+        permit.verify(invite, member)?;
+        Ok(permit)
+    }
+    pub(super) fn delegated_by(&self) -> Option<PublicKey> {
+        self.delegation
+            .as_ref()
+            .map(|certificate| certificate.member)
+    }
     pub(super) fn verify(&self, invite: &Invite, member: PublicKey) -> Result<()> {
         invite.validate()?;
         invite.ensure_private_call_member(member)?;
         let now = timestamp();
         ensure!(
-            self.version == 2 && self.room == invite.room_id() && self.member == member,
+            self.room == invite.room_id() && self.member == member,
             "Допуск выдан другому ключу или другой комнате"
         );
         ensure!(
@@ -61,13 +106,29 @@ impl Permit {
         );
         let signature = URL_SAFE_NO_PAD.decode(&self.signature)?;
         let signature = Signature::try_from(signature.as_slice())?;
-        invite.host.id.verify(&self.signed_bytes(), &signature)?;
+        let issuer = match (self.version, &self.delegation) {
+            (2, None) => invite.host.id,
+            (3, Some(certificate)) => {
+                certificate.verify(invite.host.id, &invite.room_id())?;
+                ensure!(
+                    invite.private_call_members.is_none()
+                        && certificate.active_at(now)
+                        && self.expires <= certificate.expires_at
+                        && self.issued >= certificate.issued_at.saturating_sub(300),
+                    "Допуск выходит за пределы полномочий участника"
+                );
+                certificate.member
+            }
+            _ => anyhow::bail!("Версия полномочий допуска не поддерживается"),
+        };
+        issuer.verify(&self.signed_bytes(), &signature)?;
         Ok(())
     }
 }
 
 pub(super) struct Admission {
     pub(super) access: super::access::AccessStore,
+    pub(super) delegations: super::delegations::Delegations,
     invite: Invite,
     current_invitation: Mutex<Invite>,
     identity: SecretKey,
@@ -84,35 +145,40 @@ impl Admission {
     ) -> Result<Self> {
         invite.validate()?;
         let access = super::access::AccessStore::load(settings, &invite)?;
+        let delegations = super::delegations::Delegations::load(settings, &invite)?;
         let directory = settings.join("RoomAdmission");
         std::fs::create_dir_all(&directory)?;
         let approved_path = directory.join(format!("{}.approved.json", invite.room_id()));
         let approved = if let Some(members) = &invite.private_call_members {
             members.clone()
-        } else if identity.public() == invite.host.id {
+        } else {
             match std::fs::read(&approved_path) {
                 Ok(bytes) => serde_json::from_slice(&bytes)
                     .context("Не удалось прочитать сохранённые допуски комнаты")?,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
                 Err(error) => return Err(error.into()),
             }
-        } else {
-            BTreeSet::new()
         };
         let permit_path = directory.join(format!("{}.permit.json", invite.room_id()));
         let own_permit = std::fs::read(permit_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Permit>(&bytes).ok())
             .filter(|permit| permit.verify(&invite, identity.public()).is_ok());
-        Ok(Self {
+        let admission = Self {
             access,
+            delegations,
             current_invitation: Mutex::new(invite.clone()),
             invite,
             identity,
             directory,
             approved: Mutex::new(approved),
             own_permit: Mutex::new(own_permit),
-        })
+        };
+        if let Some(certificate) = admission.own_permit().and_then(|permit| permit.delegation) {
+            admission.delegations.apply_many(vec![certificate])?;
+        }
+        admission.refresh_own_permit()?;
+        Ok(admission)
     }
 
     pub(super) fn ensure_access(&self, member: PublicKey) -> Result<()> {
@@ -130,6 +196,60 @@ impl Admission {
         self.access.set(&self.identity, member, name, revoked)
     }
 
+    pub(super) fn can_approve(&self) -> bool {
+        self.identity.public() == self.invite.host.id
+            || (self.invite.private_call_members.is_none()
+                && !self.access.is_revoked(self.identity.public())
+                && self.delegations.active(self.identity.public()).is_some())
+    }
+    pub(super) fn verify_permit(&self, permit: &Permit, member: PublicKey) -> Result<()> {
+        self.ensure_access(member)?;
+        permit.verify(&self.invite, member)?;
+        if let Some(certificate) = &permit.delegation {
+            ensure!(
+                !self.access.is_revoked(certificate.member),
+                "Доступ выдавшего допуск участника отозван"
+            );
+            self.delegations.ensure_current(certificate)?;
+        }
+        Ok(())
+    }
+    pub(super) fn refresh_own_permit(&self) -> Result<()> {
+        if self.identity.public() == self.invite.host.id
+            || self.invite.private_call_members.is_some()
+            || self.access.is_revoked(self.identity.public())
+        {
+            return Ok(());
+        }
+        if self
+            .own_permit()
+            .is_some_and(|permit| self.verify_permit(&permit, self.identity.public()).is_ok())
+        {
+            return Ok(());
+        }
+        if let Some(certificate) = self.delegations.active(self.identity.public()) {
+            let permit = Permit::issue_delegated(
+                &self.invite,
+                &self.identity,
+                self.identity.public(),
+                certificate,
+            )?;
+            self.remember_permit(permit)?;
+        }
+        Ok(())
+    }
+    pub(super) fn set_delegation(
+        &self,
+        member: PublicKey,
+        name: &str,
+        may_admit: bool,
+    ) -> Result<super::delegations::AdmissionDelegation> {
+        if may_admit {
+            self.ensure_access(member)?;
+        }
+        self.delegations
+            .set(&self.identity, member, name, may_admit)
+    }
     pub(super) fn own_permit(&self) -> Option<Permit> {
         self.own_permit.lock().unwrap().clone()
     }
@@ -181,7 +301,7 @@ impl Admission {
 
     pub(super) fn remember_permit(&self, permit: Permit) -> Result<()> {
         self.ensure_access(self.identity.public())?;
-        permit.verify(&self.invite, self.identity.public())?;
+        self.verify_permit(&permit, self.identity.public())?;
         if self.invite.private_call_members.is_none() {
             crate::storage::save_json(
                 &self
@@ -226,13 +346,15 @@ impl Admission {
         if member.address.id == self.invite.host.id {
             return Ok(None);
         }
-        if self.identity.public() != self.invite.host.id {
-            permit
-                .context("Создатель ещё не подтвердил вход этого ключа")?
-                .verify(&self.invite, member.address.id)?;
+        if !self.can_approve() {
+            self.verify_permit(
+                permit.context("Вход ещё не подтверждён организатором комнаты")?,
+                member.address.id,
+            )?;
             return Ok(None);
         }
-        let known = self.has_approved(&member.address.id);
+        let known = self.has_approved(&member.address.id)
+            || permit.is_some_and(|permit| self.verify_permit(permit, member.address.id).is_ok());
         if !known {
             invitation.ensure_unexpired_at(clock())?;
             let id = random_id();
@@ -253,6 +375,10 @@ impl Admission {
                 "Вход не подтверждён создателем комнаты"
             );
             invitation.ensure_unexpired_at(clock())?;
+            ensure!(
+                self.can_approve(),
+                "Полномочия допуска истекли или отозваны до подтверждения"
+            );
             self.ensure_access(member.address.id)?;
             let mut approved = self.approved.lock().unwrap();
             let mut updated = approved.clone();
@@ -266,11 +392,20 @@ impl Admission {
             *approved = updated;
         }
         self.ensure_access(member.address.id)?;
-        Ok(Some(Permit::issue(
-            &self.invite,
-            &self.identity,
-            member.address.id,
-        )))
+        ensure!(
+            self.can_approve(),
+            "Полномочия допуска истекли или отозваны"
+        );
+        let permit = if self.identity.public() == self.invite.host.id {
+            Permit::issue(&self.invite, &self.identity, member.address.id)
+        } else {
+            let certificate = self
+                .delegations
+                .active(self.identity.public())
+                .context("Полномочия допуска истекли или отозваны")?;
+            Permit::issue_delegated(&self.invite, &self.identity, member.address.id, certificate)?
+        };
+        Ok(Some(permit))
     }
 }
 

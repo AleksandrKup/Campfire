@@ -24,6 +24,7 @@ mod admission_tests;
 #[cfg(test)]
 mod avatar_tests;
 mod connections;
+mod delegations;
 mod discovery;
 #[cfg(test)]
 mod discovery_tests;
