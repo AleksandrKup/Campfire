@@ -437,6 +437,8 @@ pub struct Campfire {
     search: String,
     microphone_check: Option<crate::media::microphone_check::MicrophoneCheck>,
     last_microphone_clip: Option<Instant>,
+    encoder_workers:
+        Arc<crate::media::codec_workers::CodecWorkers<crate::media::video::VideoEncoder>>,
     sharing: Option<crate::media::screen::Sharing>,
     pending_share: Option<sharing::PendingShare>,
     share_preview: Option<share_preview::SharePreview>,
@@ -445,6 +447,8 @@ pub struct Campfire {
     selected_source: usize,
     selected_audio_window: Option<String>,
     source_loading: Option<std::sync::mpsc::Receiver<SourceListResult>>,
+    decoder_workers:
+        Arc<crate::media::codec_workers::CodecWorkers<crate::media::video::ReusableDecoder>>,
     players: HashMap<String, crate::media::video::Player>,
     frames: HashMap<String, Arc<crate::media::video::DecodedVideoFrame>>,
     renderers: HashMap<String, crate::media::video_gl::Renderer>,
@@ -619,6 +623,7 @@ impl Campfire {
             search: String::new(),
             microphone_check: None,
             last_microphone_clip: None,
+            encoder_workers: Arc::default(),
             sharing: None,
             pending_share: None,
             share_preview: None,
@@ -627,6 +632,7 @@ impl Campfire {
             selected_source: 0,
             selected_audio_window: None,
             source_loading: None,
+            decoder_workers: Arc::default(),
             players: HashMap::new(),
             frames: HashMap::new(),
             renderers: HashMap::new(),

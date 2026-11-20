@@ -7,6 +7,7 @@ pub(crate) mod encoder_options;
 mod player;
 #[cfg(test)]
 mod tests;
+pub(crate) use codec::ReusableDecoder;
 pub use codec::{DecodedVideoFrame, VideoDecoder, VideoEncoder};
 pub use player::Player;
 pub const MAX_VIDEO_PACKET_BYTES: usize = 16 * 1024 * 1024;

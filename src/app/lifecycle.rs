@@ -357,6 +357,8 @@ impl eframe::App for Campfire {
         self.history_retention.stop();
         self.window_preferences.flush();
         self.leave_room();
+        self.encoder_workers.release_idle();
+        self.decoder_workers.release_idle();
         if let Some(graphics_context) = graphics_context {
             for (_, mut renderer) in self.renderers.drain() {
                 renderer.destroy(graphics_context);

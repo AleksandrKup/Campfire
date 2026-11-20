@@ -117,7 +117,7 @@ impl Campfire {
     fn ensure_stream_player(&mut self, id: String) {
         self.players
             .entry(id.clone())
-            .or_insert_with(crate::media::video::Player::new);
+            .or_insert_with(|| crate::media::video::Player::with_workers(&self.decoder_workers));
         self.renderers.entry(id).or_default();
     }
 
@@ -211,6 +211,7 @@ impl Campfire {
                 megabits_per_second: self.settings.screen_megabits_per_second,
             },
             handle.video_send_pressure.clone(),
+            &self.encoder_workers,
         );
         self.pending_share = Some(PendingShare {
             video,

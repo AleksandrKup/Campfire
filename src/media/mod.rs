@@ -1,4 +1,5 @@
 pub(crate) mod audio;
+pub(crate) mod codec_workers;
 pub(crate) mod desktop_audio;
 pub(crate) mod image_preview;
 pub(crate) mod microphone_check;
