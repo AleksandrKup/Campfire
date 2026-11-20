@@ -56,6 +56,27 @@ impl Conversation {
 }
 
 impl DirectChat {
+    fn acknowledge_visible(
+        &mut self,
+        context: &egui::Context,
+        contact: EndpointId,
+        rendered: bool,
+        at_bottom: bool,
+        obstructed: bool,
+    ) {
+        let foreground =
+            context.input(|input| input.focused && input.viewport().visible() != Some(false));
+        if rendered
+            && at_bottom
+            && foreground
+            && !obstructed
+            && !egui::Popup::is_any_open(context)
+            && context.memory(|memory| memory.top_modal_layer().is_none())
+        {
+            self.unread.remove(&contact);
+        }
+    }
+
     pub(super) fn has_unread(&self, contact: EndpointId) -> bool {
         self.unread.contains(&contact)
     }
@@ -69,14 +90,14 @@ impl DirectChat {
         if !settings.accepts_contact(&contact.to_string()) {
             return;
         }
+        if matches!(&event, DirectEvent::Received { .. }) {
+            self.unread.insert(contact);
+        }
         let Some(conversation) = self
             .conversation
             .as_mut()
             .filter(|conversation| conversation.contact == contact)
         else {
-            if matches!(event, DirectEvent::Received { .. }) {
-                self.unread.insert(contact);
-            }
             return;
         };
         match event {
@@ -132,7 +153,6 @@ impl Campfire {
             self.status = "Список друзей ещё подключается".into();
             return;
         }
-        self.direct_chat.unread.remove(&contact);
         self.direct_chat.conversation = Some(Conversation {
             contact,
             entries: Vec::new(),
@@ -144,6 +164,21 @@ impl Campfire {
     }
 
     pub(super) fn draw_direct_chat(&mut self, context: &egui::Context) {
+        let obstructed = self.message_changes.has_dialog()
+            || self.share_dialog
+            || self.room_dialog
+            || self.invite_dialog
+            || self.profile_card.is_some()
+            || self.contact_removal.is_some()
+            || self.friend_request.is_some()
+            || self.call.selection.is_some()
+            || self.missed_calls_dialog
+            || self.file_drop.pending.is_some()
+            || !self.room.admission_requests.is_empty()
+            || self.chat.history_search.is_open()
+            || self.all_history.is_open()
+            || self.chat.attachments.is_open()
+            || self.chat.pinned_messages_open;
         let Some(conversation) = &mut self.direct_chat.conversation else {
             return;
         };
@@ -163,7 +198,8 @@ impl Campfire {
         let mut retry = None;
         let commands = &self.contacts.commands;
         let timezone = jiff::tz::TimeZone::system();
-        egui::Window::new(format!("Переписка с {}", friend.name))
+        let mut at_bottom = false;
+        let window = egui::Window::new(format!("Переписка с {}", friend.name))
             .id(egui::Id::new(("direct_chat", conversation.contact)))
             .open(&mut open)
             .default_width(480.0)
@@ -174,7 +210,7 @@ impl Campfire {
                 } else if conversation.entries.is_empty() {
                     interface.weak("Здесь пока нет сообщений");
                 }
-                egui::ScrollArea::vertical()
+                let history = egui::ScrollArea::vertical()
                     .max_height(340.0)
                     .stick_to_bottom(true)
                     .show(interface, |interface| {
@@ -208,6 +244,8 @@ impl Campfire {
                             interface.add_space(8.0);
                         }
                     });
+                at_bottom = history.state.offset.y + history.inner_rect.height()
+                    >= history.content_size.y - 2.0;
                 if let Some(message) = retry {
                     conversation.send(commands, message, false);
                 }
@@ -251,6 +289,11 @@ impl Campfire {
                     interface.label(status);
                 }
             });
+        let contact = conversation.contact;
+        let rendered =
+            open && !conversation.loading && window.is_some_and(|window| window.inner.is_some());
+        self.direct_chat
+            .acknowledge_visible(context, contact, rendered, at_bottom, obstructed);
         if !open {
             self.direct_chat.conversation = None;
         }
