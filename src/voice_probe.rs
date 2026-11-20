@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use std::{
     collections::{HashSet, VecDeque},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -12,6 +12,7 @@ use std::{
 };
 
 mod host;
+mod link;
 
 struct OutputCapture {
     stop: Arc<AtomicBool>,
@@ -251,7 +252,6 @@ fn run_peer() -> Result<()> {
             _ => {}
         }
     };
-    std::thread::sleep(Duration::from_secs(1));
     let packets = audio::probe_tone_packets();
     let mut session = if role == "initiator" {
         Some(
@@ -264,18 +264,24 @@ fn run_peer() -> Result<()> {
     } else {
         None
     };
+    let readiness = session
+        .map(|session| link::wait_for_voice_echo(&handle, &peer, session))
+        .transpose()?;
+    let submitted: Arc<Vec<OnceLock<Instant>>> =
+        Arc::new((0..packets.len()).map(|_| OnceLock::new()).collect());
     let started = Instant::now();
     let send_thread = if role == "initiator" {
-        let tx = handle.audio.clone();
+        let sender = handle.audio.clone();
         let packets = packets.clone();
+        let submitted = submitted.clone();
         Some(std::thread::spawn(move || {
-            let start = started;
-            for (i, packet) in packets.into_iter().enumerate() {
+            for (sequence, packet) in packets.into_iter().enumerate() {
                 std::thread::sleep(
-                    (start + Duration::from_millis(i as u64 * 20))
+                    (started + crate::media::voice_codec::FRAME_DURATION * sequence as u32)
                         .saturating_duration_since(Instant::now()),
                 );
-                if tx.blocking_send(packet).is_err() {
+                let _ = submitted[sequence].set(Instant::now());
+                if sender.blocking_send(packet).is_err() {
                     break;
                 }
             }
@@ -285,7 +291,14 @@ fn run_peer() -> Result<()> {
     };
     let mut received = HashSet::new();
     let mut roundtrip_ms = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut measuring = role == "initiator";
+    let measurement_window = Duration::from_secs(10);
+    let mut deadline = started
+        + if measuring {
+            measurement_window
+        } else {
+            link::READINESS_WINDOW
+        };
     while Instant::now() < deadline && received.len() < packets.len() {
         if let Ok((from, bytes)) = handle.audio_events.recv_timeout(Duration::from_millis(100)) {
             if from != peer {
@@ -296,9 +309,20 @@ fn run_peer() -> Result<()> {
             if session.is_some_and(|session| session != header.session) {
                 continue;
             }
+            if header.sequence == link::READINESS_SEQUENCE {
+                if !measuring {
+                    session = Some(header.session);
+                    handle.audio.blocking_send(bytes)?;
+                }
+                continue;
+            }
             let sequence = usize::try_from(header.sequence)?;
             let expected = packets.get(sequence).context("Wrong packet sequence")?;
             session = Some(header.session);
+            if !measuring {
+                measuring = true;
+                deadline = Instant::now() + measurement_window;
+            }
             if role == "initiator" {
                 // Compare with the actual sent bytes. Independent sin() calculations
                 // on another CPU/toolchain are not a byte-exact codec reference.
@@ -306,14 +330,10 @@ fn run_peer() -> Result<()> {
             }
             if received.insert(sequence) {
                 if role == "initiator" {
-                    roundtrip_ms.push(
-                        Instant::now()
-                            .saturating_duration_since(
-                                started + Duration::from_millis(sequence as u64 * 20),
-                            )
-                            .as_secs_f64()
-                            * 1000.0,
-                    );
+                    let sent_at = submitted[sequence]
+                        .get()
+                        .context("Echo before packet submission")?;
+                    roundtrip_ms.push(sent_at.elapsed().as_secs_f64() * 1000.0);
                 }
                 output.receive(peer.clone(), &bytes);
                 if role == "responder" {
@@ -358,6 +378,7 @@ fn run_peer() -> Result<()> {
         "tone_hz": 997,
         "tone_score": score,
         "rms": rms,
+        "path_ready_ms": readiness.map(|elapsed| elapsed.as_secs_f64() * 1000.0),
         "roundtrip_p50_ms": p50,
         "roundtrip_p95_ms": p95,
         "microphone_opened": false
