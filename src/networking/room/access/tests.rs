@@ -479,3 +479,45 @@ fn startup_can_learn_a_newer_restoration_but_an_active_room_does_not_wait_on_rev
     recovery.confirmed();
     assert!(!recovery.waiting(now));
 }
+
+#[test]
+fn an_unavailable_backup_path_cannot_split_live_and_persisted_access_policy() {
+    let (directory, creator, invitation, store) = fixture();
+    std::fs::create_dir_all(store.path.with_extension("backup.json")).unwrap();
+    let member = SecretKey::generate().public();
+    let result = store.set(&creator, member, "Friend", true);
+    let persisted = AccessStore::load(&directory, &invitation).unwrap();
+    assert_eq!(
+        store.is_revoked(member),
+        persisted.is_revoked(member),
+        "Policy diverged after {result:?}"
+    );
+    result.unwrap();
+    assert!(store.is_revoked(member));
+    assert_eq!(store.decision(member), persisted.decision(member));
+    std::fs::remove_dir_all(directory).unwrap();
+}
+#[test]
+fn a_failed_authoritative_file_replacement_keeps_access_memory_and_disk_unchanged() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (directory, creator, invitation, store) = fixture();
+    let member = SecretKey::generate().public();
+    store.set(&creator, member, "Friend", true).unwrap();
+    let previous = std::fs::read(&store.path).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&store.path)
+        .unwrap();
+    assert!(store.set(&creator, member, "Friend", false).is_err());
+    assert!(store.is_revoked(member));
+    drop(lock);
+    assert_eq!(std::fs::read(&store.path).unwrap(), previous);
+    assert_eq!(
+        AccessStore::load(&directory, &invitation)
+            .unwrap()
+            .decision(member),
+        store.decision(member)
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}

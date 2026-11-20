@@ -136,13 +136,11 @@ impl SharedPins {
         }
         if !changed.is_empty() {
             std::fs::create_dir_all(self.path.parent().unwrap())?;
-            crate::storage::save_json(
-                &self.path,
-                &StoredPins {
-                    version: 1,
-                    decisions: updated.values().cloned().collect(),
-                },
-            )?;
+            let bytes = serde_json::to_vec_pretty(&StoredPins {
+                version: 1,
+                decisions: updated.values().cloned().collect(),
+            })?;
+            crate::storage::write_atomically(&self.path, &bytes)?;
             self.decisions = updated;
         }
         Ok(changed)

@@ -232,3 +232,30 @@ fn an_invalid_or_conflicting_batch_cannot_persist_its_valid_prefix() {
     assert_eq!(receiver.all().len(), 1);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn shared_pin_commit_has_one_authoritative_file_and_failed_replacement_keeps_state() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (directory, creator, invite, mut pins, key) = fixture();
+    std::fs::create_dir_all(pins.path.with_extension("backup.json")).unwrap();
+    pins.set(&creator, key.clone(), true).unwrap();
+    assert_eq!(
+        pins.all(),
+        SharedPins::load(&directory, &invite).unwrap().all()
+    );
+    let before = std::fs::read(&pins.path).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&pins.path)
+        .unwrap();
+    assert!(pins.set(&creator, key, false).is_err());
+    assert!(pins.all()[0].pinned);
+    drop(lock);
+    assert_eq!(std::fs::read(&pins.path).unwrap(), before);
+    assert_eq!(
+        pins.all(),
+        SharedPins::load(&directory, &invite).unwrap().all()
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}
