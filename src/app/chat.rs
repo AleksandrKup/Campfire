@@ -31,6 +31,25 @@ pub(super) struct ChatState {
 }
 
 impl ChatState {
+    pub(super) fn forget_local_copy(
+        &mut self,
+        attachment_id: &str,
+        removed: &std::path::Path,
+    ) -> bool {
+        if self
+            .downloaded
+            .get(attachment_id)
+            .is_none_or(|path| path != removed)
+        {
+            return false;
+        }
+        self.downloaded.remove(attachment_id);
+        self.downloads.remove(attachment_id);
+        self.file_verifications.remove(attachment_id);
+        self.attachments.reset_room();
+        true
+    }
+
     pub(super) fn discard_old_history(&mut self, cutoff: u64) {
         self.read_markers_need_reconcile = true;
         let received_at = &self.received_at;
