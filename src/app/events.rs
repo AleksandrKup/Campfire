@@ -50,7 +50,10 @@ impl Campfire {
             }
         }
         if let Some(handle) = &self.room.handle {
-            while let Ok((id, packet)) = handle.audio_events.try_recv() {
+            for _ in 0..128 {
+                let Ok((id, packet)) = handle.audio_events.try_recv() else {
+                    break;
+                };
                 if self.call.in_voice
                     && let Some(audio) = &self.call.audio
                 {
@@ -363,10 +366,12 @@ impl Campfire {
             }
         }
         if self.room.presence_tick.elapsed() >= Duration::from_millis(100) {
-            let presence = Presence {
+            let mut presence = Presence {
                 profile: self.live_profile_presence().in_shared_room(),
                 display_name: Some(self.settings.room_display_name(self.room.id.as_deref())),
                 voice: self.call.in_voice,
+                voice_channel: None,
+                voice_epoch: 0,
                 muted: self.call.muted,
                 deafened: self.call.deafened,
                 sharing: self.sharing.is_some(),
@@ -377,6 +382,9 @@ impl Campfire {
                 system_audio: self.desktop_audio.is_some(),
                 stream_viewers: Vec::new(),
             };
+            if let Some(handle) = &self.room.handle {
+                handle.audio.apply_presence(&mut presence);
+            }
             if presence != self.room.last_presence
                 && let Some(handle) = &self.room.handle
                 && handle

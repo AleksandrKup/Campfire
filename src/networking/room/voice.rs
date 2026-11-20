@@ -103,17 +103,11 @@ impl VoiceSender {
         }
     }
 
-    pub async fn send(&self, packet: Bytes) -> Result<(), mpsc::error::SendError<Bytes>> {
-        let route = self.route.current();
-        if route.channel.is_none() {
-            return Err(mpsc::error::SendError(packet));
-        }
-        self.queue
-            .send(QueuedVoice { route, packet })
-            .await
-            .map_err(|error| mpsc::error::SendError(error.0.packet))
+    pub(crate) fn apply_presence(&self, presence: &mut super::Presence) {
+        presence.set_voice_route(self.route.current());
     }
 
+    #[cfg(test)]
     pub fn blocking_send(&self, packet: Bytes) -> Result<(), mpsc::error::SendError<Bytes>> {
         let route = self.route.current();
         if route.channel.is_none() {
@@ -144,6 +138,12 @@ impl CaptureVoiceSender {
                     packet,
                 })
                 .is_ok()
+    }
+}
+
+impl crate::media::audio::AudioPacketSender for CaptureVoiceSender {
+    fn try_send_packet(&self, packet: Bytes) -> bool {
+        CaptureVoiceSender::try_send_packet(self, packet)
     }
 }
 

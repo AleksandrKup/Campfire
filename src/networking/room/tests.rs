@@ -17,6 +17,23 @@ fn text_command(text: impl Into<String>) -> Command {
     }
 }
 
+pub(super) fn join_fixture_voice(handles: &[&RoomHandle]) {
+    let channel = crate::voice_channels::VoiceChannel::General;
+    for handle in handles {
+        handle.audio.select_channel(Some(channel));
+    }
+    let epochs: std::collections::HashSet<_> = handles
+        .iter()
+        .map(|handle| handle.audio.local_route().current().epoch)
+        .collect();
+    for handle in handles {
+        event_matching(
+            handle,
+            |event| matches!(event, Event::Members(members) if members.iter().filter(|member| member.presence.voice && member.presence.voice_channel == Some(channel) && epochs.contains(&member.presence.voice_epoch)).count() == epochs.len()),
+        );
+    }
+}
+
 #[test]
 fn real_quic_delivers_one_message_with_all_files_and_downloads_each_snapshot() {
     use crate::chat::channels::TextChannel;
@@ -499,12 +516,8 @@ fn selected_room_call_rings_only_chosen_peers_and_an_empty_selection_never_broad
     }
 
     first
-        .commands
-        .blocking_send(Command::Presence(Presence {
-            voice: true,
-            ..Default::default()
-        }))
-        .unwrap();
+        .audio
+        .select_channel(Some(crate::voice_channels::VoiceChannel::General));
     event_matching(
         &host,
         |event| matches!(event, Event::Members(members) if members.iter().any(|member| member.address.id.to_string() == first_id && member.presence.voice)),
@@ -609,6 +622,7 @@ fn local_network_room_requires_admission_and_delivers_chat_and_voice_by_ip() {
             &[0; crate::media::voice_codec::FRAME_SAMPLES],
         )
         .unwrap();
+    join_fixture_voice(&[&host, &guest]);
     host.audio.blocking_send(packet.clone()).unwrap();
     let (author, received) = guest
         .audio_events
@@ -1294,6 +1308,8 @@ fn room_friend_requests_presence_and_ringing() {
     assert_eq!(peer, bob_id);
     assert_eq!(signal.call_id, call_id);
     assert_eq!(signal.outcome, CallOutcome::Declined);
+    bob.audio
+        .select_channel(Some(crate::voice_channels::VoiceChannel::General));
     bob.commands
         .blocking_send(Command::Presence(Presence {
             voice: true,

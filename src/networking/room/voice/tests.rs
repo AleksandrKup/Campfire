@@ -22,6 +22,159 @@ fn remote_route() -> VoiceRoute {
 }
 
 #[test]
+fn real_quic_keeps_voice_channels_separate_and_moves_a_speaker_without_old_capture_frames() {
+    use crate::networking::room::{self, Event, RoomHandle};
+    use room::tests::event_matching;
+    let root = crate::storage::DataPaths::initialize()
+        .unwrap()
+        .settings
+        .join("Diagnostics")
+        .join(format!("voice-channels-{}", room::random_id()));
+    let settings = |name: &str| {
+        let directory = root.join(name).join("DataCampfire/Settings");
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    };
+    let host =
+        room::start_automatically_approved_fixture(settings("host"), "Host".into(), None, true);
+    let Event::Ready {
+        invite,
+        own_id: host_id,
+    } = event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    let first = room::start_automatically_approved_fixture(
+        settings("first"),
+        "First".into(),
+        Some(invite.clone()),
+        true,
+    );
+    let Event::Ready {
+        own_id: first_id, ..
+    } = event_matching(&first, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    let second = room::start_automatically_approved_fixture(
+        settings("second"),
+        "Second".into(),
+        Some(invite),
+        true,
+    );
+    let Event::Ready {
+        own_id: second_id, ..
+    } = event_matching(&second, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    for handle in [&host, &first, &second] {
+        event_matching(
+            handle,
+            |event| matches!(event, Event::Members(members) if members.len() == 3),
+        );
+    }
+    let mut expected = HashMap::from([
+        (host_id.clone(), VoiceChannel::General),
+        (first_id.clone(), VoiceChannel::General),
+        (second_id.clone(), VoiceChannel::Games),
+    ]);
+    let converged = |handle: &RoomHandle, channels: &HashMap<String, VoiceChannel>| {
+        event_matching(
+            handle,
+            |event| matches!(event, Event::Members(members) if members.len() == 3 && members.iter().all(|member| member.presence.voice && member.presence.voice_channel == channels.get(&member.address.id.to_string()).copied())),
+        );
+    };
+    host.audio.select_channel(Some(VoiceChannel::General));
+    first.audio.select_channel(Some(VoiceChannel::General));
+    second.audio.select_channel(Some(VoiceChannel::Games));
+    for handle in [&host, &first, &second] {
+        converged(handle, &expected);
+    }
+    let original_capture = host.audio.capture_sender();
+    let bytes = packet();
+    host.audio.blocking_send(bytes.clone()).unwrap();
+    assert_eq!(
+        first
+            .audio_events
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap(),
+        (host_id.clone(), bytes.clone())
+    );
+    assert!(matches!(
+        second.audio_events.recv_timeout(Duration::from_millis(100)),
+        Err(standard_channel::RecvTimeoutError::Timeout)
+    ));
+    second.audio.blocking_send(bytes.clone()).unwrap();
+    assert!(matches!(
+        host.audio_events.recv_timeout(Duration::from_millis(100)),
+        Err(standard_channel::RecvTimeoutError::Timeout)
+    ));
+    assert!(matches!(
+        first.audio_events.recv_timeout(Duration::from_millis(100)),
+        Err(standard_channel::RecvTimeoutError::Timeout)
+    ));
+    host.audio.select_channel(Some(VoiceChannel::Games));
+    expected.insert(host_id.clone(), VoiceChannel::Games);
+    for handle in [&host, &first, &second] {
+        converged(handle, &expected);
+    }
+    assert!(!original_capture.try_send_packet(bytes.clone()));
+    host.audio.blocking_send(bytes.clone()).unwrap();
+    assert_eq!(
+        second
+            .audio_events
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap(),
+        (host_id.clone(), bytes.clone())
+    );
+    assert!(matches!(
+        first.audio_events.recv_timeout(Duration::from_millis(100)),
+        Err(standard_channel::RecvTimeoutError::Timeout)
+    ));
+    first.audio.select_channel(Some(VoiceChannel::Games));
+    expected.insert(first_id.clone(), VoiceChannel::Games);
+    for handle in [&host, &first, &second] {
+        converged(handle, &expected);
+    }
+    host.audio.blocking_send(bytes.clone()).unwrap();
+    assert_eq!(
+        first
+            .audio_events
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap(),
+        (host_id.clone(), bytes.clone())
+    );
+    assert_eq!(
+        second
+            .audio_events
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap(),
+        (host_id, bytes)
+    );
+    let old_first = first.audio.capture_sender();
+    first.audio.select_channel(None);
+    assert!(!old_first.try_send_packet(packet()));
+    // A stale UI command cannot reopen a route after the listener has left.
+    first
+        .commands
+        .blocking_send(room::Command::Presence(room::Presence {
+            voice: true,
+            voice_channel: Some(VoiceChannel::Games),
+            voice_epoch: 123,
+            ..Default::default()
+        }))
+        .unwrap();
+    event_matching(
+        &host,
+        |event| matches!(event, Event::Members(members) if members.iter().any(|member| member.address.id.to_string() == first_id && !member.presence.voice)),
+    );
+    second.stop_and_wait().unwrap();
+    first.stop_and_wait().unwrap();
+    host.stop_and_wait().unwrap();
+}
+
+#[test]
 fn a_microphone_sender_keeps_its_capture_epoch_after_a_channel_move() {
     let (sender, mut outgoing) = VoiceSender::channel(4);
     sender.select_channel(Some(VoiceChannel::General));

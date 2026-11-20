@@ -15,6 +15,7 @@ pub(super) struct CallState {
     pub(super) selection: Option<super::call_selection::CallSelection>,
     pub(super) audio: Option<crate::media::audio::Audio>,
     pub(super) in_voice: bool,
+    pub(super) voice_channel: crate::voice_channels::VoiceChannel,
     pub(super) muted: bool,
     pub(super) deafened: bool,
     pub(super) last_spoke: Instant,
@@ -34,6 +35,7 @@ impl CallState {
             selection: None,
             audio: None,
             in_voice: false,
+            voice_channel: Default::default(),
             muted: false,
             deafened: false,
             last_spoke: Instant::now() - Duration::from_secs(1),
@@ -71,7 +73,11 @@ impl Campfire {
             && let Some(handle) = &self.room.handle
         {
             let previous = audio.input_device_id().unwrap_or_default().to_owned();
-            match audio.microphone(handle.audio.clone(), &self.settings.input_device, true) {
+            match audio.microphone(
+                handle.audio.capture_sender(),
+                &self.settings.input_device,
+                true,
+            ) {
                 Ok(()) => self.status = "Микрофон изменён".into(),
                 Err(error) => {
                     self.settings.input_device = previous;
@@ -108,18 +114,23 @@ impl Campfire {
             return Ok(());
         }
         self.ensure_audio_output()?;
-        let sender = self
+        let handle = self
             .room
             .handle
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?
-            .audio
-            .clone();
-        self.call
-            .audio
-            .as_mut()
-            .unwrap()
-            .microphone(sender, &self.settings.input_device, true)?;
+            .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?;
+        handle.audio.select_channel(Some(self.call.voice_channel));
+        let sender = handle.audio.capture_sender();
+        if let Err(error) =
+            self.call
+                .audio
+                .as_mut()
+                .unwrap()
+                .microphone(sender, &self.settings.input_device, true)
+        {
+            handle.audio.select_channel(None);
+            return Err(error);
+        }
         self.call.in_voice = true;
         self.voice_page = true;
         self.friends_page = false;
@@ -132,8 +143,15 @@ impl Campfire {
         self.call.talk_gate = crate::talk_shortcut::TalkGate::default();
         self.stop_share();
         self.call.in_voice = false;
-        if let (Some(audio), Some(handle)) = (&mut self.call.audio, &self.room.handle) {
-            let _ = audio.microphone(handle.audio.clone(), &self.settings.input_device, false);
+        if let Some(handle) = &self.room.handle {
+            handle.audio.select_channel(None);
+            if let Some(audio) = &mut self.call.audio {
+                let _ = audio.microphone(
+                    handle.audio.capture_sender(),
+                    &self.settings.input_device,
+                    false,
+                );
+            }
         }
         let ids = self.players.keys().cloned().collect::<Vec<_>>();
         for id in ids {

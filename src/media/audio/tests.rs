@@ -16,6 +16,48 @@ use tokio::sync::mpsc;
 use super::playback::set_notification_gains;
 use super::*;
 #[test]
+fn changing_voice_channels_clears_old_voice_but_keeps_screen_audio_notifications_and_volume() {
+    let mut channels = HashMap::from([
+        (
+            "friend".into(),
+            PlaybackChannel {
+                gain: 2.0,
+                samples: [[0.5; 2]].into(),
+                session: Some(42),
+                phase: 0.8,
+                ..Default::default()
+            },
+        ),
+        (
+            "screen:friend".into(),
+            PlaybackChannel {
+                gain: 0.4,
+                samples: [[1.0; 2]].into(),
+                session: Some(3),
+                sequence: Some(10),
+                ..Default::default()
+            },
+        ),
+        (
+            "__activity".into(),
+            PlaybackChannel {
+                samples: [[0.01; 2]].into(),
+                ..Default::default()
+            },
+        ),
+    ]);
+    super::playback::reset_voice_channels(&mut channels);
+    assert!(channels["friend"].samples.is_empty());
+    assert_eq!(channels["friend"].session, None);
+    assert_eq!(channels["friend"].phase, 0.0);
+    assert_eq!(channels["friend"].gain, 2.0);
+    assert_eq!(channels["screen:friend"].samples.front(), Some(&[1.0; 2]));
+    assert_eq!(channels["screen:friend"].session, Some(3));
+    assert_eq!(channels["screen:friend"].sequence, Some(10));
+    assert_eq!(channels["screen:friend"].gain, 0.4);
+    assert_eq!(channels["__activity"].samples.front(), Some(&[0.01; 2]));
+}
+#[test]
 fn notification_mute_preserves_voice_and_screen_output() {
     let channels = [
         ("voice", 0.2),
@@ -266,7 +308,7 @@ fn voice_activation_filters_packets_and_mute_clears_the_release_tail() {
         sequence: 0,
         session: 123,
         encoder: voice_codec::VoiceEncoder::new().unwrap(),
-        sender,
+        sender: Box::new(sender),
         muted: Arc::new(AtomicBool::new(false)),
         deafened: Arc::new(AtomicBool::new(false)),
         level: Arc::new(AtomicU32::new(0)),
@@ -330,7 +372,7 @@ fn capture_resampling_gain_clipping_and_mute_preserve_packet_format() {
         sequence: 0,
         session: 123,
         encoder: voice_codec::VoiceEncoder::new().unwrap(),
-        sender,
+        sender: Box::new(sender),
         muted: muted.clone(),
         deafened: Arc::new(AtomicBool::new(false)),
         level: Arc::new(AtomicU32::new(0)),

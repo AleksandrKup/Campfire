@@ -36,7 +36,8 @@ pub use invitations::InvitationLifetime;
 use protocol::RoomMessage;
 pub(crate) use protocol::normalized_display_name;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
-const ALPN: &[u8] = b"campfire/room/11";
+pub use voice::{VoiceEvents, VoiceSender};
+const ALPN: &[u8] = b"campfire/room/12";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -182,8 +183,8 @@ pub struct RoomHandle {
     stopped: standard_channel::Receiver<()>,
     pub commands: mpsc::Sender<Command>,
     pub events: standard_channel::Receiver<Event>,
-    pub audio: mpsc::Sender<Bytes>,
-    pub audio_events: standard_channel::Receiver<(String, Bytes)>,
+    pub audio: VoiceSender,
+    pub audio_events: VoiceEvents,
     pub system_audio: mpsc::Sender<Bytes>,
     pub system_audio_events: standard_channel::Receiver<(String, Bytes)>,
     pub screen: mpsc::Sender<Bytes>,
@@ -232,8 +233,9 @@ enum InternalRoomEvent {
 struct RoomChannels {
     commands: mpsc::Receiver<Command>,
     events: standard_channel::Sender<Event>,
-    audio: mpsc::Receiver<Bytes>,
-    audio_events: standard_channel::SyncSender<(String, Bytes)>,
+    audio: mpsc::Receiver<voice::QueuedVoice>,
+    audio_events: standard_channel::SyncSender<voice::ReceivedVoice>,
+    voice_route: voice::LocalVoiceRoute,
     system_audio: mpsc::Receiver<Bytes>,
     system_audio_events: standard_channel::SyncSender<(String, Bytes)>,
     screen: mpsc::Receiver<Bytes>,
@@ -252,7 +254,9 @@ pub fn start(
     let (stop_confirmation, stopped) = standard_channel::channel();
     let (commands, receiver) = mpsc::channel(64);
     let (events, event_receiver) = standard_channel::channel();
-    let (audio, audio_receiver) = mpsc::channel(8);
+    let (audio, audio_receiver) = VoiceSender::channel(8);
+    let voice_route = audio.local_route();
+    let event_route = voice_route.clone();
     let (audio_events, audio_event_receiver) = standard_channel::sync_channel(128);
     let (system_audio, system_audio_receiver) = mpsc::channel(16);
     let (system_audio_events, system_audio_event_receiver) = standard_channel::sync_channel(256);
@@ -278,6 +282,7 @@ pub fn start(
                     events: events.clone(),
                     audio: audio_receiver,
                     audio_events,
+                    voice_route,
                     system_audio: system_audio_receiver,
                     system_audio_events,
                     screen: screen_receiver,
@@ -302,7 +307,7 @@ pub fn start(
         commands,
         events: event_receiver,
         audio,
-        audio_events: audio_event_receiver,
+        audio_events: VoiceEvents::new(audio_event_receiver, event_route),
         system_audio,
         system_audio_events: system_audio_event_receiver,
         screen,
