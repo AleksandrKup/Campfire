@@ -167,6 +167,15 @@ fn run_peer() -> Result<()> {
                 .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'),
         "Invalid run ID"
     );
+    let manifest: serde_json::Value = serde_json::from_str(crate::build_info::MANIFEST)?;
+    let revision = manifest["git_revision"].as_str().unwrap_or("unavailable");
+    let clean_build = manifest["modified_checkout"].as_bool() == Some(false);
+    if let Ok(expected) = std::env::var("CAMPFIRE_PROBE_REVISION") {
+        ensure!(
+            clean_build && revision == expected,
+            "Voice probe binary was not built from the requested clean revision"
+        );
+    }
     let local = std::env::var("CAMPFIRE_PROBE_LOCAL").is_ok_and(|s| s == "1");
     let settings = std::env::var("CAMPFIRE_PROBE_SETTINGS")?;
     let data: serde_json::Value = serde_json::from_slice(&std::fs::read(settings)?)?;
@@ -216,6 +225,17 @@ fn run_peer() -> Result<()> {
     };
     std::thread::sleep(Duration::from_secs(1));
     let packets = audio::probe_tone_packets();
+    let mut session = if role == "initiator" {
+        Some(
+            packets
+                .first()
+                .and_then(|packet| crate::media::voice_codec::VoiceHeader::parse(packet))
+                .context("The initiator generated no voice packets")?
+                .session,
+        )
+    } else {
+        None
+    };
     let started = Instant::now();
     let send_thread = if role == "initiator" {
         let tx = handle.audio.clone();
@@ -245,8 +265,12 @@ fn run_peer() -> Result<()> {
             }
             let header = crate::media::voice_codec::VoiceHeader::parse(&bytes)
                 .context("Expected an Opus frame")?;
+            if session.is_some_and(|session| session != header.session) {
+                continue;
+            }
             let sequence = usize::try_from(header.sequence)?;
             let expected = packets.get(sequence).context("Wrong packet sequence")?;
+            session = Some(header.session);
             if role == "initiator" {
                 // Compare with the actual sent bytes. Independent sin() calculations
                 // on another CPU/toolchain are not a byte-exact codec reference.
@@ -281,17 +305,38 @@ fn run_peer() -> Result<()> {
     roundtrip_ms.sort_by(f64::total_cmp);
     let p50 = roundtrip_ms.get(roundtrip_ms.len() / 2).copied();
     let p95 = roundtrip_ms.get(roundtrip_ms.len() * 95 / 100).copied();
-    let revision = std::env::var("CAMPFIRE_PROBE_REVISION").unwrap_or_else(|_| "local".into());
-    let result = serde_json::json!({"run":run,"role":role,"revision":revision,"received":received.len(),"expected":100,"tone_hz":997,"tone_score":score,"rms":rms,"roundtrip_p50_ms":p50,"roundtrip_p95_ms":p95,"microphone_opened":false});
+    let validation = (|| -> Result<()> {
+        ensure!(received.len() >= 95, "Too many missing voice packets");
+        ensure!(
+            score > 0.1 && rms > 0.0001,
+            "Test tone not detected in this process's audio output"
+        );
+        ensure!(output.errors.try_recv().is_err(), "Playback error");
+        Ok(())
+    })();
+    let result = serde_json::json!({
+        "schema_version": 1,
+        "run": run,
+        "role": role,
+        "revision": revision,
+        "version": env!("CARGO_PKG_VERSION"),
+        "clean_build": clean_build,
+        "passed": validation.is_ok(),
+        "packet_session": session.map(|session| format!("{session:016x}")),
+        "network_mode": if local { "loopback" } else { "internet" },
+        "capture_mode": "process_output",
+        "received": received.len(),
+        "expected": packets.len(),
+        "tone_hz": 997,
+        "tone_score": score,
+        "rms": rms,
+        "roundtrip_p50_ms": p50,
+        "roundtrip_p95_ms": p95,
+        "microphone_opened": false
+    });
     crate::storage::save_json(&result_path, &result)?;
     eprintln!("VOICE_PROBE_RESULT {result}");
-    ensure!(received.len() >= 95, "Too many missing voice packets");
-    ensure!(
-        score > 0.1 && rms > 0.0001,
-        "Test tone not detected in this process's audio output"
-    );
-    ensure!(output.errors.try_recv().is_err(), "Playback error");
-    Ok(())
+    validation
 }
 
 #[test]

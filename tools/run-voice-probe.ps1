@@ -2,12 +2,17 @@ param(
     [Parameter(Mandatory)][ValidateSet('initiator', 'responder')][string]$Role,
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_-]{1,16}$')][string]$RunId,
     [Parameter(Mandatory)][string]$SettingsPath,
-    [string]$TargetDirectory
+    [string]$TargetDirectory,
+    [ValidatePattern('^[a-fA-F0-9]{40}$')][string]$ExpectedRevision,
+    [string]$PeerReportPath
 )
 $ErrorActionPreference = 'Stop'
 $Role = $Role.ToLowerInvariant()
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $profilePath = (Resolve-Path -LiteralPath $SettingsPath).Path
+if ($PeerReportPath) {
+    $PeerReportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PeerReportPath)
+}
 if (-not $TargetDirectory) { $TargetDirectory = Join-Path $projectRoot 'target' }
 $buildTarget = [IO.Path]::GetFullPath($TargetDirectory)
 if ($buildTarget.TrimEnd('\', '/') -eq [IO.Path]::GetPathRoot($buildTarget).TrimEnd('\', '/')) {
@@ -19,14 +24,21 @@ if ($buildTarget -ne $projectTarget -and -not (Test-Path -LiteralPath (Join-Path
 }
 Push-Location -LiteralPath $projectRoot
 $previous = @{}
+$runnerLock = $null
 foreach ($name in 'CAMPFIRE_PROBE_ROLE', 'CAMPFIRE_PROBE_RUN', 'CAMPFIRE_PROBE_SETTINGS', 'CAMPFIRE_PROBE_LOCAL', 'CAMPFIRE_PROBE_REVISION') {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 try {
     $revision = & git rev-parse HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Source revision unavailable' }
+    if ($ExpectedRevision -and $revision -ine $ExpectedRevision) {
+        throw "Current revision $revision does not match $ExpectedRevision"
+    }
     $dirty = & git status --porcelain --untracked-files=no
     if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Use a clean worktree for a reproducible peer probe' }
+    $runDirectory = Join-Path $projectRoot "target\voice-probe-bin\$RunId\$Role"
+    New-Item -ItemType Directory -Path $runDirectory -Force | Out-Null
+    $runnerLock = [IO.File]::Open((Join-Path $runDirectory 'run.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     # The absolute directory is verified above. Clean only this package's release
     # artifacts, retaining dependency caches and all probe profiles/results.
     & cargo clean --package campfire --release --target-dir $buildTarget
@@ -41,8 +53,6 @@ try {
         }
     }
     if (-not $testExecutable) { throw 'Compiled test executable not found' }
-    $runDirectory = Join-Path $projectRoot "target\voice-probe-bin\$RunId\$Role"
-    New-Item -ItemType Directory -Path $runDirectory -Force | Out-Null
     # Separate copy avoids locking the shared Cargo target while waiting for peer.
     $runner = Join-Path $runDirectory 'Campfire-voice-probe.exe'
     Copy-Item -LiteralPath $testExecutable -Destination $runner -Force
@@ -67,10 +77,24 @@ try {
     if ($probe.ExitCode -ne 0) { throw 'Voice probe failed; inspect its result and error' }
     if (-not (Test-Path -LiteralPath $resultPath -PathType Leaf)) { throw 'Probe exited without a fresh result' }
     $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
-    if ($result.run -ne $RunId -or $result.role -ne $Role -or $result.revision -ne $revision) {
+    if ($result.schema_version -ne 1 -or $result.passed -ne $true -or
+        $result.run -cne $RunId -or $result.role -cne $Role -or $result.revision -ine $revision) {
         throw 'Probe result does not match the requested run, role and revision'
     }
+    Write-Output "Local report: $resultPath"
+    if ($PeerReportPath) {
+        $reports = @{RunId = $RunId; Revision = $revision}
+        if ($Role -eq 'initiator') {
+            $reports.InitiatorReportPath = $resultPath
+            $reports.ResponderReportPath = $PeerReportPath
+        } else {
+            $reports.InitiatorReportPath = $PeerReportPath
+            $reports.ResponderReportPath = $resultPath
+        }
+        & (Join-Path $PSScriptRoot 'compare-voice-probe.ps1') @reports
+    }
 } finally {
+    if ($runnerLock) { $runnerLock.Dispose() }
     foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
     Pop-Location
 }
