@@ -209,15 +209,15 @@ impl VideoProcessor {
                     &self.completion,
                     Some((&mut completed as *mut u32).cast()),
                     std::mem::size_of::<u32>() as u32,
-                    D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+                    0,
                 )?;
             }
             if completed != 0 {
                 return Ok(());
             }
             ensure!(
-                started.elapsed() < Duration::from_millis(100),
-                "GPU не завершил подготовку видеокадра за 100 мс"
+                started.elapsed() < Duration::from_secs(1),
+                "GPU не завершил подготовку видеокадра за 1 с"
             );
             std::thread::sleep(Duration::from_millis(1));
         }
