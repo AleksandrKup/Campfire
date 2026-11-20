@@ -56,6 +56,7 @@ impl Campfire {
             || self.call.selection.is_some()
             || self.profile_card.is_some()
             || self.chat.attachments.is_open()
+            || self.chat.pinned_messages_open
             || self.room_dialog
             || !self.room.admission_requests.is_empty()
             || self.share_dialog
