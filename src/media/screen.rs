@@ -131,12 +131,26 @@ impl Sharing {
                         let source_size = Size::new(capture.width(), capture.height());
                         validate_dimensions(source_size.width, source_size.height)?;
                         let encoded_size = quality.resolution.encoded_size(source_size);
-                        let mut encoder = Some(VideoEncoder::new(
-                            encoded_size.width,
-                            encoded_size.height,
-                            quality.frames_per_second,
-                            adaptive.prepare_encoder(&counters, send_pressure.feedback()),
-                        )?);
+                        let bitrate = adaptive.prepare_encoder(&counters, send_pressure.feedback());
+                        let active_encoder = match quality.encoder {
+                            crate::media::video::encoder_options::EncoderMode::Hardware => {
+                                VideoEncoder::new(
+                                    encoded_size.width,
+                                    encoded_size.height,
+                                    quality.frames_per_second,
+                                    bitrate,
+                                )
+                            }
+                            mode => VideoEncoder::with_mode(
+                                encoded_size.width,
+                                encoded_size.height,
+                                quality.frames_per_second,
+                                bitrate,
+                                mode,
+                            ),
+                        }?;
+                        counters.set_encoder(active_encoder.backend_name());
+                        let mut encoder = Some(active_encoder);
                         counters
                             .width
                             .store(encoded_size.width.into(), Ordering::Relaxed);
@@ -198,7 +212,7 @@ impl Sharing {
             })();
             if let Err(error) = result {
                 eprintln!("capture: {error:#}");
-                let _ = error_sender.send(error.to_string());
+                let _ = error_sender.send(format!("{error:#}"));
             }
         });
         PendingSharing {

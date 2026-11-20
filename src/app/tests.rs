@@ -1,6 +1,19 @@
 use super::{Settings, load_settings};
 
 #[test]
+fn screen_encoder_choice_is_portable_and_old_profiles_keep_hardware() {
+    use crate::media::video::encoder_options::EncoderMode;
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(settings.screen_encoder, EncoderMode::Hardware);
+    settings.screen_encoder = EncoderMode::Software;
+    let restored: Settings =
+        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert_eq!(restored.screen_encoder, EncoderMode::Software);
+    assert_eq!(restored.screen_resolution, super::ShareResolution::Original);
+    assert_eq!(restored.screen_frames_per_second, 60);
+}
+
+#[test]
 fn audio_source_defaults_preserve_legacy_profiles_and_saved_choices() {
     use crate::media::desktop_audio::SourceSelection;
     let mut settings: Settings = serde_json::from_str(r#"{"share_audio":false}"#).unwrap();
