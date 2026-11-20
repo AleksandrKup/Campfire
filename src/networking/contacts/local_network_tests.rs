@@ -14,6 +14,7 @@ fn direct_contact_service_authenticates_presence_and_calls_without_external_serv
     let presence = ProfilePresence {
         mode: crate::profile_presence::PresenceMode::Away,
         status: "В локальной сети".into(),
+        activity: Some("Synthetic game".into()),
     };
     let service = start(
         root.clone(),

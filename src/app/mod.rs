@@ -9,6 +9,7 @@ mod contacts;
 mod desktop_notifications;
 mod events;
 mod friend_requests;
+mod game_activity;
 mod history_retention;
 mod invitations;
 mod layout;
@@ -81,6 +82,7 @@ pub(crate) struct Settings {
     name: String,
     input_device: String,
     profile_presence: crate::profile_presence::ProfilePresence,
+    game_activity: crate::game_activity::Preferences,
     room_nicknames: HashMap<String, String>,
     output_device: String,
     microphone_gain_percent: u16,
@@ -132,6 +134,7 @@ impl Default for Settings {
             name: String::new(),
             input_device: String::new(),
             profile_presence: crate::profile_presence::ProfilePresence::default(),
+            game_activity: Default::default(),
             room_nicknames: HashMap::new(),
             output_device: String::new(),
             microphone_gain_percent: 100,
@@ -169,9 +172,11 @@ impl Default for Settings {
 }
 impl Settings {
     fn contact_profile(&self) -> crate::networking::contacts::Profile {
+        let mut presence = self.profile_presence.normalized();
+        presence.activity = None;
         crate::networking::contacts::Profile {
             name: self.name.clone(),
-            presence: self.profile_presence.normalized(),
+            presence,
         }
     }
     fn room_display_name(&self, room_id: Option<&str>) -> String {
@@ -327,6 +332,7 @@ impl Tile {
     }
 }
 pub struct Campfire {
+    game_activity: crate::game_activity::Activity,
     desktop_notifications: crate::desktop_notifications::Notifications,
     active_network_mode: crate::networking::mode::NetworkMode,
     paths: DataPaths,
@@ -436,6 +442,7 @@ impl Campfire {
             settings.screen_frames_per_second = 60;
         }
         settings.screen_megabits_per_second = settings.screen_megabits_per_second.clamp(5, 100);
+        settings.profile_presence.activity = None;
         for volume in settings.voice_volumes.values_mut() {
             *volume = (*volume).min(200);
         }
@@ -480,6 +487,7 @@ impl Campfire {
         };
         Self {
             desktop,
+            game_activity: Default::default(),
             desktop_notifications: Default::default(),
             exiting: false,
             paths,

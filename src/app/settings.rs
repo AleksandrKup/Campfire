@@ -98,6 +98,7 @@ impl Campfire {
             }
             interface.label("«Не беспокоить» отключает мелодию входящего звонка. «Невидимый» показывает друзьям «Не в сети» и скрывает текст статуса; присутствие в общей комнате остаётся видимым.");
         });
+        self.draw_game_activity_settings(interface);
         if let Some(room_id) = self.room.id.clone() {
             settings_ui::section(
                 interface,

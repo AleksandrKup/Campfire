@@ -235,6 +235,7 @@ fn friends_presence_is_authenticated_and_survives_outside_rooms() {
         let presence = ProfilePresence {
             mode,
             status: format!("Проверка {mode:?}"),
+            activity: Some("Synthetic game".into()),
         };
         let expected = presence.for_contacts();
         alice

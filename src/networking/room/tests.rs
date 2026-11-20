@@ -403,6 +403,7 @@ fn live_room_nickname_updates_the_authenticated_member_and_new_messages() {
             profile: crate::profile_presence::ProfilePresence {
                 mode: crate::profile_presence::PresenceMode::Away,
                 status: "Играю\n с друзьями 🔥".into(),
+                activity: Some("Synthetic game".into()),
             },
             ..Default::default()
         }))
@@ -422,6 +423,7 @@ fn live_room_nickname_updates_the_authenticated_member_and_new_messages() {
         .profile;
     assert_eq!(profile.mode, crate::profile_presence::PresenceMode::Away);
     assert_eq!(profile.status, "Играю с друзьями 🔥");
+    assert_eq!(profile.activity.as_deref(), Some("Synthetic game"));
     guest
         .commands
         .blocking_send(text_command("После смены ника"))
