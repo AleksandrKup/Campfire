@@ -19,11 +19,18 @@ try {
     if (Test-Path -LiteralPath $stampPath) {
         try { $stamp = Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json } catch { $stamp = $null }
     }
+    $packageStampPath = Join-Path $buildTarget 'campfire-test-source.json'
+    $packageStamp = $null
+    if (Test-Path -LiteralPath $packageStampPath) {
+        try { $packageStamp = Get-Content -LiteralPath $packageStampPath -Raw | ConvertFrom-Json } catch { $packageStamp = $null }
+    }
     # Reuse the verified package only for this exact checkout and tracked state.
     # Dependencies survive cleanup when switching worktrees or source revisions.
     $rebuilt = $false
     if ($null -eq $stamp -or $stamp.schema_version -ne 1 -or $stamp.project -ne $PSScriptRoot -or
-        -not (Test-CampfireBuildSource $expectedSource $stamp.source)) {
+        -not (Test-CampfireBuildSource $expectedSource $stamp.source) -or
+        $null -eq $packageStamp -or $packageStamp.project -ne $PSScriptRoot -or
+        $packageStamp.head -cne $expectedSource.Revision -or $packageStamp.profile -cne 'release') {
         Clear-CampfireTestPackage $buildTarget release
         $rebuilt = $true
     }
@@ -79,6 +86,10 @@ try {
     [IO.File]::WriteAllText($manifestPath, ($releaseManifest | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
     $stamp = @{schema_version=1;project=$PSScriptRoot;source=$expectedSource}
     [IO.File]::WriteAllText($stampPath, ($stamp | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+    # The stable test runner uses this marker too. It must not trust an older
+    # test checkout after a release build replaced the shared package output.
+    $packageStamp = @{project=$PSScriptRoot;head=$expectedSource.Revision;profile='release'}
+    [IO.File]::WriteAllText($packageStampPath, ($packageStamp | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
     Write-Output (Join-Path $distribution 'Campfire.exe')
     Write-Output $manifestPath
     if (-not $SkipInstall) {
