@@ -210,7 +210,26 @@ impl Admission {
                 !self.access.is_revoked(certificate.member),
                 "Доступ выдавшего допуск участника отозван"
             );
-            self.delegations.ensure_current(certificate)?;
+            // A creator-signed organizer lease also admits that organizer personally.
+            // Removing admission power does not revoke their individual room access.
+            if member != certificate.member {
+                self.delegations.ensure_current(certificate)?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn ensure_active_authority(&self, permit: &Permit, member: PublicKey) -> Result<()> {
+        self.ensure_access(member)?;
+        if let Some(certificate) = &permit.delegation
+            && member != certificate.member
+        {
+            ensure!(
+                !self.access.is_revoked(certificate.member),
+                "Доступ выдавшего допуск участника отозван"
+            );
+            // Existing voice sessions survive natural expiry, as with creator-issued permits.
+            // Explicit revocation still closes their delegated authorizations immediately.
+            self.delegations.ensure_not_revoked(certificate)?;
         }
         Ok(())
     }
@@ -505,3 +524,6 @@ mod tests {
         assert!(changed.verify(&invite, member).is_err());
     }
 }
+
+#[cfg(test)]
+mod delegation_tests;

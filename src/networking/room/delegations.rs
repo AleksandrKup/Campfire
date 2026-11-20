@@ -145,20 +145,28 @@ impl Delegations {
         self.decision(member)
             .filter(|decision| decision.active_at(timestamp()))
     }
-    pub(super) fn ensure_current(&self, certificate: &AdmissionDelegation) -> Result<()> {
+    pub(super) fn ensure_not_revoked(&self, certificate: &AdmissionDelegation) -> Result<()> {
         certificate.verify(self.authority, &self.room)?;
         ensure!(
-            !self.private_call && certificate.active_at(timestamp()),
-            "Полномочия допуска истекли или отозваны"
+            !self.private_call,
+            "В частном звонке нельзя делегировать допуск"
         );
         let current = self
             .decision(certificate.member)
             .context("Полномочия допуска ещё не получены")?;
         ensure!(
-            current.active_at(timestamp())
+            current.may_admit
                 && current.generation >= certificate.generation
                 && current.permission_epoch == certificate.permission_epoch,
-            "Полномочия допуска заменены более новым решением"
+            "Полномочия допуска отозваны или заменены"
+        );
+        Ok(())
+    }
+    pub(super) fn ensure_current(&self, certificate: &AdmissionDelegation) -> Result<()> {
+        self.ensure_not_revoked(certificate)?;
+        ensure!(
+            certificate.active_at(timestamp()) && self.active(certificate.member).is_some(),
+            "Полномочия допуска истекли"
         );
         Ok(())
     }
@@ -208,17 +216,18 @@ impl Delegations {
             changed.push(decision);
         }
         if !changed.is_empty() {
-            std::fs::create_dir_all(self.path.parent().unwrap())?;
-            crate::storage::save_json(
-                &self.path,
-                &StoredDelegations {
-                    version: 1,
-                    decisions: updated.values().cloned().collect(),
-                },
-            )?;
+            self.save_decisions(&updated)?;
             *decisions = updated;
         }
         Ok(changed)
+    }
+    fn save_decisions(&self, decisions: &BTreeMap<PublicKey, AdmissionDelegation>) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(&StoredDelegations {
+            version: 1,
+            decisions: decisions.values().cloned().collect(),
+        })?;
+        std::fs::create_dir_all(self.path.parent().context("Не найдена папка полномочий")?)?;
+        crate::storage::write_atomically(&self.path, &bytes)
     }
     pub(super) fn set(
         &self,
@@ -275,14 +284,7 @@ impl Delegations {
         decision.verify(self.authority, &self.room)?;
         let mut updated = decisions.clone();
         updated.insert(member, decision.clone());
-        std::fs::create_dir_all(self.path.parent().unwrap())?;
-        crate::storage::save_json(
-            &self.path,
-            &StoredDelegations {
-                version: 1,
-                decisions: updated.values().cloned().collect(),
-            },
-        )?;
+        self.save_decisions(&updated)?;
         *decisions = updated;
         Ok(decision)
     }

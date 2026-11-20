@@ -132,6 +132,7 @@ fn delegation_batches_are_atomic_and_expired_certificates_never_grant_admission(
     receiver.apply_many(vec![expired.clone()]).unwrap();
     assert!(receiver.active(member).is_none());
     assert!(receiver.ensure_current(&expired).is_err());
+    receiver.ensure_not_revoked(&expired).unwrap();
     assert_eq!(
         Delegations::load(&directory.join("receiver"), &invite)
             .unwrap()
@@ -156,5 +157,32 @@ fn renewing_admission_permissions_keeps_existing_permits_but_revocation_does_not
     assert!(store.ensure_current(&original).is_err());
     assert!(store.ensure_current(&renewed).is_err());
     store.ensure_current(&restored).unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn permission_commit_cannot_diverge_on_backup_or_authoritative_file_write_errors() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (directory, creator, invite, store, member) = fixture();
+    std::fs::create_dir_all(store.path.with_extension("backup.json")).unwrap();
+    store.set(&creator, member, "Moderator", true).unwrap();
+    assert_eq!(
+        store.all(),
+        Delegations::load(&directory, &invite).unwrap().all()
+    );
+    let before = std::fs::read(&store.path).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&store.path)
+        .unwrap();
+    assert!(store.set(&creator, member, "Moderator", false).is_err());
+    assert!(store.active(member).is_some());
+    drop(lock);
+    assert_eq!(std::fs::read(&store.path).unwrap(), before);
+    assert_eq!(
+        store.all(),
+        Delegations::load(&directory, &invite).unwrap().all()
+    );
     std::fs::remove_dir_all(directory).unwrap();
 }
