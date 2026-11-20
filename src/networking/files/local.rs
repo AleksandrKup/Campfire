@@ -3,29 +3,34 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::{Attachment, Registry, safe_name, valid_id};
+use super::{Attachment, Registry, outgoing_snapshot_name, safe_name, valid_id};
 /// Locate a previously downloaded attachment without contacting its sender.
 /// This restores the local open-file action; it does not revalidate the hash.
 pub fn existing_download(root: &std::path::Path, attachment: &Attachment) -> Option<PathBuf> {
-    existing_copy(root, attachment, "Received")
+    existing_copy(
+        &root.join("Received"),
+        attachment,
+        safe_name(&attachment.name),
+    )
 }
 
 pub fn existing_outgoing(root: &std::path::Path, attachment: &Attachment) -> Option<PathBuf> {
-    existing_copy(root, attachment, "Outgoing")
+    existing_copy(
+        &root.join("Outgoing"),
+        attachment,
+        outgoing_snapshot_name(&attachment.name),
+    )
 }
 
 fn existing_copy(
-    root: &std::path::Path,
+    directory: &std::path::Path,
     attachment: &Attachment,
-    directory: &str,
+    filename: String,
 ) -> Option<PathBuf> {
     if !valid_id(&attachment.id) {
         return None;
     }
-    let path = root
-        .join(directory)
-        .join(&attachment.id)
-        .join(safe_name(&attachment.name));
+    let path = directory.join(&attachment.id).join(filename);
     let metadata = std::fs::metadata(&path).ok()?;
     (metadata.is_file() && metadata.len() == attachment.size).then_some(path)
 }
@@ -144,22 +149,36 @@ pub async fn prepare(path: PathBuf, root: PathBuf, registry: Registry) -> Result
 }
 
 pub async fn restore(root: &std::path::Path, registry: &Registry) -> Result<()> {
+    // A locally written descriptor contains a bounded filename, ID, size and SHA-256.
+    const MAX_DESCRIPTOR_BYTES: usize = 4096;
     let mut entries = match tokio::fs::read_dir(root.join("Outgoing")).await {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
     while let Some(entry) = entries.next_entry().await? {
-        let Ok(bytes) = tokio::fs::read(entry.path().join("metadata.json")).await else {
+        let Ok(file) = tokio::fs::File::open(entry.path().join("metadata.json")).await else {
             continue;
         };
+        let mut bytes = Vec::new();
+        if file
+            .take(MAX_DESCRIPTOR_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .is_err()
+            || bytes.len() > MAX_DESCRIPTOR_BYTES
+        {
+            continue;
+        }
         let Ok(attachment) = serde_json::from_slice::<Attachment>(&bytes) else {
             continue;
         };
-        if !valid_id(&attachment.id) || entry.file_name().to_string_lossy() != attachment.id {
+        if !crate::chat::attachments::valid_metadata(&attachment)
+            || entry.file_name().to_string_lossy() != attachment.id
+        {
             continue;
         }
-        let path = entry.path().join(safe_name(&attachment.name));
+        let path = entry.path().join(outgoing_snapshot_name(&attachment.name));
         if path.is_file() {
             registry
                 .write()
