@@ -177,11 +177,15 @@ pub struct ChatMessage {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum RoomMessage {
+    AccessDecision(super::AccessDecision),
+    AccessRevoked(super::AccessDecision),
     AdmissionRejected {
         expired_invitation: bool,
     },
     InvitationUpdated(Invite),
     SecureHello {
+        #[serde(default)]
+        access_decisions: Vec<super::AccessDecision>,
         invitation: Box<Invite>,
         member: Member,
         permit: Option<super::admission::Permit>,

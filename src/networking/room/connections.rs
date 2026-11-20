@@ -1,7 +1,7 @@
 use super::ALPN;
 use super::protocol::{RoomMessage, read_wire, write_wire};
 use super::{InternalRoomEvent, Member};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use iroh::{Endpoint, EndpointAddr, endpoint::Connection};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
@@ -74,6 +74,9 @@ async fn establish_handshake(
     };
     let own = &hello.member;
     let secure_hello = |grant| RoomMessage::SecureHello {
+        access_decisions: admission
+            .access
+            .for_members(&[own.address.id, connection.remote_id()]),
         invitation: Box::new(admission.invitation()),
         member: own.clone(),
         permit: admission.own_permit(),
@@ -83,7 +86,19 @@ async fn establish_handshake(
         write_wire(&mut send_stream, &secure_hello(None)).await?;
     }
     let remote = read_wire(&mut receive_stream).await?;
-    let (invitation, mut member, permit, grant) = match remote {
+    let (invitation, mut member, permit, grant, access_decisions) = match remote {
+        RoomMessage::AccessRevoked(decision) => {
+            if admission.access.apply(decision.clone())? {
+                let _ = internal
+                    .send(InternalRoomEvent::AccessChanged(decision))
+                    .await;
+            }
+            if admission.access.is_revoked(own.address.id) {
+                let _ = internal.send(InternalRoomEvent::OwnAccessRevoked).await;
+                bail!(super::access::RevokedAccess);
+            }
+            bail!("Узел использует устаревшее решение доступа");
+        }
         RoomMessage::AdmissionRejected { expired_invitation } => {
             let _ = internal
                 .send(InternalRoomEvent::AdmissionRejected(
@@ -100,13 +115,33 @@ async fn establish_handshake(
             member,
             permit,
             grant,
-        } => (invitation, member, permit, grant),
+            access_decisions,
+        } => (invitation, member, permit, grant, access_decisions),
         _ => bail!("Версия допуска в комнату не совпала"),
     };
     ensure!(
         member.address.id == connection.remote_id(),
         "Идентичность не совпала"
     );
+    ensure!(
+        access_decisions.len() <= 2,
+        "Слишком много решений доступа в приветствии"
+    );
+    for decision in &access_decisions {
+        ensure!(
+            decision.member == own.address.id || decision.member == member.address.id,
+            "Решение доступа не относится к этому соединению"
+        );
+    }
+    for decision in admission.access.apply_many(access_decisions)? {
+        let _ = internal
+            .send(InternalRoomEvent::AccessChanged(decision))
+            .await;
+    }
+    if admission.access.is_revoked(own.address.id) {
+        let _ = internal.send(InternalRoomEvent::OwnAccessRevoked).await;
+        bail!(super::access::RevokedAccess);
+    }
     member.name = member.name.chars().take(40).collect();
     let granted = {
         let decision = tokio::select! {
@@ -119,8 +154,18 @@ async fn establish_handshake(
                 if !outgoing {
                     let _ = write_wire(
                         &mut send_stream,
-                        &RoomMessage::AdmissionRejected {
-                            expired_invitation: error.is::<super::invitations::ExpiredInvitation>(),
+                        &if error.is::<super::access::RevokedAccess>() {
+                            RoomMessage::AccessRevoked(
+                                admission
+                                    .access
+                                    .decision(member.address.id)
+                                    .context("Нет подтверждения отзыва")?,
+                            )
+                        } else {
+                            RoomMessage::AdmissionRejected {
+                                expired_invitation: error
+                                    .is::<super::invitations::ExpiredInvitation>(),
+                            }
                         },
                     )
                     .await;
@@ -188,8 +233,13 @@ async fn establish_handshake(
             _ = writer => {}
             _ = connection.closed() => {}
         }
+        let access_decision = super::access::decision_from_close(&connection);
         let _ = internal
-            .send(InternalRoomEvent::Disconnected(id, connection.stable_id()))
+            .send(InternalRoomEvent::Disconnected(
+                id,
+                connection.stable_id(),
+                access_decision,
+            ))
             .await;
         connection.close(0u32.into(), b"link ended");
     });

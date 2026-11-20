@@ -1011,6 +1011,7 @@ async fn discarded_link_does_not_emit_room_events() {
     write_wire(
         &mut send_stream,
         &RoomMessage::SecureHello {
+            access_decisions: Vec::new(),
             invitation: Box::new(invite),
             member: guest_hello.member,
             permit: None,

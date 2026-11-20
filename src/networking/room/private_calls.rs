@@ -170,6 +170,7 @@ mod tests {
                 room::protocol::write_wire(
                     &mut send_stream,
                     &RoomMessage::SecureHello {
+                        access_decisions: Vec::new(),
                         invitation: Box::new(invite.clone()),
                         member: Member {
                             structured_calls: true,

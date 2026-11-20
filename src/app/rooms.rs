@@ -9,6 +9,8 @@ use std::{
 };
 
 pub(super) struct RoomSession {
+    pub(super) access_decisions: Vec<room::AccessDecision>,
+    pub(super) access_key_input: String,
     pub(super) private_call: bool,
     pub(super) pending_private_friends: Vec<String>,
     pub(super) private_idle_since: Option<Instant>,
@@ -33,6 +35,8 @@ pub(super) struct RoomSession {
 impl RoomSession {
     pub(super) fn new() -> Self {
         Self {
+            access_decisions: Vec::new(),
+            access_key_input: String::new(),
             private_call: false,
             pending_private_friends: Vec::new(),
             private_idle_since: None,
@@ -55,6 +59,8 @@ impl RoomSession {
     }
 
     fn disconnect(&mut self) {
+        self.access_decisions.clear();
+        self.access_key_input.clear();
         self.private_call = false;
         self.pending_private_friends.clear();
         self.private_idle_since = None;
