@@ -21,6 +21,7 @@ mod settings;
 mod share_preview;
 mod sharing;
 mod shortcuts;
+mod storage_settings;
 mod stream_viewers;
 mod unread_messages;
 mod voice_settings;
@@ -310,6 +311,7 @@ impl Tile {
     }
 }
 pub struct Campfire {
+    storage_state: storage_settings::StorageState,
     active_network_mode: crate::networking::mode::NetworkMode,
     paths: DataPaths,
     history_storage: crate::history::HistoryStorage,
@@ -461,6 +463,7 @@ impl Campfire {
         };
         Self {
             desktop,
+            storage_state: Default::default(),
             exiting: false,
             paths,
             history_storage,

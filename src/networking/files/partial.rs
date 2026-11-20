@@ -84,7 +84,7 @@ impl PartialDownload {
         tokio::fs::create_dir_all(&received).await?;
         ordinary_path(&directory, true).await?;
         tokio::fs::create_dir_all(&directory).await?;
-        let lock_path = directory.join(".download.lock");
+        let lock_path = directory.join(super::DOWNLOAD_LOCK_FILE);
         ordinary_path(&lock_path, false).await?;
         let lock = fs::OpenOptions::new()
             .read(true)

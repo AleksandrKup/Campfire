@@ -36,8 +36,12 @@ impl Campfire {
                 SettingsPage::Application => self.draw_application_settings(interface),
                 SettingsPage::Voice => self.draw_voice_settings(interface),
                 SettingsPage::Notifications => self.draw_notification_settings(interface),
+                SettingsPage::Storage => self.draw_storage_settings(interface),
             });
         self.settings_page = page;
+        if close || page != SettingsPage::Storage {
+            self.storage_state.dismiss_confirmation();
+        }
         if close {
             self.history_retention.dismiss_confirmation();
             self.settings_dialog = false;
