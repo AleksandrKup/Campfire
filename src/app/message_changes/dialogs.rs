@@ -24,13 +24,24 @@ impl Campfire {
                     interface.label(
                         "Правка будет отправлена участникам, которые сейчас подключены к комнате.",
                     );
-                    let field = interface.add_enabled(
-                        !form.saving,
-                        egui::TextEdit::multiline(&mut form.text)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(6)
-                            .char_limit(MAX_CHAT_MESSAGE_BYTES),
-                    );
+                    let field = interface
+                        .add_enabled_ui(!form.saving, |interface| {
+                            let width = interface.available_width();
+                            let editor = egui::TextEdit::multiline(&mut form.text)
+                                .desired_width(width)
+                                .desired_rows(6)
+                                .char_limit(MAX_CHAT_MESSAGE_BYTES);
+                            crate::ui::controls::bounded_editor(
+                                interface,
+                                "message_edit_scroll",
+                                width,
+                                (context.content_rect().height() - 300.0).clamp(80.0, 240.0),
+                                editor,
+                            )
+                            .inner
+                            .response
+                        })
+                        .inner;
                     if form.focus_text {
                         field.request_focus();
                         form.focus_text = false;

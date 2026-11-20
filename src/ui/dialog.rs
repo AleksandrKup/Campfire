@@ -23,6 +23,6 @@ pub(crate) fn window(
         .frame(frame(20))
         .collapsible(false)
         .max_width((context.content_rect().width() - 88.0).max(280.0))
-        .max_height((context.content_rect().height() - 120.0).max(180.0))
+        .max_height((context.content_rect().height() - 48.0).max(180.0))
         .vscroll(true)
 }

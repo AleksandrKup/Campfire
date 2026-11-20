@@ -630,7 +630,7 @@ impl Campfire {
             return;
         }
         crate::ui::dialog::window(context, "Приглашения в звонок")
-            .default_width(290.0)
+            .default_width(360.0)
             .anchor(egui::Align2::RIGHT_TOP, [-18.0, 70.0])
             .resizable(false)
             .show(context, |interface| {

@@ -150,7 +150,8 @@ impl FileDrop {
                 interface.label(format!("Файлов: {}", pending.paths.len()));
                 let mut remove = None;
                 egui::ScrollArea::vertical()
-                    .max_height(240.0)
+                    .max_height((context.content_rect().height() - 460.0).clamp(48.0, 240.0))
+                    .min_scrolled_height(0.0)
                     .show(interface, |interface| {
                         for (index, path) in pending.paths.iter().enumerate() {
                             interface.allocate_ui_with_layout(
@@ -181,10 +182,17 @@ impl FileDrop {
                     pending.paths.remove(index);
                 }
                 interface.label("Все файлы будут в одном сообщении. Папки не поддерживаются.");
-                interface.add(
-                    egui::TextEdit::multiline(&mut pending.caption)
-                        .hint_text("Добавить сообщение к файлам")
-                        .desired_rows(3),
+                let width = interface.available_width();
+                let editor = egui::TextEdit::multiline(&mut pending.caption)
+                    .hint_text("Добавить сообщение к файлам")
+                    .desired_rows(3)
+                    .desired_width(width);
+                crate::ui::controls::bounded_editor(
+                    interface,
+                    "file_caption_scroll",
+                    width,
+                    90.0,
+                    editor,
                 );
                 let caption_valid =
                     pending.caption.len() <= crate::networking::room::MAX_CHAT_MESSAGE_BYTES;

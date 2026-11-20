@@ -119,7 +119,9 @@ impl Campfire {
                     }
                     if interface.button("Снять выбор").clicked() { selection.selected.clear(); }
                 });
-                egui::ScrollArea::vertical().id_salt("call_candidates").max_height(300.0).show(interface, |interface| {
+                egui::ScrollArea::vertical().id_salt("call_candidates")
+                    .max_height((context.content_rect().height() - 500.0).clamp(48.0, 300.0))
+                    .min_scrolled_height(0.0).show(interface, |interface| {
                     for candidate in &candidates {
                         interface.push_id(&candidate.target, |interface| {
                             let mut selected = selection.selected.contains(&candidate.target);

@@ -86,6 +86,22 @@ pub fn navigation_row(
 
 pub const CHAT_COMPOSER_ID: &str = "chat_composer_editor";
 
+pub fn bounded_editor(
+    interface: &mut egui::Ui,
+    identifier: &str,
+    width: f32,
+    maximum_height: f32,
+    editor: egui::TextEdit<'_>,
+) -> egui::scroll_area::ScrollAreaOutput<egui::text_edit::TextEditOutput> {
+    egui::ScrollArea::vertical()
+        .id_salt(identifier)
+        .max_width(width)
+        .max_height(maximum_height)
+        .min_scrolled_height(0.0)
+        .auto_shrink([false, true])
+        .show(interface, |interface| editor.show(interface))
+}
+
 pub fn message_editor(draft: &mut String, width: f32) -> egui::TextEdit<'_> {
     egui::TextEdit::multiline(draft)
         .id(egui::Id::new(CHAT_COMPOSER_ID))
@@ -260,6 +276,26 @@ pub fn badge(painter: &egui::Painter, rect: egui::Rect, text: &str, color: Color
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiline_editors_keep_thirty_lines_inside_their_scroll_view() {
+        let context = egui::Context::default();
+        let mut draft = (1..=30)
+            .map(|line| format!("Строка {line}\n"))
+            .collect::<String>();
+        let mut output = context.run_ui(egui::RawInput::default(), |interface| {
+            let editor = egui::TextEdit::multiline(&mut draft)
+                .desired_width(220.0)
+                .desired_rows(1);
+            let scroll = bounded_editor(interface, "long_editor", 220.0, 96.0, editor);
+            assert!(scroll.inner_rect.height() <= 96.1);
+            assert!(scroll.content_size.y > scroll.inner_rect.height() * 3.0);
+            let next = interface.button("Сохранить");
+            assert!(next.rect.top() >= scroll.inner_rect.bottom());
+            assert!(next.rect.bottom() < 160.0);
+        });
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn long_tile_names_stay_inside_their_badges() {
