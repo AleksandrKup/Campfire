@@ -401,6 +401,15 @@ impl Campfire {
                                                         },
                                                     );
                                                 }
+                                                if message.author == self.room.own_id
+                                                    && let Some(handle) = &self.room.handle
+                                                {
+                                                    crate::ui::file_transfer::show_uploads(
+                                                        interface,
+                                                        &handle.uploads.for_attachment(&file.id),
+                                                        &self.room.members,
+                                                    );
+                                                }
                                             });
                                     }
                                 },

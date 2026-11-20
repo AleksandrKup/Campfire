@@ -11,8 +11,10 @@ mod resume_tests;
 #[cfg(test)]
 mod tests;
 mod transfer;
+pub(crate) mod uploads;
 pub use local::{existing_download, existing_outgoing, prepare, restore, verify_download};
-pub use transfer::{download, serve};
+pub use transfer::download;
+pub(crate) use transfer::serve;
 #[cfg(test)]
 use transfer::{receive_download, receive_download_with_open};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

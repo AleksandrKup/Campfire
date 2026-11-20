@@ -11,16 +11,18 @@ pub enum TransferPhase {
     Waiting,
     Receiving,
     Saving,
+    Sending,
+    Confirming,
     Complete,
     Cancelled,
     Failed(String),
 }
 impl TransferPhase {
     pub fn cancellable(&self) -> bool {
-        matches!(self, Self::Waiting | Self::Receiving)
+        matches!(self, Self::Waiting | Self::Receiving | Self::Sending)
     }
     pub fn active(&self) -> bool {
-        self.cancellable() || matches!(self, Self::Saving)
+        self.cancellable() || matches!(self, Self::Saving | Self::Confirming)
     }
 }
 struct TransferState {
@@ -29,7 +31,7 @@ struct TransferState {
 }
 pub struct TransferProgress {
     total: u64,
-    received: AtomicU64,
+    transferred: AtomicU64,
     resumed: AtomicU64,
     started: Instant,
     state: Mutex<TransferState>,
@@ -37,28 +39,31 @@ pub struct TransferProgress {
 }
 pub struct TransferSnapshot {
     pub phase: TransferPhase,
-    pub received: u64,
+    pub transferred: u64,
     pub resumed: u64,
     pub total: u64,
     pub bytes_per_second: f64,
 }
 #[derive(Debug)]
-struct TransferCancelled;
+struct TransferCancelled(&'static str);
 impl std::fmt::Display for TransferCancelled {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Скачивание отменено")
+        formatter.write_str(self.0)
     }
 }
 impl std::error::Error for TransferCancelled {}
 pub fn cancellation_error() -> anyhow::Error {
-    anyhow::Error::new(TransferCancelled)
+    anyhow::Error::new(TransferCancelled("Скачивание отменено"))
+}
+pub(super) fn upload_cancellation_error() -> anyhow::Error {
+    anyhow::Error::new(TransferCancelled("Отправка отменена"))
 }
 impl TransferProgress {
     pub fn new(total: u64) -> Self {
         let (cancellation, _) = tokio::sync::watch::channel(false);
         Self {
             total,
-            received: AtomicU64::new(0),
+            transferred: AtomicU64::new(0),
             resumed: AtomicU64::new(0),
             started: Instant::now(),
             state: Mutex::new(TransferState {
@@ -70,7 +75,8 @@ impl TransferProgress {
     }
     pub fn snapshot(&self) -> TransferSnapshot {
         let state = self.state.lock().unwrap();
-        let received = self.received.load(Ordering::Relaxed);
+        let transferred = self.transferred.load(Ordering::Relaxed);
+        let resumed = self.resumed.load(Ordering::Relaxed);
         let elapsed = state
             .finished
             .unwrap_or_else(Instant::now)
@@ -78,11 +84,11 @@ impl TransferProgress {
             .as_secs_f64();
         TransferSnapshot {
             phase: state.phase.clone(),
-            received,
-            resumed: self.resumed.load(Ordering::Relaxed),
+            transferred,
+            resumed,
             total: self.total,
             bytes_per_second: if elapsed > 0.0 {
-                received.saturating_sub(self.resumed.load(Ordering::Relaxed)) as f64 / elapsed
+                transferred.saturating_sub(resumed) as f64 / elapsed
             } else {
                 0.0
             },
@@ -99,7 +105,7 @@ impl TransferProgress {
     }
     pub(crate) fn resume_from(&self, bytes: u64) {
         self.resumed.store(bytes, Ordering::Relaxed);
-        self.received.store(bytes, Ordering::Relaxed);
+        self.transferred.store(bytes, Ordering::Relaxed);
     }
     pub async fn cancelled(&self) {
         let mut cancellation = self.cancellation.subscribe();
@@ -108,19 +114,31 @@ impl TransferProgress {
     pub fn receiving(&self) {
         self.state.lock().unwrap().phase = TransferPhase::Receiving;
     }
+    pub(super) fn sending(&self) {
+        self.state.lock().unwrap().phase = TransferPhase::Sending;
+    }
     pub fn advance(&self, bytes: usize) {
-        self.received.fetch_add(bytes as u64, Ordering::Relaxed);
+        self.transferred.fetch_add(bytes as u64, Ordering::Relaxed);
     }
     pub fn begin_saving(&self) -> bool {
+        self.begin_final_phase(TransferPhase::Saving)
+    }
+    pub(super) fn begin_confirming(&self) -> bool {
+        self.begin_final_phase(TransferPhase::Confirming)
+    }
+    fn begin_final_phase(&self, phase: TransferPhase) -> bool {
         let mut state = self.state.lock().unwrap();
         if *self.cancellation.borrow() {
             return false;
         }
-        state.phase = TransferPhase::Saving;
+        state.phase = phase;
         true
     }
     pub fn complete(&self) {
         self.finish(TransferPhase::Complete);
+    }
+    pub(super) fn is_active(&self) -> bool {
+        self.state.lock().unwrap().phase.active()
     }
     pub fn fail(&self, error: &anyhow::Error) {
         let phase = if error.is::<TransferCancelled>() {
@@ -162,7 +180,7 @@ mod tests {
         let first = saved.snapshot();
         let second = saved.snapshot();
         assert_eq!(first.phase, TransferPhase::Complete);
-        assert_eq!(first.received, 10);
+        assert_eq!(first.transferred, 10);
         assert_eq!(first.bytes_per_second, second.bytes_per_second);
     }
 }

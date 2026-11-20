@@ -1,4 +1,10 @@
-use crate::networking::files::progress::{TransferPhase, TransferProgress};
+use crate::networking::{
+    files::{
+        progress::{TransferPhase, TransferProgress, TransferSnapshot},
+        uploads::Upload,
+    },
+    room::Member,
+};
 pub enum VerificationStatus {
     Checking,
     Valid { checked_at: u64 },
@@ -38,12 +44,17 @@ pub fn verification_button(
         .clicked()
 }
 impl TransferPhase {
-    fn label(&self) -> &str {
+    fn label(&self, uploading: bool) -> &str {
         match self {
+            Self::Waiting if uploading => "Готовим файл к передаче…",
             Self::Waiting => "Подключаемся к отправителю…",
             Self::Receiving => "Скачивание",
             Self::Saving => "Сохраняем проверенный файл…",
+            Self::Sending => "Передаём файл",
+            Self::Confirming => "Ждём подтверждения передачи…",
+            Self::Complete if uploading => "Данные переданы",
             Self::Complete => "Файл скачан",
+            Self::Cancelled if uploading => "Отправка отменена",
             Self::Cancelled => "Скачивание отменено",
             Self::Failed(error) => error,
         }
@@ -57,7 +68,7 @@ pub fn download_button(
         return interface.button("Скачать").clicked();
     };
     let snapshot = progress.snapshot();
-    interface.label(snapshot.phase.label());
+    interface.label(snapshot.phase.label(false));
     if snapshot.phase.active() {
         if snapshot.resumed > 0 {
             interface.small(format!(
@@ -65,22 +76,7 @@ pub fn download_button(
                 format_bytes(snapshot.resumed)
             ));
         }
-        let fraction = if snapshot.total > 0 {
-            snapshot.received as f64 / snapshot.total as f64
-        } else {
-            0.0
-        };
-        interface.add(
-            eframe::egui::ProgressBar::new(fraction.clamp(0.0, 1.0) as f32).text(format!(
-                "{} / {}",
-                format_bytes(snapshot.received),
-                format_bytes(snapshot.total)
-            )),
-        );
-        interface.small(format!(
-            "Средняя скорость: {}/с",
-            format_bytes(snapshot.bytes_per_second as u64)
-        ));
+        draw_progress(interface, &snapshot);
         if snapshot.phase.cancellable() && interface.small_button("Отменить скачивание").clicked()
         {
             progress.cancel();
@@ -90,8 +86,52 @@ pub fn download_button(
         matches!(
             snapshot.phase,
             TransferPhase::Cancelled | TransferPhase::Failed(_)
-        ) && interface.small_button("Повторить / докачать").on_hover_text("После обрыва сохранённая часть используется повторно. Явная отмена удаляет частичную копию; старый отправитель начнёт передачу заново.").clicked()
+        ) && interface.small_button("Повторить / докачать").on_hover_text("После обрыва сохранённая часть используется повторно. Явная отмена удаляет частичную копию.").clicked()
     }
+}
+
+pub(crate) fn show_uploads(
+    interface: &mut eframe::egui::Ui,
+    uploads: &[Upload],
+    members: &[Member],
+) {
+    for upload in uploads {
+        let peer_name = members
+            .iter()
+            .find(|member| member.address.id.to_string() == upload.peer_id)
+            .map_or("Участник вышел", |member| member.name.as_str());
+        let snapshot = upload.progress.snapshot();
+        interface.push_id(std::sync::Arc::as_ptr(&upload.progress), |interface| {
+            interface.small(format!("{peer_name} · {}", snapshot.phase.label(true)));
+            if snapshot.phase.active() {
+                draw_progress(interface, &snapshot);
+                if snapshot.phase.cancellable()
+                    && interface.small_button("Отменить отправку").clicked()
+                {
+                    upload.progress.cancel();
+                }
+            }
+        });
+    }
+}
+
+fn draw_progress(interface: &mut eframe::egui::Ui, snapshot: &TransferSnapshot) {
+    let fraction = if snapshot.total == 0 {
+        0.0
+    } else {
+        snapshot.transferred as f64 / snapshot.total as f64
+    };
+    interface.add(
+        eframe::egui::ProgressBar::new(fraction.clamp(0.0, 1.0) as f32).text(format!(
+            "{} / {}",
+            format_bytes(snapshot.transferred),
+            format_bytes(snapshot.total)
+        )),
+    );
+    interface.small(format!(
+        "Средняя скорость: {}/с",
+        format_bytes(snapshot.bytes_per_second as u64)
+    ));
 }
 pub(crate) fn format_bytes(bytes: u64) -> String {
     if bytes >= 1_073_741_824 {

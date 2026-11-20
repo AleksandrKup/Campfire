@@ -155,6 +155,7 @@ pub(super) async fn run_room_service(
         system_audio_events,
         mut screen,
         screen_events,
+        uploads,
         video_send_pressure,
     } = channels;
     let key_path = settings.join("identity.key");
@@ -616,7 +617,7 @@ pub(super) async fn run_room_service(
                     if !acknowledge_candidate(&connection, peers.get(&id).map(|(_, current, _)| current), accepted) {
                         continue;
                     }
-                    crate::networking::files::serve(connection.clone(), registry.clone());
+                    crate::networking::files::serve(connection.clone(), registry.clone(), uploads.clone());
                     let (video_sender, video_receiver) = tokio::sync::broadcast::channel(16);
                     crate::media::video_wire::send_stream(
                         connection.clone(),
