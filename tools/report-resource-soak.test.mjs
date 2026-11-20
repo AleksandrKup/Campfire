@@ -58,6 +58,7 @@ test('export includes only supported metrics and labels CPU above one core accur
   assert.match(chart, /может превышать 100%/);
   assert.match(chart, /WASAPI, GPU, GUI и WAN требуют отдельных сценариев/);
   assert.doesNotMatch(chart, /NaN|Infinity|SECRET/);
+  assert.doesNotMatch(chart.slice(chart.indexOf("Средняя занятость CPU за цикл")), />-\d/);
 });
 const projectRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 async function withDirectory(action) {

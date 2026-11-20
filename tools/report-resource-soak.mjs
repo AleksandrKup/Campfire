@@ -76,13 +76,13 @@ function formatted(value, digits = 1) {
 function xml(text) {
   return String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 }
-function panel(title, unit, points, left, top, limit) {
+function panel(title, unit, points, left, top, limit, nonnegative = false) {
   const chart = { left: left + 64, top: top + 45, width: 450, height: 185 };
   const maximumTime = Math.max(1, ...points.map(point => point.time));
   let minimumValue = Math.min(0, ...points.map(point => point.value));
   let maximumValue = Math.max(0, ...points.map(point => point.value), limit ?? 0);
   const span = maximumValue - minimumValue || 1;
-  minimumValue -= span * 0.08;
+  minimumValue = nonnegative ? 0 : minimumValue - span * 0.08;
   maximumValue += span * 0.12;
   const horizontal = time => chart.left + time / maximumTime * chart.width;
   const vertical = value => chart.top + chart.height - (value - minimumValue) / (maximumValue - minimumValue) * chart.height;
@@ -135,7 +135,7 @@ export function renderReportSvg(report) {
     panel('Дескрипторы', 'Изменение после прогрева', series(sample => sample.handles - baseline.handles), 35, 120, 32) +
     panel('Приватная память', 'Изменение после прогрева, МиБ', series(sample => (sample.private_bytes - baseline.private_bytes) / mebibyte), 625, 120, 64) +
     panel('Рабочий набор', 'Изменение после прогрева, МиБ', series(sample => (sample.working_set_bytes - baseline.working_set_bytes) / mebibyte), 35, 420) +
-    panel('Средняя занятость CPU за цикл', '% одного ядра; многопоточная работа может превышать 100%', processor, 625, 420) +
+    panel('Средняя занятость CPU за цикл', '% одного ядра; многопоточная работа может превышать 100%', processor, 625, 420, undefined, true) +
     '<text x="40" y="738" class="muted">Локальный транспорт, Opus-пакеты, файловые снимки, синтетические видеопакеты.</text>' +
     '<text x="40" y="760" class="muted">Измерения после закрытия комнат. WASAPI, GPU, GUI и WAN требуют отдельных сценариев.</text>' +
     '<text x="40" y="781" class="muted">Пороги применяются к итоговой точке. График сохраняет промежуточные колебания.</text></svg>';
