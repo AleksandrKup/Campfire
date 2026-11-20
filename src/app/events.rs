@@ -153,8 +153,17 @@ impl Campfire {
                     }
                     self.save_settings();
                     self.status.clear();
-                    if self.call.join_voice_when_ready {
-                        self.call.join_voice_when_ready = false;
+                    self.call.voice_channel = self
+                        .settings
+                        .selected_voice_channel(self.room.id.as_deref());
+                    if let Some(channel) = self.call.pending_voice_channel.take() {
+                        self.call.voice_channel = channel;
+                        if let Some(room_id) = &self.room.id {
+                            self.settings
+                                .selected_voice_channels
+                                .insert(room_id.clone(), channel);
+                            self.settings_changed_at = Some(Instant::now());
+                        }
                         if let Err(error) = self.join_voice_channel() {
                             self.status = error.to_string();
                         }
@@ -319,7 +328,8 @@ impl Campfire {
                     peer,
                     name,
                     call_id,
-                } => self.receive_call(CallTarget::RoomPeer(peer), name, None, call_id),
+                    channel,
+                } => self.receive_call(CallTarget::RoomPeer(peer), name, None, call_id, channel),
                 Event::CallAnswered { peer, signal } => {
                     self.receive_call_answer(CallTarget::RoomPeer(peer), Some(signal), false)
                 }

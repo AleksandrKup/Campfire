@@ -95,6 +95,9 @@ pub struct Presence {
 }
 
 impl Presence {
+    pub(crate) fn is_in_voice_channel(&self, channel: crate::voice_channels::VoiceChannel) -> bool {
+        self.voice && self.voice_channel == Some(channel)
+    }
     pub(super) fn voice_route(&self) -> super::voice::VoiceRoute {
         if self.voice && self.voice_channel.is_some() && self.voice_epoch != 0 {
             super::voice::VoiceRoute {
@@ -189,6 +192,10 @@ pub(super) enum RoomMessage {
     FriendDecisionAck(String),
     Ring,
     CallSignal(CallSignal),
+    CallInChannel {
+        signal: CallSignal,
+        channel: crate::voice_channels::VoiceChannel,
+    },
 }
 pub(super) async fn write_wire(send_stream: &mut SendStream, value: &RoomMessage) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;

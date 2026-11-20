@@ -458,6 +458,7 @@ fn selected_room_call_rings_only_chosen_peers_and_an_empty_selection_never_broad
     }
     host.commands
         .blocking_send(Command::Ring {
+            channel: crate::voice_channels::VoiceChannel::General,
             call_id: random_id(),
             recipients: Some(std::collections::BTreeSet::from([first_id.clone()])),
         })
@@ -498,6 +499,7 @@ fn selected_room_call_rings_only_chosen_peers_and_an_empty_selection_never_broad
 
     host.commands
         .blocking_send(Command::Ring {
+            channel: crate::voice_channels::VoiceChannel::General,
             call_id: random_id(),
             recipients: Some(Default::default()),
         })
@@ -524,6 +526,7 @@ fn selected_room_call_rings_only_chosen_peers_and_an_empty_selection_never_broad
     );
     host.commands
         .blocking_send(Command::Ring {
+            channel: crate::voice_channels::VoiceChannel::General,
             call_id: random_id(),
             recipients: Some(std::collections::BTreeSet::from([
                 first_id,
@@ -1268,15 +1271,21 @@ fn room_friend_requests_presence_and_ringing() {
     alice
         .commands
         .blocking_send(Command::Ring {
+            channel: crate::voice_channels::VoiceChannel::Games,
             recipients: None,
             call_id: random_id(),
         })
         .unwrap();
-    let Event::Ring { name, call_id, .. } =
-        event_matching(&bob, |event| matches!(event, Event::Ring { .. }))
+    let Event::Ring {
+        name,
+        call_id,
+        channel,
+        ..
+    } = event_matching(&bob, |event| matches!(event, Event::Ring { .. }))
     else {
         unreachable!()
     };
+    assert_eq!(channel, crate::voice_channels::VoiceChannel::Games);
     assert_eq!(name, "Alice");
     let call_id = call_id.unwrap();
     let Event::OutgoingRoomCall {

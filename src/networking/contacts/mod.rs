@@ -23,7 +23,7 @@ use protocol::exchange_contact_message;
 use protocol::{
     ContactMessage, ContactReply, ContactRequest, exchange_contact_message_with_profile,
 };
-const ALPN: &[u8] = b"campfire/contacts/5";
+const ALPN: &[u8] = b"campfire/contacts/6";
 
 #[derive(Clone)]
 pub struct Profile {
@@ -59,6 +59,7 @@ pub enum Command {
     Friends(Vec<Friend>),
     Profile(Profile),
     Call {
+        channel: crate::voice_channels::VoiceChannel,
         friend: String,
         invite: crate::networking::room::Invite,
         call_id: Option<String>,
@@ -80,6 +81,7 @@ pub enum Event {
         presence: ProfilePresence,
     },
     Call {
+        channel: crate::voice_channels::VoiceChannel,
         id: String,
         name: String,
         invite: crate::networking::room::Invite,
@@ -242,7 +244,7 @@ async fn run_contact_service(
                 Some(Command::Profile(updated)) => {
                     *profile.write().await = updated.normalized()
                 }
-                Some(Command::Call { friend, invite, call_id }) => {
+                Some(Command::Call { friend, invite, call_id, channel }) => {
                     let recipient = friends.read().await.iter()
                         .find(|candidate| candidate.address.id.to_string() == friend)
                         .cloned();
@@ -256,7 +258,7 @@ async fn run_contact_service(
                                 outcome: CallOutcome::Ringing,
                             });
                             match exchange_contact_message_with_profile(
-                                &endpoint, &friend, ContactMessage::Call(invite), signal, presence,
+                                &endpoint, &friend, ContactMessage::CallInChannel { invite, channel }, signal, presence,
                             ).await {
                                 Ok(reply) => {
                                     if let Some(call_id) = call_id {
@@ -309,7 +311,15 @@ async fn run_contact_service(
                         let connection = incoming.await?;
                         let remote = connection.remote_id().to_string();
                         let (mut send_stream, mut receive_stream) = connection.accept_bi().await?;
-                        let request: ContactRequest = read_contact_message(&mut receive_stream).await?;
+                        let mut request: ContactRequest = read_contact_message(&mut receive_stream).await?;
+                        let mut channel = crate::voice_channels::VoiceChannel::General;
+                        request.body = match request.body {
+                            ContactMessage::CallInChannel { invite, channel: selected } => {
+                                channel = selected;
+                                ContactMessage::Call(invite)
+                            }
+                            body => body,
+                        };
                         let friend = friends
                             .read()
                             .await
@@ -328,7 +338,7 @@ async fn run_contact_service(
                                     signal.outcome != CallOutcome::Ringing
                                         && *accepted == (signal.outcome == CallOutcome::Accepted)
                                 }
-                                ContactMessage::Ping => false,
+                                ContactMessage::Ping | ContactMessage::CallInChannel { .. } => false,
                             };
                             ensure!(consistent, "Неверное состояние вызова");
                         }
@@ -357,12 +367,13 @@ async fn run_contact_service(
                             })
                             .await;
                         match request.body {
-                            ContactMessage::Ping => {}
+                            ContactMessage::Ping | ContactMessage::CallInChannel { .. } => {}
                             ContactMessage::Call(invite) => {
                                 let _ = events.send(Event::Call {
                                     id: remote,
                                     name: friend.name,
                                     invite,
+                                    channel,
                                     call_id: request.call_signal.map(|signal| signal.call_id),
                                 });
                             }

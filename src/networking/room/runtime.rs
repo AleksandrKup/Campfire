@@ -484,7 +484,7 @@ pub(super) async fn run_room_service(
                         let _ = sender.try_send(RoomMessage::FriendDecisionAck(request_token));
                     }
                 }
-                Some(Command::Ring { call_id, recipients }) => {
+                Some(Command::Ring { call_id, recipients, channel }) => {
                     if !(CallSignal {
                         call_id: call_id.clone(),
                         outcome: CallOutcome::Ringing,
@@ -499,12 +499,14 @@ pub(super) async fn run_room_service(
                         }
                         eligible += 1;
                         let message = if member.structured_calls {
-                            RoomMessage::CallSignal(CallSignal {
+                            RoomMessage::CallInChannel { signal: CallSignal {
                                 call_id: call_id.clone(),
                                 outcome: CallOutcome::Ringing,
-                            })
-                        } else {
+                            }, channel }
+                        } else if channel == crate::voice_channels::VoiceChannel::General {
                             RoomMessage::Ring
+                        } else {
+                            continue;
                         };
                         if sender.try_send(message).is_ok() {
                             targets.push(member.clone());
@@ -824,13 +826,20 @@ pub(super) async fn run_room_service(
                             peer: id,
                             name: member.name.clone(),
                             call_id: None,
+                            channel: crate::voice_channels::VoiceChannel::General,
                         });
+                    }
+                }
+                InternalRoomEvent::Received(id, _, RoomMessage::CallInChannel { signal, channel }) => {
+                    if signal.is_valid() && signal.outcome == CallOutcome::Ringing
+                        && let Some((member, _, _)) = peers.get(&id) {
+                        let _ = events.send(Event::Ring { peer: id, name: member.name.clone(), call_id: Some(signal.call_id), channel });
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::CallSignal(signal)) => {
                     if signal.is_valid() && let Some((member, _, _)) = peers.get(&id) {
                         let event = if signal.outcome == CallOutcome::Ringing {
-                            Event::Ring { peer: id, name: member.name.clone(), call_id: Some(signal.call_id) }
+                            Event::Ring { peer: id, name: member.name.clone(), call_id: Some(signal.call_id), channel: crate::voice_channels::VoiceChannel::General }
                         } else { Event::CallAnswered { peer: id, signal } };
                         let _ = events.send(event);
                     }

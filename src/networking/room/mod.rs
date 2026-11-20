@@ -94,6 +94,7 @@ pub enum Command {
         request_token: String,
     },
     Ring {
+        channel: crate::voice_channels::VoiceChannel,
         call_id: String,
         recipients: Option<std::collections::BTreeSet<String>>,
     },
@@ -153,6 +154,7 @@ pub enum Event {
         profile: crate::networking::contacts::Friend,
     },
     Ring {
+        channel: crate::voice_channels::VoiceChannel,
         peer: String,
         name: String,
         call_id: Option<String>,

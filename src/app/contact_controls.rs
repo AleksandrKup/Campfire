@@ -73,7 +73,7 @@ impl Campfire {
         }
         if self.call.pending_friend_call.as_deref() == Some(identity) {
             self.call.pending_friend_call = None;
-            self.call.join_voice_when_ready = false;
+            self.call.pending_voice_channel = None;
         }
         self.friend_online.remove(identity);
         self.friend_presences.remove(identity);

@@ -17,4 +17,5 @@ pub(crate) mod settings;
 pub(crate) mod status_banner;
 pub(crate) mod theme;
 pub(crate) mod voice_activation;
+pub(crate) mod voice_channels;
 pub(crate) mod window_preferences;
