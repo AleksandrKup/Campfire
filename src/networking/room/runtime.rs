@@ -410,7 +410,9 @@ pub(super) async fn run_room_service(
                             Ok(attachments) => {
                                 let _ = sender.send(InternalRoomEvent::PreparedFiles { attachments, channel, text }).await;
                             }
-                            Err(error) => { let _ = events.send(Event::Status(format!("Файлы не отправлены: {error:#}"))); }
+                            Err(error) => {
+                                let _ = events.send(Event::Status(format!("Файлы не отправлены: {error:#}")));
+                            }
                         }
                     });
                 }
@@ -714,9 +716,17 @@ pub(super) async fn run_room_service(
                 }
                 InternalRoomEvent::PreparedFiles { attachments, channel, text } => {
                     let message = ChatMessage {
-                        channel, revision: None, id: random_id(), author: own_id.clone(),
-                        name: own.name.clone(), text, timestamp: timestamp(),
-                        attachment: None, attachments, media: None, reply_to: None,
+                        channel,
+                        revision: None,
+                        id: random_id(),
+                        author: own_id.clone(),
+                        name: own.name.clone(),
+                        text,
+                        timestamp: timestamp(),
+                        attachment: None,
+                        attachments,
+                        media: None,
+                        reply_to: None,
                     };
                     recent_messages.remember(&message, peers.keys());
                     for (_, _, sender) in peers.values() {
