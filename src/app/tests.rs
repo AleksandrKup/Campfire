@@ -1,6 +1,29 @@
 use super::{Settings, load_settings};
 
 #[test]
+fn local_pins_survive_settings_reload_without_modifying_other_preferences() {
+    let mut settings: Settings =
+        serde_json::from_str(r#"{"name":"Synthetic","screen_fps":30}"#).unwrap();
+    assert_eq!(
+        settings.pinned_messages.in_room("synthetic-room").count(),
+        0
+    );
+    let key = serde_json::from_value(serde_json::json!({"author":"peer", "id":"message"})).unwrap();
+    settings
+        .pinned_messages
+        .set("synthetic-room", key, true)
+        .unwrap();
+    let restored: Settings =
+        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert_eq!(
+        restored.pinned_messages.in_room("synthetic-room").count(),
+        1
+    );
+    assert_eq!(restored.name, "Synthetic");
+    assert_eq!(restored.screen_frames_per_second, 30);
+}
+
+#[test]
 fn appearance_is_saved_with_existing_settings_and_does_not_change_unrelated_choices() {
     let mut settings: Settings =
         serde_json::from_str(r#"{"name":"Synthetic profile","screen_fps":30}"#).unwrap();

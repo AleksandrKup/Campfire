@@ -43,9 +43,9 @@ impl Campfire {
                                 muted_text_color(),
                             );
                             interface.add_space(32.0);
-                            let compact_toolbar = interface.available_width() < 560.0;
+                            let compact_toolbar = interface.available_width() < 680.0;
                             let toolbar_width = if self.room.id.is_some() {
-                                if compact_toolbar { 168.0 } else { 320.0 }
+                                if compact_toolbar { 168.0 } else { 430.0 }
                             } else if self.room.handle.is_some() {
                                 42.0
                             } else {
@@ -126,6 +126,12 @@ impl Campfire {
                                                 interface.close();
                                             }
                                             if !self.friends_page
+                                                && interface.button("Мои закрепления").clicked()
+                                            {
+                                                self.chat.pinned_messages_open = true;
+                                                interface.close();
+                                            }
+                                            if !self.friends_page
                                                 && interface.button("Вложения комнаты").clicked()
                                             {
                                                 self.chat.attachments.open();
@@ -147,6 +153,13 @@ impl Campfire {
                                         && interface.button("Вложения").clicked()
                                     {
                                         self.chat.attachments.open();
+                                    }
+                                    if self.room.id.is_some()
+                                        && !compact_toolbar
+                                        && !self.friends_page
+                                        && interface.button("Закрепления").clicked()
+                                    {
+                                        self.chat.pinned_messages_open = true;
                                     }
                                     if self.room.id.is_some()
                                         && controls::toolbar_icon(

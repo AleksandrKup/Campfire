@@ -32,6 +32,13 @@ impl Campfire {
                         self.status = "Контакт разблокирован. Для дружбы нужна новая заявка".into();
                         self.save_settings();
                     }
+                    Action::SetMessagePinned {
+                        room_id,
+                        key,
+                        pinned,
+                    } => {
+                        self.set_message_pinned(&room_id, key, pinned)?;
+                    }
                     Action::ExportDiagnostics => {
                         let activation = self.effective_voice_activation();
                         let report = crate::diagnostics::DiagnosticReport::new(

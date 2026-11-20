@@ -18,6 +18,7 @@ mod mentions;
 mod message_changes;
 mod navigation;
 mod people;
+mod pinned_messages;
 mod profile_backup;
 mod profile_import;
 mod rooms;
@@ -124,6 +125,7 @@ pub(crate) struct Settings {
     blocked_contacts: HashMap<String, contact_controls::BlockedContact>,
     missed_calls: crate::missed_calls::MissedCalls,
     read_markers: crate::read_markers::ReadMarkers,
+    pinned_messages: crate::chat::pins::PinnedMessages,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -178,6 +180,7 @@ impl Default for Settings {
             blocked_contacts: HashMap::new(),
             missed_calls: crate::missed_calls::MissedCalls::default(),
             read_markers: crate::read_markers::ReadMarkers::default(),
+            pinned_messages: crate::chat::pins::PinnedMessages::default(),
         }
     }
 }
@@ -306,6 +309,11 @@ enum Action {
     JumpToMessage {
         room_id: String,
         message_key: crate::chat::MessageKey,
+    },
+    SetMessagePinned {
+        room_id: String,
+        key: crate::chat::MessageKey,
+        pinned: bool,
     },
     AcceptCall,
     EditMessage {
