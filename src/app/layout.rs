@@ -1,17 +1,9 @@
 use super::{Action, Campfire};
-use crate::media::screen::ShareResolution;
 use crate::ui::controls::{self, Icon};
 use crate::ui::keyboard::{Panel, menu};
 use crate::ui::theme::{background_color, muted_text_color, sidebar_color};
-use eframe::egui::{self, Color32, RichText, Vec2};
+use eframe::egui::{self, Color32, RichText};
 use std::time::Instant;
-
-fn share_resolution_label(resolution: ShareResolution) -> String {
-    match resolution.maximum_size() {
-        Some(size) => format!("До {}×{}", size.width, size.height),
-        None => "Исходное (до 4K)".into(),
-    }
-}
 
 impl Campfire {
     pub(super) fn call_chat_is_visible(&self) -> bool {
@@ -194,9 +186,7 @@ impl Campfire {
                     let offset = ((interface.available_height() - 200.0) * 0.44).max(16.0);
                     interface.add_space(offset);
                     interface.vertical_centered(|interface| {
-                        interface.add(
-                            egui::Image::new(&self.brand).fit_to_exact_size(Vec2::splat(48.0)),
-                        );
+                        crate::ui::campfire::show(interface, self.settings.reduced_motion);
                         interface.add_space(6.0);
                         interface.label(RichText::new("Собирайтесь у костра").strong().size(32.0));
                         interface.label(
@@ -235,13 +225,12 @@ impl Campfire {
                         )
                         .resizable(true)
                         .show(interface, |interface| {
-                            let space = egui::vec2(
-                                interface.available_width(),
-                                (interface.available_height() - 47.0).max(80.0),
-                            );
-                            self.draw_call_stage(interface, space);
-                            interface.add_space(5.0);
-                            self.call_controls(interface);
+                            egui::Panel::bottom("call_stage_controls")
+                                .resizable(false)
+                                .show_separator_line(false)
+                                .frame(egui::Frame::NONE)
+                                .show(interface, |interface| self.call_controls(interface));
+                            self.draw_call_stage(interface, interface.available_size());
                         });
                 }
                 if !call_active || self.settings.show_call_chat {
@@ -272,144 +261,7 @@ impl Campfire {
             self.draw_invitation_dialog(context);
         }
         if self.share_dialog {
-            let mut open = true;
-            let replacing = self.sharing.is_some();
-            let title = if replacing {
-                "Смена источника"
-            } else {
-                "Демонстрация экрана"
-            };
-            let submit = if replacing {
-                "Сменить источник"
-            } else {
-                "Начать трансляцию"
-            };
-            egui::Window::new(title)
-                .id(egui::Id::new("screen_share_source"))
-                .open(&mut open)
-                .collapsible(false)
-                .default_width(480.0)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(context, |interface| {
-                    interface.label("Что показать друзьям?");
-                    if self.sources.is_empty() {
-                        interface.label(if self.source_loading.is_some() {
-                            "Ищем экраны и окна…"
-                        } else {
-                            "Нет доступных экранов или окон"
-                        });
-                    } else {
-                        let previous_source = self.selected_source;
-                        egui::ComboBox::from_id_salt("share_source")
-                            .width(430.0)
-                            .selected_text(&self.sources[self.selected_source].0)
-                            .show_ui(interface, |interface| {
-                                for (source_index, (name, _)) in self.sources.iter().enumerate() {
-                                    interface.selectable_value(
-                                        &mut self.selected_source,
-                                        source_index,
-                                        name,
-                                    );
-                                }
-                            });
-                        if previous_source != self.selected_source {
-                            self.share_preview.take();
-                        }
-                        self.draw_share_preview(interface);
-                        interface.add_space(10.0);
-                        interface.label("Разрешение трансляции");
-                        egui::ComboBox::from_id_salt("share_resolution")
-                            .width(180.0)
-                            .selected_text(share_resolution_label(self.settings.screen_resolution))
-                            .show_ui(interface, |interface| {
-                                for resolution in ShareResolution::OPTIONS {
-                                    interface.selectable_value(
-                                        &mut self.settings.screen_resolution,
-                                        resolution,
-                                        share_resolution_label(resolution),
-                                    );
-                                }
-                            });
-                        interface.add_space(6.0);
-                        interface.label("Кодировщик");
-                        egui::ComboBox::from_id_salt("screen_encoder")
-                            .selected_text(self.settings.screen_encoder.label())
-                            .show_ui(interface, |interface| {
-                                for mode in crate::media::video::encoder_options::EncoderMode::ALL {
-                                    interface.selectable_value(&mut self.settings.screen_encoder, mode, mode.label());
-                                }
-                            });
-                        interface.small("Аппаратный кодировщик выбирает Windows. Программный использует CPU; 4K60 зависит от мощности ПК. При ошибке режим и разрешение не меняются автоматически.");
-                        if interface.button("Показать графические адаптеры").clicked() {
-                            self.graphics_diagnostics = Some(crate::media::video::encoder_options::adapters().map_err(|error| format!("Не удалось прочитать адаптеры: {error:#}")));
-                        }
-                        if let Some(result) = &self.graphics_diagnostics {
-                            match result {
-                                Ok(adapters) => {
-                                    for adapter in adapters {
-                                        interface.small(format!("{} · {} МиБ выделенной памяти{}", adapter.name, adapter.dedicated_mebibytes, if adapter.software { " · программный адаптер" } else { "" }));
-                                    }
-                                    interface.small("Список адаптеров не подтверждает наличие видеокодера и не определяет, какой из них использует Windows.");
-                                }
-                                Err(error) => { interface.label(error); }
-                            }
-                        }
-                        interface.label("Частота кадров");
-                        interface.horizontal(|interface| {
-                            interface.selectable_value(
-                                &mut self.settings.screen_frames_per_second,
-                                30,
-                                "30 кадров/с",
-                            );
-                            interface.selectable_value(
-                                &mut self.settings.screen_frames_per_second,
-                                60,
-                                "60 кадров/с",
-                            );
-                        });
-                        interface.add(
-                            egui::Slider::new(
-                                &mut self.settings.screen_megabits_per_second,
-                                5..=100,
-                            )
-                            .text("Видеобитрейт суммарно, Мбит/с"),
-                        );
-                        interface.checkbox(
-                            &mut self.settings.share_audio,
-                            "Передавать звук демонстрации",
-                        );
-                        if self.settings.share_audio {
-                            self.draw_share_audio_source(interface);
-                        }
-                        interface.add_space(12.0);
-                        let preview_pending = matches!(
-                            self.share_preview,
-                            Some(super::share_preview::SharePreview::Loading(_))
-                        );
-                        interface.horizontal(|interface| {
-                            let preview_label = if self.share_preview.is_some() {
-                                "Обновить предпросмотр"
-                            } else {
-                                "Предпросмотр"
-                            };
-                            if interface
-                                .add_enabled(!preview_pending, egui::Button::new(preview_label))
-                                .clicked()
-                            {
-                                self.actions.push(Action::PreviewShare);
-                            }
-                            if interface
-                                .add_enabled(!preview_pending, egui::Button::new(submit))
-                                .clicked()
-                            {
-                                self.actions.push(Action::StartShare);
-                            }
-                        });
-                    }
-                });
-            if !open {
-                self.close_share_dialog();
-            }
+            self.draw_share_settings(context);
         }
         if self.settings_dialog {
             self.draw_settings(context);

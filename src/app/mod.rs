@@ -33,6 +33,7 @@ mod room_delegations;
 mod rooms;
 mod settings;
 mod share_preview;
+mod share_settings;
 mod sharing;
 mod shortcuts;
 mod storage_settings;
@@ -43,7 +44,10 @@ mod unread_messages;
 mod voice_channels;
 mod voice_settings;
 
+#[cfg(test)]
+mod layout_fixture;
 mod network_settings;
+mod resume;
 #[cfg(test)]
 mod tests;
 
@@ -437,6 +441,8 @@ pub struct Campfire {
     search: String,
     microphone_check: Option<crate::media::microphone_check::MicrophoneCheck>,
     last_microphone_clip: Option<Instant>,
+    encoder_workers:
+        Arc<crate::media::codec_workers::CodecWorkers<crate::media::video::VideoEncoder>>,
     sharing: Option<crate::media::screen::Sharing>,
     pending_share: Option<sharing::PendingShare>,
     share_preview: Option<share_preview::SharePreview>,
@@ -445,6 +451,8 @@ pub struct Campfire {
     selected_source: usize,
     selected_audio_window: Option<String>,
     source_loading: Option<std::sync::mpsc::Receiver<SourceListResult>>,
+    decoder_workers:
+        Arc<crate::media::codec_workers::CodecWorkers<crate::media::video::ReusableDecoder>>,
     players: HashMap<String, crate::media::video::Player>,
     frames: HashMap<String, Arc<crate::media::video::DecodedVideoFrame>>,
     renderers: HashMap<String, crate::media::video_gl::Renderer>,
@@ -489,6 +497,7 @@ pub struct Campfire {
     window_preferences: crate::ui::window_preferences::WindowPreferences,
     friend_search: String,
     desktop: Option<crate::desktop_integration::DesktopIntegration>,
+    resume_monitor: Option<crate::network_resume::Monitor>,
     global_shortcuts: Result<crate::global_shortcuts::Registration, String>,
     exiting: bool,
     #[cfg(test)]
@@ -582,6 +591,9 @@ impl Campfire {
             Err(error) => (None, format!("Трей недоступен: {error:#}")),
         };
         Self {
+            resume_monitor: crate::network_resume::Monitor::new(creation_context.egui_ctx.clone())
+                .inspect_err(|error| eprintln!("Уведомления возобновления сети: {error:#}"))
+                .ok(),
             global_shortcuts: crate::global_shortcuts::Registration::new(
                 creation_context,
                 &creation_context.egui_ctx,
@@ -619,6 +631,7 @@ impl Campfire {
             search: String::new(),
             microphone_check: None,
             last_microphone_clip: None,
+            encoder_workers: Arc::default(),
             sharing: None,
             pending_share: None,
             share_preview: None,
@@ -627,6 +640,7 @@ impl Campfire {
             selected_source: 0,
             selected_audio_window: None,
             source_loading: None,
+            decoder_workers: Arc::default(),
             players: HashMap::new(),
             frames: HashMap::new(),
             renderers: HashMap::new(),

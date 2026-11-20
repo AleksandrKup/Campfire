@@ -199,19 +199,21 @@ impl Campfire {
         let commands = &self.contacts.commands;
         let timezone = jiff::tz::TimeZone::system();
         let mut at_bottom = false;
-        let window = egui::Window::new(format!("Переписка с {}", friend.name))
+        let window = crate::ui::dialog::window(context, "Личная переписка")
             .id(egui::Id::new(("direct_chat", conversation.contact)))
             .open(&mut open)
             .default_width(480.0)
             .collapsible(false)
             .show(context, |interface| {
+                interface.strong(&friend.name);
                 if conversation.loading {
                     interface.spinner();
                 } else if conversation.entries.is_empty() {
                     interface.weak("Здесь пока нет сообщений");
                 }
                 let history = egui::ScrollArea::vertical()
-                    .max_height(340.0)
+                    .max_height((context.content_rect().height() - 400.0).clamp(60.0, 340.0))
+                    .min_scrolled_height(0.0)
                     .stick_to_bottom(true)
                     .show(interface, |interface| {
                         for entry in &conversation.entries {
@@ -251,13 +253,24 @@ impl Campfire {
                 }
                 interface.separator();
                 let editable = conversation.sending.is_none() && !conversation.loading;
-                let composer = interface.add_enabled(
-                    editable,
-                    egui::TextEdit::multiline(&mut conversation.draft)
-                        .hint_text("Личное сообщение")
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY),
-                );
+                let composer = interface
+                    .add_enabled_ui(editable, |interface| {
+                        let width = interface.available_width();
+                        let field = egui::TextEdit::multiline(&mut conversation.draft)
+                            .hint_text("Личное сообщение")
+                            .desired_rows(3)
+                            .desired_width(width);
+                        crate::ui::controls::bounded_editor(
+                            interface,
+                            "direct_composer_scroll",
+                            width,
+                            100.0,
+                            field,
+                        )
+                        .inner
+                        .response
+                    })
+                    .inner;
                 let text = conversation.draft.trim();
                 let fits = text.len() <= MAX_TEXT_BYTES;
                 if !fits {

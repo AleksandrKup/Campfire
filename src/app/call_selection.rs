@@ -105,7 +105,7 @@ impl Campfire {
         let mut open = true;
         let mut submitted = false;
         let mut private_submission = None;
-        egui::Window::new("Кому позвонить")
+        crate::ui::dialog::window(context, "Кому позвонить")
             .id(egui::Id::new("call_recipient_selection"))
             .open(&mut open).collapsible(false).default_width(420.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -119,7 +119,9 @@ impl Campfire {
                     }
                     if interface.button("Снять выбор").clicked() { selection.selected.clear(); }
                 });
-                egui::ScrollArea::vertical().id_salt("call_candidates").max_height(300.0).show(interface, |interface| {
+                egui::ScrollArea::vertical().id_salt("call_candidates")
+                    .max_height((context.content_rect().height() - 500.0).clamp(48.0, 300.0))
+                    .min_scrolled_height(0.0).show(interface, |interface| {
                     for candidate in &candidates {
                         interface.push_id(&candidate.target, |interface| {
                             let mut selected = selection.selected.contains(&candidate.target);

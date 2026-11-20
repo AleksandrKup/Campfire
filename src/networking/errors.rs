@@ -69,6 +69,9 @@ pub(crate) fn classify(error: &anyhow::Error) -> Option<ConnectionFailure> {
     let mut stream_error = false;
     let mut io_error = false;
     for cause in error.chain() {
+        if cause.is::<tokio::time::error::Elapsed>() {
+            return Some(ConnectionFailure::TimedOut);
+        }
         if let Some(error) = cause.downcast_ref::<ConnectionError>() {
             return Some(match error {
                 ConnectionError::VersionMismatch => ConnectionFailure::IncompatibleVersion,
@@ -348,6 +351,16 @@ mod tests {
             assert_eq!(classify(&error), Some(expected));
             assert!(!message(&error).contains("secret"));
         }
+    }
+
+    #[tokio::test]
+    async fn a_transport_deadline_is_reported_as_a_timeout_without_private_context() {
+        let elapsed = tokio::time::timeout(std::time::Duration::ZERO, std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        let error = anyhow::Error::new(elapsed).context("private route 192.0.2.1:5000");
+        assert_eq!(classify(&error), Some(ConnectionFailure::TimedOut));
+        assert_eq!(message(&error), ConnectionFailure::TimedOut.message());
     }
 
     #[tokio::test]

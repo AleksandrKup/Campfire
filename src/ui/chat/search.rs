@@ -1,7 +1,7 @@
 use crate::networking::room::ChatMessage;
 pub(crate) mod all_rooms;
 use crate::ui::controls::{self, Icon};
-use crate::ui::theme::{control_surface_color, danger_color, muted_text_color, surface_color};
+use crate::ui::theme::{control_surface_color, danger_color, muted_text_color};
 use eframe::egui::{self, Color32, RichText};
 
 const RESULTS_PER_PAGE: usize = 50;
@@ -219,14 +219,9 @@ impl ChatSearch {
         };
         let width = (context.content_rect().width() - 52.0).clamp(416.0, 610.0);
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("history_search"))
+        let modal = crate::ui::dialog::modal(egui::Id::new("history_search"))
             .backdrop_color(Color32::from_black_alpha(145))
-            .frame(
-                egui::Frame::new()
-                    .fill(surface_color())
-                    .corner_radius(16)
-                    .inner_margin(20),
-            )
+            .frame(crate::ui::dialog::frame(20))
             .show(context, |interface| {
                 interface.set_width(width);
                 interface.spacing_mut().item_spacing.y = 10.0;

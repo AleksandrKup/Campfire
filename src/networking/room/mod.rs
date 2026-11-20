@@ -36,7 +36,7 @@ mod discovery_tests;
 mod invitation_tests;
 mod invitations;
 #[cfg(test)]
-mod load_tests;
+pub(crate) mod load_tests;
 mod pins;
 mod private_calls;
 pub(crate) use pins::SharedPin;
@@ -63,6 +63,7 @@ pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
 }
 
 pub enum Command {
+    NetworkChanged,
     #[cfg(test)]
     DisconnectFixturePeer {
         peer: String,
@@ -267,6 +268,7 @@ enum InternalRoomEvent {
     },
     AdmissionFinished(String),
     Connected {
+        attempt: Option<connections::AttemptId>,
         authorization: Option<admission::Permit>,
         member: Member,
         connection: Connection,
@@ -281,6 +283,11 @@ enum InternalRoomEvent {
         Option<AdmissionDelegation>,
     ),
     Failed(String, String),
+    DialFailed {
+        id: String,
+        attempt: connections::AttemptId,
+        error: String,
+    },
     PreparedFiles {
         attachments: Vec<crate::networking::files::Attachment>,
         channel: crate::chat::channels::TextChannel,

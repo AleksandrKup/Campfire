@@ -9,6 +9,8 @@ use iroh::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
+const INVITATION_PREFIX: &str = "campfire:";
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Invite {
     pub validity: super::invitations::InvitationValidity,
@@ -43,20 +45,16 @@ impl Invite {
     pub fn encode(&self) -> Result<String> {
         self.validate()?;
         Ok(format!(
-            "campfire2:{}",
+            "{INVITATION_PREFIX}{}",
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?)
         ))
     }
     pub fn parse(text: &str) -> Result<Self> {
         ensure!(text.len() < 32_768, "Слишком длинное приглашение");
-        ensure!(
-            !text.trim().starts_with("campfire1:"),
-            "Приглашение устарело. Создайте новую комнату и отправьте новое приглашение"
-        );
-        let raw = text
-            .trim()
-            .strip_prefix("campfire2:")
-            .context("Нужно приглашение campfire2:…")?;
+        let trimmed = text.trim();
+        let raw = trimmed
+            .strip_prefix(INVITATION_PREFIX)
+            .context("Нужно приглашение campfire:…")?;
         let bytes = URL_SAFE_NO_PAD
             .decode(raw)
             .map_err(|_| anyhow::anyhow!("Приглашение повреждено. Скопируйте его целиком"))?;
@@ -326,7 +324,10 @@ mod mutation_tests {
             crate::parser_mutations::MutationCorpus::new(0xca6f_3002, seeds, cases).enumerate()
         {
             let mut texts = vec![String::from_utf8_lossy(&bytes).into_owned()];
-            texts.push(format!("campfire2:{}", URL_SAFE_NO_PAD.encode(&bytes)));
+            texts.push(format!(
+                "{INVITATION_PREFIX}{}",
+                URL_SAFE_NO_PAD.encode(&bytes)
+            ));
             for text in texts {
                 if let Ok(invite) = Invite::parse(&text) {
                     invite.validate().unwrap();
@@ -355,5 +356,47 @@ mod mutation_tests {
     #[ignore = "Explicit 100000-case room/invitation campaign; no connections"]
     async fn extended_room_parser_mutation_campaign() {
         exercise(100_000).await;
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+    use iroh::SecretKey;
+
+    #[test]
+    fn the_stable_prefix_preserves_the_signed_room_and_rejects_numbered_prefixes() {
+        let creator = SecretKey::generate();
+        let invitation = Invite::create(creator.public().into(), "a".repeat(43), &creator).unwrap();
+        let encoded = invitation.encode().unwrap();
+        let payload = encoded
+            .strip_prefix("campfire:")
+            .expect("Invitations use the stable prefix");
+        for input in [&encoded, &format!("  {encoded}\r\n")] {
+            let restored = Invite::parse(input).unwrap();
+            assert_eq!(restored.room_id(), invitation.room_id());
+            assert_eq!(restored.validity, invitation.validity);
+            assert_eq!(restored.version, 2);
+            assert_eq!(restored.encode().unwrap(), encoded);
+        }
+        for prefix in ["campfire1:", "campfire2:", "campfire3:"] {
+            assert!(Invite::parse(&format!("{prefix}{payload}")).is_err());
+        }
+    }
+
+    #[test]
+    fn the_stable_prefix_still_checks_the_internal_version_and_signature() {
+        let creator = SecretKey::generate();
+        let invitation = Invite::create(creator.public().into(), "b".repeat(43), &creator).unwrap();
+        for version in [1, 3] {
+            let mut changed = serde_json::to_value(&invitation).unwrap();
+            changed["version"] = version.into();
+            let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&changed).unwrap());
+            assert!(Invite::parse(&format!("campfire:{payload}")).is_err());
+        }
+        let mut changed = serde_json::to_value(&invitation).unwrap();
+        changed["validity"]["expires_at"] = (invitation.validity.expires_at + 1).into();
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&changed).unwrap());
+        assert!(Invite::parse(&format!("campfire:{payload}")).is_err());
     }
 }

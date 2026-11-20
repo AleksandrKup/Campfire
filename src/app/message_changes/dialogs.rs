@@ -14,8 +14,9 @@ impl Campfire {
         let talk_shortcut = self.active_talk_shortcut();
         let mut close_edit = false;
         if let Some(form) = &mut self.message_changes.editing {
-            let modal =
-                egui::Modal::new(egui::Id::new("message_edit")).show(context, |interface| {
+            let modal = crate::ui::dialog::modal(egui::Id::new("message_edit")).show(
+                context,
+                |interface| {
                     interface.set_width(
                         520.0_f32.min((context.content_rect().width() - 48.0).max(200.0)),
                     );
@@ -23,13 +24,24 @@ impl Campfire {
                     interface.label(
                         "Правка будет отправлена участникам, которые сейчас подключены к комнате.",
                     );
-                    let field = interface.add_enabled(
-                        !form.saving,
-                        egui::TextEdit::multiline(&mut form.text)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(6)
-                            .char_limit(MAX_CHAT_MESSAGE_BYTES),
-                    );
+                    let field = interface
+                        .add_enabled_ui(!form.saving, |interface| {
+                            let width = interface.available_width();
+                            let editor = egui::TextEdit::multiline(&mut form.text)
+                                .desired_width(width)
+                                .desired_rows(6)
+                                .char_limit(MAX_CHAT_MESSAGE_BYTES);
+                            crate::ui::controls::bounded_editor(
+                                interface,
+                                "message_edit_scroll",
+                                width,
+                                (context.content_rect().height() - 300.0).clamp(80.0, 240.0),
+                                editor,
+                            )
+                            .inner
+                            .response
+                        })
+                        .inner;
                     if form.focus_text {
                         field.request_focus();
                         form.focus_text = false;
@@ -75,7 +87,8 @@ impl Campfire {
                         }
                         interface.small("Ctrl+Enter — сохранить");
                     });
-                });
+                },
+            );
             if modal.should_close() && !form.saving {
                 close_edit = true;
             }
@@ -86,7 +99,7 @@ impl Campfire {
 
         let mut close_delete = false;
         if let Some(form) = &mut self.message_changes.deleting {
-            let modal = egui::Modal::new(egui::Id::new("message_delete")).show(context, |interface| {
+            let modal = crate::ui::dialog::modal(egui::Id::new("message_delete")).show(context, |interface| {
                 interface.set_width(480.0_f32.min((context.content_rect().width() - 48.0).max(200.0)));
                 interface.heading("Удалить сообщение?");
                 interface.label("Вместо сообщения останется отметка об удалении. Действие нельзя отменить.");

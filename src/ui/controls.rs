@@ -86,6 +86,22 @@ pub fn navigation_row(
 
 pub const CHAT_COMPOSER_ID: &str = "chat_composer_editor";
 
+pub fn bounded_editor(
+    interface: &mut egui::Ui,
+    identifier: &str,
+    width: f32,
+    maximum_height: f32,
+    editor: egui::TextEdit<'_>,
+) -> egui::scroll_area::ScrollAreaOutput<egui::text_edit::TextEditOutput> {
+    egui::ScrollArea::vertical()
+        .id_salt(identifier)
+        .max_width(width)
+        .max_height(maximum_height)
+        .min_scrolled_height(0.0)
+        .auto_shrink([false, true])
+        .show(interface, |interface| editor.show(interface))
+}
+
 pub fn message_editor(draft: &mut String, width: f32) -> egui::TextEdit<'_> {
     egui::TextEdit::multiline(draft)
         .id(egui::Id::new(CHAT_COMPOSER_ID))
@@ -240,19 +256,77 @@ pub fn avatar_at(
     );
 }
 pub fn badge(painter: &egui::Painter, rect: egui::Rect, text: &str, color: Color32) {
+    if !rect.is_positive() {
+        return;
+    }
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
     painter.rect_filled(rect, 4.0, color);
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        text,
+    let mut layout = egui::text::LayoutJob::simple(
+        text.to_owned(),
         egui::FontId::proportional(11.0),
         Color32::WHITE,
+        (rect.width() - 8.0).max(1.0),
     );
+    layout.wrap.max_rows = 1;
+    layout.wrap.break_anywhere = true;
+    let text = painter.layout_job(layout);
+    painter.galley(rect.center() - text.size() * 0.5, text, Color32::WHITE);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiline_editors_keep_thirty_lines_inside_their_scroll_view() {
+        let context = egui::Context::default();
+        let mut draft = (1..=30)
+            .map(|line| format!("Строка {line}\n"))
+            .collect::<String>();
+        let mut output = context.run_ui(egui::RawInput::default(), |interface| {
+            let editor = egui::TextEdit::multiline(&mut draft)
+                .desired_width(220.0)
+                .desired_rows(1);
+            let scroll = bounded_editor(interface, "long_editor", 220.0, 96.0, editor);
+            assert!(scroll.inner_rect.height() <= 96.1);
+            assert!(scroll.content_size.y > scroll.inner_rect.height() * 3.0);
+            let next = interface.button("Сохранить");
+            assert!(next.rect.top() >= scroll.inner_rect.bottom());
+            assert!(next.rect.bottom() < 160.0);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn long_tile_names_stay_inside_their_badges() {
+        let context = egui::Context::default();
+        for width in [24.0, 70.0, 160.0, 250.0] {
+            let rectangle =
+                egui::Rect::from_min_size(egui::pos2(40.0, 50.0), egui::vec2(width, 23.0));
+            let mut output = context.run_ui(egui::RawInput::default(), |interface| {
+                badge(
+                    interface.painter(),
+                    rectangle,
+                    &"ОченьДлинноеИмяУчастникаБезПробелов".repeat(4),
+                    Color32::BLACK,
+                );
+            });
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::epaint::Shape::Text(text) => Some((shape.clip_rect, text)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels.len(), 1);
+            let (clip_rectangle, text) = labels[0];
+            assert!(rectangle.contains_rect(clip_rectangle));
+            assert_eq!(text.galley.rows.len(), 1);
+            assert!(text.galley.size().x <= width);
+            output.textures_delta.clear();
+        }
+    }
 
     #[test]
     fn clicking_a_channel_name_activates_the_whole_row() {

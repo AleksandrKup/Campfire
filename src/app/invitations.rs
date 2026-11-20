@@ -6,7 +6,7 @@ use eframe::egui;
 impl Campfire {
     pub(super) fn draw_invitation_dialog(&mut self, context: &egui::Context) {
         let mut open = true;
-        egui::Window::new("Пригласить друзей")
+        crate::ui::dialog::window(context, "Пригласить друзей")
             .open(&mut open)
             .collapsible(false)
             .default_width(440.0)

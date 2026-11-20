@@ -81,13 +81,8 @@ impl MissedCalls {
     pub fn show(&self, context: &egui::Context) -> bool {
         let width = (context.content_rect().width() - 80.0).clamp(250.0, 490.0);
         let time_zone = jiff::tz::TimeZone::system();
-        let modal = egui::Modal::new(egui::Id::new("missed_calls"))
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::background_color())
-                    .corner_radius(14)
-                    .inner_margin(20),
-            )
+        let modal = crate::ui::dialog::modal(egui::Id::new("missed_calls"))
+            .frame(crate::ui::dialog::frame(20))
             .show(context, |interface| {
                 interface.set_width(width);
                 interface.heading("Пропущенные звонки");

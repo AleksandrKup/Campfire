@@ -209,6 +209,7 @@ impl Campfire {
         self.reveal_pending_message_channel();
         let channel = self.chat.channel;
         let mention_names = self.mention_names();
+        let composer_maximum_height = (interface.available_height() * 0.45).clamp(48.0, 160.0);
         egui::Panel::bottom("composer")
             .frame(egui::Frame::new().fill(background_color()).inner_margin(9))
             .show(interface, |interface| {
@@ -247,16 +248,31 @@ impl Campfire {
                             let tools_width = 4.0 * (34.0 + interface.spacing().item_spacing.x);
                             let editor_width =
                                 (interface.available_width() - tools_width).max(80.0);
-                            let mut editor = interface
-                                .add_enabled_ui(room_ready, |interface| {
-                                    controls::message_editor(&mut self.chat.draft, editor_width)
-                                        .hint_text(format!(
-                                            "Сообщение в #{}",
-                                            channel.label().to_lowercase()
-                                        ))
-                                        .show(interface)
-                                })
-                                .inner;
+                            let mut editor =
+                                interface
+                                    .add_enabled_ui(room_ready, |interface| {
+                                        let field = controls::message_editor(
+                                            &mut self.chat.draft,
+                                            editor_width,
+                                        )
+                                        .hint_text(if editor_width < 160.0 {
+                                            format!("#{}", channel.label().to_lowercase())
+                                        } else {
+                                            format!(
+                                                "Сообщение в #{}",
+                                                channel.label().to_lowercase()
+                                            )
+                                        });
+                                        controls::bounded_editor(
+                                            interface,
+                                            "room_composer_scroll",
+                                            editor_width,
+                                            composer_maximum_height,
+                                            field,
+                                        )
+                                        .inner
+                                    })
+                                    .inner;
                             let response = editor.response.clone();
                             if response.changed() {
                                 self.remember_draft();
@@ -318,6 +334,7 @@ impl Campfire {
         let had_scroll_target = self.chat.message_scroll_target.is_some();
         let scroll = egui::ScrollArea::vertical()
             .id_salt(("room_messages", self.chat.history_room.as_deref(), channel))
+            .min_scrolled_height(0.0)
             .stick_to_bottom(self.chat.message_scroll_target.is_none())
             .auto_shrink([false, false])
             .show(interface, |interface| {

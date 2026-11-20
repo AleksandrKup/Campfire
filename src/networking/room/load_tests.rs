@@ -3,7 +3,6 @@ use super::*;
 mod resource_soak;
 use std::{
     collections::HashSet,
-    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -16,11 +15,14 @@ fn text_command(text: impl Into<String>) -> Command {
     }
 }
 
-pub(super) fn run_mesh_scenario(peer_count: usize) {
+pub(crate) fn run_mesh_scenario(peer_count: usize) {
     let started = Instant::now();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("mesh-test-{}", random_id()));
+    let fixture_root = crate::storage::DataPaths::initialize()
+        .unwrap()
+        .settings
+        .join("Diagnostics");
+    std::fs::create_dir_all(&fixture_root).unwrap();
+    let root = fixture_root.join(format!("mesh-{}", random_id()));
     let directory = |index: usize| {
         let path = root.join(index.to_string()).join("DataCampfire/Settings");
         std::fs::create_dir_all(&path).unwrap();
@@ -74,6 +76,7 @@ pub(super) fn run_mesh_scenario(peer_count: usize) {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    crate::load_profile::record_phase(crate::load_profile::Phase::MeshReady);
     for (peer_index, handle) in handles.iter().enumerate() {
         handle
             .commands
@@ -100,6 +103,7 @@ pub(super) fn run_mesh_scenario(peer_count: usize) {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    crate::load_profile::record_phase(crate::load_profile::Phase::ChatReady);
     let packet = crate::media::voice_codec::VoiceEncoder::new()
         .unwrap()
         .encode(
@@ -180,6 +184,7 @@ pub(super) fn run_mesh_scenario(peer_count: usize) {
         "Missing voice paths: {:?}",
         voice_authors.iter().map(HashSet::len).collect::<Vec<_>>()
     );
+    crate::load_profile::record_phase(crate::load_profile::Phase::VoiceReady);
     let payload: Vec<u8> = (0..2 * 1024 * 1024)
         .map(|peer_index| (peer_index % 251) as u8)
         .collect();
@@ -262,6 +267,7 @@ pub(super) fn run_mesh_scenario(peer_count: usize) {
             break;
         }
     }
+    crate::load_profile::record_phase(crate::load_profile::Phase::FilesReady);
     let host_id = invite.host.id.to_string();
     handles[1]
         .commands
@@ -336,6 +342,7 @@ pub(super) fn run_mesh_scenario(peer_count: usize) {
             .is_err(),
         "Audio leaked to a participant who is not watching"
     );
+    crate::load_profile::record_phase(crate::load_profile::Phase::MediaReady);
     let mut bad_invite = invite;
     bad_invite.secret = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
     let stranger = start(directory(99), "Wrong invite".into(), Some(bad_invite), true);
@@ -376,6 +383,7 @@ pub(super) fn run_mesh_scenario(peer_count: usize) {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    crate::load_profile::record_phase(crate::load_profile::Phase::CreatorLeft);
     println!(
         "All {peer_count} node transport checks completed before final cleanup in {:.2}s",
         started.elapsed().as_secs_f64()
@@ -389,8 +397,11 @@ pub(super) fn run_mesh_scenario(peer_count: usize) {
         handle.stop_and_wait().unwrap();
     }
     drop(handles);
-    assert!(root.starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")));
+    let root = root.canonicalize().unwrap();
+    let fixture_root = fixture_root.canonicalize().unwrap();
+    assert!(root != fixture_root && root.starts_with(&fixture_root));
     std::fs::remove_dir_all(root).unwrap();
+    crate::load_profile::record_phase(crate::load_profile::Phase::Closed);
     println!(
         "Loopback load scenario {peer_count}: complete mesh, messages, voice, file hash, video metadata and creator departure verified in {:.2}s",
         started.elapsed().as_secs_f64()

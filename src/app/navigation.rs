@@ -287,6 +287,8 @@ impl Campfire {
             .show(interface, |interface| {
                 self.draw_sidebar_header(interface);
                 egui::Panel::bottom("profile")
+                    .resizable(false)
+                    .show_separator_line(false)
                     .frame(
                         egui::Frame::new()
                             .fill(surface_color())

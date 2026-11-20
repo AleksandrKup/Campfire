@@ -1,4 +1,4 @@
-use super::connections::{broadcast_roster, connect_to_member, establish_connection};
+use super::connections::{PendingConnections, broadcast_roster, establish_connection};
 use super::discovery::{DialRoutes, PeerDirectory};
 use super::protocol::RoomMessage;
 use super::voice;
@@ -190,7 +190,7 @@ impl DiscoveryConnector<'_> {
         &self,
         directory: &mut PeerDirectory,
         peers: &ConnectedPeers,
-        connecting: &mut HashSet<String>,
+        connecting: &mut PendingConnections,
         rejected: &HashSet<String>,
     ) {
         let host = self.admission.invitation().host.id;
@@ -218,8 +218,7 @@ impl DiscoveryConnector<'_> {
             8usize.saturating_sub(connecting.len()),
         );
         for address in candidates {
-            connecting.insert(address.id.to_string());
-            connect_to_member(
+            connecting.connect(
                 self.endpoint.clone(),
                 address,
                 super::connections::Handshake {
@@ -275,6 +274,8 @@ pub(super) async fn run_room_service(
         crate::networking::binding::ServiceKind::Room,
     )
     .await?;
+    #[cfg(test)]
+    crate::load_profile::register_endpoint(&endpoint);
     if mode.uses_external_services() {
         let _ = events.send(Event::Status("Поиск маршрута подключения…".into()));
         let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
@@ -338,7 +339,7 @@ pub(super) async fn run_room_service(
     let mut voice_gates = voice::PeerVoiceGates::default();
     let mut connection_samplers =
         BTreeMap::<String, crate::networking::connection_status::ConnectionSampler>::new();
-    let mut connecting = HashSet::new();
+    let mut connecting = PendingConnections::default();
     let mut rejected = HashSet::new();
     let mut recent_messages = super::recent_messages::RecentMessages::default();
     let registry = crate::networking::files::Registry::default();
@@ -357,8 +358,7 @@ pub(super) async fn run_room_service(
         .join("Files");
     crate::networking::files::restore(&files_root, &registry).await?;
     if !is_host {
-        connecting.insert(invite.host.id.to_string());
-        connect_to_member(
+        connecting.connect(
             endpoint.clone(),
             invite.host.clone(),
             super::connections::Handshake {
@@ -372,8 +372,7 @@ pub(super) async fn run_room_service(
         && seed.id != endpoint.id()
         && seed.id != invite.host.id
     {
-        connecting.insert(seed.id.to_string());
-        connect_to_member(
+        connecting.connect(
             endpoint.clone(),
             seed.clone(),
             super::connections::Handshake {
@@ -790,6 +789,13 @@ pub(super) async fn run_room_service(
                     };
                     let _ = completed.send(disconnected);
                 }
+                Some(Command::NetworkChanged) => {
+                    connecting.cancel_all();
+                    endpoint.network_change().await;
+                    directory.retry_after_network_change();
+                    recovering_creator |= is_host;
+                    refresh.reset_immediately();
+                }
                 Some(Command::Stop) | None => break,
             },
             Some(incoming_connection) = endpoint.accept() => {
@@ -877,6 +883,7 @@ pub(super) async fn run_room_service(
                     let _ = events.send(Event::AdmissionFinished(id));
                 }
                 InternalRoomEvent::Connected {
+                    attempt,
                     authorization,
                     mut member,
                     connection,
@@ -886,7 +893,11 @@ pub(super) async fn run_room_service(
                     let id = member.address.id.to_string();
                     member.presence.set_voice_route(member.presence.voice_route());
                     member.presence.normalize_stream_viewers(member.address.id);
-                    connecting.remove(&id);
+                    if let Some(attempt) = attempt
+                        && !connecting.complete(&id, &attempt) {
+                        connection.close(0u32.into(), b"obsolete room setup");
+                        continue;
+                    }
                     if let Some(decision) = admission.access.decision(member.address.id) && decision.revoked {
                         let _ = super::access::close_revoked(&connection, &decision);
                         continue;
@@ -1182,8 +1193,15 @@ pub(super) async fn run_room_service(
                         }
                     }
                 }
-                InternalRoomEvent::Failed(id, error) => {
-                    connecting.remove(&id);
+                failure @ (InternalRoomEvent::Failed(..) | InternalRoomEvent::DialFailed { .. }) => {
+                    let (id, error) = match failure {
+                        InternalRoomEvent::Failed(id, error) => (id, error),
+                        InternalRoomEvent::DialFailed { id, attempt, error } => {
+                            if !connecting.complete(&id, &attempt) { continue; }
+                            (id, error)
+                        }
+                        _ => unreachable!(),
+                    };
                     if is_host || peers.contains_key(&id) { continue; }
                     let status = if id == invite.host.id.to_string() && !peers.is_empty() {
                         "Создатель сейчас недоступен. Связь с остальными участниками сохранена.".into()
@@ -1223,9 +1241,9 @@ pub(super) async fn run_room_service(
                     }
                 } else if !peers.contains_key(&invite.host.id.to_string())
                     && !rejected.contains(&invite.host.id.to_string())
-                    && connecting.insert(invite.host.id.to_string())
+                    && !connecting.contains(&invite.host.id.to_string())
                 {
-                    connect_to_member(
+                    connecting.connect(
                         endpoint.clone(),
                         invite.host.clone(),
                         super::connections::Handshake { member: own.clone() },
@@ -1238,6 +1256,7 @@ pub(super) async fn run_room_service(
             }
         }
     }
+    connecting.cancel_all();
     for download in downloads.values() {
         download.progress.cancel();
     }

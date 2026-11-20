@@ -12,13 +12,13 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        Self {
-            root: crate::storage::DataPaths::initialize()
-                .unwrap()
-                .settings
-                .join("Diagnostics")
-                .join(format!("room-recovery-{}", super::random_id())),
-        }
+        let root = crate::storage::DataPaths::initialize()
+            .unwrap()
+            .settings
+            .join("Diagnostics")
+            .join(format!("room-recovery-{}", super::random_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        Self { root }
     }
     fn settings(&self, name: &str) -> PathBuf {
         let path = self.root.join(name).join("DataCampfire/Settings");
@@ -320,4 +320,177 @@ fn surviving_mesh_recovers_one_dropped_edge_without_restarting_members() {
     for participant in participants {
         stop(participant);
     }
+}
+
+#[test]
+fn resume_notifications_keep_the_live_room_and_voice_route() -> anyhow::Result<()> {
+    let fixture = Fixture::new();
+    let host = connect(&fixture.settings("resume-host"), "Host", None);
+    let (invitation, host_id) = ready(&host);
+    let guest = connect(&fixture.settings("resume-guest"), "Guest", Some(invitation));
+    let (_, guest_id) = ready(&guest);
+    approve(&host, &guest_id);
+    members(&host, 2);
+    members(&guest, 2);
+    super::tests::join_fixture_voice(&[&host, &guest]);
+    let monitor = crate::network_resume::Monitor::new(eframe::egui::Context::default())?;
+    let (contacts, _contact_messages) = tokio::sync::mpsc::channel(16);
+    for room in [&host, &guest] {
+        monitor.simulate_resume();
+        crate::network_resume::forward_pending(&monitor, &contacts, Some(&room.commands));
+    }
+    // Text commands follow the resume commands in the same actor queues.
+    message(&host, &guest, "После уведомления возобновления");
+    message(&guest, &host, "Ответ без нового приглашения");
+    let packet = crate::media::voice_codec::VoiceEncoder::new()?.encode(
+        crate::media::voice_codec::VoiceHeader {
+            session: 502,
+            sequence: 0,
+        },
+        &[0; crate::media::voice_codec::FRAME_SAMPLES],
+    )?;
+    for (sender, receiver, expected) in [(&host, &guest, host_id), (&guest, &host, guest_id)] {
+        sender.audio.blocking_send(packet.clone())?;
+        let (author, received) = receiver.audio_events.recv_timeout(Duration::from_secs(5))?;
+        assert_eq!(author, expected);
+        assert_eq!(received, packet);
+    }
+    stop(host);
+    stop(guest);
+    Ok(())
+}
+
+#[test]
+fn a_resumed_creator_recovers_a_returning_member_without_changing_its_own_address() {
+    let fixture = Fixture::new();
+    let host = connect(&fixture.settings("unchanged-host"), "Host", None);
+    let (invitation, host_id) = ready(&host);
+    let guest_settings = fixture.settings("returning-guest");
+    let guest = connect(&guest_settings, "Guest", Some(invitation.clone()));
+    let (_, guest_id) = ready(&guest);
+    approve(&host, &guest_id);
+    members(&host, 2);
+    members(&guest, 2);
+    super::tests::join_fixture_voice(&[&host, &guest]);
+    let original_voice_route = host.audio.local_route().current();
+    message(&guest, &host, "До потери маршрута");
+    stop(guest);
+    members(&host, 1);
+
+    // The returning member cannot dial the creator using this obsolete hint.
+    // Its saved identity, admission and listening port are preserved. The
+    // running creator must initiate recovery on its confirmed reverse route.
+    let blackhole = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut obsolete = invitation.clone();
+    obsolete.host =
+        iroh::EndpointAddr::new(invitation.host.id).with_ip_addr(blackhole.local_addr().unwrap());
+    let guest = connect(&guest_settings, "Guest returned", Some(obsolete));
+    assert_eq!(ready(&guest).1, guest_id);
+    members(&guest, 1);
+    host.commands
+        .blocking_send(Command::NetworkChanged)
+        .unwrap();
+    members(&host, 2);
+    members(&guest, 2);
+    message(&host, &guest, "Создатель восстановил обратный маршрут");
+    message(&guest, &host, "Без нового приглашения и нового допуска");
+    super::tests::join_fixture_voice(&[&host, &guest]);
+    assert_eq!(host.audio.local_route().current(), original_voice_route);
+    let packet = crate::media::voice_codec::VoiceEncoder::new()
+        .unwrap()
+        .encode(
+            crate::media::voice_codec::VoiceHeader {
+                session: 503,
+                sequence: 0,
+            },
+            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+        )
+        .unwrap();
+    for (sender, receiver, expected) in [(&host, &guest, host_id), (&guest, &host, guest_id)] {
+        sender.audio.blocking_send(packet.clone()).unwrap();
+        let (author, received) = receiver
+            .audio_events
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(author, expected);
+        assert_eq!(received, packet);
+    }
+    stop(host);
+    stop(guest);
+}
+
+#[test]
+#[ignore = "Repeated native QUIC restart/resume regression; synthetic peers only"]
+fn repeated_creator_resume_with_returning_member() {
+    for round in 1..=24 {
+        eprintln!("creator resume round {round}/24");
+        a_resumed_creator_recovers_a_returning_member_without_changing_its_own_address();
+    }
+}
+
+#[tokio::test]
+async fn network_change_closes_stalled_handshakes_and_starts_a_fresh_attempt() -> anyhow::Result<()>
+{
+    use anyhow::{Context, ensure};
+    use base64::Engine;
+    let fixture = Fixture::new();
+    let identity = iroh::SecretKey::generate();
+    let endpoint = super::loopback_endpoint_builder()?
+        .secret_key(identity.clone())
+        .alpns(vec![super::ALPN.to_vec()])
+        .bind()
+        .await?;
+    let invitation = Invite::create(
+        endpoint.addr(),
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([17u8; 32]),
+        &identity,
+    )?;
+    let guest = connect(
+        &fixture.settings("stalled-guest"),
+        "Guest",
+        Some(invitation),
+    );
+    let (_, guest_id) = ready(&guest);
+    let accept = || async {
+        endpoint
+            .accept()
+            .await
+            .context("Fixture endpoint closed")?
+            .await
+            .map_err(anyhow::Error::from)
+    };
+    let first = tokio::time::timeout(Duration::from_secs(5), accept()).await??;
+    let (_writing, mut reading) =
+        tokio::time::timeout(Duration::from_secs(5), first.accept_bi()).await??;
+    let hello = super::protocol::read_wire(&mut reading).await?;
+    ensure!(matches!(
+        hello,
+        super::protocol::RoomMessage::SecureHello { .. }
+    ));
+    // The synthetic host intentionally withholds its reply. A network change
+    // must close this setup rather than wait for the 140-second admission limit.
+    guest.commands.send(Command::NetworkChanged).await?;
+    tokio::time::timeout(Duration::from_secs(2), first.closed())
+        .await
+        .context("NetworkChanged left the obsolete handshake open")?;
+    let second = tokio::time::timeout(Duration::from_secs(8), accept()).await??;
+    ensure!(second.remote_id().to_string() == guest_id);
+    ensure!(first.stable_id() != second.stable_id());
+    let (_writing, mut reading) =
+        tokio::time::timeout(Duration::from_secs(5), second.accept_bi()).await??;
+    let hello = super::protocol::read_wire(&mut reading).await?;
+    ensure!(matches!(
+        hello,
+        super::protocol::RoomMessage::SecureHello { .. }
+    ));
+    ensure!(
+        !guest
+            .events
+            .try_iter()
+            .any(|event| matches!(event, Event::Ready { .. }))
+    );
+    tokio::task::spawn_blocking(move || stop(guest)).await?;
+    tokio::time::timeout(Duration::from_secs(2), second.closed()).await?;
+    endpoint.close().await;
+    Ok(())
 }

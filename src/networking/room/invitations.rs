@@ -152,7 +152,7 @@ mod tests {
         let mut missing_deadline = serde_json::to_value(&invite).unwrap();
         missing_deadline.as_object_mut().unwrap().remove("validity");
         let obsolete = format!(
-            "campfire2:{}",
+            "campfire:{}",
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&missing_deadline).unwrap())
         );
         assert!(

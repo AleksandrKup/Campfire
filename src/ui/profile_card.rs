@@ -1,6 +1,6 @@
 use crate::ui::controls;
-use crate::ui::theme::{background_color, border_color, muted_text_color, surface_color};
-use eframe::egui::{self, Color32, RichText, Stroke};
+use crate::ui::theme::{muted_text_color, surface_color};
+use eframe::egui::{self, Color32, RichText};
 use iroh::EndpointId;
 use sha2::{Digest, Sha256};
 
@@ -37,15 +37,9 @@ impl ProfileCard {
         draw_avatar: impl FnOnce(&mut egui::Ui, &str, &str),
     ) -> bool {
         let width = (context.content_rect().width() - 82.0).clamp(270.0, 500.0);
-        let modal = egui::Modal::new(egui::Id::new("profile_card"))
+        let modal = crate::ui::dialog::modal(egui::Id::new("profile_card"))
             .backdrop_color(Color32::from_black_alpha(148))
-            .frame(
-                egui::Frame::new()
-                    .fill(background_color())
-                    .corner_radius(14)
-                    .stroke(Stroke::new(1.0, border_color()))
-                    .inner_margin(20),
-            )
+            .frame(crate::ui::dialog::frame(20))
             .show(context, |interface| {
                 interface.set_width(width);
                 let avatar_key = self

@@ -12,6 +12,7 @@ impl eframe::App for Campfire {
     }
 
     fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
+        self.poll_network_resume();
         self.poll_global_shortcuts(context);
         self.poll_avatar_selection();
         if !self.settings_dialog
@@ -357,6 +358,8 @@ impl eframe::App for Campfire {
         self.history_retention.stop();
         self.window_preferences.flush();
         self.leave_room();
+        self.encoder_workers.release_idle();
+        self.decoder_workers.release_idle();
         if let Some(graphics_context) = graphics_context {
             for (_, mut renderer) in self.renderers.drain() {
                 renderer.destroy(graphics_context);

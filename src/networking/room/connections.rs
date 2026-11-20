@@ -5,6 +5,9 @@ use anyhow::{Context, Result, bail, ensure};
 use iroh::{Endpoint, EndpointAddr, endpoint::Connection};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
+mod pending;
+mod transport;
+pub(super) use pending::{AttemptId, PendingConnections};
 #[derive(Clone)]
 pub(super) struct Handshake {
     pub(super) member: Member,
@@ -17,19 +20,28 @@ pub(super) fn broadcast_roster(
         let _ = sender.try_send(RoomMessage::Roster(members.to_vec()));
     }
 }
-pub(super) fn connect_to_member(
+fn connect_to_member(
     endpoint: Endpoint,
     address: EndpointAddr,
     hello: Handshake,
     internal: mpsc::Sender<InternalRoomEvent>,
     admission: Arc<super::admission::Admission>,
-) {
+    attempt: AttemptId,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let id = address.id.to_string();
         let lifetime = Duration::from_secs(140);
         let result = tokio::time::timeout(lifetime, async {
-            let connection = endpoint.connect(address, ALPN).await?;
-            establish_connection(connection, true, hello, internal.clone(), admission).await
+            let connection = transport::connect(&endpoint, address).await?;
+            establish_attempt(
+                connection,
+                true,
+                hello,
+                internal.clone(),
+                admission,
+                Some(attempt.clone()),
+            )
+            .await
         })
         .await;
         let error = match result {
@@ -42,8 +54,10 @@ pub(super) fn connect_to_member(
                 .message()
                 .into(),
         };
-        let _ = internal.send(InternalRoomEvent::Failed(id, error)).await;
-    });
+        let _ = internal
+            .send(InternalRoomEvent::DialFailed { id, attempt, error })
+            .await;
+    })
 }
 pub(super) async fn establish_connection(
     connection: Connection,
@@ -52,12 +66,43 @@ pub(super) async fn establish_connection(
     internal: mpsc::Sender<InternalRoomEvent>,
     admission: Arc<super::admission::Admission>,
 ) -> Result<()> {
-    let result =
-        establish_handshake(connection.clone(), outgoing, hello, internal, admission).await;
+    establish_attempt(connection, outgoing, hello, internal, admission, None).await
+}
+
+struct UnacceptedConnection(Option<Connection>);
+impl Drop for UnacceptedConnection {
+    fn drop(&mut self) {
+        if let Some(connection) = &self.0 {
+            connection.close(0u32.into(), b"room setup cancelled");
+        }
+    }
+}
+
+async fn establish_attempt(
+    connection: Connection,
+    outgoing: bool,
+    hello: Handshake,
+    internal: mpsc::Sender<InternalRoomEvent>,
+    admission: Arc<super::admission::Admission>,
+    attempt: Option<AttemptId>,
+) -> Result<()> {
+    let mut pending = UnacceptedConnection(Some(connection.clone()));
+    let result = establish_handshake(
+        connection.clone(),
+        outgoing,
+        hello,
+        internal,
+        admission,
+        attempt,
+    )
+    .await;
     if result.is_err() {
         connection.close(1u32.into(), b"room admission rejected");
+        pending.0.take();
+    } else if matches!(result, Ok(true)) {
+        pending.0.take();
     }
-    result
+    result.map(|_| ())
 }
 
 async fn establish_handshake(
@@ -66,7 +111,8 @@ async fn establish_handshake(
     hello: Handshake,
     internal: mpsc::Sender<InternalRoomEvent>,
     admission: Arc<super::admission::Admission>,
-) -> Result<()> {
+    attempt: Option<AttemptId>,
+) -> Result<bool> {
     let (mut send_stream, mut receive_stream) = if outgoing {
         connection.open_bi().await?
     } else {
@@ -275,6 +321,7 @@ async fn establish_handshake(
     let (accepted, admission) = tokio::sync::oneshot::channel();
     internal
         .send(InternalRoomEvent::Connected {
+            attempt,
             authorization,
             member,
             connection: connection.clone(),
@@ -283,7 +330,7 @@ async fn establish_handshake(
         })
         .await?;
     if admission.await.is_err() {
-        return Ok(());
+        return Ok(false);
     }
     tokio::spawn(async move {
         let reader = async {
@@ -323,7 +370,7 @@ async fn establish_handshake(
             .await;
         connection.close(0u32.into(), b"link ended");
     });
-    Ok(())
+    Ok(true)
 }
 
 fn policy_members(

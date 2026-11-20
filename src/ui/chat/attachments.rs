@@ -202,13 +202,8 @@ impl RoomAttachments {
         self.previews.poll(context);
         let mut chosen = None;
         let width = (context.content_rect().width() - 80.0).clamp(320.0, 740.0);
-        let modal = egui::Modal::new(egui::Id::new("room_attachments"))
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::background_color())
-                    .corner_radius(14)
-                    .inner_margin(20),
-            )
+        let modal = crate::ui::dialog::modal(egui::Id::new("room_attachments"))
+            .frame(crate::ui::dialog::frame(20))
             .show(context, |interface| {
                 interface.set_width(width);
                 interface.heading("Вложения комнаты");

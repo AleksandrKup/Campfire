@@ -8,8 +8,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        let root = crate::storage::DataPaths::initialize()
+            .unwrap()
+            .settings
+            .join("Diagnostics")
             .join(format!(
                 "peer-discovery-{}",
                 crate::networking::room::random_id()
@@ -27,16 +29,63 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        assert!(
-            self.root
-                .starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"))
-        );
-        let _ = std::fs::remove_dir_all(&self.root);
+        let allowed = crate::storage::DataPaths::initialize()
+            .unwrap()
+            .settings
+            .join("Diagnostics")
+            .canonicalize()
+            .unwrap();
+        let root = self.root.canonicalize().unwrap();
+        assert!(root != allowed && root.starts_with(&allowed));
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 fn route() -> EndpointAddr {
     EndpointAddr::new(SecretKey::generate().public())
         .with_ip_addr("127.0.0.1:43210".parse().unwrap())
+}
+
+#[test]
+fn a_network_change_retries_confirmed_routes_without_promoting_untrusted_hints_or_writing_data() {
+    let fixture = Fixture::new();
+    let mut directory = fixture.directory();
+    let confirmed = route();
+    let advertised = route();
+    directory.remember_authenticated(confirmed.clone());
+    directory.observe_roster([advertised.clone()]);
+    directory.flush().unwrap();
+    let saved = std::fs::read(&directory.path).unwrap();
+    let now = Instant::now();
+    for address in [&confirmed, &advertised] {
+        directory.attempts.insert(
+            address.id,
+            Attempt {
+                last: now,
+                count: 8,
+            },
+        );
+    }
+    assert!(
+        directory
+            .pending_at(DialRoutes::Known, |_| true, 8, now)
+            .is_empty()
+    );
+    directory.retry_after_network_change();
+    assert_eq!(
+        directory.pending_at(DialRoutes::Confirmed, |_| true, 8, now),
+        vec![confirmed.clone()]
+    );
+    assert!(directory.confirmed.contains_key(&confirmed.id));
+    assert!(!directory.confirmed.contains_key(&advertised.id));
+    assert!(directory.advertised.contains_key(&advertised.id));
+    directory.flush().unwrap();
+    assert_eq!(std::fs::read(&directory.path).unwrap(), saved);
+    // Normal backoff resumes immediately after the first retry.
+    assert!(
+        directory
+            .pending_at(DialRoutes::Confirmed, |_| true, 8, now)
+            .is_empty()
+    );
 }
 
 #[test]
