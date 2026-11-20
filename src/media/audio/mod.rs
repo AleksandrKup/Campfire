@@ -1,5 +1,4 @@
 use anyhow::Result;
-use bytes::Bytes;
 use cpal::{Stream, traits::StreamTrait};
 use std::{
     collections::HashMap,
@@ -8,13 +7,14 @@ use std::{
         atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
     },
 };
-use tokio::sync::mpsc;
 
 mod capture;
 mod capture_processing;
 mod devices;
 mod echo;
+mod packet_sender;
 mod playback;
+pub(crate) use packet_sender::AudioPacketSender;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -115,7 +115,7 @@ impl Audio {
     }
     pub fn microphone(
         &mut self,
-        sender: mpsc::Sender<Bytes>,
+        sender: impl AudioPacketSender,
         input_id: &str,
         enabled: bool,
     ) -> Result<()> {

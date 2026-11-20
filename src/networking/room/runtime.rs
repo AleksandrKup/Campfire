@@ -1,6 +1,7 @@
 use super::connections::{broadcast_roster, connect_to_member, establish_connection};
 use super::discovery::{DialRoutes, PeerDirectory};
 use super::protocol::RoomMessage;
+use super::voice;
 use super::{
     ALPN, ChatMessage, Command, Event, InternalRoomEvent, Invite, MAX_CHAT_MESSAGE_BYTES, Member,
     Presence, RoomChannels, random_id, timestamp,
@@ -155,6 +156,7 @@ pub(super) async fn run_room_service(
         events,
         mut audio,
         audio_events,
+        voice_route,
         mut system_audio,
         system_audio_events,
         mut screen,
@@ -162,6 +164,7 @@ pub(super) async fn run_room_service(
         uploads,
         video_send_pressure,
     } = channels;
+    let mut voice_changes = voice_route.subscribe();
     let key_path = settings.join("identity.key");
     let secret_key = match std::fs::read(&key_path) {
         Ok(bytes) => SecretKey::from_bytes(
@@ -199,6 +202,7 @@ pub(super) async fn run_room_service(
         presence: Presence::default(),
         contact: None,
     };
+    own.presence.set_voice_route(voice_route.current());
     let own_id = endpoint.id().to_string();
     let is_host = initial
         .as_ref()
@@ -233,6 +237,7 @@ pub(super) async fn run_room_service(
     }
     let (internal, mut incoming) = mpsc::channel(256);
     let mut peers = ConnectedPeers::new();
+    let mut voice_gates = voice::PeerVoiceGates::default();
     let mut connection_samplers =
         BTreeMap::<String, crate::networking::connection_status::ConnectionSampler>::new();
     let mut connecting = HashSet::new();
@@ -291,6 +296,12 @@ pub(super) async fn run_room_service(
     connection_status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            changed = voice_changes.changed() => {
+                if changed.is_err() { break; }
+                own.presence.set_voice_route(*voice_changes.borrow_and_update());
+                presence_needs_retry = send_own_presence(&own, &peers);
+                let _ = events.send(Event::Members(room_members(&own, &peers)));
+            }
             _ = connection_status_tick.tick() => {
                 pending_watch_updates.retain(|peer, enabled| {
                     watch_update_needs_retry(&peers, peer, *enabled)
@@ -321,8 +332,11 @@ pub(super) async fn run_room_service(
                 let _ = screen_events.try_send((own_id.clone(), frame));
             }
             Some(packet) = audio.recv() => {
-                for (_, connection, _) in peers.values() {
-                    let _ = connection.send_datagram(packet.clone());
+                if packet.route != voice_route.current() || packet.route.channel.is_none() { continue; }
+                for (member, connection, _) in peers.values() {
+                    if let Some(encoded) = voice::encode(&packet, member.presence.voice_route()) {
+                        let _ = connection.send_datagram(encoded);
+                    }
                 }
             }
             command = commands.recv() => match command {
@@ -424,6 +438,7 @@ pub(super) async fn run_room_service(
                     }
                 }
                 Some(Command::Presence(mut presence)) => {
+                    presence.set_voice_route(voice_route.current());
                     presence.profile = presence.profile.in_shared_room();
                     presence.display_name = presence.display_name.as_deref().and_then(super::normalized_display_name);
                     if let Some(name) = &presence.display_name {
@@ -469,7 +484,7 @@ pub(super) async fn run_room_service(
                         let _ = sender.try_send(RoomMessage::FriendDecisionAck(request_token));
                     }
                 }
-                Some(Command::Ring { call_id, recipients }) => {
+                Some(Command::Ring { call_id, recipients, channel }) => {
                     if !(CallSignal {
                         call_id: call_id.clone(),
                         outcome: CallOutcome::Ringing,
@@ -484,12 +499,14 @@ pub(super) async fn run_room_service(
                         }
                         eligible += 1;
                         let message = if member.structured_calls {
-                            RoomMessage::CallSignal(CallSignal {
+                            RoomMessage::CallInChannel { signal: CallSignal {
                                 call_id: call_id.clone(),
                                 outcome: CallOutcome::Ringing,
-                            })
-                        } else {
+                            }, channel }
+                        } else if channel == crate::voice_channels::VoiceChannel::General {
                             RoomMessage::Ring
+                        } else {
+                            continue;
                         };
                         if sender.try_send(message).is_ok() {
                             targets.push(member.clone());
@@ -632,6 +649,7 @@ pub(super) async fn run_room_service(
                     accepted,
                 } => {
                     let id = member.address.id.to_string();
+                    member.presence.set_voice_route(member.presence.voice_route());
                     member.presence.normalize_stream_viewers(member.address.id);
                     connecting.remove(&id);
                     if let Some((_, current, _)) = peers.get(&id)
@@ -659,11 +677,13 @@ pub(super) async fn run_room_service(
                     let audio_connection = connection.clone();
                     let audio_sender = audio_events.clone();
                     let audio_id = id.clone();
+                    let peer_gate = voice_gates.insert(id.clone(), member.presence.voice_route());
+                    let receiver_route = voice_route.clone();
                     let system_audio_sender = system_audio_events.clone();
                     tokio::spawn(async move {
                         while let Ok(packet) = audio_connection.read_datagram().await {
-                            if crate::media::voice_codec::VoiceHeader::parse(&packet).is_some() {
-                                let _ = audio_sender.try_send((audio_id.clone(), packet));
+                            if let Some(received) = voice::ReceivedVoice::parse(&audio_id, packet.clone(), &peer_gate, receiver_route.current()) {
+                                let _ = audio_sender.try_send(received);
                             } else if packet.len() == 980 && &packet[..4] == b"CFA2" {
                                 let _ = system_audio_sender.try_send((audio_id.clone(), packet));
                             }
@@ -754,6 +774,8 @@ pub(super) async fn run_room_service(
                 InternalRoomEvent::Received(id, _, RoomMessage::Presence(mut presence)) => {
                     presence.profile = presence.profile.in_shared_room();
                     if let Some((member, _, _)) = peers.get_mut(&id) {
+                        presence.set_voice_route(presence.voice_route());
+                        voice_gates.update(&id, presence.voice_route());
                         presence.normalize_stream_viewers(member.address.id);
                         presence.display_name = presence.display_name.as_deref().and_then(super::normalized_display_name);
                         if let Some(name) = &presence.display_name {
@@ -804,13 +826,20 @@ pub(super) async fn run_room_service(
                             peer: id,
                             name: member.name.clone(),
                             call_id: None,
+                            channel: crate::voice_channels::VoiceChannel::General,
                         });
+                    }
+                }
+                InternalRoomEvent::Received(id, _, RoomMessage::CallInChannel { signal, channel }) => {
+                    if signal.is_valid() && signal.outcome == CallOutcome::Ringing
+                        && let Some((member, _, _)) = peers.get(&id) {
+                        let _ = events.send(Event::Ring { peer: id, name: member.name.clone(), call_id: Some(signal.call_id), channel });
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::CallSignal(signal)) => {
                     if signal.is_valid() && let Some((member, _, _)) = peers.get(&id) {
                         let event = if signal.outcome == CallOutcome::Ringing {
-                            Event::Ring { peer: id, name: member.name.clone(), call_id: Some(signal.call_id) }
+                            Event::Ring { peer: id, name: member.name.clone(), call_id: Some(signal.call_id), channel: crate::voice_channels::VoiceChannel::General }
                         } else { Event::CallAnswered { peer: id, signal } };
                         let _ = events.send(event);
                     }
@@ -849,6 +878,7 @@ pub(super) async fn run_room_service(
                     pending_watch_updates.remove(&id);
                     video_links.remove(&id);
                     if peers.remove(&id).is_some() {
+                        voice_gates.remove(&id);
                         if own.presence.update_stream_viewers(viewers.values().copied()) {
                             presence_needs_retry = send_own_presence(&own, &peers);
                         }

@@ -256,6 +256,9 @@ fn run_peer() -> Result<()> {
         }
     );
     let handle = room::start(data_paths.settings, name, Some(invite), mode);
+    handle
+        .audio
+        .select_channel(Some(crate::voice_channels::VoiceChannel::General));
     let deadline = Instant::now() + Duration::from_secs(if mode.is_loopback() { 30 } else { 3600 });
     let waiting = format!("Voice probe {role}: waiting for the other test peer ({run})\n");
     eprint!("{waiting}");
@@ -263,7 +266,12 @@ fn run_peer() -> Result<()> {
         ensure!(Instant::now() < deadline, "Other test peer did not connect");
         match handle.events.recv_timeout(Duration::from_millis(100)) {
             Ok(room::Event::Members(members)) => {
-                if let Some(peer) = members.iter().find(|m| m.name == peer_name) {
+                if let Some(peer) = members.iter().find(|member| {
+                    member.name == peer_name
+                        && member.presence.voice
+                        && member.presence.voice_channel
+                            == Some(crate::voice_channels::VoiceChannel::General)
+                }) {
                     break peer.address.id.to_string();
                 }
             }

@@ -173,6 +173,7 @@ fn admitted_peers_recover_after_individual_and_simultaneous_restarts_without_the
             &[0; crate::media::voice_codec::FRAME_SAMPLES],
         )
         .unwrap();
+    super::tests::join_fixture_voice(&[&first, &second]);
     first.audio.blocking_send(packet.clone()).unwrap();
     let (author, received) = second
         .audio_events

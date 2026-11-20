@@ -167,13 +167,15 @@ impl Campfire {
             .find(|member| member.address.id.to_string() == self.room.own_id)
         {
             own.presence.voice = self.call.in_voice;
+            own.presence.voice_channel = self.call.in_voice.then_some(self.call.voice_channel);
             own.presence.muted = self.call.muted;
             own.presence.deafened = self.call.deafened;
             own.presence.speaking = self.call.last_spoke.elapsed() < Duration::from_millis(180);
         }
+        members.retain(|member| member.presence.is_in_voice_channel(self.call.voice_channel));
         let snapshot = Snapshot {
             room: if self.call.in_voice {
-                self.room.name.clone()
+                format!("{} / {}", self.room.name, self.call.voice_channel.label())
             } else {
                 "Предпросмотр оверлея".into()
             },

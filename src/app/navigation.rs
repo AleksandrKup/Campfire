@@ -285,49 +285,15 @@ impl Campfire {
                                     self.actions.push(Action::SelectTextChannel(channel));
                                 }
                             }
-                            if controls::navigation_row(
+                            let selected_voice = (self.call.in_voice || self.voice_page)
+                                .then_some(self.call.voice_channel);
+                            if let Some(channel) = crate::ui::voice_channels::show(
                                 interface,
-                                "Голосовая",
-                                Some(Icon::Sound),
-                                self.voice_page && !self.friends_page,
-                            )
-                            .clicked()
-                            {
-                                self.voice_page = true;
-                                self.friends_page = false;
-                                if !self.call.in_voice {
-                                    self.actions.push(Action::JoinVoice);
-                                }
-                            }
-                            for member in self
-                                .room
-                                .members
-                                .iter()
-                                .filter(|member| member.presence.voice)
-                            {
-                                interface.horizontal(|interface| {
-                                    interface.add_space(31.0);
-                                    controls::avatar(
-                                        interface,
-                                        &member.name,
-                                        &member.address.id.to_string(),
-                                        21.0,
-                                        member.presence.speaking,
-                                    );
-                                    let color = if member.presence.muted {
-                                        muted_text_color()
-                                    } else {
-                                        text_color()
-                                    };
-                                    interface
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new(&member.name).color(color),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&member.name);
-                                });
+                                &self.room.members,
+                                selected_voice,
+                                self.call.in_voice,
+                            ) {
+                                self.actions.push(Action::SelectVoiceChannel(channel));
                             }
                         }
                     });

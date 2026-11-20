@@ -1,13 +1,15 @@
-use super::{Audio, CaptureEffects, capture_processing::CaptureProcessing};
+use super::{Audio, AudioPacketSender, CaptureEffects, capture_processing::CaptureProcessing};
 use crate::media::voice_codec::{
     self, FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET, SAMPLE_RATE as VOICE_SAMPLE_RATE,
 };
 use anyhow::{Context, Result};
+#[cfg(test)]
 use bytes::Bytes;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
 };
+#[cfg(test)]
 use tokio::sync::mpsc;
 
 pub(super) struct MicrophonePacketizer {
@@ -18,7 +20,7 @@ pub(super) struct MicrophonePacketizer {
     pub(super) sequence: u64,
     pub(super) session: u64,
     pub(super) encoder: voice_codec::VoiceEncoder,
-    pub(super) sender: mpsc::Sender<Bytes>,
+    pub(super) sender: Box<dyn AudioPacketSender>,
     pub(super) muted: Arc<AtomicBool>,
     pub(super) deafened: Arc<AtomicBool>,
     pub(super) level: Arc<AtomicU32>,
@@ -33,7 +35,7 @@ pub(super) struct MicrophonePacketizer {
 impl MicrophonePacketizer {
     pub(super) fn new(
         audio: &Audio,
-        sender: mpsc::Sender<Bytes>,
+        sender: impl AudioPacketSender,
         rate: u32,
         channels: usize,
     ) -> Result<Self> {
@@ -46,7 +48,7 @@ impl MicrophonePacketizer {
             session: rand::random(),
             encoder: voice_codec::VoiceEncoder::new()
                 .context("Не удалось запустить кодировщик Opus")?,
-            sender,
+            sender: Box::new(sender),
             muted: audio.muted.clone(),
             deafened: audio.deafened.clone(),
             level: audio.level.clone(),
@@ -111,7 +113,7 @@ impl MicrophonePacketizer {
                     self.pending.clear();
                     self.sequence += 1;
                     if let Ok(packet) = packet {
-                        let _ = self.sender.try_send(packet);
+                        let _ = self.sender.try_send_packet(packet);
                     }
                 }
             }
@@ -133,7 +135,7 @@ pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
         sequence: 0,
         session: rand::random(),
         encoder: voice_codec::VoiceEncoder::new().unwrap(),
-        sender,
+        sender: Box::new(sender),
         muted: Arc::new(AtomicBool::new(false)),
         deafened: Arc::new(AtomicBool::new(false)),
         level: Arc::new(AtomicU32::new(0)),

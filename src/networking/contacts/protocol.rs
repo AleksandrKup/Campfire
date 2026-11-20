@@ -13,6 +13,10 @@ use tokio::io::AsyncWriteExt;
 pub(super) enum ContactMessage {
     Ping,
     Call(crate::networking::room::Invite),
+    CallInChannel {
+        invite: crate::networking::room::Invite,
+        channel: crate::voice_channels::VoiceChannel,
+    },
     Answer(bool),
 }
 #[derive(Serialize, Deserialize)]

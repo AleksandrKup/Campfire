@@ -249,6 +249,7 @@ impl Campfire {
                         self.mark_channel_read(&room_id, channel)
                     }
                     Action::SelectTextChannel(channel) => self.select_text_channel(channel),
+                    Action::SelectVoiceChannel(channel) => self.select_voice_channel(channel)?,
                     Action::ReplyTo(reference) => {
                         if self.room.id.is_some() && self.room.handle.is_some() {
                             if reference.is_valid() {
@@ -296,7 +297,7 @@ impl Campfire {
                             && self.call.pending_friend_call.as_ref() == Some(id)
                         {
                             self.call.pending_friend_call = None;
-                            self.call.join_voice_when_ready = false;
+                            self.call.pending_voice_channel = None;
                         }
                     }
                     Action::DismissInvitation(target) => {
