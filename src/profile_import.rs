@@ -22,6 +22,8 @@ struct Payload<'a> {
     contacts_key: [u8; 32],
     #[serde(default)]
     access_decisions: Vec<crate::networking::room::AccessDecision>,
+    #[serde(default)]
+    admission_delegations: Vec<crate::networking::room::AdmissionDelegation>,
 }
 
 impl Drop for Payload<'_> {
@@ -70,14 +72,19 @@ fn decode(payload: &str) -> Result<Payload<'_>> {
         "Это не резервная копия Campfire"
     );
     ensure!(
-        matches!(decoded.version, 1 | 2),
+        matches!(decoded.version, 1..=3),
         "Неподдерживаемая версия резервной копии. Обновите Campfire"
     );
     ensure!(
         decoded.version != 1 || decoded.access_decisions.is_empty(),
         "Решения доступа требуют новую версию резервной копии"
     );
+    ensure!(
+        decoded.version == 3 || decoded.admission_delegations.is_empty(),
+        "Старый формат профиля не содержит полномочий организаторов"
+    );
     crate::networking::room::validate_profile_access(&decoded.access_decisions)?;
+    crate::networking::room::validate_profile_delegations(&decoded.admission_delegations)?;
     Ok(decoded)
 }
 
@@ -182,6 +189,10 @@ pub(crate) fn apply_pending(directory: &Path) -> Result<bool> {
     settings["schema_version"] = crate::app::SETTINGS_SCHEMA_VERSION.into();
     let settings = Zeroizing::new(serde_json::to_vec(&settings)?);
     crate::networking::room::restore_profile_access(directory, &payload.access_decisions)?;
+    crate::networking::room::restore_profile_delegations(
+        directory,
+        &payload.admission_delegations,
+    )?;
     for (identity, key) in [
         (Identity::Room, &payload.room_key),
         (Identity::Contacts, &payload.contacts_key),

@@ -232,6 +232,7 @@ fn signed_admission_forms_a_mesh_and_cannot_be_bypassed_via_a_neighbor() {
             super::protocol::write_wire(
                 &mut send_stream,
                 &RoomMessage::SecureHello {
+                    admission_delegations: Vec::new(),
                     access_decisions: Vec::new(),
                     invitation: Box::new(invite.clone()),
                     member: Member {
