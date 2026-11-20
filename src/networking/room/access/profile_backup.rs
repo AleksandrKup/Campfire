@@ -120,14 +120,7 @@ pub(crate) fn restore_profile_access(settings: &Path, incoming: &[AccessDecision
         }
         let decisions: Vec<_> = merged.into_values().collect();
         validate_profile_access(&decisions)?;
-        std::fs::create_dir_all(path.parent().unwrap())?;
-        crate::storage::save_json(
-            &path,
-            &StoredAccess {
-                version: 1,
-                decisions,
-            },
-        )?;
+        super::write_access_file(&path, decisions)?;
     }
     Ok(())
 }
