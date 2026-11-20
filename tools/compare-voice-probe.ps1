@@ -29,7 +29,7 @@ function Read-PeerReport([string]$Path, [string]$Role) {
     }
     if ($report.version -isnot [string] -or [string]::IsNullOrWhiteSpace($report.version) -or
         $report.packet_session -isnot [string] -or $report.packet_session -cnotmatch '^[a-f0-9]{16}$' -or
-        $report.network_mode -cnotin @('internet', 'loopback') -or $report.expected -ne 100 -or
+        $report.network_mode -cnotin @('internet', 'local_network', 'loopback') -or $report.expected -ne 100 -or
         ($report.received -isnot [int] -and $report.received -isnot [long]) -or
         $report.received -lt 95 -or $report.received -gt $report.expected) {
         throw "Invalid voice transport result from $Role"
