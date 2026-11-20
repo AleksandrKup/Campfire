@@ -22,6 +22,7 @@ mod people;
 mod pinned_messages;
 mod profile_backup;
 mod profile_import;
+mod reactions;
 mod rooms;
 mod settings;
 mod share_preview;
@@ -328,6 +329,10 @@ enum Action {
         room_id: String,
         key: crate::chat::MessageKey,
         pinned: bool,
+    },
+    SetReaction {
+        room_id: String,
+        change: crate::chat::reactions::ReactionChange,
     },
     AcceptCall,
     EditMessage {

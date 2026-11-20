@@ -10,6 +10,7 @@ use std::{
 };
 
 pub(super) struct ChatState {
+    pub(super) reactions: super::reactions::ReactionState,
     pub(super) channel: crate::chat::channels::TextChannel,
     pub(super) history_room: Option<String>,
     pub(super) history_own_id: String,
@@ -71,6 +72,7 @@ impl ChatState {
         self.received_at
             .retain(|key, _| retained_keys.contains(key));
         self.seen.retain(|key| retained_keys.contains(key));
+        self.reactions.book.retain_messages(&retained_keys);
         if self.reply_to.as_ref().is_some_and(|reference| {
             !self
                 .messages
@@ -99,6 +101,7 @@ impl ChatState {
     pub(super) fn new(media_directory: std::path::PathBuf) -> Self {
         Self {
             channel: Default::default(),
+            reactions: Default::default(),
             history_room: None,
             history_own_id: String::new(),
             read_suspended_until: None,
@@ -127,6 +130,7 @@ impl ChatState {
         self.read_suspended_until = None;
         self.read_markers_need_reconcile = false;
         self.messages.clear();
+        self.reactions = Default::default();
         self.seen.clear();
         self.received_at.clear();
         self.downloaded.clear();
@@ -366,7 +370,7 @@ impl Campfire {
                             if !message.is_deleted() && self.chat.history_room.as_ref().is_some_and(|room_id| self.settings.pinned_messages.contains(room_id, &crate::chat::MessageKey::from(message))) {
                                 interface.small(egui::RichText::new("Закреплено для вас").color(accent_color()));
                             }
-                            crate::ui::chat::layout::show_message(
+                            let replied = crate::ui::chat::layout::show_message(
                                 interface,
                                 self.settings.chat_density,
                                 message,
@@ -442,7 +446,12 @@ impl Campfire {
                                             });
                                     }
                                 },
-                            )
+                            );
+                            if let Some(change) = crate::ui::chat::reactions::show(interface, &self.chat.reactions.book, message, &self.room.own_id, &mention_names, can_reply && self.chat.reactions.writable)
+                                && let Some(room_id) = &self.room.id {
+                                self.actions.push(Action::SetReaction { room_id: room_id.clone(), change });
+                            }
+                            replied
                         })).inner;
                     if row.inner {
                         self.actions.push(Action::ReplyTo(
@@ -450,8 +459,19 @@ impl Campfire {
                         ));
                     }
                     if can_reply && !message.is_deleted() {
-                        row.response.interact(egui::Sense::click()).context_menu(|interface| {
+                        crate::ui::chat::context_menu::show(interface, &row.response, |interface| {
                             let key = crate::chat::MessageKey::from(message);
+                            if self.chat.reactions.writable && let Some(room_id) = &self.room.id {
+                                interface.menu_button("Добавить реакцию", |interface| {
+                                    for emoji in crate::chat::reactions::ReactionEmoji::ALL {
+                                        let mine = self.chat.reactions.book.contains(&key, emoji, &self.room.own_id);
+                                        if interface.selectable_label(mine, emoji.label()).clicked() {
+                                            self.actions.push(Action::SetReaction { room_id: room_id.clone(), change: crate::chat::reactions::ReactionChange { target: key.clone(), emoji, enabled: !mine } });
+                                            interface.close();
+                                        }
+                                    }
+                                });
+                            }
                             if let Some(room_id) = &self.room.id {
                                 let pinned = self.settings.pinned_messages.contains(room_id, &key);
                                 if interface.button(if pinned { "Снять моё закрепление" } else { "Закрепить для себя" }).clicked() {

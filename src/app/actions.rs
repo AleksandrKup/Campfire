@@ -200,6 +200,9 @@ impl Campfire {
                             return Err(error);
                         }
                     }
+                    Action::SetReaction { room_id, change } => {
+                        self.set_message_reaction(&room_id, change)?
+                    }
                     Action::JumpToMessage {
                         room_id,
                         message_key,

@@ -244,6 +244,7 @@ impl Campfire {
                 Event::MessageChanged { author, change } => {
                     self.receive_message_change(author, change)
                 }
+                Event::Reaction { actor, change } => self.receive_reaction(actor, change),
                 Event::Message(message) => {
                     if !self
                         .chat
@@ -279,7 +280,9 @@ impl Campfire {
                     self.chat
                         .received_at
                         .insert(crate::chat::MessageKey::from(&message), received_at);
+                    let key = crate::chat::MessageKey::from(&message);
                     self.chat.messages.push(message);
+                    self.apply_pending_reactions(&key);
                 }
                 Event::Status(status) => self.status = status,
                 Event::FileSaved { id, path } => {
