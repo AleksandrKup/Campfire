@@ -70,7 +70,7 @@ impl Campfire {
                     interface.add(egui::Label::new(&prepared.room_identity).wrap());
                     interface.label("Публичный ключ контакта:");
                     interface.add(egui::Label::new(&prepared.contacts_identity).wrap());
-                    interface.colored_label(theme::ACCENT, "Текущий профиль будет заменён при следующем запуске. Его настройки и ключи останутся в DataCampfire/Settings/Recovery. Campfire сейчас закроется.");
+                    interface.colored_label(theme::accent_color(), "Текущий профиль будет заменён при следующем запуске. Его настройки и ключи останутся в DataCampfire/Settings/Recovery. Campfire сейчас закроется.");
                     if interface
                         .button("Восстановить профиль и закрыть Campfire")
                         .clicked()
@@ -125,7 +125,7 @@ impl Campfire {
                     }
                 }
                 if let Some(error) = &self.profile_import.error {
-                    interface.colored_label(theme::RED, error);
+                    interface.colored_label(theme::danger_color(), error);
                 }
             },
         );

@@ -1,7 +1,7 @@
 use super::{Action, Campfire, RoomEntry, SavedRoom};
 use crate::networking::room::{self, Invite, Member, Presence, RoomHandle};
 use crate::ui::controls;
-use crate::ui::theme::{self, ACCENT, MUTED, RED, SURFACE};
+use crate::ui::theme::{self, accent_color, danger_color, muted_text_color, surface_color};
 use eframe::egui::{self, Color32, RichText};
 use std::{
     collections::{HashMap, HashSet},
@@ -173,7 +173,7 @@ impl Campfire {
             .backdrop_color(Color32::from_black_alpha(156))
             .frame(
                 egui::Frame::new()
-                    .fill(SURFACE)
+                    .fill(surface_color())
                     .corner_radius(16)
                     .inner_margin(24),
             )
@@ -182,7 +182,7 @@ impl Campfire {
                 interface.spacing_mut().item_spacing.y = 12.0;
                 interface.label(RichText::new("Добавить комнату").strong().size(24.0));
                 egui::Frame::new()
-                    .fill(theme::CONTROL_SURFACE)
+                    .fill(theme::control_surface_color())
                     .corner_radius(10)
                     .inner_margin(3)
                     .show(interface, |interface| {
@@ -194,9 +194,9 @@ impl Campfire {
                                 let selected = self.room_entry == entry;
                                 let button =
                                     egui::Button::new(RichText::new(title).color(if selected {
-                                        ACCENT
+                                        accent_color()
                                     } else {
-                                        MUTED
+                                        muted_text_color()
                                     }))
                                     .selected(selected)
                                     .corner_radius(7)
@@ -236,7 +236,7 @@ impl Campfire {
                         );
                         interface.label("Первый вход требует подтверждения создателя комнаты.");
                         if Invite::parse(&self.invite_input).is_ok_and(|invite| invite.is_expired()) {
-                            interface.colored_label(RED, "Приглашение истекло. Вернуться смогут только ранее одобренные участники.");
+                            interface.colored_label(danger_color(), "Приглашение истекло. Вернуться смогут только ранее одобренные участники.");
                         }
                         (
                             field,
@@ -250,7 +250,7 @@ impl Campfire {
                 }
                 if self.invalid_room_invite && self.room_entry == RoomEntry::Join {
                     interface.colored_label(
-                        RED,
+                        danger_color(),
                         if self.invite_input.trim().starts_with("campfire1:") {
                             "Приглашение устарело. Создайте новую комнату и отправьте новое приглашение."
                         } else {

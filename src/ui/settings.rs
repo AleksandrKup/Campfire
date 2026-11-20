@@ -1,5 +1,6 @@
 use crate::ui::theme::{
-    ACCENT, BACKGROUND_COLOR, BORDER, MUTED, RAIL_COLOR, SIDEBAR_COLOR, SURFACE,
+    accent_color, background_color, border_color, muted_text_color, rail_color, sidebar_color,
+    surface_color,
 };
 use eframe::egui::{self, Color32, RichText, Stroke};
 
@@ -39,8 +40,8 @@ pub fn show(
         .frame(
             egui::Frame::new()
                 .corner_radius(16)
-                .fill(BACKGROUND_COLOR)
-                .stroke(Stroke::new(1.0, BORDER)),
+                .fill(background_color())
+                .stroke(Stroke::new(1.0, border_color())),
         )
         .show(context, |interface| {
             interface.set_width(width);
@@ -52,7 +53,7 @@ pub fn show(
                     sw: 0,
                     se: 0,
                 })
-                .fill(SURFACE)
+                .fill(surface_color())
                 .inner_margin(egui::Margin::symmetric(22, 14))
                 .show(interface, |interface| {
                     interface.set_width(width - 44.0);
@@ -61,7 +62,7 @@ pub fn show(
             interface.horizontal_top(|interface| {
                 interface.spacing_mut().item_spacing.x = 0.0;
                 egui::Frame::new()
-                    .fill(SIDEBAR_COLOR)
+                    .fill(sidebar_color())
                     .inner_margin(12)
                     .show(interface, |interface| {
                         interface.vertical(|interface| {
@@ -77,9 +78,9 @@ pub fn show(
                             ] {
                                 let selected = page == item;
                                 let label = RichText::new(item.label()).color(if selected {
-                                    ACCENT
+                                    accent_color()
                                 } else {
-                                    MUTED
+                                    muted_text_color()
                                 });
                                 let button = egui::Button::new(if selected {
                                     label.strong()
@@ -111,7 +112,7 @@ pub fn show(
                     });
             });
             egui::Frame::new()
-                .fill(SURFACE)
+                .fill(surface_color())
                 .corner_radius(egui::CornerRadius {
                     nw: 0,
                     ne: 0,
@@ -140,7 +141,7 @@ pub fn show(
 pub fn section(interface: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
     let content_width = (interface.available_width() - 34.0).max(100.0);
     egui::Frame::new()
-        .fill(SURFACE)
+        .fill(surface_color())
         .corner_radius(11)
         .inner_margin(16)
         .show(interface, |interface| {
@@ -167,7 +168,11 @@ pub fn row<R>(
                 interface.spacing_mut().item_spacing.y = 3.0;
                 interface.label(RichText::new(title).strong());
                 if !description.is_empty() {
-                    interface.label(RichText::new(description).color(MUTED).size(13.0));
+                    interface.label(
+                        RichText::new(description)
+                            .color(muted_text_color())
+                            .size(13.0),
+                    );
                 }
             });
             interface
@@ -186,14 +191,16 @@ pub fn toggle(interface: &mut egui::Ui, title: &str, checked: &mut bool) -> bool
     } else {
         "Выключено"
     };
-    let text = RichText::new(label)
-        .strong()
-        .color(if *checked { RAIL_COLOR } else { MUTED });
+    let text = RichText::new(label).strong().color(if *checked {
+        rail_color()
+    } else {
+        muted_text_color()
+    });
     let mut button = egui::Button::new(text)
         .min_size(egui::vec2(98.0, 32.0))
         .corner_radius(7);
     if *checked {
-        button = button.fill(ACCENT);
+        button = button.fill(accent_color());
     }
     let response = interface.add(button);
     response.widget_info(|| {

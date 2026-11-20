@@ -21,11 +21,11 @@ pub fn verification_button(
                 *checked_at,
                 jiff::tz::TimeZone::system(),
             );
-            interface.colored_label(crate::ui::theme::GREEN, format!("Хеш совпал · {time}"))
+            interface.colored_label(crate::ui::theme::success_color(), format!("Хеш совпал · {time}"))
                 .on_hover_text("Результат относится к моменту проверки. После изменения файла проверьте его ещё раз.");
         }
         Some(VerificationStatus::Failed(error)) => {
-            interface.colored_label(crate::ui::theme::RED, error);
+            interface.colored_label(crate::ui::theme::danger_color(), error);
         }
         None => {}
     }

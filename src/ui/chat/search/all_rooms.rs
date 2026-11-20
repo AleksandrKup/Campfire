@@ -1,7 +1,7 @@
 mod archive;
 
 use super::{ChatSearch, Query};
-use crate::ui::theme::{MUTED, RED, SURFACE};
+use crate::ui::theme::{danger_color, muted_text_color, surface_color};
 use archive::{ArchiveHit, ArchiveKey, ArchivePage};
 use eframe::egui::{self, RichText};
 use std::{
@@ -170,7 +170,7 @@ impl AllRoomsSearch {
             .backdrop_color(egui::Color32::from_black_alpha(145))
             .frame(
                 egui::Frame::new()
-                    .fill(SURFACE)
+                    .fill(surface_color())
                     .corner_radius(16)
                     .inner_margin(20),
             )
@@ -292,7 +292,7 @@ impl AllRoomsSearch {
             return None;
         }
         if let Some(error) = &self.error {
-            interface.colored_label(RED, error);
+            interface.colored_label(danger_color(), error);
         }
         if self.worker.is_some() {
             interface.spinner();
@@ -315,7 +315,7 @@ impl AllRoomsSearch {
         ));
         if page.skipped_lines > 0 || page.unavailable_files > 0 {
             interface.colored_label(
-                MUTED,
+                muted_text_color(),
                 format!(
                     "Пропущено повреждённых строк: {}; недоступно файлов: {}",
                     page.skipped_lines, page.unavailable_files

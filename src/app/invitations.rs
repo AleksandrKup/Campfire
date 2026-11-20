@@ -1,6 +1,6 @@
 use super::Campfire;
 use crate::networking::room::{Command, InvitationLifetime, Invite};
-use crate::ui::{message_time, theme::RED};
+use crate::ui::{message_time, theme::danger_color};
 use eframe::egui;
 
 impl Campfire {
@@ -44,7 +44,7 @@ impl Campfire {
         };
         let expired = invite.is_expired();
         if expired {
-            interface.colored_label(RED, "Срок приглашения истёк");
+            interface.colored_label(danger_color(), "Срок приглашения истёк");
         } else {
             let deadline = message_time::format_local_date_time(
                 invite.validity.expires_at,

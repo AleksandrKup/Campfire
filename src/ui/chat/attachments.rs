@@ -205,7 +205,7 @@ impl RoomAttachments {
         let modal = egui::Modal::new(egui::Id::new("room_attachments"))
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BACKGROUND_COLOR)
+                    .fill(theme::background_color())
                     .corner_radius(14)
                     .inner_margin(20),
             )
@@ -264,7 +264,7 @@ impl RoomAttachments {
                         for &index in self.matches.iter().skip(self.page * PAGE_SIZE).take(PAGE_SIZE) {
                             let message = &messages[index];
                             egui::Frame::new()
-                                .fill(theme::SURFACE)
+                                .fill(theme::surface_color())
                                 .corner_radius(8)
                                 .inner_margin(10)
                                 .show(interface, |interface| {
@@ -275,7 +275,7 @@ impl RoomAttachments {
                                 );
                                 interface.label(
                                     RichText::new(format!("{} · {date}", message.name))
-                                        .color(theme::MUTED)
+                                        .color(theme::muted_text_color())
                                         .size(12.0),
                                 );
                                 if let Some(attachment) = &message.attachment {

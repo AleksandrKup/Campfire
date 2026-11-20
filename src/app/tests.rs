@@ -1,6 +1,22 @@
 use super::{Settings, load_settings};
 
 #[test]
+fn appearance_is_saved_with_existing_settings_and_does_not_change_unrelated_choices() {
+    let mut settings: Settings =
+        serde_json::from_str(r#"{"name":"Synthetic profile","screen_fps":30}"#).unwrap();
+    assert_eq!(
+        settings.appearance,
+        crate::ui::theme::Preferences::default()
+    );
+    settings.appearance = serde_json::from_str(r#"{"theme":"slate","accent":"blue"}"#).unwrap();
+    let restored: Settings =
+        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert_eq!(restored.appearance, settings.appearance);
+    assert_eq!(restored.name, "Synthetic profile");
+    assert_eq!(restored.screen_frames_per_second, 30);
+}
+
+#[test]
 fn screen_encoder_choice_is_portable_and_old_profiles_keep_hardware() {
     use crate::media::video::encoder_options::EncoderMode;
     let mut settings: Settings = serde_json::from_str("{}").unwrap();

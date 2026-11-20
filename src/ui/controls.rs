@@ -2,14 +2,17 @@ mod icons;
 
 pub(crate) use icons::{Icon, paint_icon};
 
-use super::theme::{ACCENT, CONTROL_SURFACE, GREEN, MUTED, RAIL_COLOR, RED, SURFACE, TEXT};
+use super::theme::{
+    accent_color, control_surface_color, danger_color, muted_text_color, rail_color, success_color,
+    surface_color, text_color,
+};
 use eframe::egui::{self, Color32, Pos2, RichText, Stroke, Vec2};
 
-const SELECTED_SURFACE: Color32 = Color32::from_rgb(54, 47, 45);
+use super::theme::selection_surface_color;
 
 pub fn primary_button(label: &str) -> egui::Button<'_> {
-    egui::Button::new(egui::RichText::new(label).strong().color(RAIL_COLOR))
-        .fill(ACCENT)
+    egui::Button::new(egui::RichText::new(label).strong().color(rail_color()))
+        .fill(accent_color())
         .corner_radius(8)
         .min_size(egui::vec2(90.0, 34.0))
 }
@@ -37,9 +40,9 @@ pub fn navigation_row(
             rect,
             8,
             if selected {
-                SELECTED_SURFACE
+                selection_surface_color()
             } else {
-                CONTROL_SURFACE
+                control_surface_color()
             },
         );
     }
@@ -47,11 +50,15 @@ pub fn navigation_row(
         interface.painter().rect_stroke(
             rect,
             8,
-            Stroke::new(1.0, ACCENT),
+            Stroke::new(1.0, accent_color()),
             egui::StrokeKind::Inside,
         );
     }
-    let color = if selected { ACCENT } else { MUTED };
+    let color = if selected {
+        accent_color()
+    } else {
+        muted_text_color()
+    };
     let mut text_rect = rect.shrink2(egui::vec2(11.0, 0.0));
     if let Some(icon) = icon {
         paint_icon(
@@ -62,7 +69,7 @@ pub fn navigation_row(
         );
         text_rect.min.x += 24.0;
     }
-    let text = RichText::new(label).color(if selected { TEXT } else { color });
+    let text = RichText::new(label).color(if selected { text_color() } else { color });
     let label = egui::WidgetText::from(if selected { text.strong() } else { text }).into_galley(
         interface,
         Some(egui::TextWrapMode::Truncate),
@@ -113,23 +120,27 @@ pub fn toolbar_icon(
         interface.painter().rect_filled(
             rect,
             9,
-            if highlighted { ACCENT } else { CONTROL_SURFACE },
+            if highlighted {
+                accent_color()
+            } else {
+                control_surface_color()
+            },
         );
     }
     if response.has_focus() {
         interface.painter().rect_stroke(
             rect,
             9,
-            Stroke::new(1.0, ACCENT),
+            Stroke::new(1.0, accent_color()),
             egui::StrokeKind::Inside,
         );
     }
     let color = if highlighted {
-        RAIL_COLOR
+        rail_color()
     } else if selected {
-        ACCENT
+        accent_color()
     } else {
-        MUTED
+        muted_text_color()
     };
     paint_icon(interface.painter(), rect.center(), icon, color);
     response
@@ -153,7 +164,7 @@ pub fn icon_button(
             if active {
                 Color32::from_rgb(73, 36, 40)
             } else {
-                SURFACE
+                surface_color()
             },
         );
     }
@@ -161,7 +172,7 @@ pub fn icon_button(
         interface.painter().rect_stroke(
             rect,
             7.0,
-            Stroke::new(1.0, ACCENT),
+            Stroke::new(1.0, accent_color()),
             egui::StrokeKind::Inside,
         );
     }
@@ -169,7 +180,7 @@ pub fn icon_button(
         interface.painter(),
         rect.center(),
         icon,
-        if active { RED } else { TEXT },
+        if active { danger_color() } else { text_color() },
     );
     response.on_hover_text(tooltip)
 }
@@ -212,7 +223,7 @@ pub fn avatar_at(
     ];
     painter.circle_filled(center, size / 2.0, colors[hash as usize % colors.len()]);
     if speaking {
-        painter.circle_stroke(center, size / 2.0 + 3.0, Stroke::new(3.0, GREEN));
+        painter.circle_stroke(center, size / 2.0 + 3.0, Stroke::new(3.0, success_color()));
     }
     let initial = name
         .chars()
@@ -225,7 +236,7 @@ pub fn avatar_at(
         egui::Align2::CENTER_CENTER,
         initial,
         egui::FontId::proportional(size * 0.44),
-        TEXT,
+        text_color(),
     );
 }
 pub fn badge(painter: &egui::Painter, rect: egui::Rect, text: &str, color: Color32) {

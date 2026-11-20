@@ -1,7 +1,7 @@
 use super::{Action, Campfire};
 use crate::ui::interface_scale::InterfaceScale;
 use crate::ui::settings::{self as settings_ui, SettingsPage};
-use crate::ui::theme::{MUTED, RED};
+use crate::ui::theme::{danger_color, muted_text_color};
 use eframe::egui::{self, RichText};
 use std::time::Instant;
 
@@ -68,7 +68,7 @@ impl Campfire {
             if self.room.handle.is_some() {
                 interface.label(
                     RichText::new("Имя применяется на ходу. В комнате с отдельным ником используется этот ник.")
-                        .color(MUTED)
+                        .color(muted_text_color())
                         .size(13.0),
                 );
             }
@@ -148,6 +148,10 @@ impl Campfire {
     }
 
     fn draw_application_settings(&mut self, interface: &mut egui::Ui) {
+        if self.settings.appearance.show(interface) {
+            crate::ui::theme::apply_preferences(interface.ctx(), self.settings.appearance);
+            self.settings_changed_at = Some(Instant::now());
+        }
         settings_ui::section(interface, "Интерфейс", |interface| {
             let scale = settings_ui::row(
                 interface,
@@ -281,7 +285,7 @@ impl Campfire {
         crate::application_shortcuts::show(interface, self.active_talk_shortcut());
         settings_ui::section(interface, "Завершение работы", |interface| {
             if interface
-                .button(RichText::new("Выйти из Campfire").color(RED))
+                .button(RichText::new("Выйти из Campfire").color(danger_color()))
                 .clicked()
             {
                 self.exiting = true;
