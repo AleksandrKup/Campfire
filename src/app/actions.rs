@@ -119,6 +119,18 @@ impl Campfire {
                             self.connect(Some(invite), None);
                         }
                     }
+                    Action::SetMemberAccess { member, revoked } => {
+                        self.room
+                            .handle
+                            .as_ref()
+                            .ok_or_else(|| anyhow::anyhow!("Сначала войдите в комнату"))?
+                            .commands
+                            .try_send(crate::networking::room::Command::SetMemberAccess {
+                                member,
+                                revoked,
+                            })?;
+                        self.status = "Изменяем доступ к комнате…".into();
+                    }
                     Action::LeaveRoom => self.leave_room(),
                     Action::JoinVoice => self.join_voice_channel()?,
                     Action::EndCall => {

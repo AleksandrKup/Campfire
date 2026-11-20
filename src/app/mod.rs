@@ -26,6 +26,7 @@ mod private_calls;
 mod profile_backup;
 mod profile_import;
 mod reactions;
+mod room_access;
 mod rooms;
 mod settings;
 mod share_preview;
@@ -56,7 +57,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub(crate) const SETTINGS_SCHEMA_VERSION: u32 = 4;
+pub(crate) const SETTINGS_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedRoom {
@@ -266,6 +267,10 @@ pub(crate) fn validate_import_settings(json: &str) -> anyhow::Result<String> {
 }
 
 enum Action {
+    SetMemberAccess {
+        member: iroh::PublicKey,
+        revoked: bool,
+    },
     ToggleGameOverlay,
     SetHistoryRetention(crate::history::retention::RetentionPeriod),
     RunHistoryCleanup,

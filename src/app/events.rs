@@ -187,6 +187,13 @@ impl Campfire {
                         self.load_room_history(&id);
                     }
                 }
+                Event::MemberAccess(decisions) => {
+                    self.room.access_decisions = decisions;
+                }
+                Event::AccessRevoked => {
+                    self.leave_room();
+                    self.status = "Доступ этого ключа к комнате отозван создателем".into();
+                }
                 Event::ConnectionStatus(status) => {
                     self.room.connection_status = status;
                 }

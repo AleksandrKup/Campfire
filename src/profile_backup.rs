@@ -10,7 +10,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 pub(crate) const MAX_PROFILE_PLAINTEXT_BYTES: u64 = 16 * 1024 * 1024;
 // The encrypted stream adds an age header and authentication tags to the payload.
 pub(crate) const MAX_PROFILE_CIPHERTEXT_BYTES: u64 = MAX_PROFILE_PLAINTEXT_BYTES + 64 * 1024;
@@ -44,6 +44,7 @@ struct BackupPayload<'a> {
     settings: &'a RawValue,
     room_key: &'a [u8; 32],
     contacts_key: &'a [u8; 32],
+    access_decisions: &'a [crate::networking::room::AccessDecision],
 }
 
 pub(crate) fn valid_passphrase(passphrase: &str) -> bool {
@@ -64,12 +65,14 @@ pub(crate) fn export(
         .context("Ключ комнаты недоступен. Создайте комнату или войдите в существующую")?;
     let contacts_key =
         read_key(&paths.settings, "contacts.key").context("Ключ контактов недоступен")?;
+    let access_decisions = crate::networking::room::export_profile_access(&paths.settings)?;
     let payload = BackupPayload {
         format: "campfire-profile",
         version: FORMAT_VERSION,
         settings,
         room_key: &room_key,
         contacts_key: &contacts_key,
+        access_decisions: &access_decisions,
     };
     // Count the exact serialized payload without retaining a plaintext copy.
     // Reject a profile the importer cannot accept before running the KDF.
@@ -143,6 +146,7 @@ mod tests {
             settings: serde_json::from_str(settings)?,
             room_key: &[31; 32],
             contacts_key: &[33; 32],
+            access_decisions: &[],
         };
         let mut counter = BoundedSizeCounter { written: 0 };
         serde_json::to_writer(&mut counter, &payload)?;

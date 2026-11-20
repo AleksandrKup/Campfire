@@ -225,8 +225,15 @@ impl Campfire {
             egui::Sense::click(),
         );
         let talk = self.active_talk_shortcut();
+        let can_manage_access = self.is_room_creator();
         menu::on_widget(&response, talk, |interface| {
             self.call_tile_menu(interface, &tile_key, visible_tiles);
+            if !own && super::room_access::revoke_button(interface, &member, can_manage_access) {
+                self.actions.push(Action::SetMemberAccess {
+                    member: member.address.id,
+                    revoked: true,
+                });
+            }
             if !is_stream && !own {
                 interface.separator();
                 if voice_volume_controls(interface, &mut self.settings.voice_volumes, &id) {

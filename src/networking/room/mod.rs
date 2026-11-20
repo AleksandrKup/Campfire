@@ -13,6 +13,10 @@ use std::{
     sync::{Arc, mpsc as standard_channel},
 };
 use tokio::sync::mpsc;
+mod access;
+pub(crate) use access::{
+    AccessDecision, export_profile_access, restore_profile_access, validate_profile_access,
+};
 mod admission;
 #[cfg(test)]
 mod admission_tests;
@@ -38,7 +42,7 @@ use protocol::RoomMessage;
 pub(crate) use protocol::normalized_display_name;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
 pub use voice::{VoiceEvents, VoiceSender};
-const ALPN: &[u8] = b"campfire/room/13";
+const ALPN: &[u8] = b"campfire/room/15";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -49,6 +53,10 @@ pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
 }
 
 pub enum Command {
+    SetMemberAccess {
+        member: iroh::PublicKey,
+        revoked: bool,
+    },
     CreateInvitation(InvitationLifetime),
     AdmissionDecision {
         id: String,
@@ -111,6 +119,8 @@ pub enum Command {
     Stop,
 }
 pub enum Event {
+    MemberAccess(Vec<AccessDecision>),
+    AccessRevoked,
     Reaction {
         actor: String,
         change: crate::chat::reactions::ReactionChange,
@@ -210,6 +220,8 @@ impl RoomHandle {
     }
 }
 enum InternalRoomEvent {
+    AccessChanged(AccessDecision),
+    OwnAccessRevoked,
     InvitationUpdated(Invite),
     AdmissionRejected(String),
     AdmissionRequested {
@@ -225,7 +237,7 @@ enum InternalRoomEvent {
         accepted: tokio::sync::oneshot::Sender<()>,
     },
     Received(String, usize, RoomMessage),
-    Disconnected(String, usize),
+    Disconnected(String, usize, Option<AccessDecision>),
     Failed(String, String),
     PreparedFiles {
         attachments: Vec<crate::networking::files::Attachment>,
