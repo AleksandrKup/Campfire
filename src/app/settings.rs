@@ -148,6 +148,7 @@ impl Campfire {
     }
 
     fn draw_application_settings(&mut self, interface: &mut egui::Ui) {
+        self.draw_game_overlay_settings(interface);
         if self.settings.appearance.show(interface) {
             crate::ui::theme::apply_preferences(interface.ctx(), self.settings.appearance);
             self.settings_changed_at = Some(Instant::now());

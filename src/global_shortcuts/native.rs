@@ -1,4 +1,4 @@
-use super::{Action, Binding, Preferences};
+use super::{ACTION_COUNT, Action, Binding, Preferences};
 use crate::talk_shortcut::TalkShortcut;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{cell::Cell, sync::mpsc};
@@ -18,7 +18,7 @@ const SUBCLASS_ID: usize = 0x4341474c;
 const FIRST_ID: i32 = 0x4300;
 
 struct State {
-    active: Cell<[Option<Binding>; 4]>,
+    active: Cell<[Option<Binding>; ACTION_COUNT]>,
     sender: mpsc::Sender<Action>,
     context: eframe::egui::Context,
 }
@@ -69,7 +69,7 @@ impl Registration {
     fn for_window(window: HWND, context: &eframe::egui::Context) -> anyhow::Result<Self> {
         let (sender, receiver) = mpsc::channel();
         let state = Box::new(State {
-            active: Cell::new([None; 4]),
+            active: Cell::new([None; ACTION_COUNT]),
             sender,
             context: context.clone(),
         });
@@ -87,7 +87,13 @@ impl Registration {
         })
     }
     fn unregister(&mut self) {
-        for (index, binding) in self.state.active.replace([None; 4]).into_iter().enumerate() {
+        for (index, binding) in self
+            .state
+            .active
+            .replace([None; ACTION_COUNT])
+            .into_iter()
+            .enumerate()
+        {
             if binding.is_some() {
                 let _ = unsafe { UnregisterHotKey(Some(self.window), FIRST_ID + index as i32) };
             }
@@ -181,7 +187,7 @@ unsafe extern "system" fn callback(
         && let Some(index) = word
             .0
             .checked_sub(FIRST_ID as usize)
-            .filter(|index| *index < 4)
+            .filter(|index| *index < ACTION_COUNT)
     {
         if let Some(binding) = state.active.get()[index]
             && ((parameter.0 as u32 >> 16) as u16 == binding.virtual_key)

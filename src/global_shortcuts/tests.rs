@@ -1,14 +1,32 @@
 use super::*;
 
 #[test]
+fn existing_four_shortcuts_load_unchanged_and_the_overlay_is_an_independent_optional_binding() {
+    let mut original = Preferences::default();
+    original.entries[0].enabled = true;
+    let mut legacy = serde_json::to_value(&original).unwrap();
+    legacy.as_object_mut().unwrap().remove("overlay");
+    assert_eq!(legacy["entries"].as_array().unwrap().len(), 4);
+    let mut restored: Preferences = serde_json::from_value(legacy).unwrap();
+    assert_eq!(restored.entries, original.entries);
+    assert!(!restored.overlay.enabled);
+    restored.overlay = restored.entries[0];
+    let (active, errors) = restored.validated(None);
+    assert!(active[0].is_none() && active[4].is_none());
+    assert_eq!(errors.len(), 2);
+    restored.overlay.binding.virtual_key = 0x75;
+    assert!(restored.validated(None).0[4].is_some());
+}
+
+#[test]
 fn defaults_do_not_register_and_duplicate_bindings_disable_both_actions() {
     let mut preferences: Preferences = serde_json::from_str("{}").unwrap();
     assert_eq!(preferences, Preferences::default());
-    assert_eq!(preferences.validated(None).0, [None; 4]);
+    assert_eq!(preferences.validated(None).0, [None; ACTION_COUNT]);
     preferences.entries[0].enabled = true;
     preferences.entries[1] = preferences.entries[0];
     let (active, errors) = preferences.validated(None);
-    assert_eq!(active, [None; 4]);
+    assert_eq!(active, [None; ACTION_COUNT]);
     assert_eq!(errors.len(), 2);
     let restored: Preferences =
         serde_json::from_slice(&serde_json::to_vec(&preferences).unwrap()).unwrap();
