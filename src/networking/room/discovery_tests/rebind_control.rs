@@ -86,6 +86,62 @@ async fn bind(settings: &Path, identity: &SecretKey) -> Result<Endpoint> {
     .map_err(|_| anyhow::anyhow!("Direct control could not bind its saved ports"))
 }
 
+#[tokio::test]
+#[ignore = "Isolated fresh native endpoint pairs with and without host network notification"]
+async fn fresh_pairs_compare_network_change_after_guest_rebind() -> Result<()> {
+    let mut failures = [0; 2];
+    for pair in 0..12 {
+        for notify in [pair % 2 == 0, pair % 2 != 0] {
+            let fixture = Fixture::new();
+            let host = bind(&fixture.settings("host"), &SecretKey::generate()).await?;
+            let guest_settings = fixture.settings("guest");
+            let identity = SecretKey::generate();
+            let guest = bind(&guest_settings, &identity).await?;
+            let saved = guest.addr();
+            let sockets = guest.bound_sockets();
+            let warmed = exchange(&guest, &host, host.addr()).await;
+            guest.close().await;
+            drop(guest);
+            if let Err(error) = warmed {
+                host.close().await;
+                bail!("Initial exchange failed at pair {pair} notify={notify}: {error}");
+            }
+            let guest = bind(&guest_settings, &identity).await?;
+            let current = guest.addr();
+            let current_sockets = guest.bound_sockets();
+            eprintln!(
+                "fresh pair {} notify={notify}: hints={}/{}/{}, sockets={}/{}/{}",
+                pair + 1,
+                saved.addrs.len(),
+                current.addrs.len(),
+                saved.addrs.intersection(&current.addrs).count(),
+                sockets.len(),
+                current_sockets.len(),
+                sockets
+                    .iter()
+                    .filter(|socket| current_sockets.contains(socket))
+                    .count()
+            );
+            if notify {
+                host.network_change().await;
+            }
+            let recovered = exchange(&host, &guest, saved).await;
+            guest.close().await;
+            host.close().await;
+            if let Err(error) = recovered {
+                failures[usize::from(notify)] += 1;
+                eprintln!("fresh pair {} notify={notify}: {error}", pair + 1);
+            }
+        }
+    }
+    eprintln!(
+        "fresh-pair failures without notification={}/12, with notification={}/12",
+        failures[0], failures[1]
+    );
+    ensure!(failures == [0, 0], "A reverse QUIC exchange failed");
+    Ok(())
+}
+
 async fn exchange(initiator: &Endpoint, listener: &Endpoint, target: EndpointAddr) -> Result<()> {
     let mut phase = "transport";
     let outcome = tokio::time::timeout(Duration::from_secs(15), async {
