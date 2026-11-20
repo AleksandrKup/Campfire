@@ -177,6 +177,7 @@ pub struct RoomHandle {
     pub system_audio_events: standard_channel::Receiver<(String, Bytes)>,
     pub screen: mpsc::Sender<Bytes>,
     pub screen_events: standard_channel::Receiver<(String, Bytes)>,
+    pub(crate) uploads: crate::networking::files::uploads::Uploads,
     pub(crate) video_send_pressure: Arc<VideoSendPressure>,
 }
 impl Drop for RoomHandle {
@@ -222,6 +223,7 @@ struct RoomChannels {
     system_audio_events: standard_channel::SyncSender<(String, Bytes)>,
     screen: mpsc::Receiver<Bytes>,
     screen_events: standard_channel::SyncSender<(String, Bytes)>,
+    uploads: crate::networking::files::uploads::Uploads,
     video_send_pressure: Arc<VideoSendPressure>,
 }
 pub fn start(
@@ -241,6 +243,8 @@ pub fn start(
     let (system_audio_events, system_audio_event_receiver) = standard_channel::sync_channel(256);
     let (screen, screen_receiver) = mpsc::channel(8);
     let (screen_events, screen_event_receiver) = standard_channel::sync_channel(64);
+    let uploads = crate::networking::files::uploads::Uploads::default();
+    let service_uploads = uploads.clone();
     let video_send_pressure = Arc::new(VideoSendPressure::default());
     let service_video_send_pressure = video_send_pressure.clone();
     std::thread::spawn(move || {
@@ -263,6 +267,7 @@ pub fn start(
                     system_audio_events,
                     screen: screen_receiver,
                     screen_events,
+                    uploads: service_uploads,
                     video_send_pressure: service_video_send_pressure,
                 },
             ))
@@ -287,6 +292,7 @@ pub fn start(
         system_audio_events: system_audio_event_receiver,
         screen,
         screen_events: screen_event_receiver,
+        uploads,
         video_send_pressure,
     }
 }

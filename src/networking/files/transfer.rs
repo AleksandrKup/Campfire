@@ -1,11 +1,16 @@
 use anyhow::{Context, Result, ensure};
-use iroh::endpoint::Connection;
+use iroh::endpoint::{Connection, SendStream};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
-use super::{Attachment, Registry, partial::PartialDownload, progress::TransferProgress};
+use super::{
+    Attachment, Registry,
+    partial::PartialDownload,
+    progress::{TransferProgress, upload_cancellation_error},
+    uploads::Uploads,
+};
 
 #[derive(Serialize, Deserialize)]
 struct FileHeader {
@@ -56,14 +61,17 @@ async fn requested_offset(reader: impl tokio::io::AsyncRead + Unpin) -> Result<u
     }
 }
 
-pub fn serve(connection: Connection, registry: Registry) {
+pub(crate) fn serve(connection: Connection, registry: Registry, uploads: Uploads) {
     tokio::spawn(async move {
+        let peer_id = connection.remote_id().to_string();
         let semaphore = Arc::new(tokio::sync::Semaphore::new(2));
         while let Ok((mut send_stream, mut receive_stream)) = connection.accept_bi().await {
             let Ok(permit) = semaphore.clone().try_acquire_owned() else {
                 continue;
             };
             let registry = registry.clone();
+            let uploads = uploads.clone();
+            let peer_id = peer_id.clone();
             tokio::spawn(async move {
                 let _permit = permit;
                 let result = async {
@@ -86,43 +94,18 @@ pub fn serve(connection: Connection, registry: Registry) {
                         .cloned()
                         .context("Файл недоступен")?;
                     ensure!(offset <= attachment.size, "Смещение больше размера файла");
-                    let mut file = tokio::fs::File::open(path).await?;
-                    let metadata = file.metadata().await?;
-                    ensure!(
-                        metadata.is_file() && metadata.len() == attachment.size,
-                        "Исходная копия файла изменилась"
-                    );
-                    file.seek(std::io::SeekFrom::Start(offset)).await?;
-                    let mut file = file.take(attachment.size - offset);
-                    let header = serde_json::to_vec(&FileHeader {
-                        attachment,
-                        resume_offset: offset,
-                    })?;
-                    send_stream.write_u32(header.len() as u32).await?;
-                    send_stream.write_all(&header).await?;
-                    let mut buffer = vec![0; 32 * 1024];
-                    loop {
-                        let count = file.read(&mut buffer).await?;
-                        if count == 0 {
-                            break;
-                        }
-                        tokio::time::timeout(
-                            Duration::from_secs(30),
-                            send_stream.write_all(&buffer[..count]),
-                        )
-                        .await??;
-                        #[cfg(test)]
-                        {
-                            let delay = super::FIXTURE_SEND_DELAY_MILLISECONDS
-                                .load(std::sync::atomic::Ordering::Relaxed);
-                            if delay > 0 {
-                                tokio::time::sleep(Duration::from_millis(delay)).await;
-                            }
-                        }
-                        tokio::task::yield_now().await;
+                    let progress = uploads.start(&peer_id, &attachment, offset);
+                    let result = tokio::select! {
+                        biased;
+                        _ = progress.cancelled() => Err(upload_cancellation_error()),
+                        result = send_attachment(&mut send_stream, attachment, path, offset, &progress) => result,
+                    };
+                    match &result {
+                        Ok(()) => progress.complete(),
+                        Err(error) => progress.fail(error),
                     }
-                    send_stream.finish()?;
-                    Ok::<(), anyhow::Error>(())
+                    uploads.trim_finished();
+                    result
                 }
                 .await;
                 if result.is_err() {
@@ -131,6 +114,64 @@ pub fn serve(connection: Connection, registry: Registry) {
             });
         }
     });
+}
+
+async fn send_attachment(
+    send_stream: &mut SendStream,
+    attachment: Attachment,
+    path: PathBuf,
+    offset: u64,
+    progress: &TransferProgress,
+) -> Result<()> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let metadata = file.metadata().await?;
+    ensure!(
+        metadata.is_file() && metadata.len() == attachment.size,
+        "Исходная копия файла изменилась"
+    );
+    file.seek(std::io::SeekFrom::Start(offset)).await?;
+    let mut file = file.take(attachment.size - offset);
+    let header = serde_json::to_vec(&FileHeader {
+        attachment,
+        resume_offset: offset,
+    })?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        send_stream.write_u32(header.len() as u32).await?;
+        send_stream.write_all(&header).await?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .await??;
+    progress.sending();
+    let mut buffer = vec![0; 32 * 1024];
+    loop {
+        let count = file.read(&mut buffer).await?;
+        if count == 0 {
+            break;
+        }
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            send_stream.write_all(&buffer[..count]),
+        )
+        .await??;
+        progress.advance(count);
+        #[cfg(test)]
+        {
+            let delay =
+                super::FIXTURE_SEND_DELAY_MILLISECONDS.load(std::sync::atomic::Ordering::Relaxed);
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+    ensure!(file.limit() == 0, "Исходная копия файла изменилась");
+    if !progress.begin_confirming() {
+        return Err(upload_cancellation_error());
+    }
+    send_stream.finish()?;
+    let stopped = tokio::time::timeout(Duration::from_secs(30), send_stream.stopped()).await??;
+    ensure!(stopped.is_none(), "Получатель остановил передачу");
+    Ok(())
 }
 
 pub async fn download(
