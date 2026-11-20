@@ -419,6 +419,15 @@ fn a_resumed_creator_recovers_a_returning_member_without_changing_its_own_addres
     stop(guest);
 }
 
+#[test]
+#[ignore = "Repeated native QUIC restart/resume regression; synthetic peers only"]
+fn repeated_creator_resume_with_returning_member() {
+    for round in 1..=24 {
+        eprintln!("creator resume round {round}/24");
+        a_resumed_creator_recovers_a_returning_member_without_changing_its_own_address();
+    }
+}
+
 #[tokio::test]
 async fn network_change_closes_stalled_handshakes_and_starts_a_fresh_attempt() -> anyhow::Result<()>
 {
