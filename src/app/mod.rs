@@ -514,7 +514,9 @@ impl Campfire {
         .collect::<Vec<_>>()
         .join(" ");
         settings.talk_shortcut.normalize();
-        settings.microphone_gain_percent = settings.microphone_gain_percent.min(200);
+        settings.microphone_gain_percent = settings
+            .microphone_gain_percent
+            .min(crate::media::audio::MAX_MICROPHONE_GAIN_PERCENT);
         settings.voice_activation.normalize();
         settings.panel_widths.normalize();
         settings.notification_sounds.volume_percent =
