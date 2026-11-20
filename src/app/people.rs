@@ -1,6 +1,6 @@
 use super::{Action, Campfire, RoomEntry};
 use crate::ui::controls::{self, Icon};
-use crate::ui::theme::{GREEN, MUTED, SIDEBAR_COLOR};
+use crate::ui::theme::{muted_text_color, sidebar_color, success_color};
 use eframe::egui::{self, RichText};
 use std::collections::HashMap;
 use std::time::Instant;
@@ -10,7 +10,7 @@ impl Campfire {
         if self.call.in_voice || self.sharing.is_some() || !self.players.is_empty() {
             interface.horizontal(|interface| {
                 interface.colored_label(
-                    GREEN,
+                    success_color(),
                     if self.call.in_voice {
                         "Голос подключён"
                     } else {
@@ -124,13 +124,13 @@ impl Campfire {
         let panel = egui::Panel::right("members")
             .exact_size(self.settings.panel_widths.members.min(maximum))
             .resizable(false)
-            .frame(egui::Frame::new().fill(SIDEBAR_COLOR).inner_margin(12))
+            .frame(egui::Frame::new().fill(sidebar_color()).inner_margin(12))
             .show(interface, |interface| {
                 interface.add_space(15.0);
                 interface.label(
                     RichText::new(format!("Участники · {}", self.room.members.len()))
                         .size(13.0)
-                        .color(MUTED),
+                        .color(muted_text_color()),
                 );
                 interface.add_space(12.0);
                 egui::ScrollArea::vertical().show(interface, |interface| {
@@ -171,9 +171,9 @@ impl Campfire {
                                 if let Some(activity) = activity {
                                     interface.label(RichText::new(activity).size(10.0).color(
                                         if member.presence.sharing {
-                                            GREEN
+                                            success_color()
                                         } else {
-                                            MUTED
+                                            muted_text_color()
                                         },
                                     ));
                                 }
@@ -193,8 +193,9 @@ impl Campfire {
                                         .iter()
                                         .any(|friend| friend.room_peer == id)
                                     {
-                                        interface
-                                            .label(RichText::new("Друг").size(10.0).color(GREEN));
+                                        interface.label(
+                                            RichText::new("Друг").size(10.0).color(success_color()),
+                                        );
                                     } else if self.settings.blocks_room_peer(&id) {
                                         interface.small("Контакт заблокирован");
                                     } else if pending_friend {
@@ -264,7 +265,7 @@ impl Campfire {
                 });
             }
             self.draw_friend_requests(interface);
-            interface.label(RichText::new(format!("В сети: {online_count} · Всего: {}", self.settings.friends.len())).color(MUTED));
+            interface.label(RichText::new(format!("В сети: {online_count} · Всего: {}", self.settings.friends.len())).color(muted_text_color()));
             interface.add(egui::TextEdit::singleline(&mut self.friend_search)
                 .hint_text("Найти друга").desired_width(320.0));
             let mut filter_changed = false;
@@ -278,7 +279,7 @@ impl Campfire {
             if self.settings.friends.is_empty() {
                 interface.label("Пока нет добавленных друзей");
                 let instructions = "Войди в общую комнату и нажми «В друзья» у участника. После принятия запроса друг останется здесь.";
-                interface.label(RichText::new(instructions).color(MUTED));
+                interface.label(RichText::new(instructions).color(muted_text_color()));
                 if interface.button("Войти в комнату").clicked() {
                     self.room_entry = RoomEntry::Join;
                     self.room_dialog = true;

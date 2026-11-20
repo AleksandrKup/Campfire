@@ -29,6 +29,12 @@ struct Attempt {
     count: u8,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DialRoutes {
+    Confirmed,
+    Known,
+}
+
 /// Addresses are hints, never admission credentials. Only successfully
 /// authenticated connections are persisted; rosters are bounded RAM hints.
 pub(super) struct PeerDirectory {
@@ -146,13 +152,15 @@ impl PeerDirectory {
 
     pub(super) fn pending(
         &mut self,
+        source: DialRoutes,
         eligible: impl Fn(&PublicKey) -> bool,
         slots: usize,
     ) -> Vec<EndpointAddr> {
-        self.pending_at(eligible, slots, Instant::now())
+        self.pending_at(source, eligible, slots, Instant::now())
     }
     fn pending_at(
         &mut self,
+        source: DialRoutes,
         eligible: impl Fn(&PublicKey) -> bool,
         slots: usize,
         now: Instant,
@@ -163,13 +171,15 @@ impl PeerDirectory {
             .iter()
             .map(|(key, route)| (*key, route.address.clone()))
             .collect();
-        for (key, address) in &self.advertised {
-            let combined = routes
-                .entry(*key)
-                .or_insert_with(|| EndpointAddr::new(*key));
-            for address in &address.addrs {
-                if combined.addrs.len() < 32 {
-                    combined.addrs.insert(address.clone());
+        if matches!(source, DialRoutes::Known) {
+            for (key, address) in &self.advertised {
+                let combined = routes
+                    .entry(*key)
+                    .or_insert_with(|| EndpointAddr::new(*key));
+                for address in &address.addrs {
+                    if combined.addrs.len() < 32 {
+                        combined.addrs.insert(address.clone());
+                    }
                 }
             }
         }

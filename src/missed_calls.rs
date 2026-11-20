@@ -84,7 +84,7 @@ impl MissedCalls {
         let modal = egui::Modal::new(egui::Id::new("missed_calls"))
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BACKGROUND_COLOR)
+                    .fill(theme::background_color())
                     .corner_radius(14)
                     .inner_margin(20),
             )
@@ -92,8 +92,10 @@ impl MissedCalls {
                 interface.set_width(width);
                 interface.heading("Пропущенные звонки");
                 if self.0.is_empty() {
-                    interface
-                        .label(RichText::new("Пропущенных звонков пока нет").color(theme::MUTED));
+                    interface.label(
+                        RichText::new("Пропущенных звонков пока нет")
+                            .color(theme::muted_text_color()),
+                    );
                 } else {
                     egui::ScrollArea::vertical()
                         .max_height(350.0)
@@ -112,7 +114,7 @@ impl MissedCalls {
                                             time_zone.clone(),
                                         ))
                                         .size(12.0)
-                                        .color(theme::MUTED),
+                                        .color(theme::muted_text_color()),
                                     );
                                 });
                                 let source = match call.target {
@@ -122,7 +124,7 @@ impl MissedCalls {
                                 interface.label(
                                     RichText::new(format!("{source} · {}", call.reason.label()))
                                         .size(12.0)
-                                        .color(theme::MUTED),
+                                        .color(theme::muted_text_color()),
                                 );
                                 interface.add_space(8.0);
                             }

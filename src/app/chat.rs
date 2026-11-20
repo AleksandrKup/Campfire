@@ -1,7 +1,7 @@
 use super::{Action, Campfire};
 use crate::networking::room::{self, ChatMessage, Command};
 use crate::ui::controls::{self, Icon};
-use crate::ui::theme::{self, ACCENT, BACKGROUND_COLOR, MUTED, SURFACE};
+use crate::ui::theme::{self, accent_color, background_color, muted_text_color, surface_color};
 use eframe::egui::{self, Color32, RichText};
 use std::time::{Duration, Instant};
 use std::{
@@ -187,11 +187,11 @@ impl Campfire {
 
     pub(super) fn draw_chat(&mut self, interface: &mut egui::Ui) {
         egui::Panel::bottom("composer")
-            .frame(egui::Frame::new().fill(BACKGROUND_COLOR).inner_margin(9))
+            .frame(egui::Frame::new().fill(background_color()).inner_margin(9))
             .show(interface, |interface| {
                 let room_ready = self.room.id.is_some();
                 egui::Frame::new()
-                    .fill(theme::CONTROL_SURFACE)
+                    .fill(theme::control_surface_color())
                     .corner_radius(13)
                     .inner_margin(6)
                     .show(interface, |interface| {
@@ -300,7 +300,7 @@ impl Campfire {
                         RichText::new(
                             "Начало вашей переписки. Здесь можно отправлять сообщения и файлы.",
                         )
-                        .color(MUTED),
+                        .color(muted_text_color()),
                     );
                     interface.add_space(20.0);
                 }
@@ -313,7 +313,7 @@ impl Campfire {
                 for message in &self.chat.messages {
                     if first_unread.as_ref().is_some_and(|key| key.matches(message)) {
                         interface.separator();
-                        interface.colored_label(theme::RED, "Новые сообщения");
+                        interface.colored_label(theme::danger_color(), "Новые сообщения");
                     }
                     interface.add_space(self.settings.chat_density.message_gap());
                     let highlight = self.chat.message_highlight.as_ref().is_some_and(|(key, time)| {
@@ -349,12 +349,12 @@ impl Campfire {
                                     }
                                     if let Some(file) = &message.attachment {
                                         egui::Frame::new()
-                                            .fill(SURFACE)
+                                            .fill(surface_color())
                                             .corner_radius(10)
                                             .inner_margin(12)
                                             .show(interface, |interface| {
                                                 interface
-                                                    .label(RichText::new(&file.name).color(ACCENT));
+                                                    .label(RichText::new(&file.name).color(accent_color()));
                                                 let size = if file.size < 1024 {
                                                     format!("{} Б", file.size)
                                                 } else if file.size < 1_048_576 {
@@ -371,7 +371,7 @@ impl Campfire {
                                                     )
                                                 };
                                                 interface.label(
-                                                    RichText::new(size).size(11.0).color(MUTED),
+                                                    RichText::new(size).size(11.0).color(muted_text_color()),
                                                 );
                                                 if let Some(path) = self.chat.downloaded.get(&file.id) {
                                                     if interface

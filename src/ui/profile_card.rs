@@ -1,5 +1,5 @@
 use crate::ui::controls;
-use crate::ui::theme::{BACKGROUND_COLOR, BORDER, MUTED, SURFACE};
+use crate::ui::theme::{background_color, border_color, muted_text_color, surface_color};
 use eframe::egui::{self, Color32, RichText, Stroke};
 use iroh::EndpointId;
 use sha2::{Digest, Sha256};
@@ -29,9 +29,9 @@ impl ProfileCard {
             .backdrop_color(Color32::from_black_alpha(148))
             .frame(
                 egui::Frame::new()
-                    .fill(BACKGROUND_COLOR)
+                    .fill(background_color())
                     .corner_radius(14)
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .stroke(Stroke::new(1.0, border_color()))
                     .inner_margin(20),
             )
             .show(context, |interface| {
@@ -55,7 +55,8 @@ impl ProfileCard {
                     interface.label("Отпечаток появится после подключения профиля.");
                 } else {
                     interface.label(
-                        RichText::new("Сверяйте полный отпечаток ключа с участником.").color(MUTED),
+                        RichText::new("Сверяйте полный отпечаток ключа с участником.")
+                            .color(muted_text_color()),
                     );
                     if let Some(identity) = self.room_identity {
                         show_fingerprint(interface, "Ключ участника комнаты", identity);
@@ -99,7 +100,7 @@ fn show_fingerprint(interface: &mut egui::Ui, label: &str, identity: EndpointId)
         .collect::<Vec<_>>()
         .join(" ");
     egui::Frame::new()
-        .fill(SURFACE)
+        .fill(surface_color())
         .corner_radius(8)
         .inner_margin(10)
         .show(interface, |interface| {

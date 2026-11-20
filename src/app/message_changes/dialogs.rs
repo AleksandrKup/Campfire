@@ -35,10 +35,13 @@ impl Campfire {
                         form.focus_text = false;
                     }
                     if form.text.len() > MAX_CHAT_MESSAGE_BYTES {
-                        interface.colored_label(crate::ui::theme::RED, "Сообщение слишком длинное");
+                        interface.colored_label(
+                            crate::ui::theme::danger_color(),
+                            "Сообщение слишком длинное",
+                        );
                     }
                     if let Some(error) = &form.error {
-                        interface.colored_label(crate::ui::theme::RED, error);
+                        interface.colored_label(crate::ui::theme::danger_color(), error);
                     }
                     if form.saving {
                         interface.label("Сохраняем изменение…");
@@ -88,10 +91,10 @@ impl Campfire {
                 interface.heading("Удалить сообщение?");
                 interface.label("Вместо сообщения останется отметка об удалении. Действие нельзя отменить.");
                 interface.label("Удаление отправляется подключённым участникам. Уже скачанные файлы остаются на их компьютерах.");
-                if let Some(error) = &form.error { interface.colored_label(crate::ui::theme::RED, error); }
+                if let Some(error) = &form.error { interface.colored_label(crate::ui::theme::danger_color(), error); }
                 if form.saving { interface.label("Сохраняем удаление…"); }
                 interface.horizontal(|interface| {
-                    if interface.add_enabled(!form.saving, egui::Button::new(RichText::new("Удалить").color(crate::ui::theme::RED))).clicked() {
+                    if interface.add_enabled(!form.saving, egui::Button::new(RichText::new("Удалить").color(crate::ui::theme::danger_color()))).clicked() {
                         self.actions.push(Action::SubmitMessageChange { room_id: form.room_id.clone(), key: form.key.clone(), operation: MessageOperation::Delete });
                     }
                     if interface.add_enabled(!form.saving, egui::Button::new("Отмена")).clicked() { close_delete = true; }

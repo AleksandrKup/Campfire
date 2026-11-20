@@ -49,9 +49,9 @@ enum Quality {
 impl Quality {
     fn appearance(self) -> (&'static str, egui::Color32) {
         match self {
-            Self::Good => ("Хорошее", crate::ui::theme::GREEN),
-            Self::Fair => ("Среднее", crate::ui::theme::ACCENT),
-            Self::Poor => ("Плохое", crate::ui::theme::RED),
+            Self::Good => ("Хорошее", crate::ui::theme::success_color()),
+            Self::Fair => ("Среднее", crate::ui::theme::accent_color()),
+            Self::Poor => ("Плохое", crate::ui::theme::danger_color()),
         }
     }
 }
@@ -62,7 +62,7 @@ pub fn show(interface: &mut egui::Ui, status: Option<ConnectionStatus>) {
         .map(|status| status.label(now))
         .unwrap_or_else(|| "Определяем маршрут…".into());
     interface
-        .label(RichText::new(label).size(10.0).color(crate::ui::theme::MUTED))
+        .label(RichText::new(label).size(10.0).color(crate::ui::theme::muted_text_color()))
         .on_hover_text(
             "Текущий путь соединения с этим участником. Время в миллисекундах — путь пакета туда и обратно (RTT). К задержке голоса также добавляются захват и буфер воспроизведения.",
         );
@@ -79,7 +79,7 @@ pub fn show(interface: &mut egui::Ui, status: Option<ConnectionStatus>) {
                 "Оценка исходящего QUIC-соединения за {:.0} с: отправлено {} пакетов, объявлено потерянными {}. Включены служебные пакеты и повторные передачи на всех путях. Обнаружение потерь запаздывает, процент приблизительный.\nХорошее: RTT <150 мс и потери <1%; среднее: до 300 мс и 5%; иначе плохое. Это ориентир сети, а не измерение качества звука, потерь входящего голоса или задержки до уха.",
                 loss.span.as_secs_f64(), loss.sent_packets, loss.lost_packets));
     } else {
-        interface.label(RichText::new("Качество: мало данных").size(10.0).color(crate::ui::theme::MUTED))
+        interface.label(RichText::new("Качество: мало данных").size(10.0).color(crate::ui::theme::muted_text_color()))
             .on_hover_text("Для оценки нужны минимум 3 секунды и 50 исходящих QUIC-пакетов за последние 10 секунд. При паузе в отправке, смене пути или переподключении оценка сбрасывается. Дополнительные проверочные пакеты не отправляются.");
     }
 }

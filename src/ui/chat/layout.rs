@@ -95,7 +95,11 @@ pub fn show_message(
 
 fn show_text(interface: &mut egui::Ui, text: &str, deleted: bool) {
     if deleted {
-        interface.label(RichText::new(text).italics().color(theme::MUTED));
+        interface.label(
+            RichText::new(text)
+                .italics()
+                .color(theme::muted_text_color()),
+        );
     } else {
         formatting::show(interface, text);
     }
@@ -103,6 +107,10 @@ fn show_text(interface: &mut egui::Ui, text: &str, deleted: bool) {
 
 fn header(interface: &mut egui::Ui, name: &str, time: &str, can_reply: bool) -> bool {
     interface.label(RichText::new(name).strong());
-    interface.label(RichText::new(time).size(11.0).color(theme::MUTED));
+    interface.label(
+        RichText::new(time)
+            .size(11.0)
+            .color(theme::muted_text_color()),
+    );
     can_reply && crate::ui::chat::replies::reply_button(interface)
 }

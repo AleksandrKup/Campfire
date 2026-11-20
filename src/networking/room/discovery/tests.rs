@@ -53,6 +53,13 @@ fn only_authenticated_routes_are_persisted_and_cache_cannot_cross_rooms_or_futur
     let loaded = fixture.directory();
     assert!(loaded.confirmed.contains_key(&confirmed.id));
     assert!(!loaded.confirmed.contains_key(&advertised.id));
+    let newer_hint =
+        EndpointAddr::new(confirmed.id).with_ip_addr("127.0.0.1:43211".parse().unwrap());
+    directory.observe_roster([newer_hint]);
+    assert_eq!(
+        directory.pending(DialRoutes::Confirmed, |_| true, 8),
+        vec![confirmed.clone()]
+    );
     for (version, room) in [(2, fixture.room.clone()), (1, "b".repeat(64))] {
         let saved = SavedDirectory {
             schema_version: version,
@@ -83,8 +90,8 @@ fn retries_use_backoff_and_give_untried_candidates_a_turn_without_dialing_self()
         EndpointAddr::new(fixture.own).with_ip_addr("127.0.0.1:12345".parse().unwrap())
     ]);
     let start = Instant::now();
-    let first = directory.pending_at(|_| true, 8, start);
-    let second = directory.pending_at(|_| true, 8, start);
+    let first = directory.pending_at(DialRoutes::Known, |_| true, 8, start);
+    let second = directory.pending_at(DialRoutes::Known, |_| true, 8, start);
     assert_eq!(first.len(), 8);
     assert_eq!(second.len(), 4);
     assert!(
@@ -94,23 +101,39 @@ fn retries_use_backoff_and_give_untried_candidates_a_turn_without_dialing_self()
     );
     assert!(
         directory
-            .pending_at(|_| true, 8, start + Duration::from_secs(3))
-            .is_empty()
-    );
-    assert_eq!(
-        directory
-            .pending_at(|_| true, 12, start + Duration::from_secs(4))
-            .len(),
-        12
-    );
-    assert!(
-        directory
-            .pending_at(|_| true, 8, start + Duration::from_secs(11))
+            .pending_at(
+                DialRoutes::Known,
+                |_| true,
+                8,
+                start + Duration::from_secs(3)
+            )
             .is_empty()
     );
     assert_eq!(
         directory
             .pending_at(
+                DialRoutes::Known,
+                |_| true,
+                12,
+                start + Duration::from_secs(4)
+            )
+            .len(),
+        12
+    );
+    assert!(
+        directory
+            .pending_at(
+                DialRoutes::Known,
+                |_| true,
+                8,
+                start + Duration::from_secs(11)
+            )
+            .is_empty()
+    );
+    assert_eq!(
+        directory
+            .pending_at(
+                DialRoutes::Known,
                 |key| *key == candidates[0].id,
                 8,
                 start + Duration::from_secs(12)
@@ -122,6 +145,7 @@ fn retries_use_backoff_and_give_untried_candidates_a_turn_without_dialing_self()
     assert_eq!(
         directory
             .pending_at(
+                DialRoutes::Known,
                 |key| *key == candidates[0].id,
                 8,
                 start + Duration::from_secs(12)

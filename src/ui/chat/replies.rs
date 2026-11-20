@@ -4,7 +4,7 @@ use eframe::egui::{self, RichText};
 pub fn reply_button(interface: &mut egui::Ui) -> bool {
     interface
         .add(
-            egui::Button::new(RichText::new("Ответить").color(theme::MUTED))
+            egui::Button::new(RichText::new("Ответить").color(theme::muted_text_color()))
                 .small()
                 .frame_when_inactive(false),
         )
@@ -18,7 +18,7 @@ pub fn show_original(interface: &mut egui::Ui, original: Option<&ChatMessage>) -
             .add(
                 egui::Button::new(RichText::new(summary(original)).size(12.0))
                     .truncate()
-                    .fill(theme::SURFACE),
+                    .fill(theme::surface_color()),
             )
             .on_hover_text("Перейти к исходному сообщению")
             .clicked()

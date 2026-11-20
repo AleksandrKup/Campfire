@@ -169,7 +169,7 @@ pub(crate) fn show(
             }
             interface.small("Для букв и цифр нужен Ctrl или Alt. F12 зарезервирована Windows. Если сочетание занято другой программой, действие не регистрируется; изменение настройки или «Повторить» повторяет попытку.");
             for error in errors {
-                interface.colored_label(crate::ui::theme::RED, error);
+                interface.colored_label(crate::ui::theme::danger_color(), error);
             }
         },
     );

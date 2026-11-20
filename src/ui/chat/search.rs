@@ -1,7 +1,7 @@
 use crate::networking::room::ChatMessage;
 pub(crate) mod all_rooms;
 use crate::ui::controls::{self, Icon};
-use crate::ui::theme::{CONTROL_SURFACE, MUTED, RED, SURFACE};
+use crate::ui::theme::{control_surface_color, danger_color, muted_text_color, surface_color};
 use eframe::egui::{self, Color32, RichText};
 
 const RESULTS_PER_PAGE: usize = 50;
@@ -226,7 +226,7 @@ impl ChatSearch {
             .backdrop_color(Color32::from_black_alpha(145))
             .frame(
                 egui::Frame::new()
-                    .fill(SURFACE)
+                    .fill(surface_color())
                     .corner_radius(16)
                     .inner_margin(20),
             )
@@ -248,7 +248,7 @@ impl ChatSearch {
                     let filter_width = 104.0;
                     let query_width = (interface.available_width() - filter_width - 8.0).max(220.0);
                     let field = egui::Frame::new()
-                        .fill(CONTROL_SURFACE)
+                        .fill(control_surface_color())
                         .corner_radius(9)
                         .inner_margin(egui::Margin::symmetric(8, 3))
                         .show(interface, |interface| {
@@ -262,7 +262,7 @@ impl ChatSearch {
                                         interface.painter(),
                                         icon.center(),
                                         Icon::Search,
-                                        MUTED,
+                                        muted_text_color(),
                                     );
                                     interface.add(
                                         egui::TextEdit::singleline(&mut self.query.text)
@@ -307,11 +307,11 @@ impl ChatSearch {
                 }
                 self.refresh(room_id, messages);
                 if let Some(error) = &self.error {
-                    interface.colored_label(RED, error);
+                    interface.colored_label(danger_color(), error);
                     return None;
                 }
                 if self.matches.is_empty() {
-                    interface.label(RichText::new("Ничего не найдено").color(MUTED));
+                    interface.label(RichText::new("Ничего не найдено").color(muted_text_color()));
                     return None;
                 }
                 if submit_first && let Some(index) = self.matches.get(self.page * RESULTS_PER_PAGE)
@@ -328,7 +328,7 @@ impl ChatSearch {
 
     fn draw_filters(interface: &mut egui::Ui, query: &mut Query) {
         egui::Frame::new()
-            .fill(CONTROL_SURFACE)
+            .fill(control_surface_color())
             .corner_radius(9)
             .inner_margin(10)
             .show(interface, |interface| {
@@ -444,7 +444,9 @@ impl ChatSearch {
                 {
                     self.page -= 1;
                 }
-                interface.label(RichText::new(format!("{} / {pages}", self.page + 1)).color(MUTED));
+                interface.label(
+                    RichText::new(format!("{} / {pages}", self.page + 1)).color(muted_text_color()),
+                );
                 if interface
                     .add_enabled(self.page + 1 < pages, egui::Button::new("›"))
                     .on_hover_text("Старее")

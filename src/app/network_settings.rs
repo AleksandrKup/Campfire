@@ -25,7 +25,7 @@ impl Campfire {
             }
             if self.settings.network_mode != self.active_network_mode {
                 interface.colored_label(
-                    crate::ui::theme::ACCENT,
+                    crate::ui::theme::accent_color(),
                     "Для смены режима полностью завершите Campfire через меню и запустите снова.",
                 );
             }

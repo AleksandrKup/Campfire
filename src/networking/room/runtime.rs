@@ -1,5 +1,5 @@
 use super::connections::{broadcast_roster, connect_to_member, establish_connection};
-use super::discovery::PeerDirectory;
+use super::discovery::{DialRoutes, PeerDirectory};
 use super::protocol::RoomMessage;
 use super::{
     ALPN, ChatMessage, Command, Event, InternalRoomEvent, Invite, MAX_CHAT_MESSAGE_BYTES, Member,
@@ -83,6 +83,7 @@ struct DiscoveryConnector<'a> {
     own: &'a Member,
     internal: &'a mpsc::Sender<InternalRoomEvent>,
     admission: &'a std::sync::Arc<super::admission::Admission>,
+    recovering_creator: bool,
 }
 impl DiscoveryConnector<'_> {
     fn connect_missing(
@@ -93,15 +94,17 @@ impl DiscoveryConnector<'_> {
         rejected: &HashSet<String>,
     ) {
         let host = self.admission.invitation().host.id;
-        // Guests already dial the creator. When it is reachable, retain the
-        // ordinary one-direction mesh rule and avoid redundant QUIC links.
-        if self.endpoint.id() == host || self.admission.own_permit().is_none() {
-            return;
-        }
+        let creator = self.endpoint.id() == host;
+        let routes = match creator {
+            true if self.recovering_creator => DialRoutes::Confirmed,
+            false if self.admission.own_permit().is_some() => DialRoutes::Known,
+            _ => return,
+        };
         let own_id = self.endpoint.id().to_string();
         let host_id = host.to_string();
         let recovering = !peers.contains_key(&host_id);
         let candidates = directory.pending(
+            routes,
             |key| {
                 let id = key.to_string();
                 id != host_id
@@ -109,6 +112,7 @@ impl DiscoveryConnector<'_> {
                     && !peers.contains_key(&id)
                     && !connecting.contains(&id)
                     && !rejected.contains(&id)
+                    && (!creator || self.admission.has_approved(key))
             },
             8usize.saturating_sub(connecting.len()),
         );
@@ -199,6 +203,10 @@ pub(super) async fn run_room_service(
     let is_host = initial
         .as_ref()
         .is_none_or(|peer_index| peer_index.host.id == endpoint.id());
+    let mut recovering_creator = is_host
+        && initial
+            .as_ref()
+            .is_some_and(|saved| saved.host != own.address);
     let mut invite = match initial {
         Some(invite) => invite,
         None => Invite::create(
@@ -262,6 +270,7 @@ pub(super) async fn run_room_service(
         own: &own,
         internal: &internal,
         admission: &admission,
+        recovering_creator,
     }
     .connect_missing(&mut directory, &peers, &mut connecting, &rejected);
     let _ = events.send(Event::Ready {
@@ -803,7 +812,7 @@ pub(super) async fn run_room_service(
                     if peers.contains_key(&id) =>
                 {
                     directory.observe_roster(members.into_iter().map(|member| member.address));
-                    DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission }
+                    DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
                         .connect_missing(&mut directory, &peers, &mut connecting, &rejected);
                 }
                 InternalRoomEvent::Disconnected(id, connection_id) => {
@@ -830,7 +839,7 @@ pub(super) async fn run_room_service(
                 }
                 InternalRoomEvent::Failed(id, error) => {
                     connecting.remove(&id);
-                    if peers.contains_key(&id) { continue; }
+                    if is_host || peers.contains_key(&id) { continue; }
                     let status = if id == invite.host.id.to_string() && !peers.is_empty() {
                         "Создатель сейчас недоступен. Связь с остальными участниками сохранена.".into()
                     } else { error };
@@ -847,6 +856,15 @@ pub(super) async fn run_room_service(
                     } else { true }
                 });
                 own.address = endpoint.addr();
+                if is_host && own.address != invite.host && !own.address.addrs.is_empty() {
+                    let mut refreshed = invite.clone();
+                    refreshed.host = own.address.clone();
+                    if admission.remember_invitation(refreshed.clone()).is_ok() {
+                        invite = refreshed;
+                        recovering_creator = true;
+                        let _ = events.send(Event::InvitationUpdated(invite.clone()));
+                    }
+                }
                 let mut members = vec![own.clone()];
                 members.extend(peers.values().map(|(member, _, _)| member.clone()));
                 if coordinates_discovery(&own_id, &invite.host.id.to_string(), &peers) {
@@ -870,7 +888,7 @@ pub(super) async fn run_room_service(
                         admission.clone(),
                     );
                 }
-                DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission }
+                DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
                     .connect_missing(&mut directory, &peers, &mut connecting, &rejected);
             }
         }

@@ -1,7 +1,7 @@
 use super::{Action, Campfire};
 use crate::media::screen::ShareResolution;
 use crate::ui::controls::{self, Icon};
-use crate::ui::theme::{BACKGROUND_COLOR, MUTED, SIDEBAR_COLOR};
+use crate::ui::theme::{background_color, muted_text_color, sidebar_color};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::time::Instant;
 
@@ -29,18 +29,18 @@ impl Campfire {
 
     pub(super) fn main_content(&mut self, interface: &mut egui::Ui) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BACKGROUND_COLOR).inner_margin(0))
+            .frame(egui::Frame::new().fill(background_color()).inner_margin(0))
             .show(interface, |interface| {
                 egui::Panel::top("chat_header")
                     .exact_size(58.0)
-                    .frame(egui::Frame::new().fill(SIDEBAR_COLOR).inner_margin(8))
+                    .frame(egui::Frame::new().fill(sidebar_color()).inner_margin(8))
                     .show(interface, |interface| {
                         interface.horizontal(|interface| {
                             controls::paint_icon(
                                 interface.painter(),
                                 interface.cursor().min + egui::vec2(13.0, 15.0),
                                 Icon::Chat,
-                                MUTED,
+                                muted_text_color(),
                             );
                             interface.add_space(32.0);
                             let compact_toolbar = interface.available_width() < 560.0;
@@ -74,7 +74,7 @@ impl Campfire {
                                             .add(
                                                 egui::Label::new(
                                                     RichText::new(&self.room.name)
-                                                        .color(MUTED)
+                                                        .color(muted_text_color())
                                                         .size(12.0),
                                                 )
                                                 .truncate(),
@@ -184,7 +184,7 @@ impl Campfire {
                         interface.label(RichText::new("Собирайтесь у костра").strong().size(32.0));
                         interface.label(
                             RichText::new("Создайте комнату или войдите по приглашению.")
-                                .color(MUTED),
+                                .color(muted_text_color()),
                         );
                         interface.add_space(6.0);
                         if interface
