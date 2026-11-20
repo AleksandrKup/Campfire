@@ -86,3 +86,51 @@ fn current_process_sampling_preserves_the_transport_report_contract() {
     );
     assert_eq!(encoded["round"], 41);
 }
+
+/// Counts only this process's threads; the Toolhelp handle is closed before return.
+pub(crate) fn current_process_thread_count() -> Result<u32> {
+    use windows::{
+        Win32::{
+            Foundation::{CloseHandle, ERROR_NO_MORE_FILES, HANDLE},
+            System::{
+                Diagnostics::ToolHelp::{
+                    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                    Thread32Next,
+                },
+                Threading::GetCurrentProcessId,
+            },
+        },
+        core::HRESULT,
+    };
+    struct Snapshot(HANDLE);
+    impl Drop for Snapshot {
+        fn drop(&mut self) {
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+    let snapshot = Snapshot(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }?);
+    let own_process = unsafe { GetCurrentProcessId() };
+    let mut entry = THREADENTRY32 {
+        dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    unsafe { Thread32First(snapshot.0, &mut entry) }?;
+    let mut count = 0;
+    loop {
+        if entry.th32OwnerProcessID == own_process {
+            count += 1;
+        }
+        match unsafe { Thread32Next(snapshot.0, &mut entry) } {
+            Ok(()) => {}
+            Err(error) if error.code() == HRESULT::from_win32(ERROR_NO_MORE_FILES.0) => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    ensure!(count > 0, "Не удалось подтвердить потоки текущего процесса");
+    Ok(count)
+}
+
+#[test]
+fn current_process_thread_sampling_returns_a_live_count() {
+    assert!(current_process_thread_count().unwrap() > 0);
+}
