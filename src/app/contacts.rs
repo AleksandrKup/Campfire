@@ -162,6 +162,9 @@ impl Campfire {
                     .outgoing_calls
                     .failed(&CallTarget::Contact(id), &call_id),
                 crate::networking::contacts::Event::Status(status) => self.status = status,
+                crate::networking::contacts::Event::Direct(event) => {
+                    self.direct_chat.handle(event, &self.settings);
+                }
             }
         }
         if self

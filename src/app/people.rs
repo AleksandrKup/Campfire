@@ -335,7 +335,13 @@ impl Campfire {
                                 if interface.button("Позвонить").clicked() {
                                     self.actions.push(Action::CallFriend(friend_id.clone()));
                                 }
-
+                                if interface.button(if self.direct_chat.has_unread(friend.address.id) {
+                                    "Новое сообщение"
+                                } else {
+                                    "Написать"
+                                }).clicked() {
+                                    self.open_direct_chat(friend.address.id);
+                                }
                             });
                         });
                     });
