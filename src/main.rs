@@ -21,6 +21,7 @@ mod networking;
 mod notification_sounds;
 #[cfg(test)]
 mod parser_mutations;
+mod portable_update;
 mod profile_avatar;
 mod profile_backup;
 mod profile_import;
@@ -39,16 +40,25 @@ mod voice_probe;
 fn main() {
     if let Err(error) = launch() {
         eprintln!("Campfire: {error:#}");
-        let _ = rfd::MessageDialog::new()
-            .set_title("Campfire — ошибка")
-            .set_description(format!("{error:#}"))
-            .set_level(rfd::MessageLevel::Error)
-            .show();
+        let command = std::env::args_os().nth(1);
+        if !matches!(
+            command.as_deref().and_then(|argument| argument.to_str()),
+            Some("--create-update-key" | "--sign-portable-update")
+        ) {
+            let _ = rfd::MessageDialog::new()
+                .set_title("Campfire — ошибка")
+                .set_description(format!("{error:#}"))
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+        }
         std::process::exit(1);
     }
 }
 
 fn launch() -> anyhow::Result<()> {
+    if portable_update::run_command()? {
+        return Ok(());
+    }
     let Some(_session_instance) = desktop_integration::InstanceGuard::acquire()? else {
         return Ok(());
     };
@@ -57,6 +67,8 @@ fn launch() -> anyhow::Result<()> {
 
 fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
     let _instance_lock = paths.lock_instance()?;
+    #[cfg(not(test))]
+    portable_update::remove_installer(&paths.root);
     let restored_profile = profile_import::apply_pending(&paths.settings)?;
     let mut loaded_settings = app::load_settings(&paths.settings)?;
     if restored_profile {

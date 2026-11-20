@@ -22,6 +22,7 @@ mod message_changes;
 mod navigation;
 mod people;
 mod pinned_messages;
+mod portable_updates;
 mod private_calls;
 mod profile_avatar;
 mod profile_backup;

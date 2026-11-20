@@ -21,6 +21,7 @@ use windows::{
 };
 
 const SUBCLASS_ID: usize = 0x43414D50;
+const INSTANCE_NAME: PCWSTR = w!("Local\\Campfire.Desktop.Instance.v1");
 #[cfg(test)]
 mod notification_tests;
 const TRAY_MESSAGE: u32 = WM_APP + 71;
@@ -33,7 +34,10 @@ const STARTUP_APPROVAL: &str =
 pub struct InstanceGuard(HANDLE);
 impl InstanceGuard {
     pub fn acquire() -> anyhow::Result<Option<Self>> {
-        Self::acquire_named(w!("Local\\Campfire.Desktop.Instance.v1"), true)
+        Self::acquire_named(INSTANCE_NAME, true)
+    }
+    pub(crate) fn acquire_for_update() -> anyhow::Result<Option<Self>> {
+        Self::acquire_named(INSTANCE_NAME, false)
     }
     fn acquire_named(name: PCWSTR, notify: bool) -> anyhow::Result<Option<Self>> {
         // GetLastError must be read immediately after CreateMutexW.
