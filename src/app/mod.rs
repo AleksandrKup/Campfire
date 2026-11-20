@@ -13,6 +13,7 @@ mod history_retention;
 mod invitations;
 mod layout;
 mod lifecycle;
+mod message_changes;
 mod navigation;
 mod people;
 mod profile_backup;
@@ -290,6 +291,19 @@ enum Action {
         message_key: crate::chat::MessageKey,
     },
     AcceptCall,
+    EditMessage {
+        room_id: String,
+        key: crate::chat::MessageKey,
+    },
+    DeleteMessage {
+        room_id: String,
+        key: crate::chat::MessageKey,
+    },
+    SubmitMessageChange {
+        room_id: String,
+        key: crate::chat::MessageKey,
+        operation: crate::chat::revisions::MessageOperation,
+    },
     DeclineCall,
 }
 
@@ -322,6 +336,7 @@ pub struct Campfire {
     history_retention: history_retention::HistoryRetentionState,
     diagnostic_report: Option<std::path::PathBuf>,
     notice_browser: crate::third_party_notices::NoticeBrowser,
+    message_changes: message_changes::MessageChangesState,
     profile_backup: profile_backup::ProfileBackup,
     all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch,
     profile_import: profile_import::ProfileImport,
@@ -475,6 +490,7 @@ impl Campfire {
             history_retention,
             diagnostic_report: None,
             notice_browser,
+            message_changes: Default::default(),
             profile_backup: profile_backup::ProfileBackup::default(),
             all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch::default(),
             profile_import: profile_import::ProfileImport::default(),

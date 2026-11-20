@@ -461,6 +461,10 @@ impl ChatMediaPicker {
         self.page = 0;
     }
 
+    pub fn remove_message_texture(&mut self, key: &crate::chat::MessageKey) {
+        self.message_textures.0.retain(|(cached, _)| cached != key);
+    }
+
     pub fn show_message(
         &mut self,
         interface: &mut egui::Ui,

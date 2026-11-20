@@ -23,7 +23,8 @@ impl Campfire {
         if interface.input_mut(|input| Shortcut::Fullscreen.take(input, None)) {
             self.actions.push(Action::ToggleFull);
         }
-        if self.settings_dialog
+        if self.message_changes.has_dialog()
+            || self.settings_dialog
             || self.call.selection.is_some()
             || self.profile_card.is_some()
             || self.chat.attachments.is_open()

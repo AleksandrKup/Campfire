@@ -45,6 +45,9 @@ pub fn show_draft(interface: &mut egui::Ui, original: Option<&ChatMessage>) -> b
 }
 
 fn summary(message: &ChatMessage) -> String {
+    if message.is_deleted() {
+        return format!("{} · Сообщение удалено", message.name);
+    }
     let fallback = message
         .attachment
         .as_ref()

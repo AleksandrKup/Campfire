@@ -557,6 +557,7 @@ mod tests {
             let mut file = std::fs::File::create(&path)?;
             for index in 0..70 {
                 let message = crate::networking::room::ChatMessage {
+                    revision: None,
                     id: format!("message-{index}"),
                     author: "synthetic-author".into(),
                     name: "Тестовый участник".into(),

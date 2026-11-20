@@ -332,7 +332,7 @@ impl Campfire {
                                 interface,
                                 self.settings.chat_density,
                                 message,
-                                can_reply,
+                                can_reply && !message.is_deleted(),
                                 |interface| {
                                     if let Some(media) = &message.media {
                                         self.chat.media_picker.show_message(interface, &crate::chat::MessageKey::from(message), media);
@@ -400,6 +400,25 @@ impl Campfire {
                         self.actions.push(Action::ReplyTo(
                             crate::chat::replies::ReplyReference::new(&message.author, &message.id),
                         ));
+                    }
+                    if can_reply && !message.is_deleted() {
+                        row.response.interact(egui::Sense::click()).context_menu(|interface| {
+                            let key = crate::chat::MessageKey::from(message);
+                            if interface.button("Ответить").clicked() {
+                                self.actions.push(Action::ReplyTo(crate::chat::replies::ReplyReference::new(&message.author, &message.id)));
+                                interface.close();
+                            }
+                            if message.author == self.room.own_id && let Some(room_id) = &self.room.id {
+                                if interface.button("Изменить сообщение").clicked() {
+                                    self.actions.push(Action::EditMessage { room_id: room_id.clone(), key: key.clone() });
+                                    interface.close();
+                                }
+                                if interface.button("Удалить сообщение").clicked() {
+                                    self.actions.push(Action::DeleteMessage { room_id: room_id.clone(), key });
+                                    interface.close();
+                                }
+                            }
+                        });
                     }
                     if self.chat.message_scroll_target.as_ref().is_some_and(|key| key.matches(message)) {
                         row.response.scroll_to_me(Some(egui::Align::Center));
