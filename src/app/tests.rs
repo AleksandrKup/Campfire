@@ -459,17 +459,28 @@ fn background_calls_require_an_explicit_profile_setting() {
 }
 #[test]
 fn saved_audio_gains_survive_profile_reload_and_rename() {
+    let directory = crate::storage::DataPaths::initialize()
+        .unwrap()
+        .settings
+        .join(format!(
+            "audio-gain-{}",
+            crate::networking::room::random_id()
+        ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("settings.json");
     let mut settings = Settings::default();
+    assert_eq!(settings.microphone_gain_percent, 100);
     settings.voice_volumes.insert("alice-key".into(), 200);
     settings.voice_volumes.insert("bob-key".into(), 35);
-    settings.microphone_gain_percent = 200;
+    settings.microphone_gain_percent = 1000;
     settings.name = "Renamed profile".into();
-    let restored: Settings =
-        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    crate::storage::save_json(&path, &settings).unwrap();
+    let restored = load_settings(&directory).unwrap().value;
     assert_eq!(restored.voice_volumes["alice-key"], 200);
     assert_eq!(restored.voice_volumes["bob-key"], 35);
-    assert_eq!(restored.microphone_gain_percent, 200);
+    assert_eq!(restored.microphone_gain_percent, 1000);
     assert_eq!(restored.voice_volumes.get("new-friend"), None);
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

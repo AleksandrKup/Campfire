@@ -27,6 +27,9 @@ pub use devices::{DeviceList, devices};
 use playback::Mixer;
 #[cfg(test)]
 use playback::{OutputMixer, PlaybackChannel, VoicePlayback};
+
+pub(crate) const MAX_MICROPHONE_GAIN_PERCENT: u16 = 1000;
+
 pub struct Audio {
     input: Option<Stream>,
     input_device_id: Option<String>,
@@ -143,7 +146,7 @@ impl Audio {
     }
     pub fn microphone_gain(&self, percent: u16) {
         self.input_gain.store(
-            (percent.min(200) as f32 / 100.0).to_bits(),
+            (f32::from(percent.min(MAX_MICROPHONE_GAIN_PERCENT)) / 100.0).to_bits(),
             Ordering::Relaxed,
         );
     }
