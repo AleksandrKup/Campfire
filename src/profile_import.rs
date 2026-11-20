@@ -20,6 +20,8 @@ struct Payload<'a> {
     settings: &'a RawValue,
     room_key: [u8; 32],
     contacts_key: [u8; 32],
+    #[serde(default)]
+    access_decisions: Vec<crate::networking::room::AccessDecision>,
 }
 
 impl Drop for Payload<'_> {
@@ -68,9 +70,14 @@ fn decode(payload: &str) -> Result<Payload<'_>> {
         "Это не резервная копия Campfire"
     );
     ensure!(
-        decoded.version == 1,
+        matches!(decoded.version, 1 | 2),
         "Неподдерживаемая версия резервной копии. Обновите Campfire"
     );
+    ensure!(
+        decoded.version != 1 || decoded.access_decisions.is_empty(),
+        "Решения доступа требуют новую версию резервной копии"
+    );
+    crate::networking::room::validate_profile_access(&decoded.access_decisions)?;
     Ok(decoded)
 }
 
@@ -171,6 +178,10 @@ pub(crate) fn apply_pending(directory: &Path) -> Result<bool> {
     let text = std::str::from_utf8(&bytes).context("Журнал восстановления повреждён")?;
     let payload = decode(text)?;
     crate::app::validate_import_settings(payload.settings.get())?;
+    let mut settings: serde_json::Value = serde_json::from_str(payload.settings.get())?;
+    settings["schema_version"] = crate::app::SETTINGS_SCHEMA_VERSION.into();
+    let settings = Zeroizing::new(serde_json::to_vec(&settings)?);
+    crate::networking::room::restore_profile_access(directory, &payload.access_decisions)?;
     for (identity, key) in [
         (Identity::Room, &payload.room_key),
         (Identity::Contacts, &payload.contacts_key),
@@ -178,11 +189,8 @@ pub(crate) fn apply_pending(directory: &Path) -> Result<bool> {
         profile_keys::write_secret_file(directory, &directory.join(identity.filename()), key)
             .context("Восстановление ключей не завершено. Проверьте доступ к DataCampfire и перезапустите Campfire")?;
     }
-    for (filename, content) in [
-        ("settings.json", payload.settings.get().as_bytes()),
-        ("settings.backup.json", payload.settings.get().as_bytes()),
-    ] {
-        crate::storage::write_atomically(&directory.join(filename), content)
+    for filename in ["settings.json", "settings.backup.json"] {
+        crate::storage::write_atomically(&directory.join(filename), &settings)
             .context("Восстановление не завершено. Освободите место и проверьте доступ к DataCampfire, затем запустите Campfire снова")?;
     }
     fs::remove_file(&journal).context("Не удалось завершить восстановление профиля")?;
@@ -387,6 +395,14 @@ mod tests {
         fs::remove_dir(directory.join("contacts.key"))?;
         assert!(apply_pending(&directory)?);
         assert_eq!(fs::read(directory.join("contacts.key"))?, [9; 32]);
+        for filename in ["settings.json", "settings.backup.json"] {
+            let settings: serde_json::Value =
+                serde_json::from_slice(&fs::read(directory.join(filename))?)?;
+            assert_eq!(
+                settings["schema_version"],
+                crate::app::SETTINGS_SCHEMA_VERSION
+            );
+        }
         fs::remove_dir_all(directory)?;
         Ok(())
     }

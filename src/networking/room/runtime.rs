@@ -25,6 +25,51 @@ use tokio::sync::mpsc;
 
 type ConnectedPeers = BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)>;
 
+fn queue_access_updates(sender: mpsc::Sender<RoomMessage>, decisions: Vec<super::AccessDecision>) {
+    tokio::spawn(async move {
+        for decision in decisions {
+            if sender
+                .send(RoomMessage::AccessDecision(decision))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+}
+fn broadcast_access(peers: &ConnectedPeers, decision: &super::AccessDecision) {
+    for (_, _, sender) in peers.values() {
+        queue_access_updates(sender.clone(), vec![decision.clone()]);
+    }
+}
+fn enforce_access(
+    admission: &super::admission::Admission,
+    peers: &ConnectedPeers,
+    voice_gates: &mut voice::PeerVoiceGates,
+    own: iroh::PublicKey,
+    access_recovery: &super::access::SelfAccessRecovery,
+    events: &std::sync::mpsc::Sender<Event>,
+) -> bool {
+    let _ = events.send(Event::MemberAccess(admission.access.all()));
+    for (id, (member, connection, _)) in peers {
+        if let Some(decision) = admission.access.decision(member.address.id)
+            && decision.revoked
+        {
+            voice_gates.remove(id);
+            if super::access::close_revoked(connection, &decision).is_err() {
+                connection.close(0u32.into(), b"access revoked");
+            }
+        }
+    }
+    if admission.access.is_revoked(own) && !access_recovery.waiting(std::time::Instant::now()) {
+        let _ = events.send(Event::AccessRevoked);
+        true
+    } else {
+        false
+    }
+}
+
 fn room_members(own: &Member, peers: &ConnectedPeers) -> Vec<Member> {
     std::iter::once(own)
         .chain(peers.values().map(|(member, _, _)| member))
@@ -59,9 +104,11 @@ struct ActiveDownload {
 
 fn event_uses_active_connection(event: &InternalRoomEvent, peers: &ConnectedPeers) -> bool {
     match event {
-        InternalRoomEvent::Received(id, connection_id, _) => peers
-            .get(id)
-            .is_some_and(|(_, connection, _)| connection.stable_id() == *connection_id),
+        InternalRoomEvent::Received(id, connection_id, _) => {
+            peers.get(id).is_some_and(|(_, connection, _)| {
+                connection.stable_id() == *connection_id && connection.close_reason().is_none()
+            })
+        }
         _ => true,
     }
 }
@@ -115,6 +162,7 @@ impl DiscoveryConnector<'_> {
                     && !peers.contains_key(&id)
                     && !connecting.contains(&id)
                     && !rejected.contains(&id)
+                    && !self.admission.access.is_revoked(*key)
                     && (!creator || self.admission.has_approved(key))
             },
             8usize.saturating_sub(connecting.len()),
@@ -222,6 +270,9 @@ pub(super) async fn run_room_service(
         invite.clone(),
         secret_key,
     )?);
+    // A cached denial still allows an authenticated handshake to learn a newer restoration.
+    // No connection is activated while the effective decision remains revoked.
+    let mut access_recovery = super::access::SelfAccessRecovery::new(std::time::Instant::now());
     let mut pending_admissions: std::collections::HashMap<
         String,
         (String, tokio::sync::oneshot::Sender<bool>),
@@ -278,6 +329,10 @@ pub(super) async fn run_room_service(
         own_id: own_id.clone(),
     });
     let _ = events.send(Event::Members(vec![own.clone()]));
+    let access_decisions = admission.access.all();
+    if !access_decisions.is_empty() {
+        let _ = events.send(Event::MemberAccess(access_decisions));
+    }
     if !is_host {
         let status = if admission.own_permit().is_some() {
             "Восстанавливаем связи с участниками комнаты…"
@@ -299,6 +354,9 @@ pub(super) async fn run_room_service(
                 let _ = events.send(Event::Members(room_members(&own, &peers)));
             }
             _ = connection_status_tick.tick() => {
+                if admission.access.is_revoked(own.address.id) && !access_recovery.waiting(std::time::Instant::now()) {
+                    let _ = events.send(Event::AccessRevoked); break;
+                }
                 pending_watch_updates.retain(|peer, enabled| {
                     watch_update_needs_retry(&peers, peer, *enabled)
                 });
@@ -601,6 +659,17 @@ pub(super) async fn run_room_service(
                     });
                     verifications.insert(id, worker);
                 }
+                Some(Command::SetMemberAccess { member, revoked }) => {
+                    let name = peers.get(&member.to_string()).map(|(member, _, _)| member.name.clone())
+                        .or_else(|| admission.access.decision(member).map(|decision| decision.name)).unwrap_or_default();
+                    match admission.set_access(member, &name, revoked) {
+                        Ok(decision) => {
+                            broadcast_access(&peers, &decision);
+                            if enforce_access(&admission, &peers, &mut voice_gates, own.address.id, &access_recovery, &events) { break; }
+                        }
+                        Err(error) => { let _ = events.send(Event::Status(error.to_string())); }
+                    }
+                }
                 Some(Command::Stop) | None => break,
             },
             Some(incoming_connection) = endpoint.accept() => {
@@ -630,6 +699,7 @@ pub(super) async fn run_room_service(
             }
             Some(event) = incoming.recv() => match event {
                 event if !event_uses_active_connection(&event, &peers) => continue,
+                InternalRoomEvent::Received(ref id, _, _) if peers.get(id).is_some_and(|(member, _, _)| admission.access.is_revoked(member.address.id)) => continue,
                 InternalRoomEvent::InvitationUpdated(updated) => {
                     invite = updated;
                     let _ = events.send(Event::InvitationUpdated(invite.clone()));
@@ -651,6 +721,19 @@ pub(super) async fn run_room_service(
                         let _ = events.send(Event::AdmissionRequested { id, member });
                     }
                 }
+                InternalRoomEvent::OwnAccessRevoked => {
+                    if admission.access.is_revoked(own.address.id) && !access_recovery.waiting(std::time::Instant::now()) { let _ = events.send(Event::AccessRevoked); break; }
+                }
+                InternalRoomEvent::AccessChanged(decision) => {
+                    broadcast_access(&peers, &decision);
+                    if enforce_access(&admission, &peers, &mut voice_gates, own.address.id, &access_recovery, &events) { break; }
+                }
+                InternalRoomEvent::Received(_, _, RoomMessage::AccessDecision(decision)) => {
+                    if let Ok(true) = admission.access.apply(decision.clone()) {
+                        broadcast_access(&peers, &decision);
+                        if enforce_access(&admission, &peers, &mut voice_gates, own.address.id, &access_recovery, &events) { break; }
+                    }
+                }
                 InternalRoomEvent::AdmissionFinished(id) => {
                     pending_admissions.remove(&id);
                     let _ = events.send(Event::AdmissionFinished(id));
@@ -665,15 +748,25 @@ pub(super) async fn run_room_service(
                     member.presence.set_voice_route(member.presence.voice_route());
                     member.presence.normalize_stream_viewers(member.address.id);
                     connecting.remove(&id);
+                    if let Some(decision) = admission.access.decision(member.address.id) && decision.revoked {
+                        let _ = super::access::close_revoked(&connection, &decision);
+                        continue;
+                    }
                     if let Some((_, current, _)) = peers.get(&id)
                         && !prefer_replacement(&own_id, &id, current.side(), connection.side()) {
                         connection.close(0u32.into(), b"duplicate");
+                        continue;
+                    }
+                    if let Some(decision) = admission.access.decision(own.address.id) && decision.revoked {
+                        let _ = super::access::close_revoked(&connection, &decision);
                         continue;
                     }
                     // Start reading control messages only for the connection kept in the roster.
                     if !acknowledge_candidate(&connection, peers.get(&id).map(|(_, current, _)| current), accepted) {
                         continue;
                     }
+                    access_recovery.confirmed();
+                    queue_access_updates(sender.clone(), admission.access.all());
                     crate::networking::files::serve(connection.clone(), registry.clone(), uploads.clone());
                     let (video_sender, video_receiver) = tokio::sync::broadcast::channel(16);
                     crate::media::video_wire::send_stream(
@@ -893,7 +986,12 @@ pub(super) async fn run_room_service(
                     DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
                         .connect_missing(&mut directory, &peers, &mut connecting, &rejected);
                 }
-                InternalRoomEvent::Disconnected(id, connection_id) => {
+                InternalRoomEvent::Disconnected(id, connection_id, access_decision) => {
+                    if let Some(decision) = access_decision
+                        && let Ok(changed) = admission.access.apply(decision.clone()) {
+                        if changed { broadcast_access(&peers, &decision); }
+                        if enforce_access(&admission, &peers, &mut voice_gates, own.address.id, &access_recovery, &events) { break; }
+                    }
                     if peers
                         .get(&id)
                         .is_none_or(|(_, connection, _)| connection.stable_id() != connection_id)
@@ -1095,6 +1193,10 @@ mod tests {
                     ),
                 );
             }
+            new_incoming.close(0u32.into(), b"access revoked");
+            let queued =
+                InternalRoomEvent::Received(id, new_incoming.stable_id(), RoomMessage::Watch(true));
+            assert!(!event_uses_active_connection(&queued, &peers));
             drop((outgoing, replacement_outgoing, new_outgoing));
             Ok::<_, anyhow::Error>(())
         })

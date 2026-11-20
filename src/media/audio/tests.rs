@@ -400,15 +400,15 @@ fn capture_resampling_gain_clipping_and_mute_preserve_packet_format() {
     assert_eq!(f32::from_bits(capture.level.load(Ordering::Relaxed)), 0.5);
     capture
         .input_gain
-        .store(2.0f32.to_bits(), Ordering::Relaxed);
-    capture.packetize_input(&vec![0.75; 1920], 0, |sample| sample);
+        .store(10.0f32.to_bits(), Ordering::Relaxed);
+    capture.packetize_input(&vec![0.125; 1920], 0, |sample| sample);
     let packet = receiver.try_recv().unwrap();
     assert_eq!(
         voice_codec::VoiceHeader::parse(&packet).unwrap().sequence,
         1
     );
     assert!(capture.input_clipped.swap(false, Ordering::Relaxed));
-    assert_eq!(f32::from_bits(capture.level.load(Ordering::Relaxed)), 1.5);
+    assert_eq!(f32::from_bits(capture.level.load(Ordering::Relaxed)), 1.25);
     capture
         .input_gain
         .store(0.0f32.to_bits(), Ordering::Relaxed);

@@ -28,6 +28,7 @@ mod profile_avatar;
 mod profile_backup;
 mod profile_import;
 mod reactions;
+mod room_access;
 mod rooms;
 mod settings;
 mod share_preview;
@@ -58,7 +59,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub(crate) const SETTINGS_SCHEMA_VERSION: u32 = 4;
+pub(crate) const SETTINGS_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedRoom {
@@ -228,6 +229,7 @@ pub(crate) fn load_settings(
 ) -> anyhow::Result<crate::storage::LoadedJson<Settings>> {
     // Check the version before decoding fields whose types a future release may
     // change. Otherwise an unsupported profile could be mistaken for corruption.
+    let mut published_schema = None;
     for filename in ["settings.json", "settings.backup.json"] {
         if let Ok(bytes) = std::fs::read(directory.join(filename))
             && let Ok(header) = serde_json::from_slice::<serde_json::Value>(&bytes)
@@ -235,6 +237,9 @@ pub(crate) fn load_settings(
                 .get("schema_version")
                 .and_then(|value| value.as_u64())
         {
+            if filename == "settings.json" {
+                published_schema = Some(version);
+            }
             anyhow::ensure!(
                 version <= u64::from(SETTINGS_SCHEMA_VERSION),
                 "Профиль создан более новой версией Campfire. Обновите приложение; настройки сохранены без изменений."
@@ -259,6 +264,11 @@ pub(crate) fn load_settings(
             .blocked_contacts
             .contains_key(&friend.address.id.to_string())
     });
+    // Publish compatibility protection before any network endpoint can start.
+    // Recovery may have replaced a newer header with a legacy backup.
+    if published_schema != Some(u64::from(SETTINGS_SCHEMA_VERSION)) || loaded.notice.is_some() {
+        crate::storage::save_json(&directory.join("settings.json"), &loaded.value)?;
+    }
     Ok(loaded)
 }
 
@@ -272,6 +282,10 @@ pub(crate) fn validate_import_settings(json: &str) -> anyhow::Result<String> {
 }
 
 enum Action {
+    SetMemberAccess {
+        member: iroh::PublicKey,
+        revoked: bool,
+    },
     ToggleGameOverlay,
     SetHistoryRetention(crate::history::retention::RetentionPeriod),
     RunHistoryCleanup,
@@ -498,7 +512,9 @@ impl Campfire {
         .collect::<Vec<_>>()
         .join(" ");
         settings.talk_shortcut.normalize();
-        settings.microphone_gain_percent = settings.microphone_gain_percent.min(200);
+        settings.microphone_gain_percent = settings
+            .microphone_gain_percent
+            .min(crate::media::audio::MAX_MICROPHONE_GAIN_PERCENT);
         settings.voice_activation.normalize();
         settings.panel_widths.normalize();
         settings.notification_sounds.volume_percent =

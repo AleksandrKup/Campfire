@@ -114,6 +114,7 @@ impl Campfire {
     }
 
     pub(super) fn member_list(&mut self, interface: &mut egui::Ui) -> (egui::Rect, f32) {
+        let can_manage_access = self.is_room_creator();
         let talk = self.active_talk_shortcut();
         let maximum =
             crate::ui::panel_widths::PanelWidths::member_maximum(interface.available_width());
@@ -216,9 +217,19 @@ impl Campfire {
                                 interface,
                                 &member_row.response,
                                 menu_id,
-                                &format!("Громкость голоса · {}", member.name),
+                                &format!("Действия участника · {}", member.name),
                                 talk,
                                 |interface| {
+                                    if super::room_access::revoke_button(
+                                        interface,
+                                        member,
+                                        can_manage_access,
+                                    ) {
+                                        self.actions.push(Action::SetMemberAccess {
+                                            member: member.address.id,
+                                            revoked: true,
+                                        });
+                                    }
                                     if voice_volume_controls(
                                         interface,
                                         &mut self.settings.voice_volumes,

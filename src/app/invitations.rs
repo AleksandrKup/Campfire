@@ -20,6 +20,7 @@ impl Campfire {
                     interface.label("Первый вход подтверждает создатель. Одобренные участники сохраняют доступ после истечения приглашения.");
                 }
                 let expired = self.draw_invitation_options(interface);
+                self.draw_room_access_controls(interface);
                 let mut code = self.room.invite_output.clone();
                 egui::ScrollArea::vertical()
                     .id_salt("room_invitation_code")
