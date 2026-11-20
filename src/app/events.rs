@@ -187,6 +187,9 @@ impl Campfire {
                         self.load_room_history(&id);
                     }
                 }
+                Event::SharedPins(pins) => {
+                    self.room.shared_pins = pins;
+                }
                 Event::MemberAccess(decisions) => {
                     self.room.access_decisions = decisions;
                 }

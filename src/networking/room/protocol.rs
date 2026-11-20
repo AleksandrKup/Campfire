@@ -177,6 +177,7 @@ pub struct ChatMessage {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum RoomMessage {
+    SharedPins(Vec<super::SharedPin>),
     AccessDecision(super::AccessDecision),
     AccessRevoked(super::AccessDecision),
     AdmissionRejected {

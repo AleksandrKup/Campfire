@@ -281,6 +281,11 @@ pub(crate) fn validate_import_settings(json: &str) -> anyhow::Result<String> {
 }
 
 enum Action {
+    SetSharedPin {
+        room_id: String,
+        key: crate::chat::MessageKey,
+        pinned: bool,
+    },
     SetMemberAccess {
         member: iroh::PublicKey,
         revoked: bool,

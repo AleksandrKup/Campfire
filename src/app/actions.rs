@@ -119,6 +119,36 @@ impl Campfire {
                             self.connect(Some(invite), None);
                         }
                     }
+                    Action::SetSharedPin {
+                        room_id,
+                        key,
+                        pinned,
+                    } => {
+                        anyhow::ensure!(
+                            self.room.id.as_deref() == Some(room_id.as_str())
+                                && self.chat.history_room.as_deref() == Some(room_id.as_str())
+                                && self.is_room_creator(),
+                            "Общие закрепления изменяет создатель текущей комнаты"
+                        );
+                        if pinned {
+                            anyhow::ensure!(
+                                self.chat
+                                    .messages
+                                    .iter()
+                                    .any(|message| key.matches(message) && !message.is_deleted()),
+                                "Сообщение отсутствует или удалено"
+                            );
+                        }
+                        self.room
+                            .handle
+                            .as_ref()
+                            .ok_or_else(|| anyhow::anyhow!("Сначала войдите в комнату"))?
+                            .commands
+                            .try_send(crate::networking::room::Command::SetSharedPin {
+                                key,
+                                pinned,
+                            })?;
+                    }
                     Action::SetMemberAccess { member, revoked } => {
                         self.room
                             .handle
