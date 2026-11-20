@@ -1,3 +1,4 @@
+pub(crate) mod attachments;
 pub(crate) mod channels;
 mod identity;
 pub(crate) use identity::MessageKey;

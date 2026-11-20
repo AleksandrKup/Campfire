@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tokio::sync::RwLock;
 
+mod batch;
 mod local;
+pub(crate) use batch::prepare_batch;
 mod partial;
 #[cfg(test)]
 mod resume_tests;

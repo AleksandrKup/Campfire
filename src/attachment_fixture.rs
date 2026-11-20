@@ -94,24 +94,23 @@ fn run_attachment_fixture(gallery: bool) -> Result<()> {
                 Ok(Event::Members(members)) if members.len() > 1 && !sent => {
                     sent = host
                         .commands
-                        .blocking_send(Command::Offer {
-                            path: source.clone(),
+                        .blocking_send(Command::OfferFiles {
+                            paths: if gallery {
+                                vec![source.clone(), picture.clone()]
+                            } else {
+                                vec![source.clone()]
+                            },
+                            text: String::new(),
                             channel: Default::default(),
                         })
                         .is_ok();
-                    if gallery {
-                        let _ = host.commands.blocking_send(Command::Offer {
-                            path: picture.clone(),
-                            channel: Default::default(),
-                        });
-                    }
                 }
                 Ok(Event::Message(message)) => {
-                    if let Some(attachment) = message.attachment {
+                    for attachment in message.files() {
                         if attachment.name.ends_with(".png") {
-                            *captured_picture.lock().unwrap() = Some(attachment);
+                            *captured_picture.lock().unwrap() = Some(attachment.clone());
                         } else {
-                            *captured.lock().unwrap() = Some(attachment);
+                            *captured.lock().unwrap() = Some(attachment.clone());
                         }
                     }
                 }

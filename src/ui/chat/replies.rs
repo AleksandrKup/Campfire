@@ -49,8 +49,8 @@ fn summary(message: &ChatMessage) -> String {
         return format!("{} · Сообщение удалено", message.name);
     }
     let fallback = message
-        .attachment
-        .as_ref()
+        .files()
+        .next()
         .map(|attachment| attachment.name.as_str())
         .unwrap_or("Сообщение");
     let preview = message

@@ -353,8 +353,8 @@ impl AllRoomsSearch {
                     hit.message.name,
                     if snippet.is_empty() {
                         hit.message
-                            .attachment
-                            .as_ref()
+                            .files()
+                            .next()
                             .map_or("Сообщение", |file| file.name.as_str())
                     } else {
                         &snippet
@@ -458,7 +458,7 @@ impl AllRoomsSearch {
                         heading.scroll_to_me(Some(egui::Align::Center));
                     }
                     super::super::formatting::show(interface, &message.text);
-                    if let Some(attachment) = &message.attachment {
+                    for attachment in message.files() {
                         interface.label(format!("Файл: {}", attachment.name));
                     }
                     if let Some(media) = &message.media {
@@ -557,6 +557,7 @@ mod tests {
             let mut file = std::fs::File::create(&path)?;
             for index in 0..70 {
                 let message = crate::networking::room::ChatMessage {
+                    attachments: Vec::new(),
                     channel: crate::chat::channels::TextChannel::General,
                     revision: None,
                     id: format!("message-{index}"),

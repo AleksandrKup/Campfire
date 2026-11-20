@@ -255,8 +255,9 @@ impl Campfire {
                         continue;
                     }
                     if message.author == self.room.own_id
-                        && message.attachment.is_some()
-                        && self.status == "Подготовка файла…"
+                        && message.has_files()
+                        && (self.status == "Подготовка файла…"
+                            || self.status.starts_with("Подготовка сообщения: файлов "))
                     {
                         self.status.clear();
                     }

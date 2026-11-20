@@ -349,6 +349,7 @@ pub(super) async fn run_room_service(
                         text = media.fallback();
                     }
                     let message = ChatMessage {
+                        attachments: Vec::new(),
                         channel,
                         revision: None,
                         id: random_id(),
@@ -395,20 +396,21 @@ pub(super) async fn run_room_service(
                     }
                     let _ = events.send(Event::Reaction { actor: own_id.clone(), change });
                 }
-                Some(Command::Offer { path, channel }) => {
+                Some(Command::OfferFiles { paths, channel, text }) => {
+                    if text.len() > MAX_CHAT_MESSAGE_BYTES {
+                        let _ = events.send(Event::Status("Сообщение слишком длинное".into()));
+                        continue;
+                    }
                     let registry = registry.clone();
                     let root = files_root.clone();
                     let sender = internal.clone();
                     let events = events.clone();
                     tokio::spawn(async move {
-                        match crate::networking::files::prepare(path, root, registry).await {
-                            Ok(attachment) => {
-                                let _ = sender.send(InternalRoomEvent::Prepared(attachment, channel)).await;
+                        match crate::networking::files::prepare_batch(paths, root, registry).await {
+                            Ok(attachments) => {
+                                let _ = sender.send(InternalRoomEvent::PreparedFiles { attachments, channel, text }).await;
                             }
-                            Err(error) => {
-                                let _ = events
-                                    .send(Event::Status(format!("Файл не отправлен: {error:#}")));
-                            }
+                            Err(error) => { let _ = events.send(Event::Status(format!("Файлы не отправлены: {error:#}"))); }
                         }
                     });
                 }
@@ -697,11 +699,7 @@ pub(super) async fn run_room_service(
                         && message.text.len() <= MAX_CHAT_MESSAGE_BYTES
                         && message.id.len() <= 64
                         && message.validate_revision().is_ok()
-                        && message.attachment.as_ref().is_none_or(|attachment| {
-                            crate::networking::files::valid_id(&attachment.id)
-                                && attachment.name.len() < 1024
-                                && attachment.sha256.len() == 64
-                        })
+                        && message.valid_files()
                     {
                         if message.media.as_ref().is_some_and(|media| !media.has_valid_metadata()) {
                             message.media = None;
@@ -714,22 +712,17 @@ pub(super) async fn run_room_service(
                         let _ = events.send(Event::Message(message));
                     }
                 }
-                InternalRoomEvent::Prepared(attachment, channel) => {
+                InternalRoomEvent::PreparedFiles { attachments, channel, text } => {
                     let message = ChatMessage {
-                        channel,
-                        revision: None,
-                        id: random_id(),
-                        author: own_id.clone(),
-                        name: own.name.clone(),
-                        text: String::new(),
-                        timestamp: timestamp(),
-                        attachment: Some(attachment),
-                        media: None,
-                        reply_to: None,
+                        channel, revision: None, id: random_id(), author: own_id.clone(),
+                        name: own.name.clone(), text, timestamp: timestamp(),
+                        attachment: None, attachments, media: None, reply_to: None,
                     };
                     recent_messages.remember(&message, peers.keys());
                     for (_, _, sender) in peers.values() {
-                        let _ = sender.try_send(RoomMessage::Text(message.clone()));
+                        if sender.try_send(RoomMessage::Text(message.clone())).is_err() {
+                            let _ = events.send(Event::Status("Очередь отправки заполнена: сообщение с файлами могло не дойти".into()));
+                        }
                     }
                     let _ = events.send(Event::Message(message));
                 }

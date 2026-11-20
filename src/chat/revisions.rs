@@ -126,9 +126,7 @@ impl MessageChange {
         match &self.operation {
             MessageOperation::Edit { text } => {
                 ensure!(
-                    !text.trim().is_empty()
-                        || message.attachment.is_some()
-                        || message.media.is_some(),
+                    !text.trim().is_empty() || message.has_files() || message.media.is_some(),
                     "Для пустого сообщения используй удаление"
                 );
                 message.text.clone_from(text);
@@ -136,6 +134,7 @@ impl MessageChange {
             MessageOperation::Delete => {
                 message.text.clear();
                 message.attachment = None;
+                message.attachments.clear();
                 message.media = None;
                 message.reply_to = None;
             }
@@ -185,7 +184,7 @@ impl ChatMessage {
             ensure!(
                 !revision.deleted
                     || (self.text.is_empty()
-                        && self.attachment.is_none()
+                        && !self.has_files()
                         && self.media.is_none()
                         && self.reply_to.is_none()),
                 "Удалённое сообщение содержит прежние данные"

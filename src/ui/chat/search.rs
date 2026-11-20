@@ -100,8 +100,8 @@ impl SearchPredicate {
         if message.is_deleted() {
             return false;
         }
-        if (self.files == FileFilter::WithFiles && message.attachment.is_none())
-            || (self.files == FileFilter::WithoutFiles && message.attachment.is_some())
+        if (self.files == FileFilter::WithFiles && !message.has_files())
+            || (self.files == FileFilter::WithoutFiles && message.has_files())
         {
             return false;
         }
@@ -125,10 +125,7 @@ impl SearchPredicate {
                 return false;
             }
         }
-        let attachment = message
-            .attachment
-            .as_ref()
-            .map_or("", |file| file.name.as_str());
+        let attachment = message.file_names();
         let media = message.media.as_ref().map_or("", |media| media.name());
         let content = format!(
             "{}\n{}\n{}\n{}",
@@ -419,8 +416,8 @@ impl ChatSearch {
                         .collect();
                     let visible_text = if snippet.is_empty() {
                         message
-                            .attachment
-                            .as_ref()
+                            .files()
+                            .next()
                             .map_or("Сообщение", |file| file.name.as_str())
                     } else {
                         &snippet
@@ -466,6 +463,12 @@ mod tests {
     #[test]
     fn unicode_text_author_dates_and_attachments_are_filtered_together() {
         let messages = vec![ChatMessage {
+            attachments: vec![crate::networking::files::Attachment {
+                id: "second".into(),
+                name: "Второй.txt".into(),
+                size: 0,
+                sha256: "a".repeat(64),
+            }],
             channel: crate::chat::channels::TextChannel::General,
             revision: None,
             id: "one".into(),
@@ -492,6 +495,11 @@ mod tests {
             before: "2026-11-19".into(),
             files: FileFilter::WithFiles,
         };
+        assert_eq!(
+            query.find(&messages, jiff::tz::TimeZone::UTC).unwrap(),
+            vec![0]
+        );
+        query.text = "второй".into();
         assert_eq!(
             query.find(&messages, jiff::tz::TimeZone::UTC).unwrap(),
             vec![0]

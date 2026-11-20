@@ -31,9 +31,7 @@ impl Campfire {
 
     pub(super) fn notify_message(&mut self, message: &crate::networking::room::ChatMessage) {
         if message.is_deleted()
-            || (message.text.trim().is_empty()
-                && message.attachment.is_none()
-                && message.media.is_none())
+            || (message.text.trim().is_empty() && !message.has_files() && message.media.is_none())
         {
             return;
         }
@@ -42,8 +40,8 @@ impl Campfire {
                 .chars()
                 .take(180)
                 .collect()
-        } else if message.attachment.is_some() {
-            "Отправлен файл".into()
+        } else if message.has_files() {
+            format!("Файлов: {}", message.files().count())
         } else {
             "Отправлено изображение".into()
         };

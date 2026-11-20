@@ -6,30 +6,26 @@ pub struct PendingFiles {
     pub room_id: String,
     room_name: String,
     paths: Vec<PathBuf>,
+    caption: String,
 }
 
 impl PendingFiles {
-    /// Keep everything that did not enter the bounded network queue available
-    /// for an explicit retry. Already queued files must not be sent twice.
+    /// One queue entry owns the entire message; retry never splits its files.
     pub fn enqueue(
-        mut self,
+        self,
         commands: &tokio::sync::mpsc::Sender<crate::networking::room::Command>,
     ) -> (usize, Option<Self>) {
-        let mut queued = 0;
-        for path in &self.paths {
-            if commands
-                .try_send(crate::networking::room::Command::Offer {
-                    path: path.clone(),
-                    channel: self.channel,
-                })
-                .is_err()
-            {
-                break;
-            }
-            queued += 1;
+        let count = self.paths.len();
+        let command = crate::networking::room::Command::OfferFiles {
+            paths: self.paths.clone(),
+            channel: self.channel,
+            text: self.caption.clone(),
+        };
+        if commands.try_send(command).is_ok() {
+            (count, None)
+        } else {
+            (0, Some(self))
         }
-        self.paths.drain(..queued);
-        (queued, (!self.paths.is_empty()).then_some(self))
     }
 }
 
@@ -39,6 +35,46 @@ pub struct FileDrop {
 }
 
 impl FileDrop {
+    pub fn select(
+        &mut self,
+        paths: Vec<PathBuf>,
+        room: (&str, &str, crate::chat::channels::TextChannel),
+    ) -> Result<(), String> {
+        let (room_id, room_name, channel) = room;
+        let same_destination = self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.room_id == room_id && pending.channel == channel);
+        let mut combined = if same_destination {
+            self.pending.as_ref().unwrap().paths.clone()
+        } else {
+            Vec::new()
+        };
+        combined.extend(paths.into_iter().filter(|path| path.is_absolute()));
+        let mut unique = HashSet::new();
+        combined.retain(|path| unique.insert(path.clone()));
+        if combined.is_empty() {
+            return Err("Выберите обычные файлы из Проводника".into());
+        }
+        if combined.len() > crate::chat::attachments::MAX_ATTACHMENTS {
+            return Err(format!(
+                "В одном сообщении можно отправить до {} файлов",
+                crate::chat::attachments::MAX_ATTACHMENTS
+            ));
+        }
+        if !same_destination {
+            self.pending = Some(PendingFiles {
+                channel,
+                room_id: room_id.into(),
+                room_name: format!("{room_name} / #{}", channel.label()),
+                paths: Vec::new(),
+                caption: String::new(),
+            });
+        }
+        self.pending.as_mut().unwrap().paths = combined;
+        Ok(())
+    }
+
     pub fn receive(
         &mut self,
         context: &egui::Context,
@@ -70,15 +106,9 @@ impl FileDrop {
         if paths.is_empty() {
             return Some("Перетащите обычные файлы из Проводника".into());
         }
-        let pending = self.pending.get_or_insert_with(|| PendingFiles {
-            channel,
-            room_id: room_id.into(),
-            room_name: format!("{room_name} / #{}", channel.label()),
-            paths: Vec::new(),
-        });
-        pending.paths.extend(paths);
-        let mut unique = HashSet::new();
-        pending.paths.retain(|path| unique.insert(path.clone()));
+        if let Err(error) = self.select(paths, (room_id, room_name, channel)) {
+            return Some(error);
+        }
         status
     }
 
@@ -105,7 +135,7 @@ impl FileDrop {
                     );
                 });
         }
-        let pending = self.pending.as_ref()?;
+        let pending = self.pending.as_mut()?;
         let mut open = true;
         let mut send = false;
         let mut cancel = context.input(|input| input.key_pressed(egui::Key::Escape));
@@ -118,20 +148,52 @@ impl FileDrop {
             .show(context, |interface| {
                 interface.label(format!("Комната: {}", pending.room_name));
                 interface.label(format!("Файлов: {}", pending.paths.len()));
+                let mut remove = None;
                 egui::ScrollArea::vertical()
                     .max_height(240.0)
                     .show(interface, |interface| {
-                        for path in &pending.paths {
-                            interface.label(
-                                path.file_name()
-                                    .unwrap_or(path.as_os_str())
-                                    .to_string_lossy(),
+                        for (index, path) in pending.paths.iter().enumerate() {
+                            interface.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |interface| {
+                                    if interface.small_button("Убрать").clicked() {
+                                        remove = Some(index);
+                                    }
+                                    interface
+                                        .add(
+                                            egui::Label::new(
+                                                path.file_name()
+                                                    .unwrap_or(path.as_os_str())
+                                                    .to_string_lossy(),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(path.display().to_string());
+                                },
                             );
                         }
                     });
-                interface.label("Каждый файл будет отдельным вложением. Папки не поддерживаются.");
+                if let Some(index) = remove {
+                    pending.paths.remove(index);
+                }
+                interface.label("Все файлы будут в одном сообщении. Папки не поддерживаются.");
+                interface.add(
+                    egui::TextEdit::multiline(&mut pending.caption)
+                        .hint_text("Добавить сообщение к файлам")
+                        .desired_rows(3),
+                );
+                let caption_valid =
+                    pending.caption.len() <= crate::networking::room::MAX_CHAT_MESSAGE_BYTES;
+                if !caption_valid {
+                    interface.colored_label(egui::Color32::LIGHT_RED, "Подпись слишком длинная");
+                }
                 interface.horizontal(|interface| {
-                    send = interface.button("Отправить").clicked();
+                    send = interface
+                        .add_enabled(
+                            caption_valid && !pending.paths.is_empty(),
+                            egui::Button::new("Отправить"),
+                        )
+                        .clicked();
                     cancel |= interface.button("Отмена").clicked();
                 });
             });
@@ -147,6 +209,104 @@ impl FileDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmation_renders_all_files_and_one_click_queues_the_caption_once() {
+        let context = egui::Context::default();
+        crate::ui::theme::apply_theme(&context);
+        let mut files = FileDrop::default();
+        files
+            .select(
+                vec!["C:/source/Первый.txt".into(), "C:/source/Второй.png".into()],
+                ("room", "Комната", crate::chat::channels::TextChannel::Media),
+            )
+            .unwrap();
+        files.pending.as_mut().unwrap().caption = "Общая подпись".into();
+        let mut selected = None;
+        let mut draw = |events| {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |interface| {
+                    if let Some(pending) = files.show(interface.ctx(), true) {
+                        selected = Some(pending);
+                    }
+                },
+            );
+            let mut rendered = String::new();
+            let mut send = None;
+            for shape in &output.shapes {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    rendered.push_str(&text.galley.job.text);
+                    rendered.push('\n');
+                    if text.galley.job.text == "Отправить" {
+                        send = Some(text.pos + text.galley.size() * 0.5);
+                    }
+                }
+            }
+            output.textures_delta.clear();
+            (rendered, send)
+        };
+        draw(Vec::new());
+        draw(Vec::new());
+        let (rendered, send) = draw(Vec::new());
+        assert!(
+            rendered.contains("Первый.txt")
+                && rendered.contains("Второй.png")
+                && rendered.contains("Общая подпись"),
+            "{rendered}"
+        );
+        let position = send.expect("Confirmation button must be visible");
+        for pressed in [true, false] {
+            draw(vec![
+                egui::Event::PointerMoved(position),
+                egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        let pending = selected.expect("One click must confirm the complete message");
+        let (commands, mut receiver) = tokio::sync::mpsc::channel(1);
+        assert_eq!(pending.enqueue(&commands).0, 2);
+        assert!(
+            matches!(receiver.try_recv().unwrap(), crate::networking::room::Command::OfferFiles { paths, text, channel } if paths.len() == 2 && text == "Общая подпись" && channel == crate::chat::channels::TextChannel::Media)
+        );
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn selection_merges_without_duplicates_and_overflow_keeps_the_pending_caption() {
+        let mut files = FileDrop::default();
+        let room = ("room", "Room", crate::chat::channels::TextChannel::Media);
+        files
+            .select(vec!["C:/source/one.txt".into()], room)
+            .unwrap();
+        files.pending.as_mut().unwrap().caption = "Подпись".into();
+        files
+            .select(
+                vec!["C:/source/one.txt".into(), "C:/source/two.txt".into()],
+                room,
+            )
+            .unwrap();
+        assert_eq!(files.pending.as_ref().unwrap().paths.len(), 2);
+        let overflow = (0..crate::chat::attachments::MAX_ATTACHMENTS)
+            .map(|index| PathBuf::from(format!("C:/source/extra-{index}")))
+            .collect();
+        assert!(files.select(overflow, room).is_err());
+        let pending = files.pending.as_ref().unwrap();
+        assert_eq!(pending.paths.len(), 2);
+        assert_eq!(pending.caption, "Подпись");
+        let (commands, mut receiver) = tokio::sync::mpsc::channel(1);
+        files.pending.take().unwrap().enqueue(&commands);
+        assert!(
+            matches!(receiver.try_recv().unwrap(), crate::networking::room::Command::OfferFiles { paths, channel, text } if paths.len() == 2 && channel == room.2 && text == "Подпись")
+        );
+    }
 
     #[derive(Debug)]
     struct TestDroppedFile(PathBuf);
@@ -194,24 +354,29 @@ mod tests {
     }
 
     #[test]
-    fn a_full_queue_retains_only_unsent_files_for_retry() {
+    fn a_full_queue_keeps_the_whole_message_for_a_single_retry() {
         let (commands, mut receiver) = tokio::sync::mpsc::channel(1);
+        commands
+            .try_send(crate::networking::room::Command::Stop)
+            .unwrap();
         let pending = PendingFiles {
-            channel: crate::chat::channels::TextChannel::General,
+            channel: Default::default(),
             room_id: "room".into(),
             room_name: "Room".into(),
             paths: vec!["first.txt".into(), "second.txt".into()],
+            caption: "Together".into(),
         };
         let (queued, pending) = pending.enqueue(&commands);
-        assert_eq!(queued, 1);
-        assert!(
-            matches!(receiver.try_recv().unwrap(), crate::networking::room::Command::Offer { path, .. } if path == std::path::Path::new("first.txt"))
-        );
+        assert_eq!(queued, 0);
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            crate::networking::room::Command::Stop
+        ));
         let (queued, pending) = pending.unwrap().enqueue(&commands);
-        assert_eq!(queued, 1);
+        assert_eq!(queued, 2);
         assert!(pending.is_none());
         assert!(
-            matches!(receiver.try_recv().unwrap(), crate::networking::room::Command::Offer { path, .. } if path == std::path::Path::new("second.txt"))
+            matches!(receiver.try_recv().unwrap(), crate::networking::room::Command::OfferFiles { paths, text, .. } if paths.len() == 2 && text == "Together")
         );
         assert!(receiver.try_recv().is_err());
     }
@@ -225,6 +390,7 @@ mod tests {
                 room_id: "room".into(),
                 room_name: "Room / Games".into(),
                 paths: vec!["synthetic.txt".into()],
+                caption: String::new(),
             }),
         };
         let mut output = context.run_ui(egui::RawInput::default(), |interface| {

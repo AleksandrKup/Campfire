@@ -418,7 +418,7 @@ fn future_profile_with_changed_field_type_is_never_replaced() {
         ));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("settings.json");
-    let original = br#"{"schema_version":3,"name":{"changed":"type"}}"#;
+    let original = br#"{"schema_version":999,"name":{"changed":"type"}}"#;
     std::fs::write(&path, original).unwrap();
     assert!(load_settings(&directory).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), original);
