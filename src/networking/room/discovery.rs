@@ -113,6 +113,12 @@ impl PeerDirectory {
         self.read_only.then_some("Сохранённые адреса комнаты не прочитаны. Сеть работает без этого кеша; файл не изменён.")
     }
 
+    pub(super) fn retry_after_network_change(&mut self) {
+        // Backoff belongs to the previous network conditions. Routes remain
+        // hints and must still pass the normal admission checks on reconnect.
+        self.attempts.clear();
+    }
+
     pub(super) fn remember_authenticated(&mut self, address: EndpointAddr) {
         self.remember_at(address, super::timestamp());
     }

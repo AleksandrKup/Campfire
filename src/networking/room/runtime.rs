@@ -794,6 +794,8 @@ pub(super) async fn run_room_service(
                 }
                 Some(Command::NetworkChanged) => {
                     endpoint.network_change().await;
+                    directory.retry_after_network_change();
+                    recovering_creator |= is_host;
                     refresh.reset_immediately();
                 }
                 Some(Command::Stop) | None => break,

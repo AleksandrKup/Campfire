@@ -359,3 +359,62 @@ fn resume_notifications_keep_the_live_room_and_voice_route() -> anyhow::Result<(
     stop(guest);
     Ok(())
 }
+
+#[test]
+fn a_resumed_creator_recovers_a_returning_member_without_changing_its_own_address() {
+    let fixture = Fixture::new();
+    let host = connect(&fixture.settings("unchanged-host"), "Host", None);
+    let (invitation, host_id) = ready(&host);
+    let guest_settings = fixture.settings("returning-guest");
+    let guest = connect(&guest_settings, "Guest", Some(invitation.clone()));
+    let (_, guest_id) = ready(&guest);
+    approve(&host, &guest_id);
+    members(&host, 2);
+    members(&guest, 2);
+    super::tests::join_fixture_voice(&[&host, &guest]);
+    let original_voice_route = host.audio.local_route().current();
+    message(&guest, &host, "До потери маршрута");
+    stop(guest);
+    members(&host, 1);
+
+    // The returning member cannot dial the creator using this obsolete hint.
+    // Its saved identity, admission and listening port are preserved. The
+    // running creator must initiate recovery on its confirmed reverse route.
+    let blackhole = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut obsolete = invitation.clone();
+    obsolete.host =
+        iroh::EndpointAddr::new(invitation.host.id).with_ip_addr(blackhole.local_addr().unwrap());
+    let guest = connect(&guest_settings, "Guest returned", Some(obsolete));
+    assert_eq!(ready(&guest).1, guest_id);
+    members(&guest, 1);
+    host.commands
+        .blocking_send(Command::NetworkChanged)
+        .unwrap();
+    members(&host, 2);
+    members(&guest, 2);
+    message(&host, &guest, "Создатель восстановил обратный маршрут");
+    message(&guest, &host, "Без нового приглашения и нового допуска");
+    super::tests::join_fixture_voice(&[&host, &guest]);
+    assert_eq!(host.audio.local_route().current(), original_voice_route);
+    let packet = crate::media::voice_codec::VoiceEncoder::new()
+        .unwrap()
+        .encode(
+            crate::media::voice_codec::VoiceHeader {
+                session: 503,
+                sequence: 0,
+            },
+            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+        )
+        .unwrap();
+    for (sender, receiver, expected) in [(&host, &guest, host_id), (&guest, &host, guest_id)] {
+        sender.audio.blocking_send(packet.clone()).unwrap();
+        let (author, received) = receiver
+            .audio_events
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(author, expected);
+        assert_eq!(received, packet);
+    }
+    stop(host);
+    stop(guest);
+}
