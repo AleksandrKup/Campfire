@@ -1,0 +1,165 @@
+use super::*;
+use crate::media::codec_workers::CodecWorkers;
+use moq_net::Timestamp;
+use moq_video::{I420, Size};
+use std::sync::mpsc;
+
+#[test]
+fn maximum_sequence_does_not_overflow_decoder() {
+    let mut decoder = VideoDecoder::new();
+    decoder.session = Some(1);
+    decoder.last = Some(u64::MAX);
+    let packet = EncodedVideoPacket {
+        session: 1,
+        sequence: 0,
+        timestamp: 0,
+        width: 1920,
+        height: 1080,
+        keyframe: false,
+        payload: Bytes::from_static(&[0, 0, 1, 0x41]),
+    }
+    .pack()
+    .unwrap();
+    assert!(decoder.decode(packet).unwrap().is_empty());
+    assert!(decoder.waiting_key);
+    assert_eq!(decoder.skipped_packets, 1);
+}
+
+#[test]
+fn decoder_reuse_requires_identical_complete_h264_parameter_sets() {
+    let first = Bytes::from_static(&[0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2, 0, 0, 1, 0x65, 3]);
+    let other_picture =
+        Bytes::from_static(&[0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2, 0, 0, 1, 0x65, 4]);
+    let other_pps = Bytes::from_static(&[0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 5, 0, 0, 1, 0x65, 3]);
+    let no_pps = Bytes::from_static(&[0, 0, 1, 0x67, 1, 0, 0, 1, 0x65, 3]);
+    let parameters = h264_parameter_sets(&first).unwrap();
+    assert_eq!(h264_parameter_sets(&other_picture), Some(parameters));
+    assert_ne!(h264_parameter_sets(&other_pps), Some(parameters));
+    assert_eq!(h264_parameter_sets(&no_pps), None);
+}
+
+#[test]
+#[ignore = "Requires Windows hardware Media Foundation H.264 encode and native D3D11 decode"]
+fn media_foundation_workers_reuse_compatible_4k_streams() -> Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    let encoders = Arc::new(CodecWorkers::default());
+    let decoders = Arc::new(CodecWorkers::default());
+    let size = Size::new(3840, 2160);
+    let mut previous_session: Option<u64> = None;
+    let mut handles = Vec::new();
+    for round in 0..14 {
+        let luma = if round % 2 == 0 { 84 } else { 170 };
+        let session = check_stream(&encoders, &decoders, size, luma)?;
+        if let Some(previous) = previous_session {
+            ensure!(
+                session == previous.wrapping_add(1),
+                "The 4K encoder was recreated"
+            );
+        }
+        previous_session = Some(session);
+        if round >= 1 {
+            handles.push(process_handles()?);
+        }
+    }
+    let baseline = handles[0];
+    let peak = handles.iter().copied().max().unwrap();
+    println!(
+        "14 x 8 native 4K frames through two reusable workers. Post-close handles {handles:?}"
+    );
+    ensure!(
+        peak <= baseline + 32,
+        "Repeated compatible streams grew from {baseline} to {peak} handles"
+    );
+
+    check_stream(&encoders, &decoders, Size::new(1920, 1080), 120)?;
+    encoders.release_idle();
+    decoders.release_idle();
+    Ok(())
+}
+
+fn check_stream(
+    encoders: &Arc<CodecWorkers<VideoEncoder>>,
+    decoders: &Arc<CodecWorkers<ReusableDecoder>>,
+    size: Size,
+    luma: u8,
+) -> Result<u64> {
+    let (encoded, receive_encoded) = mpsc::sync_channel(1);
+    let sender = encoders.start(move |idle| {
+        let _ = encoded.send(encode_stream(idle, size, luma));
+    });
+    let packets = receive_encoded.recv()??;
+    drop(sender);
+
+    let first = EncodedVideoPacket::parse(packets[0].clone())?;
+    ensure!(first.keyframe && first.sequence == 0 && first.timestamp == 0);
+    let session = first.session;
+    for (index, bytes) in packets.iter().enumerate() {
+        let packet = EncodedVideoPacket::parse(bytes.clone())?;
+        ensure!(packet.session == session && packet.sequence == index as u64);
+    }
+
+    let (decoded, receive_decoded) = mpsc::sync_channel(1);
+    let receiver = decoders.start(move |idle| {
+        let _ = decoded.send(decode_stream(idle, size, luma, packets));
+    });
+    receive_decoded.recv()??;
+    drop(receiver);
+    Ok(session)
+}
+
+fn encode_stream(idle: &mut IdleCodec<VideoEncoder>, size: Size, luma: u8) -> Result<Vec<Bytes>> {
+    let mut encoder = VideoEncoder::for_sharing(
+        size.width,
+        size.height,
+        60,
+        24_000_000,
+        EncoderMode::Hardware,
+        idle,
+    )?;
+    ensure!(encoder.is_reusable(), "Expected Media Foundation");
+    let mut pixels = vec![128; I420::len(size)?];
+    pixels[..(size.width * size.height) as usize].fill(luma);
+    let mut frame = Frame::new(Surface::I420(I420::new(size, pixels)?), Timestamp::ZERO);
+    let mut packets = Vec::new();
+    for index in 0..8 {
+        frame.timestamp = Timestamp::from_micros(index * 1_000_000 / 60)?;
+        packets.extend(encoder.encode(&frame)?);
+    }
+    packets.extend(encoder.drain_packets()?);
+    ensure!(packets.len() == 8, "Expected eight encoded frames");
+    idle.store(encoder);
+    Ok(packets)
+}
+
+fn decode_stream(
+    idle: &mut IdleCodec<ReusableDecoder>,
+    size: Size,
+    luma: u8,
+    packets: Vec<Bytes>,
+) -> Result<()> {
+    let mut decoder = VideoDecoder::new();
+    let mut checked = 0;
+    for packet in packets {
+        for frame in decoder.decode_packet(packet, Some(idle))? {
+            ensure!(frame.size() == size && matches!(frame.surface, Surface::Texture(_)));
+            if checked == 0 {
+                let pixels = frame.surface.to_i420()?;
+                ensure!(
+                    pixels.y()[0].abs_diff(luma) < 12,
+                    "Decoded a stale first frame"
+                );
+            }
+            checked += 1;
+        }
+    }
+    ensure!(checked == 8, "Decoded {checked} of eight frames");
+    decoder.park(idle);
+    Ok(())
+}
+
+fn process_handles() -> Result<u32> {
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let mut handles = 0;
+    unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut handles)? };
+    Ok(handles)
+}

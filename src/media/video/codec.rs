@@ -1,6 +1,8 @@
+use crate::media::codec_workers::IdleCodec;
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use moq_video::{Frame, Surface, decode, encode};
+use sha2::{Digest, Sha256};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -14,6 +16,8 @@ pub struct VideoEncoder {
     sequence: u64,
     width: u32,
     height: u32,
+    frames_per_second: u32,
+    bits_per_second: u64,
 }
 impl VideoEncoder {
     pub fn new(
@@ -60,7 +64,37 @@ impl VideoEncoder {
             sequence: 0,
             width,
             height,
+            frames_per_second,
+            bits_per_second,
         })
+    }
+    pub(crate) fn for_sharing(
+        width: u32,
+        height: u32,
+        frames_per_second: u32,
+        bits_per_second: u64,
+        mode: EncoderMode,
+        idle: &mut IdleCodec<Self>,
+    ) -> Result<Self> {
+        if let Some(mut cached) = idle.take()
+            && mode == EncoderMode::Hardware
+            && cached.is_reusable()
+            && (cached.width, cached.height, cached.frames_per_second)
+                == (width, height, frames_per_second)
+            && (cached.bits_per_second == bits_per_second
+                || cached.set_bitrate(bits_per_second).is_ok())
+            && cached.inner.cut().is_ok()
+        {
+            cached.session = cached.session.wrapping_add(1);
+            cached.sequence = 0;
+            return Ok(cached);
+        }
+        match mode {
+            EncoderMode::Hardware => Self::new(width, height, frames_per_second, bits_per_second),
+            EncoderMode::Software => {
+                Self::with_mode(width, height, frames_per_second, bits_per_second, mode)
+            }
+        }
     }
     pub(crate) fn backend_name(&self) -> &str {
         self.inner.name()
@@ -77,6 +111,7 @@ impl VideoEncoder {
     pub(crate) fn set_bitrate(&mut self, bits_per_second: u64) -> Result<()> {
         self.inner
             .set_bitrate(moq_net::bandwidth::Rate::from_bps(bits_per_second))?;
+        self.bits_per_second = bits_per_second;
         Ok(())
     }
     fn pack(&mut self, frames: Vec<encode::Encoded>) -> Result<Vec<Bytes>> {
@@ -97,9 +132,24 @@ impl VideoEncoder {
             })
             .collect()
     }
-    pub fn flush(mut self) -> Result<Vec<Bytes>> {
+    pub(crate) fn drain_packets(&mut self) -> Result<Vec<Bytes>> {
         let frames = self.inner.flush()?;
         self.pack(frames)
+    }
+
+    #[cfg(test)]
+    pub fn flush(mut self) -> Result<Vec<Bytes>> {
+        self.drain_packets()
+    }
+
+    pub(crate) fn is_reusable(&self) -> bool {
+        self.backend_name() == "mediafoundation"
+    }
+
+    pub(crate) fn park(mut self, idle: &mut IdleCodec<Self>) {
+        if self.is_reusable() && self.inner.flush().is_ok() {
+            idle.store(self);
+        }
     }
 }
 
@@ -119,8 +169,57 @@ impl DecodedVideoFrame {
     }
 }
 
+pub(crate) struct ReusableDecoder {
+    inner: decode::Decoder,
+    parameter_sets: Option<[u8; 32]>,
+    drained: bool,
+}
+
+impl ReusableDecoder {
+    fn reuse_for(mut self, parameter_sets: Option<[u8; 32]>) -> Option<Self> {
+        if self.parameter_sets != parameter_sets || !self.can_reuse() {
+            return None;
+        }
+        if !self.drained {
+            self.inner.flush().ok()?;
+        }
+        self.drained = false;
+        Some(self)
+    }
+
+    fn can_reuse(&self) -> bool {
+        self.parameter_sets.is_some() && self.inner.name() == "mediafoundation"
+    }
+}
+
+fn h264_parameter_sets(payload: &Bytes) -> Option<[u8; 32]> {
+    use moq_mux::codec::annexb::NalIterator;
+
+    let mut payload = payload.clone();
+    let mut units = NalIterator::new(&mut payload);
+    let mut has_sps = false;
+    let mut has_pps = false;
+    let mut digest = Sha256::new();
+    let mut add_unit = |unit: Bytes| {
+        match unit.first().map(|byte| byte & 31) {
+            Some(7) => has_sps = true,
+            Some(8) => has_pps = true,
+            _ => return,
+        }
+        digest.update((unit.len() as u64).to_le_bytes());
+        digest.update(&unit);
+    };
+    for unit in units.by_ref() {
+        add_unit(unit.ok()?);
+    }
+    if let Some(last) = units.flush().ok()? {
+        add_unit(last);
+    }
+    (has_sps && has_pps).then(|| digest.finalize().into())
+}
+
 pub struct VideoDecoder {
-    inner: Option<decode::Decoder>,
+    inner: Option<ReusableDecoder>,
     session: Option<u64>,
     last: Option<u64>,
     waiting_key: bool,
@@ -146,7 +245,26 @@ impl VideoDecoder {
     pub(super) fn skipped_packet_count(&self) -> u64 {
         self.skipped_packets
     }
+    pub(super) fn park(&mut self, idle: &mut IdleCodec<ReusableDecoder>) {
+        if let Some(mut codec) = self.inner.take()
+            && codec.can_reuse()
+            && codec.inner.flush().is_ok()
+        {
+            codec.drained = true;
+            idle.store(codec);
+        }
+    }
+
+    #[cfg(test)]
     pub fn decode(&mut self, bytes: Bytes) -> Result<Vec<Arc<DecodedVideoFrame>>> {
+        self.decode_packet(bytes, None)
+    }
+
+    pub(super) fn decode_packet(
+        &mut self,
+        bytes: Bytes,
+        idle: Option<&mut IdleCodec<ReusableDecoder>>,
+    ) -> Result<Vec<Arc<DecodedVideoFrame>>> {
         let packet = EncodedVideoPacket::parse(bytes)?;
         if self.session != Some(packet.session)
             || self
@@ -168,18 +286,42 @@ impl VideoDecoder {
                 (width, height) == (packet.width, packet.height),
                 "Разрешение потока не совпало с заголовком"
             );
-            let mut config = decode::Config::new();
-            config.kind = decode::Kind::Hardware;
-            self.inner = Some(decode::Decoder::new(&catalog, &config)?);
+            let parameter_sets = h264_parameter_sets(&packet.payload);
+            let cached = self
+                .inner
+                .take()
+                .or_else(|| idle.and_then(IdleCodec::take))
+                .and_then(|codec| codec.reuse_for(parameter_sets));
+            self.inner = Some(match cached {
+                Some(codec) => codec,
+                None => {
+                    let mut config = decode::Config::new();
+                    config.kind = decode::Kind::Hardware;
+                    ReusableDecoder {
+                        inner: decode::Decoder::new(&catalog, &config)?,
+                        parameter_sets,
+                        drained: false,
+                    }
+                }
+            });
             self.session = Some(packet.session);
             self.waiting_key = false;
+        } else if packet.keyframe
+            && let Some(codec) = &mut self.inner
+        {
+            codec.parameter_sets = h264_parameter_sets(&packet.payload);
         }
         self.last = Some(packet.sequence);
-        let frames = self.inner.as_mut().context("Декодер не запущен")?.decode(
-            &packet.payload,
-            moq_net::Timestamp::from_micros(packet.timestamp)?,
-            packet.keyframe,
-        )?;
+        let frames = self
+            .inner
+            .as_mut()
+            .context("Декодер не запущен")?
+            .inner
+            .decode(
+                &packet.payload,
+                moq_net::Timestamp::from_micros(packet.timestamp)?,
+                packet.keyframe,
+            )?;
         frames
             .into_iter()
             .map(|frame| {
@@ -207,26 +349,4 @@ impl VideoDecoder {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn maximum_sequence_does_not_overflow_decoder() {
-        let mut decoder = VideoDecoder::new();
-        decoder.session = Some(1);
-        decoder.last = Some(u64::MAX);
-        let packet = EncodedVideoPacket {
-            session: 1,
-            sequence: 0,
-            timestamp: 0,
-            width: 1920,
-            height: 1080,
-            keyframe: false,
-            payload: Bytes::from_static(&[0, 0, 1, 0x41]),
-        }
-        .pack()
-        .unwrap();
-        assert!(decoder.decode(packet).unwrap().is_empty());
-        assert!(decoder.waiting_key);
-        assert_eq!(decoder.skipped_packets, 1);
-    }
-}
+mod tests;

@@ -1,3 +1,4 @@
+use crate::media::codec_workers::{CodecTask, CodecWorkers};
 use crate::media::video::{
     EncodedVideoPacket, StreamStatistics, VideoEncoder, validate_dimensions,
 };
@@ -43,7 +44,7 @@ pub fn sources() -> Result<Vec<(String, Source)>> {
 }
 pub struct Sharing {
     stop: watch::Sender<bool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    task: Option<CodecTask<VideoEncoder>>,
     pub errors: mpsc::Receiver<String>,
     pub stats: Arc<StreamStatistics>,
 }
@@ -98,6 +99,7 @@ impl Sharing {
         sender: tokio::sync::mpsc::Sender<Bytes>,
         quality: ShareQuality,
         send_pressure: Arc<VideoSendPressure>,
+        workers: &Arc<CodecWorkers<VideoEncoder>>,
     ) -> PendingSharing {
         let (stop, mut stopped) = watch::channel(false);
         let (report_ready, ready) = oneshot::channel();
@@ -105,7 +107,8 @@ impl Sharing {
         let (error_sender, errors) = mpsc::channel();
         let stats = Arc::new(StreamStatistics::default());
         let counters = stats.clone();
-        let thread = std::thread::spawn(move || {
+        let task = workers.start(move |idle| {
+            let mut encoder = None;
             let result = (|| -> Result<()> {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -132,32 +135,23 @@ impl Sharing {
                         validate_dimensions(source_size.width, source_size.height)?;
                         let encoded_size = quality.resolution.encoded_size(source_size);
                         let bitrate = adaptive.prepare_encoder(&counters, send_pressure.feedback());
-                        let active_encoder = match quality.encoder {
-                            crate::media::video::encoder_options::EncoderMode::Hardware => {
-                                VideoEncoder::new(
-                                    encoded_size.width,
-                                    encoded_size.height,
-                                    quality.frames_per_second,
-                                    bitrate,
-                                )
-                            }
-                            mode => VideoEncoder::with_mode(
-                                encoded_size.width,
-                                encoded_size.height,
-                                quality.frames_per_second,
-                                bitrate,
-                                mode,
-                            ),
-                        }?;
+                        let active_encoder = VideoEncoder::for_sharing(
+                            encoded_size.width,
+                            encoded_size.height,
+                            quality.frames_per_second,
+                            bitrate,
+                            quality.encoder,
+                            idle,
+                        )?;
                         counters.set_encoder(active_encoder.backend_name());
-                        let mut encoder = Some(active_encoder);
+                        encoder = Some(active_encoder);
                         counters
                             .width
                             .store(encoded_size.width.into(), Ordering::Relaxed);
                         counters
                             .height
                             .store(encoded_size.height.into(), Ordering::Relaxed);
-                        while let Some(mut active_encoder) = encoder.take() {
+                        while let Some(active_encoder) = encoder.as_mut() {
                             let frame = tokio::select! {
                                 _=stopped.changed() => return Ok(()),
                                 frame=capture.read() => frame?,
@@ -169,17 +163,21 @@ impl Sharing {
                                 );
                                 if waiting.is_none() {
                                     adaptive.adjust_encoder(
-                                        &mut active_encoder,
+                                        active_encoder,
                                         &counters,
                                         send_pressure.feedback(),
                                     );
                                 }
                                 let frame = quality::resize_frame(frame, encoded_size)?;
-                                let packets = active_encoder.encode(&frame)?;
-                                encoder = Some(active_encoder);
-                                packets
+                                active_encoder.encode(&frame)?
                             } else {
-                                active_encoder.flush()?
+                                let packets = active_encoder.drain_packets()?;
+                                if let Some(completed) = encoder.take()
+                                    && completed.is_reusable()
+                                {
+                                    idle.store(completed);
+                                }
+                                packets
                             };
                             for packet in packets {
                                 if waiting.is_some()
@@ -211,14 +209,17 @@ impl Sharing {
                 })
             })();
             if let Err(error) = result {
+                idle.clear();
                 eprintln!("capture: {error:#}");
                 let _ = error_sender.send(format!("{error:#}"));
+            } else if let Some(encoder) = encoder {
+                encoder.park(idle);
             }
         });
         PendingSharing {
             sharing: Self {
                 stop,
-                thread: Some(thread),
+                task: Some(task),
                 errors,
                 stats,
             },
@@ -230,9 +231,7 @@ impl Sharing {
 impl Drop for Sharing {
     fn drop(&mut self) {
         let _ = self.stop.send(true);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.task.take();
     }
 }
 
