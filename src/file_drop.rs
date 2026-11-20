@@ -153,7 +153,11 @@ impl FileDrop {
                     .max_height(240.0)
                     .show(interface, |interface| {
                         for (index, path) in pending.paths.iter().enumerate() {
-                            interface.with_layout(
+                            interface.allocate_ui_with_layout(
+                                egui::vec2(
+                                    interface.available_width(),
+                                    interface.spacing().interact_size.y,
+                                ),
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |interface| {
                                     if interface.small_button("Убрать").clicked() {
