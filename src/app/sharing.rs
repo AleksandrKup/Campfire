@@ -202,6 +202,7 @@ impl Campfire {
             source.clone(),
             handle.screen.clone(),
             ShareQuality {
+                encoder: self.settings.screen_encoder,
                 resolution: self.settings.screen_resolution,
                 frames_per_second: self.settings.screen_frames_per_second,
                 megabits_per_second: self.settings.screen_megabits_per_second,

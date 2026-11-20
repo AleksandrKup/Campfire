@@ -1,0 +1,62 @@
+use serde::{Deserialize, Serialize};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EncoderMode {
+    #[default]
+    Hardware,
+    Software,
+}
+
+impl EncoderMode {
+    pub const ALL: [Self; 2] = [Self::Hardware, Self::Software];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hardware => "Аппаратный H.264 · Windows",
+            Self::Software => "Программный H.264 · OpenH264",
+        }
+    }
+
+    pub(super) fn kind(self) -> moq_video::encode::Kind {
+        match self {
+            Self::Hardware => moq_video::encode::Kind::Hardware,
+            Self::Software => moq_video::encode::Kind::Software,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Adapter {
+    pub name: String,
+    pub dedicated_mebibytes: u64,
+    pub software: bool,
+}
+
+pub(crate) fn adapters() -> anyhow::Result<Vec<Adapter>> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ERROR_NOT_FOUND, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }?;
+    let mut result = Vec::new();
+    for index in 0..64 {
+        let adapter = match unsafe { factory.EnumAdapters1(index) } {
+            Ok(adapter) => adapter,
+            Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => return Ok(result),
+            Err(error) => return Err(error.into()),
+        };
+        let description = unsafe { adapter.GetDesc1() }?;
+        let end = description
+            .Description
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(description.Description.len());
+        result.push(Adapter {
+            name: String::from_utf16_lossy(&description.Description[..end]),
+            dedicated_mebibytes: (description.DedicatedVideoMemory / (1024 * 1024)) as u64,
+            software: description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
+        });
+    }
+    anyhow::bail!("Слишком много графических адаптеров")
+}

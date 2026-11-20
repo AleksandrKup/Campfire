@@ -92,6 +92,7 @@ pub(crate) struct Settings {
     talk_shortcut: crate::talk_shortcut::TalkShortcut,
     last_invite: String,
     screen_resolution: ShareResolution,
+    screen_encoder: crate::media::video::encoder_options::EncoderMode,
     #[serde(rename = "screen_fps")]
     screen_frames_per_second: u32,
     #[serde(rename = "screen_mbps")]
@@ -143,6 +144,7 @@ impl Default for Settings {
             talk_shortcut: crate::talk_shortcut::TalkShortcut::default(),
             last_invite: String::new(),
             screen_resolution: ShareResolution::default(),
+            screen_encoder: crate::media::video::encoder_options::EncoderMode::default(),
             screen_frames_per_second: 60,
             screen_megabits_per_second: 40,
             share_audio: true,
@@ -333,6 +335,8 @@ pub struct Campfire {
     history_storage: crate::history::HistoryStorage,
     history_retention: history_retention::HistoryRetentionState,
     diagnostic_report: Option<std::path::PathBuf>,
+    graphics_diagnostics:
+        Option<Result<Vec<crate::media::video::encoder_options::Adapter>, String>>,
     notice_browser: crate::third_party_notices::NoticeBrowser,
     message_changes: message_changes::MessageChangesState,
     profile_backup: profile_backup::ProfileBackup,
@@ -486,6 +490,7 @@ impl Campfire {
             history_storage,
             history_retention,
             diagnostic_report: None,
+            graphics_diagnostics: None,
             notice_browser,
             message_changes: Default::default(),
             profile_backup: profile_backup::ProfileBackup::default(),

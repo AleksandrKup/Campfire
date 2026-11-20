@@ -3,6 +3,7 @@ use anyhow::{Result, ensure};
 use bytes::{BufMut, Bytes, BytesMut};
 
 mod codec;
+pub(crate) mod encoder_options;
 mod player;
 #[cfg(test)]
 mod tests;
