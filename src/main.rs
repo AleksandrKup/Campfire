@@ -115,12 +115,17 @@ fn validate_ui_fixture_directory() -> anyhow::Result<()> {
         .parent()
         .ok_or_else(|| anyhow::anyhow!("No test executable directory"))?
         .canonicalize()?;
-    let fixture_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target/ui-fixtures")
+    let fixture_root = option_env!("CAMPFIRE_TEST_RUNNER_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/ui-fixtures")
+        })
         .canonicalize()?;
     anyhow::ensure!(
-        directory.starts_with(&fixture_root) && directory != fixture_root,
-        "UI test executable must be copied into this checkout target/ui-fixtures/<name>"
+        ["slot-1", "slot-2"]
+            .iter()
+            .any(|slot| directory == fixture_root.join(slot)),
+        "UI tests must run from one of the two permanent test slots"
     );
     Ok(())
 }

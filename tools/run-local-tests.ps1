@@ -1,0 +1,98 @@
+param(
+    [ValidateSet(1, 2)][int]$Slot = 1,
+    [ValidatePattern('^[A-Za-z0-9_-]{1,32}$')][string]$FixtureName = 'ordinary',
+    [string]$ProjectDirectory,
+    [string]$TargetDirectory,
+    [ValidateSet('debug', 'release')][string]$BuildProfile = 'debug',
+    [string[]]$TestArguments = @(),
+    [switch]$NoWait
+)
+$ErrorActionPreference = 'Stop'
+$scriptProject = Split-Path -Parent $PSScriptRoot
+$projectRoot = if ($ProjectDirectory) { [IO.Path]::GetFullPath($ProjectDirectory) } else { $scriptProject }
+$commonGit = (git -C $projectRoot rev-parse --path-format=absolute --git-common-dir).Trim()
+if ($LASTEXITCODE) { throw 'Cannot locate the common repository directory' }
+$scriptCommonGit = (git -C $scriptProject rev-parse --path-format=absolute --git-common-dir).Trim()
+if ($LASTEXITCODE -or [IO.Path]::GetFullPath($commonGit) -ne [IO.Path]::GetFullPath($scriptCommonGit)) { throw 'The selected worktree must belong to this repository' }
+$canonicalProject = Split-Path -Parent $commonGit
+$runnerRoot = [IO.Path]::GetFullPath((Join-Path $canonicalProject 'target\ui-fixtures'))
+$slotDirectory = Join-Path $runnerRoot "slot-$Slot"
+$runner = Join-Path $slotDirectory 'Campfire-test.exe'
+if (-not $TargetDirectory) { $TargetDirectory = Join-Path $canonicalProject 'target' }
+$buildTarget = [IO.Path]::GetFullPath($TargetDirectory)
+if ($buildTarget.TrimEnd('\', '/') -eq [IO.Path]::GetPathRoot($buildTarget).TrimEnd('\', '/')) { throw 'A drive root cannot be used as Cargo target' }
+if ($buildTarget -ne [IO.Path]::GetFullPath((Join-Path $canonicalProject 'target')) -and -not (Test-Path -LiteralPath (Join-Path $buildTarget '.rustc_info.json'))) { throw 'Custom target must already be a Cargo target' }
+New-Item -ItemType Directory -Path $buildTarget -Force | Out-Null
+New-Item -ItemType Directory -Path $slotDirectory -Force | Out-Null
+$slotLock = [IO.File]::Open((Join-Path $slotDirectory 'runner.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+$previousRunnerRoot = $env:CAMPFIRE_TEST_RUNNER_ROOT
+$previousProfile = $env:CAMPFIRE_TEST_PROFILE
+$buildLock = $null
+Push-Location -LiteralPath $projectRoot
+try {
+    $running = Get-CimInstance Win32_Process -Filter "name='Campfire-test.exe'" | Where-Object { $_.ExecutablePath -eq $runner }
+    if ($running) { throw "Test slot $Slot is already running; its executable will not be replaced" }
+    $buildLock = [IO.File]::Open((Join-Path $buildTarget 'campfire-test-build.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    $env:CAMPFIRE_TEST_RUNNER_ROOT = $runnerRoot
+    $env:CAMPFIRE_TEST_PROFILE = $FixtureName
+    $head = (git rev-parse HEAD).Trim()
+    $stampPath = Join-Path $buildTarget 'campfire-test-source.json'
+    $stamp = if (Test-Path -LiteralPath $stampPath) { Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json } else { $null }
+    if (-not $stamp -or $stamp.project -ne $projectRoot -or $stamp.head -ne $head -or $stamp.profile -ne $BuildProfile) {
+        $cleanup = @('clean', '--package', 'campfire', '--target-dir', $buildTarget)
+        if ($BuildProfile -eq 'release') { $cleanup += '--release' }
+        cargo @cleanup
+        if ($LASTEXITCODE) { throw 'Package cleanup failed' }
+    }
+    $build = @('test', '--locked', '--no-run', '--message-format=json', '--target-dir', $buildTarget)
+    if ($BuildProfile -eq 'release') { $build += '--release' }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $messages = @(cargo @build)
+    if ($LASTEXITCODE) { throw 'Test compilation failed' }
+    $timer.Stop()
+    $artifacts = @(
+        foreach ($line in $messages) {
+            $artifact = $line | ConvertFrom-Json
+            if ($artifact.reason -eq 'compiler-artifact' -and $artifact.profile.test -and $artifact.target.name -eq 'campfire' -and $artifact.executable) { $artifact.executable }
+        }
+    )
+    if ($artifacts.Count -ne 1) { throw 'Expected exactly one compiled test executable' }
+    [IO.File]::WriteAllText($stampPath, (@{project=$projectRoot;head=$head;profile=$BuildProfile} | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    $dataDirectory = Join-Path $slotDirectory "DataCampfire\Profiles\$FixtureName\DataCampfire"
+    $settings = Join-Path $dataDirectory 'Settings'
+    $diagnostics = Join-Path $settings 'Diagnostics'
+    New-Item -ItemType Directory -Path $diagnostics -Force | Out-Null
+    $profile = Join-Path $settings 'settings.json'
+    if (-not (Test-Path -LiteralPath $profile)) {
+        [IO.File]::WriteAllText($profile, (@{name="Проверка $FixtureName";network_mode='local_network';close_to_tray=$false} | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    }
+    Copy-Item -LiteralPath $artifacts[0] -Destination $runner -Force
+    if ((Get-FileHash -LiteralPath $artifacts[0] -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash) { throw 'Copied test executable checksum mismatch' }
+    $buildLock.Dispose()
+    $buildLock = $null
+    $listing = Start-Process -FilePath $runner -ArgumentList @('--list') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput (Join-Path $diagnostics 'tests.log') -RedirectStandardError (Join-Path $diagnostics 'tests.stderr.log')
+    if ($listing.ExitCode) { throw 'Cannot list the tests in the copied runner' }
+    if ($TestArguments -contains '--exact') {
+        $names = @($TestArguments | Where-Object { -not $_.StartsWith('--') })
+        if ($names.Count -ne 1 -or -not ((Get-Content -LiteralPath (Join-Path $diagnostics 'tests.log')) -contains "$($names[0]): test")) {
+            throw 'The selected exact test is absent from the copied executable'
+        }
+    }
+    $parameters = @{FilePath=$runner;WindowStyle='Hidden';PassThru=$true;RedirectStandardOutput=(Join-Path $diagnostics 'stdout.log');RedirectStandardError=(Join-Path $diagnostics 'stderr.log')}
+    if ($TestArguments.Count) { $parameters.ArgumentList = $TestArguments }
+    if (-not $NoWait) { $parameters.Wait = $true }
+    $process = Start-Process @parameters
+    if (-not $NoWait) {
+        Get-Content -LiteralPath (Join-Path $diagnostics 'stdout.log') | Write-Output
+        Get-Content -LiteralPath (Join-Path $diagnostics 'stderr.log') | Write-Output
+        if ($process.ExitCode) { throw "Test slot $Slot failed; see its profile Diagnostics" }
+        if ((Get-Content -LiteralPath (Join-Path $diagnostics 'stdout.log') -Raw) -match 'test result: ok\. 0 passed; 0 failed;') { throw 'No test executed; this is not a successful verification' }
+    }
+    [pscustomobject]@{Slot=$Slot;ProcessId=$process.Id;Executable=$runner;DataDirectory=$dataDirectory;BuildProfile=$BuildProfile;BuildSeconds=[Math]::Round($timer.Elapsed.TotalSeconds, 2)}
+} finally {
+    Pop-Location
+    $env:CAMPFIRE_TEST_RUNNER_ROOT = $previousRunnerRoot
+    $env:CAMPFIRE_TEST_PROFILE = $previousProfile
+    $slotLock.Dispose()
+    if ($buildLock) { $buildLock.Dispose() }
+}

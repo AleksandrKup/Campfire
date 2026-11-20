@@ -1,5 +1,9 @@
 # Совместная разработка и тестирование
 
+Локальный запуск идёт через [два постоянных тестовых EXE](test-runners.md).
+В командах ниже фильтры отдельных тестов передаются в `run-local-tests.ps1`;
+исполнение бинарников Cargo с меняющимся путём для локальных проверок не используется.
+
 ## Кэш CI
 
 Windows workflow использует [официальный actions/cache](https://github.com/actions/cache)
@@ -25,7 +29,7 @@ checkout. При отсутствии кэша выполняется обычн
 ```powershell
 git clone https://github.com/AleksandrKup/Campfire.git
 cd Campfire
-cargo test --locked
+./tools/run-local-tests.ps1 -Slot 1
 ./build.ps1 -SkipInstall
 ./install.ps1 -InstallDirectory 'D:\ProgramFiles\Campfire'
 ```
@@ -120,8 +124,8 @@ Actions. Обновления одного PR отменяют его преды
 Проверки устройств с #[ignore] не исполняются на облачном runner:
 
 ```powershell
-cargo test --release hardware_4k60 -- --ignored --nocapture --test-threads=1
-cargo test --release system_audio_capture_starts_and_stops_without_microphone -- --ignored --nocapture
+./tools/run-local-tests.ps1 -Slot 1 -BuildProfile release -TestArguments @('hardware_4k60', '--ignored', '--nocapture', '--test-threads=1')
+./tools/run-local-tests.ps1 -Slot 2 -BuildProfile release -TestArguments @('system_audio_capture_starts_and_stops_without_microphone', '--ignored', '--nocapture')
 ```
 
 Нагрузочные loopback-сценарии запускаются по одному, без микрофонов,
@@ -130,8 +134,8 @@ cargo test --release system_audio_capture_starts_and_stops_without_microphone --
 сетевые службы и удаляет эту папку.
 
 ```powershell
-cargo test --locked networking::room::tests::twenty_peers_form_mesh_and_exchange_messages -- --ignored --exact --nocapture
-cargo test --locked networking::room::tests::fifty_peers_form_mesh_and_exchange_messages -- --ignored --exact --nocapture
+./tools/run-local-tests.ps1 -Slot 1 -TestArguments @('networking::room::tests::twenty_peers_form_mesh_and_exchange_messages', '--ignored', '--exact', '--nocapture')
+./tools/run-local-tests.ps1 -Slot 1 -TestArguments @('networking::room::tests::fifty_peers_form_mesh_and_exchange_messages', '--ignored', '--exact', '--nocapture')
 ```
 
 Каждый сценарий должен показать один исполненный тест. Голос проверяется
