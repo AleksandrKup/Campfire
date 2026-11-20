@@ -1,11 +1,10 @@
 use bytes::Bytes;
 use moq_video::{Frame, I420};
-use std::{
-    sync::{atomic::Ordering, mpsc},
-    time::{Duration, Instant},
-};
+use std::time::Instant;
 
 use super::*;
+
+mod p2p;
 #[test]
 fn video_packets_preserve_native_resolution_and_reject_bad_headers() {
     let packet = EncodedVideoPacket {
@@ -66,104 +65,12 @@ fn hardware_4k60_roundtrip_benchmark() {
 
 #[test]
 #[ignore = "Requires Windows GPU; streams actual 4K H.264 over two P2P nodes"]
-fn hardware_4k60_p2p_delivery() {
-    use crate::networking::room::{self, Command, Event};
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("video-e2e-{}", room::random_id()));
-    let host_settings = root.join("Host/Settings");
-    let viewer_settings = root.join("Viewer/Settings");
-    std::fs::create_dir_all(&host_settings).unwrap();
-    std::fs::create_dir_all(&viewer_settings).unwrap();
-    let host =
-        room::start_automatically_approved_fixture(host_settings, "Video host".into(), None, true);
-    let invite = loop {
-        if let Event::Ready { invite, .. } =
-            host.events.recv_timeout(Duration::from_secs(10)).unwrap()
-        {
-            break invite;
-        }
-    };
-    let viewer = room::start_automatically_approved_fixture(
-        viewer_settings,
-        "Video viewer".into(),
-        Some(invite.clone()),
-        true,
-    );
-    loop {
-        if let Event::Members(members) =
-            viewer.events.recv_timeout(Duration::from_secs(10)).unwrap()
-            && members.len() == 2
-        {
-            break;
-        }
-    }
-    viewer
-        .commands
-        .blocking_send(Command::Watch {
-            peer: invite.host.id.to_string(),
-            enabled: true,
-        })
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-    let player = Player::new();
-    let stats = player.stats.clone();
-    let (stop_sender, stop_receiver) = mpsc::channel();
-    let receiver = std::thread::spawn(move || {
-        while stop_receiver.try_recv().is_err() {
-            if let Ok((_, bytes)) = viewer.screen_events.recv_timeout(Duration::from_millis(20)) {
-                player.submit(bytes);
-            }
-            while let Ok(error) = player.errors.try_recv() {
-                eprintln!("P2P player: {error}");
-            }
-        }
-    });
-    let size = moq_video::Size::new(3840, 2160);
-    let mut pixels = vec![128; I420::len(size).unwrap()];
-    for (frame_index, pixel) in pixels[..3840 * 2160].iter_mut().enumerate() {
-        *pixel = ((frame_index / 3840 + frame_index % 3840) % 200 + 16) as u8;
-    }
-    let mut frame = Frame::new(
-        moq_video::Surface::I420(I420::new(size, pixels).unwrap()),
-        moq_net::Timestamp::from_micros(0).unwrap(),
-    );
-    let mut encoder = VideoEncoder::new(3840, 2160, 60, 40_000_000).unwrap();
-    let started = Instant::now();
-    for frame_index in 0..180u64 {
-        let due = started + Duration::from_nanos(frame_index * 1_000_000_000 / 60);
-        std::thread::sleep(due.saturating_duration_since(Instant::now()));
-        frame.timestamp = moq_net::Timestamp::from_micros(frame_index * 1_000_000 / 60).unwrap();
-        for packet in encoder.encode(&frame).unwrap() {
-            host.screen.blocking_send(packet).unwrap();
-        }
-    }
-    for packet in encoder.flush().unwrap() {
-        host.screen.blocking_send(packet).unwrap();
-    }
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while stats.frames.load(Ordering::Relaxed) < 180 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let decoded = stats.frames.load(Ordering::Relaxed);
-    eprintln!("{}", stats.details(false));
-    eprintln!(
-        "4K60 P2P: {decoded}/180 frames; measured {} fps; {}×{}",
-        stats.frames_per_second.load(Ordering::Relaxed),
-        stats.width.load(Ordering::Relaxed),
-        stats.height.load(Ordering::Relaxed)
-    );
-    stop_sender.send(()).unwrap();
-    receiver.join().unwrap();
-    assert_eq!(
-        (
-            stats.width.load(Ordering::Relaxed),
-            stats.height.load(Ordering::Relaxed)
-        ),
-        (3840, 2160)
-    );
-    assert!(
-        decoded >= 175,
-        "Too many video frames lost in local P2P stream: {decoded}"
-    );
+fn hardware_4k60_p2p_delivery() -> anyhow::Result<()> {
+    p2p::verify_steady_delivery()
+}
+
+#[test]
+#[ignore = "Requires Windows GPU; overloads a synthetic 4K P2P receiver and measures recovery"]
+fn hardware_4k60_p2p_recovers_after_receive_burst() -> anyhow::Result<()> {
+    p2p::verify_burst_recovery()
 }
