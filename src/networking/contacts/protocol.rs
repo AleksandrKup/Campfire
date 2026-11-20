@@ -18,6 +18,7 @@ pub(super) enum ContactMessage {
         channel: crate::voice_channels::VoiceChannel,
     },
     Answer(bool),
+    DirectText(crate::chat::direct_messages::Message),
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct ContactRequest {
@@ -37,6 +38,8 @@ pub(super) struct ContactReply {
     pub(super) address: EndpointAddr,
     #[serde(default)]
     pub(super) presence: ProfilePresence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) direct_receipt: Option<String>,
 }
 #[cfg(test)]
 pub(super) async fn exchange_contact_message(
@@ -54,7 +57,12 @@ pub(super) async fn exchange_contact_message_with_profile(
     signal: Option<CallSignal>,
     presence: ProfilePresence,
 ) -> Result<ContactReply> {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    let deadline = if matches!(&body, ContactMessage::DirectText(_)) {
+        Duration::from_secs(8)
+    } else {
+        Duration::from_secs(3)
+    };
+    tokio::time::timeout(deadline, async {
         let connection = endpoint.connect(friend.address.clone(), ALPN).await?;
         let result = exchange_on_connection(&connection, friend, body, signal, presence).await;
         connection.close(0u32.into(), b"done");

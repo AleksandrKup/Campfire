@@ -1,7 +1,7 @@
 use crate::call_states::{CallOutcome, CallSignal};
 use crate::profile_presence::ProfilePresence;
 use anyhow::{Context, Result, ensure};
-use iroh::{EndpointAddr, SecretKey};
+use iroh::{EndpointAddr, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{RwLock, mpsc as channel};
+mod direct_messages;
 mod presence;
 mod protocol;
 use presence::{ObservationSource, ObservedPresence};
@@ -23,7 +24,8 @@ use protocol::exchange_contact_message;
 use protocol::{
     ContactMessage, ContactReply, ContactRequest, exchange_contact_message_with_profile,
 };
-const ALPN: &[u8] = b"campfire/contacts/6";
+const ALPN: &[u8] = b"campfire/contacts/7";
+pub(crate) use direct_messages::DirectEvent;
 
 #[derive(Clone)]
 pub struct Profile {
@@ -69,6 +71,11 @@ pub enum Command {
         accepted: bool,
         signal: Option<CallSignal>,
     },
+    ReadDirectHistory(EndpointId),
+    SendDirectText {
+        contact: EndpointId,
+        message: crate::chat::direct_messages::Message,
+    },
     Stop,
 }
 pub enum Event {
@@ -102,6 +109,7 @@ pub enum Event {
         call_id: String,
     },
     Status(String),
+    Direct(DirectEvent),
 }
 pub struct Service {
     #[cfg(test)]
@@ -217,6 +225,8 @@ async fn run_contact_service(
     let _ = events.send(Event::Ready(endpoint.addr()));
     let friends = Arc::new(RwLock::new(friends));
     let profile = Arc::new(RwLock::new(profile.normalized()));
+    let direct_history =
+        crate::chat::direct_messages::History::new(directory.join("DirectMessages"));
     let (update, mut updates) = channel::channel(128);
     let mut last_seen: HashMap<String, Instant> = HashMap::new();
     let mut online: HashMap<String, bool> = HashMap::new();
@@ -298,6 +308,27 @@ async fn run_contact_service(
                         });
                     }
                 }
+                Some(Command::ReadDirectHistory(contact)) => {
+                    let authorized = friends.read().await.iter()
+                        .any(|friend| friend.address.id == contact);
+                    direct_messages::read_history(
+                        direct_history.clone(), contact, authorized, events.clone(),
+                    );
+                }
+                Some(Command::SendDirectText { contact, message }) => {
+                    let recipient = friends.read().await.iter()
+                        .find(|friend| friend.address.id == contact)
+                        .cloned();
+                    direct_messages::send_text(
+                        endpoint.clone(),
+                        direct_history.clone(),
+                        contact,
+                        recipient,
+                        message,
+                        profile.read().await.presence.for_contacts(),
+                        events.clone(),
+                    );
+                }
                 Some(Command::Stop) | None => break,
             },
             Some(incoming)=endpoint.accept() => {
@@ -306,6 +337,7 @@ async fn run_contact_service(
                 let endpoint = endpoint.clone();
                 let events = events.clone();
                 let update = update.clone();
+                let direct_history = direct_history.clone();
                 tokio::spawn(async move {
                     let _ = tokio::time::timeout(Duration::from_secs(4), async {
                         let connection = incoming.await?;
@@ -338,13 +370,26 @@ async fn run_contact_service(
                                     signal.outcome != CallOutcome::Ringing
                                         && *accepted == (signal.outcome == CallOutcome::Accepted)
                                 }
-                                ContactMessage::Ping | ContactMessage::CallInChannel { .. } => false,
+                                ContactMessage::Ping
+                                | ContactMessage::CallInChannel { .. }
+                                | ContactMessage::DirectText(_) => false,
                             };
                             ensure!(consistent, "Неверное состояние вызова");
                         }
                         if let ContactMessage::Call(invite) = &request.body {
                             invite.validate()?;
                         }
+                        let direct_receipt = if let ContactMessage::DirectText(message) = &request.body {
+                            direct_messages::receive_text(
+                                direct_history,
+                                friend.address.id,
+                                message.clone(),
+                                &events,
+                            ).await?;
+                            Some(message.id.clone())
+                        } else {
+                            None
+                        };
                         let own_profile = profile.read().await.clone();
                         write_contact_message(
                             &mut send_stream,
@@ -353,6 +398,7 @@ async fn run_contact_service(
                                 name: own_profile.name,
                                 address: endpoint.addr(),
                                 presence: own_profile.presence.for_contacts(),
+                                direct_receipt,
                             },
                         )
                         .await?;
@@ -367,7 +413,9 @@ async fn run_contact_service(
                             })
                             .await;
                         match request.body {
-                            ContactMessage::Ping | ContactMessage::CallInChannel { .. } => {}
+                            ContactMessage::Ping
+                            | ContactMessage::CallInChannel { .. }
+                            | ContactMessage::DirectText(_) => {}
                             ContactMessage::Call(invite) => {
                                 let _ = events.send(Event::Call {
                                     id: remote,

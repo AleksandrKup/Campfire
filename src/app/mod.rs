@@ -7,6 +7,7 @@ mod chat;
 mod contact_controls;
 mod contacts;
 mod desktop_notifications;
+mod direct_messages;
 mod events;
 mod friend_requests;
 mod game_activity;
@@ -434,6 +435,7 @@ pub struct Campfire {
     brand: egui::TextureHandle,
     context: egui::Context,
     contacts: crate::networking::contacts::Service,
+    direct_chat: direct_messages::DirectChat,
     contact_address: Option<iroh::EndpointAddr>,
     friend_online: HashMap<String, bool>,
     friend_presences: HashMap<String, crate::profile_presence::ProfilePresence>,
@@ -609,6 +611,7 @@ impl Campfire {
             brand,
             context: creation_context.egui_ctx.clone(),
             contacts,
+            direct_chat: Default::default(),
             contact_address: None,
             friend_online: HashMap::new(),
             friend_presences: HashMap::new(),
