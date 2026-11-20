@@ -59,7 +59,7 @@ impl Campfire {
                 interface.image((texture.id(), size * scale));
             }
             Some(SharePreview::Failed(error)) => {
-                interface.colored_label(crate::ui::theme::RED, error);
+                interface.colored_label(crate::ui::theme::danger_color(), error);
             }
             None => {}
         }

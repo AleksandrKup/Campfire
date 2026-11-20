@@ -1,6 +1,9 @@
 use super::{Action, Campfire, RoomEntry};
 use crate::ui::controls::{self, Icon};
-use crate::ui::theme::{ACCENT, MUTED, RAIL_COLOR, RED, SIDEBAR_COLOR, SURFACE, TEXT};
+use crate::ui::theme::{
+    accent_color, danger_color, muted_text_color, rail_color, sidebar_color, surface_color,
+    text_color,
+};
 use eframe::egui::{self, RichText, Vec2};
 use std::time::Instant;
 
@@ -8,7 +11,7 @@ impl Campfire {
     pub(super) fn draw_room_rail(&mut self, interface: &mut egui::Ui) {
         egui::Panel::left("rail")
             .exact_size(64.0)
-            .frame(egui::Frame::new().fill(RAIL_COLOR).inner_margin(8))
+            .frame(egui::Frame::new().fill(rail_color()).inner_margin(8))
             .show(interface, |interface| {
                 interface.add_space(4.0);
                 if interface
@@ -45,7 +48,11 @@ impl Campfire {
                     interface.painter().rect_filled(
                         rect,
                         12.0,
-                        if active { ACCENT } else { SURFACE },
+                        if active {
+                            accent_color()
+                        } else {
+                            surface_color()
+                        },
                     );
                     interface.painter().text(
                         rect.center(),
@@ -57,13 +64,19 @@ impl Campfire {
                             .to_uppercase()
                             .to_string(),
                         egui::FontId::proportional(19.0),
-                        if active { SIDEBAR_COLOR } else { TEXT },
+                        if active {
+                            sidebar_color()
+                        } else {
+                            text_color()
+                        },
                     );
                     let favorite = self.settings.favorite_rooms.contains(room.id);
                     let unread = self.settings.read_markers.count(room.id);
                     if unread > 0 {
                         let center = rect.right_top() + egui::vec2(-5.0, 6.0);
-                        interface.painter().circle_filled(center, 12.0, RED);
+                        interface
+                            .painter()
+                            .circle_filled(center, 12.0, danger_color());
                         interface.painter().text(
                             center,
                             egui::Align2::CENTER_CENTER,
@@ -73,7 +86,7 @@ impl Campfire {
                                 unread.to_string()
                             },
                             egui::FontId::proportional(10.0),
-                            TEXT,
+                            text_color(),
                         );
                     }
                     if favorite {
@@ -82,7 +95,7 @@ impl Campfire {
                             egui::Align2::CENTER_CENTER,
                             "★",
                             egui::FontId::proportional(12.0),
-                            TEXT,
+                            text_color(),
                         );
                     }
                     response.context_menu(|interface| {
@@ -156,9 +169,11 @@ impl Campfire {
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
             .on_hover_text("Потяни для изменения ширины. Двойной щелчок — стандартная ширина.");
         if response.hovered() || response.dragged() {
-            interface
-                .painter()
-                .vline(edge, rectangle.y_range(), egui::Stroke::new(1.0, ACCENT));
+            interface.painter().vline(
+                edge,
+                rectangle.y_range(),
+                egui::Stroke::new(1.0, accent_color()),
+            );
         }
         let press_origin = interface.input(|input| input.pointer.press_origin());
         if interface.input(|input| input.pointer.primary_pressed())
@@ -209,13 +224,13 @@ impl Campfire {
         let panel = egui::Panel::left("channels")
             .exact_size(self.settings.panel_widths.channels.min(maximum))
             .resizable(false)
-            .frame(egui::Frame::new().fill(SIDEBAR_COLOR).inner_margin(11))
+            .frame(egui::Frame::new().fill(sidebar_color()).inner_margin(11))
             .show(interface, |interface| {
                 self.draw_sidebar_header(interface);
                 egui::Panel::bottom("profile")
                     .frame(
                         egui::Frame::new()
-                            .fill(SURFACE)
+                            .fill(surface_color())
                             .corner_radius(12)
                             .inner_margin(9),
                     )
@@ -247,8 +262,12 @@ impl Campfire {
                         }
                         if self.room.handle.is_some() {
                             interface.add_space(16.0);
-                            interface
-                                .label(RichText::new("Каналы").color(MUTED).size(12.0).strong());
+                            interface.label(
+                                RichText::new("Каналы")
+                                    .color(muted_text_color())
+                                    .size(12.0)
+                                    .strong(),
+                            );
                             let chat_selected = !self.voice_page && !self.friends_page;
                             if controls::navigation_row(interface, "#   Общий", None, chat_selected)
                                 .clicked()
@@ -285,7 +304,11 @@ impl Campfire {
                                         21.0,
                                         member.presence.speaking,
                                     );
-                                    let color = if member.presence.muted { MUTED } else { TEXT };
+                                    let color = if member.presence.muted {
+                                        muted_text_color()
+                                    } else {
+                                        text_color()
+                                    };
                                     interface
                                         .add(
                                             egui::Label::new(
@@ -399,7 +422,7 @@ impl Campfire {
                 }
                 if self.room.handle.is_some()
                     && interface
-                        .button(RichText::new("Выйти из комнаты").color(RED))
+                        .button(RichText::new("Выйти из комнаты").color(danger_color()))
                         .clicked()
                 {
                     self.actions.push(Action::LeaveRoom);

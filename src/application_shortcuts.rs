@@ -1,6 +1,6 @@
 use crate::{
     talk_shortcut::TalkShortcut,
-    ui::{interface_scale::InterfaceScale, settings as settings_ui, theme::MUTED},
+    ui::{interface_scale::InterfaceScale, settings as settings_ui, theme::muted_text_color},
 };
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers, RichText};
 
@@ -145,7 +145,7 @@ pub(crate) fn show(interface: &mut egui::Ui, talk: Option<TalkShortcut>) {
                 let reserved =
                     talk.is_some_and(|talk| shortcut.reserved_for_talk(talk, binding.modifiers));
                 interface
-                    .label(RichText::new(keys).monospace().color(MUTED))
+                    .label(RichText::new(keys).monospace().color(muted_text_color()))
                     .on_hover_text(if reserved {
                         "Это сочетание использует Push-to-Talk"
                     } else {

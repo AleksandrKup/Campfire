@@ -1,7 +1,7 @@
 use super::Campfire;
 use crate::media::audio::{CaptureEffects, NoiseSuppression};
 use crate::ui::settings as settings_ui;
-use crate::ui::theme::RED;
+use crate::ui::theme::danger_color;
 use eframe::egui;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -46,7 +46,7 @@ impl Campfire {
             .last_microphone_clip
             .is_some_and(|time| time.elapsed() < Duration::from_millis(700))
         {
-            interface.colored_label(RED, "Перегрузка микрофона — уменьшите усиление");
+            interface.colored_label(danger_color(), "Перегрузка микрофона — уменьшите усиление");
         }
     }
 

@@ -92,7 +92,8 @@ impl Campfire {
                 cancel = interface.button("Отмена").clicked();
                 confirm = interface
                     .add(egui::Button::new(
-                        egui::RichText::new("Удалить локальную копию").color(crate::ui::theme::RED),
+                        egui::RichText::new("Удалить локальную копию")
+                            .color(crate::ui::theme::danger_color()),
                     ))
                     .clicked();
             });
@@ -130,7 +131,7 @@ impl Campfire {
         }
         interface.small("Указаны логические размеры файлов; размер на диске может отличаться. Подсчёт ограничен 100 000 записей и 5 000 локальных копий.");
         if usage.incomplete || usage.skipped > 0 {
-            interface.colored_label(crate::ui::theme::ACCENT, format!("Снимок неполный: достигнут предел или есть недоступные пути/ссылки. Пропущено: {}", usage.skipped));
+            interface.colored_label(crate::ui::theme::accent_color(), format!("Снимок неполный: достигнут предел или есть недоступные пути/ссылки. Пропущено: {}", usage.skipped));
         }
         interface.separator();
         interface.strong("Локальные копии вложений — сначала крупные");

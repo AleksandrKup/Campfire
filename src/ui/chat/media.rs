@@ -1,6 +1,6 @@
 use crate::chat::media::{ChatMedia, MAX_NAME_CHARACTERS, MediaKind, decode_png, read_png};
 use crate::ui::controls::{self, Icon};
-use crate::ui::theme::{MUTED, SURFACE};
+use crate::ui::theme::{muted_text_color, surface_color};
 use eframe::egui;
 use std::{
     borrow::Cow,
@@ -224,7 +224,7 @@ impl ChatMediaPicker {
             .layout(egui::Layout::top_down(egui::Align::Min))
             .frame(
                 egui::Frame::popup(interface.style())
-                    .fill(SURFACE)
+                    .fill(surface_color())
                     .corner_radius(14)
                     .inner_margin(12),
             )
@@ -399,7 +399,8 @@ impl ChatMediaPicker {
                     self.page -= 1;
                 }
                 interface.label(
-                    egui::RichText::new(format!("{} / {page_count}", self.page + 1)).color(MUTED),
+                    egui::RichText::new(format!("{} / {page_count}", self.page + 1))
+                        .color(muted_text_color()),
                 );
                 if interface
                     .add_enabled(self.page + 1 < page_count, egui::Button::new("›"))

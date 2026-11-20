@@ -252,7 +252,7 @@ impl Campfire {
                 interface.label("Настройка действует на все комнаты на этом ПК. Вложения и черновики не удаляются. Для новых сообщений срок считается с получения на этом ПК, для старой истории — по времени сообщения.");
                 if let Some(error) = &self.history_retention.load_error {
                     interface.colored_label(
-                        crate::ui::theme::RED,
+                        crate::ui::theme::danger_color(),
                         "Автоудаление отключено: настройку не удалось прочитать.",
                     );
                     interface.label(error);
@@ -280,7 +280,7 @@ impl Campfire {
                     }
                 }
                 if let Some(period) = self.history_retention.candidate {
-                    interface.colored_label(crate::ui::theme::RED, format!("Не применено. Сообщения старше выбранного срока ({}) будут безвозвратно удалены из локальной истории. Это не удаляет копии у друзей.", period.label()));
+                    interface.colored_label(crate::ui::theme::danger_color(), format!("Не применено. Сообщения старше выбранного срока ({}) будут безвозвратно удалены из локальной истории. Это не удаляет копии у друзей.", period.label()));
                     interface.horizontal(|interface| {
                         if interface.button("Включить и очистить историю").clicked()
                         {

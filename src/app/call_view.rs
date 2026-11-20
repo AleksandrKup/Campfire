@@ -3,7 +3,7 @@ use super::people::voice_volume_controls;
 use super::{Action, Campfire, Tile};
 use crate::call_states::CallPhase;
 use crate::ui::controls::{self, Icon};
-use crate::ui::theme::{GREEN, MUTED, RED, TEXT};
+use crate::ui::theme::{danger_color, muted_text_color, success_color, text_color};
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 
 impl Campfire {
@@ -149,7 +149,7 @@ impl Campfire {
                     }
                     interface.label(
                         RichText::new("Можно общаться, играть и показывать экран друзьям")
-                            .color(MUTED),
+                            .color(muted_text_color()),
                     );
                 },
             );
@@ -259,7 +259,7 @@ impl Campfire {
                 egui::Align2::CENTER_CENTER,
                 "В отдельном окне",
                 egui::FontId::proportional(13.0),
-                TEXT,
+                text_color(),
             );
         } else if is_stream
             && let Some(frame) = self.frames.get(&id)
@@ -280,7 +280,7 @@ impl Campfire {
             interface.painter().rect_stroke(
                 rect,
                 7.0,
-                Stroke::new(2.0, GREEN),
+                Stroke::new(2.0, success_color()),
                 egui::StrokeKind::Inside,
             );
         }
@@ -327,7 +327,7 @@ impl Campfire {
                     egui::vec2(70.0, 18.0),
                 ),
                 "В ЭФИРЕ",
-                RED,
+                danger_color(),
             );
             if rect.width() >= 160.0 && rect.height() >= 84.0 {
                 let menu_area = egui::Rect::from_min_size(
@@ -366,7 +366,7 @@ impl Campfire {
                         statistics.viewer_label()
                     },
                     egui::FontId::proportional(10.0),
-                    TEXT,
+                    text_color(),
                 );
                 interface
                     .interact(
@@ -398,7 +398,7 @@ impl Campfire {
                     egui::Align2::CENTER_CENTER,
                     "Подключение…",
                     egui::FontId::proportional(12.0),
-                    TEXT,
+                    text_color(),
                 );
             }
             if rect.width() >= 200.0 && rect.height() >= 84.0 {
@@ -546,9 +546,9 @@ impl Campfire {
                             interface.label(RichText::new(&call.name).strong());
                             interface.label(RichText::new(call.phase.label()).color(
                                 match call.phase {
-                                    CallPhase::Accepted => GREEN,
-                                    CallPhase::Unreachable => RED,
-                                    _ => TEXT,
+                                    CallPhase::Accepted => success_color(),
+                                    CallPhase::Unreachable => danger_color(),
+                                    _ => text_color(),
                                 },
                             ));
                             if call.phase.active() {
@@ -587,13 +587,13 @@ impl Campfire {
                         interface.add_space(14.0);
                         interface.horizontal(|interface| {
                             if interface
-                                .add(egui::Button::new("Принять").fill(GREEN))
+                                .add(egui::Button::new("Принять").fill(success_color()))
                                 .clicked()
                             {
                                 self.actions.push(Action::AcceptCall);
                             }
                             if interface
-                                .add(egui::Button::new("Отклонить").fill(RED))
+                                .add(egui::Button::new("Отклонить").fill(danger_color()))
                                 .clicked()
                             {
                                 self.actions.push(Action::DeclineCall);

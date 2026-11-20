@@ -47,13 +47,14 @@ impl Campfire {
                 }
                 match &self.profile_backup.result {
                     Some(Ok(path)) => {
-                        interface.colored_label(theme::GREEN, "Зашифрованная копия сохранена");
+                        interface
+                            .colored_label(theme::success_color(), "Зашифрованная копия сохранена");
                         if interface.button("Показать в папке").clicked() {
                             self.actions.push(Action::Reveal(path.clone()));
                         }
                     }
                     Some(Err(error)) => {
-                        interface.colored_label(theme::RED, error);
+                        interface.colored_label(theme::danger_color(), error);
                     }
                     None => {}
                 }

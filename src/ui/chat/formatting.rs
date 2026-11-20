@@ -168,13 +168,17 @@ pub(crate) fn show(interface: &mut egui::Ui, text: &str) {
 
 fn show_code(interface: &mut egui::Ui, language: &str, text: &str) {
     egui::Frame::new()
-        .fill(theme::SURFACE)
+        .fill(theme::surface_color())
         .corner_radius(8)
         .inner_margin(egui::Margin::same(10))
         .show(interface, |interface| {
             interface.horizontal_wrapped(|interface| {
                 if let Some(language) = language.split_whitespace().next() {
-                    interface.label(RichText::new(language).small().color(theme::MUTED));
+                    interface.label(
+                        RichText::new(language)
+                            .small()
+                            .color(theme::muted_text_color()),
+                    );
                 }
                 if interface.small_button("Копировать код").clicked() {
                     interface.ctx().copy_text(text.to_owned());

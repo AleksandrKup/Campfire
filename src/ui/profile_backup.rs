@@ -19,7 +19,7 @@ impl BackupForm {
                 password_field(interface, &mut self.confirmation, "");
                 let passwords_match = self.password.as_str() == self.confirmation.as_str();
                 if !self.confirmation.is_empty() && !passwords_match {
-                    interface.colored_label(theme::RED, "Пароли не совпадают");
+                    interface.colored_label(theme::danger_color(), "Пароли не совпадают");
                 }
                 let valid =
                     passwords_match && crate::profile_backup::valid_passphrase(&self.password);

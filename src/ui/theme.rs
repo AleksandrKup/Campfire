@@ -1,22 +1,60 @@
 use eframe::egui::{self, Color32, Stroke};
 
-pub const BACKGROUND_COLOR: Color32 = Color32::from_rgb(25, 27, 32);
-pub const SIDEBAR_COLOR: Color32 = Color32::from_rgb(18, 20, 24);
-pub const RAIL_COLOR: Color32 = Color32::from_rgb(13, 15, 18);
-pub const SURFACE: Color32 = Color32::from_rgb(34, 37, 43);
-pub const CONTROL_SURFACE: Color32 = Color32::from_rgb(43, 47, 55);
-pub const BORDER: Color32 = Color32::from_rgb(75, 81, 93);
-pub const TEXT: Color32 = Color32::from_rgb(243, 245, 248);
-pub const MUTED: Color32 = Color32::from_rgb(181, 190, 203);
-pub const ACCENT: Color32 = Color32::from_rgb(255, 191, 119);
-pub const GREEN: Color32 = Color32::from_rgb(132, 199, 168);
-pub const RED: Color32 = Color32::from_rgb(255, 136, 128);
+mod palette;
+mod preferences;
+#[cfg(test)]
+mod tests;
+pub(crate) use preferences::Preferences;
+
+pub fn background_color() -> Color32 {
+    palette::current().background
+}
+pub fn sidebar_color() -> Color32 {
+    palette::current().sidebar
+}
+pub fn rail_color() -> Color32 {
+    palette::current().rail
+}
+pub fn surface_color() -> Color32 {
+    palette::current().surface
+}
+pub fn control_surface_color() -> Color32 {
+    palette::current().control_surface
+}
+pub fn border_color() -> Color32 {
+    palette::current().border
+}
+pub fn text_color() -> Color32 {
+    palette::current().text
+}
+pub fn muted_text_color() -> Color32 {
+    palette::current().muted
+}
+pub fn accent_color() -> Color32 {
+    palette::current().accent
+}
+pub fn success_color() -> Color32 {
+    palette::current().success
+}
+pub fn danger_color() -> Color32 {
+    palette::current().danger
+}
+pub fn selection_surface_color() -> Color32 {
+    palette::current().selection
+}
+
+pub(crate) fn apply_preferences(context: &egui::Context, preferences: Preferences) {
+    palette::set(palette::Palette::from_preferences(preferences));
+    apply_colors(context);
+}
 
 pub(crate) fn bold_font_family() -> egui::FontFamily {
     egui::FontFamily::Name("Segoe UI Bold".into())
 }
 
 pub fn apply_theme(context: &egui::Context) {
+    context.set_theme(egui::Theme::Dark);
+    palette::set(palette::Palette::from_preferences(Preferences::default()));
     let mut fonts = egui::FontDefinitions::default();
     let system_fonts = std::env::var_os("SystemRoot")
         .map(|directory| std::path::PathBuf::from(directory).join("Fonts"));
@@ -55,24 +93,31 @@ pub fn apply_theme(context: &egui::Context) {
     style
         .text_styles
         .insert(egui::TextStyle::Heading, egui::FontId::proportional(24.0));
-    style.visuals.panel_fill = BACKGROUND_COLOR;
-    style.visuals.window_fill = SURFACE;
+    context.set_style_of(egui::Theme::Dark, style);
+    apply_colors(context);
+}
+
+fn apply_colors(context: &egui::Context) {
+    context.set_theme(egui::Theme::Dark);
+    let mut style = (*context.style_of(egui::Theme::Dark)).clone();
+    style.visuals.panel_fill = background_color();
+    style.visuals.window_fill = surface_color();
     style.visuals.window_stroke = Stroke::NONE;
     style.visuals.window_corner_radius = egui::CornerRadius::same(14);
-    style.visuals.extreme_bg_color = CONTROL_SURFACE;
-    style.visuals.text_edit_bg_color = Some(CONTROL_SURFACE);
-    style.visuals.override_text_color = Some(TEXT);
-    style.visuals.selection.bg_fill = Color32::from_rgb(94, 63, 41);
-    style.visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    style.visuals.extreme_bg_color = control_surface_color();
+    style.visuals.text_edit_bg_color = Some(control_surface_color());
+    style.visuals.override_text_color = Some(text_color());
+    style.visuals.selection.bg_fill = selection_surface_color();
+    style.visuals.selection.stroke = Stroke::new(1.0, accent_color());
     style.visuals.slider_trailing_fill = true;
-    style.visuals.widgets.inactive.bg_fill = CONTROL_SURFACE;
+    style.visuals.widgets.inactive.bg_fill = control_surface_color();
     style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(8);
-    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(59, 66, 79);
+    style.visuals.widgets.hovered.bg_fill = palette::current().hovered;
     style.visuals.widgets.hovered.weak_bg_fill = style.visuals.widgets.hovered.bg_fill;
     style.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
     style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(8);
-    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0, accent_color());
     context.set_style_of(egui::Theme::Dark, style);
 }

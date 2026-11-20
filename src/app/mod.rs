@@ -77,6 +77,7 @@ pub(crate) struct Settings {
     reduced_motion: bool,
     #[serde(rename = "interface_scale_percent")]
     interface_scale: crate::ui::interface_scale::InterfaceScale,
+    appearance: crate::ui::theme::Preferences,
     chat_density: crate::ui::chat::layout::ChatDensity,
     panel_widths: crate::ui::panel_widths::PanelWidths,
     notification_sounds: crate::notification_sounds::NotificationPreferences,
@@ -132,6 +133,7 @@ impl Default for Settings {
             close_to_tray: false,
             reduced_motion: false,
             interface_scale: crate::ui::interface_scale::InterfaceScale::default(),
+            appearance: crate::ui::theme::Preferences::default(),
             chat_density: crate::ui::chat::layout::ChatDensity::default(),
             panel_widths: crate::ui::panel_widths::PanelWidths::default(),
             notification_sounds: crate::notification_sounds::NotificationPreferences::default(),
@@ -425,6 +427,7 @@ impl Campfire {
         mut window_preferences: crate::ui::window_preferences::WindowPreferences,
     ) -> Self {
         theme::apply_theme(&creation_context.egui_ctx);
+        theme::apply_preferences(&creation_context.egui_ctx, loaded_settings.value.appearance);
         let chat = chat::ChatState::new(paths.root.join("Media"));
         let history_storage = crate::history::HistoryStorage::new(paths.chats.clone());
         let history_retention = history_retention::HistoryRetentionState::load(&paths.settings);
