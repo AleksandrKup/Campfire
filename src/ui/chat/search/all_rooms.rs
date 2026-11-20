@@ -473,12 +473,10 @@ mod tests {
 
     #[test]
     fn journal_replacement_invalidates_page_context_and_a_late_worker_reply() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!(
-                "search-invalidation-{}",
-                crate::networking::room::random_id()
-            ));
+        let root = crate::storage::test_fixture_root().join(format!(
+            "search-invalidation-{}",
+            crate::networking::room::random_id()
+        ));
         std::fs::create_dir_all(&root).unwrap();
         let room = "d".repeat(64);
         let message: crate::networking::room::ChatMessage = serde_json::from_value(
@@ -534,9 +532,7 @@ mod tests {
         assert!(search.is_open());
         assert_eq!(search.query.text, "Старое");
         drop(search);
-        assert!(
-            root.starts_with(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"))
-        );
+        assert!(root.starts_with(crate::storage::test_fixture_root()));
         std::fs::remove_dir_all(root).unwrap();
     }
 

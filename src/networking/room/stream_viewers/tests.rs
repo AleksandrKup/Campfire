@@ -2,14 +2,11 @@ use super::*;
 use crate::networking::room::{
     Command, Event, Invite, Member, RoomHandle, random_id, start_automatically_approved_fixture,
 };
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 #[test]
 fn viewer_lists_follow_each_publisher_and_clear_on_unwatch_disconnect_and_stop() {
-    let fixture_parent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+    let fixture_parent = crate::storage::test_fixture_root();
     let root = fixture_parent.join(format!("stream-viewers-{}", random_id()));
     let profile = |name: &str| {
         let directory = root.join(name).join("DataCampfire/Settings");

@@ -121,8 +121,7 @@ mod tests {
 
     #[test]
     fn size_boundary_exports_a_restorable_copy_and_rejects_one_more_byte() -> Result<()> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        let root = crate::storage::test_fixture_root()
             .join(format!("backup-limit-{}", rand::random::<u64>()));
         let paths = DataPaths {
             settings: root.join("Settings"),
@@ -164,8 +163,7 @@ mod tests {
 
     #[test]
     fn encrypted_backup_recovers_profile_and_rejects_another_password() -> Result<()> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        let root = crate::storage::test_fixture_root()
             .join(format!("backup-test-{}", rand::random::<u64>()));
         let paths = DataPaths {
             settings: root.join("Settings"),

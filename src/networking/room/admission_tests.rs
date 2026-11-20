@@ -3,9 +3,8 @@ use super::{Command, Event, Invite, Member, Presence, RoomHandle, RoomMessage, r
 use std::{path::PathBuf, time::Duration};
 
 pub(super) fn directory(label: &str) -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("admission-{label}-{}", random_id()));
+    let root =
+        crate::storage::test_fixture_root().join(format!("admission-{label}-{}", random_id()));
     std::fs::create_dir_all(&root).unwrap();
     root
 }

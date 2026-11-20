@@ -57,12 +57,10 @@ fn history_retention_confirmation_ui_fixture() -> anyhow::Result<()> {
 }
 
 fn test_root() -> std::path::PathBuf {
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "retention-state-{}",
-            crate::networking::room::random_id()
-        ));
+    let root = crate::storage::test_fixture_root().join(format!(
+        "retention-state-{}",
+        crate::networking::room::random_id()
+    ));
     std::fs::create_dir_all(&root).unwrap();
     root
 }
@@ -98,7 +96,7 @@ fn unreadable_policy_and_failed_save_never_enable_session_cleanup() {
         RetentionPolicy::load(&valid_directory).unwrap().period,
         RetentionPeriod::SevenDays
     );
-    assert!(root.starts_with(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")));
+    assert!(root.starts_with(crate::storage::test_fixture_root()));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -136,7 +134,7 @@ fn live_history_cleanup_uses_receipt_times_and_discards_stale_reply_and_navigati
     assert!(chat.message_highlight.is_none());
     assert_eq!(chat.draft, "Черновик остаётся");
     drop(chat);
-    assert!(root.starts_with(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")));
+    assert!(root.starts_with(crate::storage::test_fixture_root()));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -191,9 +189,7 @@ fn changing_policy_preserves_committed_prunes_even_when_the_new_policy_cannot_be
         assert_eq!(chat.draft, "Сохранить черновик");
         assert!(search.is_open());
         drop((state, chat, search));
-        assert!(
-            root.starts_with(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"))
-        );
+        assert!(root.starts_with(crate::storage::test_fixture_root()));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

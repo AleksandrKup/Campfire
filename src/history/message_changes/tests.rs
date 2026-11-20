@@ -75,12 +75,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!(
-                "message-changes-{}",
-                crate::networking::room::random_id()
-            ));
+        let root = crate::storage::test_fixture_root().join(format!(
+            "message-changes-{}",
+            crate::networking::room::random_id()
+        ));
         fs::create_dir_all(root.join("Chats")).unwrap();
         Self {
             storage: HistoryStorage::new(root.join("Chats")),
@@ -105,10 +103,7 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        assert!(
-            self.root
-                .starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"))
-        );
+        assert!(self.root.starts_with(crate::storage::test_fixture_root()));
         fs::remove_dir_all(&self.root).unwrap();
     }
 }

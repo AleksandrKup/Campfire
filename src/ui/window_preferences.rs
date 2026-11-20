@@ -203,12 +203,10 @@ mod tests {
 
     #[test]
     fn portable_geometry_roundtrip_and_corrupt_bounds() {
-        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!(
-                "window-test-{}",
-                crate::networking::room::random_id()
-            ));
+        let directory = crate::storage::test_fixture_root().join(format!(
+            "window-test-{}",
+            crate::networking::room::random_id()
+        ));
         std::fs::create_dir_all(&directory).unwrap();
         let geometry = WindowGeometry {
             normal_bounds: [-1400, 30, -200, 800],

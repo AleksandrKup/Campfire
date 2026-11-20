@@ -544,12 +544,10 @@ mod tests {
 
     #[test]
     fn bundled_packs_load_without_files_and_personal_packs_can_replace_images() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!(
-                "media-pack-test-{}",
-                crate::networking::room::random_id()
-            ));
+        let root = crate::storage::test_fixture_root().join(format!(
+            "media-pack-test-{}",
+            crate::networking::room::random_id()
+        ));
         let personal = root.join("DataCampfire/Media");
         let mut picker = ChatMediaPicker::new(personal.clone());
         picker.reload(MediaKind::Emoji);

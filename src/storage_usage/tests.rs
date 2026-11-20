@@ -4,12 +4,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!(
-                "storage-manager-{}",
-                crate::networking::room::random_id()
-            ));
+        let root = crate::storage::test_fixture_root().join(format!(
+            "storage-manager-{}",
+            crate::networking::room::random_id()
+        ));
         fs::create_dir_all(root.join("DataCampfire/Files/Received/attachment")).unwrap();
         Self { root }
     }

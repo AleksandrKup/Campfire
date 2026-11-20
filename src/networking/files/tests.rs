@@ -11,12 +11,10 @@ fn data_entries(directory: &std::path::Path) -> usize {
 }
 #[test]
 fn local_outgoing_preview_lookup_keeps_received_and_outgoing_separate_and_rejects_traversal() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "local-preview-{}",
-            crate::networking::room::random_id()
-        ));
+    let root = crate::storage::test_fixture_root().join(format!(
+        "local-preview-{}",
+        crate::networking::room::random_id()
+    ));
     let mut attachment = Attachment {
         id: "image".into(),
         name: "photo.png".into(),
@@ -56,12 +54,10 @@ async fn offline_integrity_check_detects_same_size_corruption_without_changing_f
     }
 }
 fn transfer_fixture(payload: &[u8]) -> (PathBuf, Attachment) {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "transfer-test-{}",
-            crate::networking::room::random_id()
-        ));
+    let root = crate::storage::test_fixture_root().join(format!(
+        "transfer-test-{}",
+        crate::networking::room::random_id()
+    ));
     let attachment = Attachment {
         id: crate::networking::room::random_id(),
         name: "fixture.bin".into(),
@@ -247,12 +243,10 @@ async fn corrupt_payload_never_becomes_a_downloaded_file() {
 }
 #[test]
 fn downloaded_attachment_is_found_after_restart() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "download-restore-test-{}",
-            crate::networking::room::random_id()
-        ));
+    let root = crate::storage::test_fixture_root().join(format!(
+        "download-restore-test-{}",
+        crate::networking::room::random_id()
+    ));
     let mut attachment = Attachment {
         id: "saved_attachment".into(),
         name: "notes.txt".into(),
@@ -272,12 +266,10 @@ fn downloaded_attachment_is_found_after_restart() {
 }
 #[tokio::test]
 async fn failed_snapshot_leaves_no_attachment_directory() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "files-test-{}",
-            crate::networking::room::random_id()
-        ));
+    let root = crate::storage::test_fixture_root().join(format!(
+        "files-test-{}",
+        crate::networking::room::random_id()
+    ));
     let registry = Registry::default();
 
     let result = prepare(root.join("missing.txt"), root.clone(), registry.clone()).await;
