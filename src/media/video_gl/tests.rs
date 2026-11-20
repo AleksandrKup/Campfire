@@ -56,7 +56,7 @@ impl eframe::App for HiddenFixture {
     }
 }
 
-pub(super) fn verify_native_presentation(gl: &glow::Context) -> Result<()> {
+fn verify_native_presentation(gl: &glow::Context) -> Result<()> {
     let size = Size::new(3840, 2160);
     thread::scope(|workers| {
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -166,23 +166,10 @@ fn present_test_frames(
             presentation_time += started.elapsed();
         } else {
             let top = read_pixel(gl, width / 2, height * 3 / 4);
-            if top[0].abs_diff(75) >= 8 {
-                // Read only our synthetic frame. A blocking download helps diagnose
-                // whether the source is black or cross-API submission is delayed.
-                let pixels = decoded.surface.to_i420()?;
-                let column = size.width as usize / 2;
-                let source_top =
-                    pixels.y()[size.width as usize * (size.height as usize / 4) + column];
-                let source_bottom =
-                    pixels.y()[size.width as usize * (size.height as usize * 3 / 4) + column];
-                renderer.paint(gl, &decoded);
-                unsafe { gl.finish() };
-                let after_download = read_pixel(gl, width / 2, height * 3 / 4);
-                anyhow::bail!(
-                    "First frame was not drawn correctly: {top:?}; source luma top={source_top}, bottom={source_bottom}; after diagnostic download={after_download:?}; native={}",
-                    renderer.native.is_some()
-                );
-            }
+            ensure!(
+                top[0].abs_diff(75) < 8,
+                "First frame was not drawn correctly: {top:?}"
+            );
         }
         presented_frames += 1;
         ensure!(

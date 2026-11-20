@@ -5,7 +5,6 @@ use std::{
     ffi::{CStr, c_char, c_void},
     mem::ManuallyDrop,
     num::NonZeroUsize,
-    time::{Duration, Instant},
 };
 use windows::{
     Win32::Graphics::{Direct3D11::*, Dxgi::Common::*},
@@ -69,13 +68,11 @@ struct VideoProcessor {
     size: Size,
     device: ID3D11Device,
     video_device: ID3D11VideoDevice,
-    device_context: ID3D11DeviceContext,
-    video_context: ID3D11VideoContext1,
+    context: ID3D11VideoContext1,
     formats: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
     output: ID3D11Texture2D,
     output_view: ID3D11VideoProcessorOutputView,
-    completion: ID3D11Query,
 }
 
 impl VideoProcessor {
@@ -83,8 +80,7 @@ impl VideoProcessor {
         let size = Size::new(source.width(), source.height());
         let device = source.device().clone();
         let video_device = device.cast::<ID3D11VideoDevice>()?;
-        let device_context = unsafe { device.GetImmediateContext()? };
-        let video_context = device_context.cast::<ID3D11VideoContext1>()?;
+        let context = unsafe { device.GetImmediateContext()? }.cast::<ID3D11VideoContext1>()?;
         let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             InputWidth: size.width,
@@ -127,32 +123,20 @@ impl VideoProcessor {
                 &view_description,
                 Some(&mut output_view),
             )?;
-            video_context.VideoProcessorSetOutputColorSpace1(
+            context.VideoProcessorSetOutputColorSpace1(
                 &processor,
                 DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
             );
-        }
-        let mut completion = None;
-        unsafe {
-            device.CreateQuery(
-                &D3D11_QUERY_DESC {
-                    Query: D3D11_QUERY_EVENT,
-                    MiscFlags: 0,
-                },
-                Some(&mut completion),
-            )?;
         }
         Ok(Self {
             size,
             device,
             video_device,
-            device_context,
-            video_context,
+            context,
             formats,
             processor,
             output,
             output_view: output_view.context("D3D11 did not create the video output view")?,
-            completion: completion.context("D3D11 did not create a conversion completion query")?,
         })
     }
 
@@ -175,7 +159,7 @@ impl VideoProcessor {
                 &description,
                 Some(&mut input_view),
             )?;
-            self.video_context
+            self.context
                 .VideoProcessorSetStreamColorSpace1(&self.processor, 0, input_color);
             let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
@@ -184,7 +168,7 @@ impl VideoProcessor {
                 )),
                 ..Default::default()
             };
-            let result = self.video_context.VideoProcessorBlt(
+            let result = self.context.VideoProcessorBlt(
                 &self.processor,
                 &self.output_view,
                 0,
@@ -192,35 +176,8 @@ impl VideoProcessor {
             );
             ManuallyDrop::drop(&mut stream.pInputSurface);
             result.context("Converting the D3D11 video texture")?;
-            // Video processing can finish after WGL has accepted the resource.
-            // Publish the write and confirm completion without downloading pixels.
-            self.device_context.End(&self.completion);
-            self.device_context.Flush();
         }
-        self.wait_for_conversion()
-    }
-
-    fn wait_for_conversion(&self) -> Result<()> {
-        let started = Instant::now();
-        loop {
-            let mut completed = 0u32;
-            unsafe {
-                self.device_context.GetData(
-                    &self.completion,
-                    Some((&mut completed as *mut u32).cast()),
-                    std::mem::size_of::<u32>() as u32,
-                    0,
-                )?;
-            }
-            if completed != 0 {
-                return Ok(());
-            }
-            ensure!(
-                started.elapsed() < Duration::from_secs(1),
-                "GPU не завершил подготовку видеокадра за 1 с"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        Ok(())
     }
 }
 
