@@ -780,6 +780,16 @@ pub(super) async fn run_room_service(
                         Err(error) => { let _ = events.send(Event::Status(error.to_string())); }
                     }
                 }
+                #[cfg(test)]
+                Some(Command::DisconnectFixturePeer { peer, completed }) => {
+                    let disconnected = if let Some((_, connection, _)) = peers.get(&peer) {
+                        connection.close(0u32.into(), b"fixture drops one mesh edge");
+                        true
+                    } else {
+                        false
+                    };
+                    let _ = completed.send(disconnected);
+                }
                 Some(Command::Stop) | None => break,
             },
             Some(incoming_connection) = endpoint.accept() => {

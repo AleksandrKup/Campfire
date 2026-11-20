@@ -13,8 +13,10 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         Self {
-            root: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("target")
+            root: crate::storage::DataPaths::initialize()
+                .unwrap()
+                .settings
+                .join("Diagnostics")
                 .join(format!("room-recovery-{}", super::random_id())),
         }
     }
@@ -26,11 +28,15 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        assert!(
-            self.root
-                .starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"))
-        );
-        let _ = std::fs::remove_dir_all(&self.root);
+        let allowed = crate::storage::DataPaths::initialize()
+            .unwrap()
+            .settings
+            .join("Diagnostics")
+            .canonicalize()
+            .unwrap();
+        let root = self.root.canonicalize().unwrap();
+        assert!(root != allowed && root.starts_with(&allowed));
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 fn connect(path: &Path, name: &str, invitation: Option<Invite>) -> RoomHandle {
@@ -227,4 +233,90 @@ fn admitted_peers_recover_after_individual_and_simultaneous_restarts_without_the
     stop(stranger);
     stop(first);
     stop(second);
+}
+
+#[test]
+fn surviving_mesh_recovers_one_dropped_edge_without_restarting_members() {
+    let fixture = Fixture::new();
+    let creator = connect(&fixture.settings("creator"), "Creator", None);
+    let (invitation, _) = ready(&creator);
+    let mut participants = Vec::new();
+    let mut identities = Vec::new();
+    for index in 0..3 {
+        let participant = connect(
+            &fixture.settings(&format!("participant-{index}")),
+            &format!("Participant {index}"),
+            Some(invitation.clone()),
+        );
+        let (_, identity) = ready(&participant);
+        approve(&creator, &identity);
+        participants.push(participant);
+        identities.push(identity);
+    }
+    members(&creator, 4);
+    for participant in &participants {
+        members(participant, 4);
+    }
+    stop(creator);
+    for participant in &participants {
+        members(participant, 3);
+        while participant.events.try_recv().is_ok() {}
+    }
+    super::tests::join_fixture_voice(&participants.iter().collect::<Vec<_>>());
+    let (completed, result) = std::sync::mpsc::channel();
+    participants[0]
+        .commands
+        .blocking_send(Command::DisconnectFixturePeer {
+            peer: identities[1].clone(),
+            completed,
+        })
+        .unwrap();
+    assert!(result.recv_timeout(Duration::from_secs(5)).unwrap());
+    // The same actor first reports the missing edge, then rediscovers it.
+    // Existing handles and signed admission remain in use throughout.
+    for participant in &participants[..2] {
+        members(participant, 2);
+        members(participant, 3);
+    }
+    message(
+        &participants[0],
+        &participants[1],
+        "Переподключение ребра без создателя",
+    );
+    message(
+        &participants[1],
+        &participants[0],
+        "Ответ после восстановления",
+    );
+    message(
+        &participants[2],
+        &participants[0],
+        "Третий участник остался доступен",
+    );
+    super::tests::join_fixture_voice(&participants.iter().collect::<Vec<_>>());
+    let packet = crate::media::voice_codec::VoiceEncoder::new()
+        .unwrap()
+        .encode(
+            crate::media::voice_codec::VoiceHeader {
+                session: 501,
+                sequence: 0,
+            },
+            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+        )
+        .unwrap();
+    for (sender, receiver) in [(0, 1), (1, 0)] {
+        participants[sender]
+            .audio
+            .blocking_send(packet.clone())
+            .unwrap();
+        let (author, received) = participants[receiver]
+            .audio_events
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(author, identities[sender]);
+        assert_eq!(received, packet);
+    }
+    for participant in participants {
+        stop(participant);
+    }
 }
