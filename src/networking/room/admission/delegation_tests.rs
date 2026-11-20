@@ -404,3 +404,51 @@ async fn revocation_and_regrant_while_approval_is_pending_requires_a_new_request
     );
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[tokio::test]
+async fn importing_another_organizer_identity_cannot_reuse_local_approvals_from_the_same_epoch() {
+    let (directory, creator, first, invite) = fixture();
+    let second = SecretKey::generate();
+    let admission = Admission::load(&directory, invite.clone(), first.clone()).unwrap();
+    let first_certificate = admission
+        .delegations
+        .set(&creator, first.public(), "First", true)
+        .unwrap();
+    let second_certificate = admission
+        .delegations
+        .set(&creator, second.public(), "Second", true)
+        .unwrap();
+    assert_eq!(
+        first_certificate.permission_epoch,
+        second_certificate.permission_epoch
+    );
+    let guest = Member {
+        structured_calls: true,
+        name: "Guest".into(),
+        address: SecretKey::generate().public().into(),
+        presence: super::super::Presence::default(),
+        contact: None,
+    };
+    {
+        let (internal, mut incoming) = mpsc::channel(8);
+        let attempt = admission.authorize(&guest, None, &invite, &internal);
+        tokio::pin!(attempt);
+        tokio::select! {
+            result = &mut attempt => panic!("Expected approval: {result:?}"),
+            event = incoming.recv() => {
+                let Some(InternalRoomEvent::AdmissionRequested { decision, .. }) = event else { panic!("Expected request") };
+                decision.send(true).unwrap();
+            }
+        }
+        attempt.await.unwrap().unwrap();
+    }
+    assert!(admission.has_approved(&guest.address.id));
+    drop(admission);
+    let restored = Admission::load(&directory, invite, second).unwrap();
+    assert!(restored.can_approve());
+    assert!(
+        !restored.has_approved(&guest.address.id),
+        "Approval belongs to a different organizer key"
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}

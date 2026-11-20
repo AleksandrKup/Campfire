@@ -135,7 +135,10 @@ impl Permit {
 #[serde(tag = "authority", rename_all = "snake_case")]
 enum ApprovalAuthority {
     Creator,
-    Organizer { permission_epoch: u64 },
+    Organizer {
+        issuer: PublicKey,
+        permission_epoch: u64,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -325,6 +328,7 @@ impl Admission {
             self.delegations
                 .active(self.identity.public())
                 .map(|certificate| ApprovalAuthority::Organizer {
+                    issuer: self.identity.public(),
                     permission_epoch: certificate.permission_epoch,
                 })
         } else {
@@ -500,6 +504,7 @@ impl Admission {
             ensure!(
                 authority
                     == ApprovalAuthority::Organizer {
+                        issuer: self.identity.public(),
                         permission_epoch: certificate.permission_epoch
                     },
                 "Полномочия допуска изменились"
