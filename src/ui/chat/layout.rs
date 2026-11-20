@@ -35,6 +35,7 @@ pub fn show_message(
     density: ChatDensity,
     message: &ChatMessage,
     can_reply: bool,
+    mention_names: &std::collections::HashMap<String, String>,
     draw_attachments: impl FnOnce(&mut egui::Ui),
 ) -> bool {
     let mut time = crate::ui::message_time::format_message_time(
@@ -64,7 +65,7 @@ pub fn show_message(
                         reply_requested = header(interface, &message.name, &time, can_reply);
                     });
                     if let Some(text) = text {
-                        show_text(interface, text, message.is_deleted());
+                        show_text(interface, text, message.is_deleted(), mention_names);
                     }
                     if !message.is_deleted() {
                         draw_attachments(interface);
@@ -78,11 +79,16 @@ pub fn show_message(
                 interface.horizontal_wrapped(|interface| {
                     reply_requested = header(interface, &message.name, &time, can_reply);
                     if let Some(inline_text) = text.filter(|text| !text.contains('\n')) {
-                        show_text(interface, inline_text, message.is_deleted());
+                        show_text(interface, inline_text, message.is_deleted(), mention_names);
                     }
                 });
                 if let Some(multiline_text) = text.filter(|text| text.contains('\n')) {
-                    show_text(interface, multiline_text, message.is_deleted());
+                    show_text(
+                        interface,
+                        multiline_text,
+                        message.is_deleted(),
+                        mention_names,
+                    );
                 }
                 if !message.is_deleted() {
                     draw_attachments(interface);
@@ -93,7 +99,12 @@ pub fn show_message(
     reply_requested
 }
 
-fn show_text(interface: &mut egui::Ui, text: &str, deleted: bool) {
+fn show_text(
+    interface: &mut egui::Ui,
+    text: &str,
+    deleted: bool,
+    mention_names: &std::collections::HashMap<String, String>,
+) {
     if deleted {
         interface.label(
             RichText::new(text)
@@ -101,7 +112,7 @@ fn show_text(interface: &mut egui::Ui, text: &str, deleted: bool) {
                 .color(theme::muted_text_color()),
         );
     } else {
-        formatting::show(interface, text);
+        formatting::show_with_mentions(interface, text, mention_names);
     }
 }
 

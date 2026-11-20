@@ -49,6 +49,7 @@ impl Campfire {
             .cloned()
             .collect();
         let mut close = false;
+        let mention_names = self.mention_names();
         let modal = egui::Modal::new(egui::Id::new("pinned_messages"))
             .frame(
                 egui::Frame::new()
@@ -82,7 +83,13 @@ impl Campfire {
                                         ))
                                         .strong(),
                                     );
-                                    let preview: String = message.text.chars().take(240).collect();
+                                    let preview: String = crate::chat::mentions::display_text(
+                                        &message.text,
+                                        &mention_names,
+                                    )
+                                    .chars()
+                                    .take(240)
+                                    .collect();
                                     if !preview.is_empty() {
                                         interface.label(preview);
                                     }

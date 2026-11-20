@@ -14,6 +14,7 @@ mod history_retention;
 mod invitations;
 mod layout;
 mod lifecycle;
+mod mentions;
 mod message_changes;
 mod navigation;
 mod people;

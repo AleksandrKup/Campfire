@@ -22,6 +22,7 @@ pub(super) struct ChatState {
         HashMap<String, Arc<crate::networking::files::progress::TransferProgress>>,
     pub(super) file_verifications: HashMap<String, crate::ui::file_transfer::VerificationStatus>,
     pub(super) draft: String,
+    pub(super) mention_query: String,
     pub(super) reply_to: Option<crate::chat::replies::ReplyReference>,
     pub(super) media_picker: crate::ui::chat::media::ChatMediaPicker,
     pub(super) history_search: crate::ui::chat::search::ChatSearch,
@@ -107,6 +108,7 @@ impl ChatState {
             downloads: HashMap::new(),
             file_verifications: HashMap::new(),
             draft: String::new(),
+            mention_query: String::new(),
             reply_to: None,
             media_picker: crate::ui::chat::media::ChatMediaPicker::new(media_directory),
             history_search: crate::ui::chat::search::ChatSearch::default(),
@@ -131,6 +133,7 @@ impl ChatState {
     }
 
     pub(super) fn close_room(&mut self) {
+        self.mention_query.clear();
         self.pinned_messages_open = false;
         self.attachments.reset_room();
         self.media_picker.reset_room();
@@ -189,6 +192,7 @@ impl Campfire {
     }
 
     pub(super) fn draw_chat(&mut self, interface: &mut egui::Ui) {
+        let mention_names = self.mention_names();
         egui::Panel::bottom("composer")
             .frame(egui::Frame::new().fill(background_color()).inner_margin(9))
             .show(interface, |interface| {
@@ -224,24 +228,26 @@ impl Campfire {
                             {
                                 self.actions.push(Action::Attach);
                             }
-                            let tools_width = 3.0 * (34.0 + interface.spacing().item_spacing.x);
+                            let tools_width = 4.0 * (34.0 + interface.spacing().item_spacing.x);
                             let editor_width =
                                 (interface.available_width() - tools_width).max(80.0);
-                            let response = interface
+                            let mut editor = interface
                                 .add_enabled_ui(room_ready, |interface| {
-                                    interface.add(controls::message_editor(
-                                        &mut self.chat.draft,
-                                        editor_width,
-                                    ))
+                                    controls::message_editor(&mut self.chat.draft, editor_width)
+                                        .show(interface)
                                 })
                                 .inner;
+                            let response = editor.response.clone();
                             if response.changed() {
                                 self.remember_draft();
                             }
+                            let mention_inserted =
+                                room_ready && self.draw_mention_picker(interface, &mut editor);
                             let can_send = room_ready
                                 && (!self.chat.draft.trim().is_empty()
                                     || self.chat.media_picker.selected().is_some());
                             if can_send
+                                && !mention_inserted
                                 && response.has_focus()
                                 && interface.input(|input| {
                                     input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
@@ -322,9 +328,13 @@ impl Campfire {
                     let highlight = self.chat.message_highlight.as_ref().is_some_and(|(key, time)| {
                         key.matches(message) && time.elapsed() < Duration::from_secs(6)
                     });
+                    let mentioned = message.author != self.room.own_id && !message.is_deleted()
+                        && crate::chat::mentions::addresses(&message.text, &self.room.own_id);
                     let row = interface.push_id((&message.author, &message.id), |interface| egui::Frame::new()
                         .fill(if highlight {
                             Color32::from_rgb(59, 48, 31)
+                        } else if mentioned {
+                            theme::selection_surface_color()
                         } else {
                             Color32::TRANSPARENT
                         })
@@ -349,6 +359,7 @@ impl Campfire {
                                 self.settings.chat_density,
                                 message,
                                 can_reply && !message.is_deleted(),
+                                &mention_names,
                                 |interface| {
                                     if let Some(media) = &message.media {
                                         self.chat.media_picker.show_message(interface, &crate::chat::MessageKey::from(message), media);

@@ -24,12 +24,18 @@ impl Campfire {
     }
 
     pub(super) fn notify_message(&mut self, message: &crate::networking::room::ChatMessage) {
-        if message.text.trim().is_empty() && message.attachment.is_none() && message.media.is_none()
+        if message.is_deleted()
+            || (message.text.trim().is_empty()
+                && message.attachment.is_none()
+                && message.media.is_none())
         {
             return;
         }
         let content: String = if !message.text.is_empty() {
-            message.text.chars().take(180).collect()
+            crate::chat::mentions::display_text(&message.text, &self.mention_names())
+                .chars()
+                .take(180)
+                .collect()
         } else if message.attachment.is_some() {
             "Отправлен файл".into()
         } else {
@@ -37,7 +43,11 @@ impl Campfire {
         };
         let name: String = message.name.chars().take(40).collect();
         self.notify_desktop(
-            Kind::Message,
+            if crate::chat::mentions::addresses(&message.text, &self.room.own_id) {
+                Kind::Mention
+            } else {
+                Kind::Message
+            },
             &format!("{name}: {content}"),
             message.author == self.room.own_id,
         );

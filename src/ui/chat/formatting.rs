@@ -124,11 +124,19 @@ fn message_blocks(message: &str) -> Option<Vec<MessageBlock<'_>>> {
 }
 
 pub(crate) fn show(interface: &mut egui::Ui, text: &str) {
+    show_with_mentions(interface, text, &std::collections::HashMap::new());
+}
+
+pub(crate) fn show_with_mentions(
+    interface: &mut egui::Ui,
+    text: &str,
+    mention_names: &std::collections::HashMap<String, String>,
+) {
     if !text
         .bytes()
         .any(|byte| matches!(byte, b'*' | b'_' | b'~' | b'`'))
     {
-        interface.label(text);
+        interface.label(crate::chat::mentions::display_text(text, mention_names));
         return;
     }
     let Some(blocks) = message_blocks(text) else {
@@ -140,7 +148,12 @@ pub(crate) fn show(interface: &mut egui::Ui, text: &str) {
             MessageBlock::Text(spans) => {
                 let mut job = LayoutJob::default();
                 for span in spans {
-                    let mut rich = RichText::new(span.text.as_ref());
+                    let rendered = if span.code {
+                        span.text.to_string()
+                    } else {
+                        crate::chat::mentions::display_text(span.text.as_ref(), mention_names)
+                    };
+                    let mut rich = RichText::new(rendered);
                     if span.code {
                         rich = rich.code().monospace();
                     } else if span.formatting.strong > 0 {
@@ -197,6 +210,36 @@ fn show_code(interface: &mut egui::Ui, language: &str, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rendered_mentions_use_the_current_name_but_inline_code_keeps_the_literal_token() {
+        let identity = "ab".repeat(32);
+        let names = std::collections::HashMap::from([(identity.clone(), "Player".into())]);
+        let context = egui::Context::default();
+        theme::apply_theme(&context);
+        let mut output = context.run_ui(egui::RawInput::default(), |interface| {
+            show_with_mentions(
+                interface,
+                &format!("**<@{identity}>** `<@{identity}>`"),
+                &names,
+            );
+        });
+        let rendered: String = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    Some(text.galley.job.text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        output.textures_delta.clear();
+        assert!(rendered.contains("@Player"), "{rendered}");
+        assert!(rendered.contains(&format!("<@{identity}>")), "{rendered}");
+    }
 
     #[test]
     fn styled_unicode_and_inline_code_preserve_unrecognized_syntax() {
