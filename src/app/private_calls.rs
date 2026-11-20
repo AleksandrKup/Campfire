@@ -165,4 +165,36 @@ mod tests {
             now + Duration::from_secs(62)
         ));
     }
+    #[test]
+    fn a_private_invitation_can_offer_a_voice_move_without_replacing_an_unanswered_call() {
+        use super::super::calls::{CallState, IncomingCall};
+        let mut state = CallState::new();
+        state.in_voice = true;
+        assert!(state.busy_for_incoming(false));
+        assert!(!state.busy_for_incoming(true));
+        let target = CallTarget::Contact("synthetic-friend".into());
+        state.outgoing_calls.start(
+            target,
+            "Friend".into(),
+            room::random_id(),
+            Instant::now(),
+            None,
+        );
+        assert!(state.busy_for_incoming(true));
+        state.outgoing_calls.entries.clear();
+        state.incoming_call = Some(IncomingCall {
+            name: "Waiting friend".into(),
+            voice_channel: VoiceChannel::General,
+            invite: None,
+            target: CallTarget::RoomPeer("synthetic-peer".into()),
+            call_id: Some(room::random_id()),
+            expires: Instant::now() + Duration::from_secs(30),
+        });
+        assert!(state.busy_for_incoming(true));
+        state.incoming_call = None;
+        assert!(!state.busy_for_incoming(true));
+    }
 }
+
+#[cfg(test)]
+mod ui_fixture;

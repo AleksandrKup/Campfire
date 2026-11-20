@@ -31,6 +31,16 @@ pub(super) struct CallState {
 }
 
 impl CallState {
+    pub(super) fn busy_for_incoming(&self, private_invitation: bool) -> bool {
+        (self.in_voice && !private_invitation)
+            || self.incoming_call.is_some()
+            || self
+                .outgoing_calls
+                .entries
+                .values()
+                .any(|call| call.phase.active())
+    }
+
     pub(super) fn new() -> Self {
         Self {
             selection: None,
@@ -289,15 +299,7 @@ impl Campfire {
         let private_invitation = invite
             .as_ref()
             .is_some_and(|invite| invite.private_call_members.is_some());
-        if (self.call.in_voice && !private_invitation)
-            || self.call.incoming_call.is_some()
-            || self
-                .call
-                .outgoing_calls
-                .entries
-                .values()
-                .any(|call| call.phase.active())
-        {
+        if self.call.busy_for_incoming(private_invitation) {
             let _ = self.send_call_outcome(&target, call_id, CallOutcome::Busy);
             return;
         }
