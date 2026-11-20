@@ -480,7 +480,7 @@ impl Campfire {
                                 });
                             }
                             if let Some(room_id) = &self.room.id {
-                                if room_creator {
+                                if room_creator && self.chat.history_room.as_deref() == Some(room_id.as_str()) {
                                     let pinned = self.room.shared_pins.iter().any(|pin| pin.key == key && pin.pinned);
                                     if interface.button(if pinned { "Снять общее закрепление" } else { "Закрепить для комнаты" }).clicked() {
                                         self.actions.push(Action::SetSharedPin {room_id: room_id.clone(), key: key.clone(), pinned: !pinned});

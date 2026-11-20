@@ -126,6 +126,7 @@ impl Campfire {
                     } => {
                         anyhow::ensure!(
                             self.room.id.as_deref() == Some(room_id.as_str())
+                                && self.chat.history_room.as_deref() == Some(room_id.as_str())
                                 && self.is_room_creator(),
                             "Общие закрепления изменяет создатель текущей комнаты"
                         );
