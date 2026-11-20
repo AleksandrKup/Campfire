@@ -230,19 +230,7 @@ impl Campfire {
                         self.settings.show_call_chat = !self.settings.show_call_chat;
                         self.save_settings();
                     }
-                    Action::Attach => {
-                        if let Some(paths) = rfd::FileDialog::new()
-                            .set_title("Выбрать файлы для сообщения")
-                            .pick_files()
-                            && let Some(room_id) = &self.room.id
-                            && self.room.handle.is_some()
-                            && let Err(error) = self
-                                .file_drop
-                                .select(paths, (room_id, &self.room.name, self.chat.channel))
-                        {
-                            self.status = error;
-                        }
-                    }
+                    Action::Attach => self.choose_attachments(context)?,
                     Action::Send => self.send_message(),
                     Action::MarkRoomRead(room_id) => self.mark_room_read(&room_id),
                     Action::MarkChannelRead { room_id, channel } => {

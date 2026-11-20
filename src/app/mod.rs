@@ -1,4 +1,5 @@
 mod actions;
+mod attachment_picker;
 mod call_layout;
 mod call_selection;
 mod call_view;
@@ -414,6 +415,7 @@ pub struct Campfire {
     output_devices: crate::media::audio::DeviceList,
     actions: Vec<Action>,
     file_drop: crate::file_drop::FileDrop,
+    attachment_picker: attachment_picker::AttachmentPicker,
     profile_card: Option<crate::ui::profile_card::ProfileCard>,
     room_dialog: bool,
     room_entry: RoomEntry,
@@ -589,6 +591,7 @@ impl Campfire {
             output_devices,
             actions: vec![],
             file_drop: crate::file_drop::FileDrop::default(),
+            attachment_picker: Default::default(),
             profile_card: None,
             room_dialog: false,
             room_entry: RoomEntry::default(),
