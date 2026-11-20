@@ -14,6 +14,8 @@ pub struct Invite {
     pub validity: super::invitations::InvitationValidity,
     pub version: u8,
     pub host: EndpointAddr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) admission_seed: Option<EndpointAddr>,
     pub secret: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
@@ -28,6 +30,12 @@ impl Invite {
         ensure!(
             self.version == 2 && self.secret.len() == 43,
             "Приглашение устарело или повреждено. Создайте новую комнату"
+        );
+        ensure!(
+            self.admission_seed
+                .as_ref()
+                .is_none_or(|seed| self.private_call_members.is_none() && seed.addrs.len() <= 16),
+            "Некорректный маршрут через организатора"
         );
         self.validate_private_call_members()?;
         self.validate_signature()
@@ -177,6 +185,8 @@ pub struct ChatMessage {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum RoomMessage {
+    AdmissionDelegations(Vec<super::AdmissionDelegation>),
+    AdmissionAuthorityRejected(super::AdmissionDelegation),
     SharedPins(Vec<super::SharedPin>),
     AccessDecision(super::AccessDecision),
     AccessRevoked(super::AccessDecision),
@@ -186,11 +196,13 @@ pub(super) enum RoomMessage {
     InvitationUpdated(Invite),
     SecureHello {
         #[serde(default)]
+        admission_delegations: Vec<super::AdmissionDelegation>,
+        #[serde(default)]
         access_decisions: Vec<super::AccessDecision>,
         invitation: Box<Invite>,
         member: Member,
         permit: Option<super::admission::Permit>,
-        grant: Option<super::admission::Permit>,
+        grant: Option<Box<super::admission::Permit>>,
     },
     Roster(Vec<Member>),
     Text(ChatMessage),

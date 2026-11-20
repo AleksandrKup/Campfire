@@ -246,6 +246,7 @@ fn real_quic_revocation_disconnects_the_key_rejects_its_old_permit_and_allows_a_
             room::protocol::write_wire(
                 &mut sender,
                 &RoomMessage::SecureHello {
+                    admission_delegations: Vec::new(),
                     access_decisions: Vec::new(),
                     invitation: Box::new(invite.clone()),
                     member: Member {
@@ -341,6 +342,7 @@ fn real_quic_revocation_disconnects_the_key_rejects_its_old_permit_and_allows_a_
             room::protocol::write_wire(
                 &mut sender,
                 &RoomMessage::SecureHello {
+                    admission_delegations: Vec::new(),
                     access_decisions: vec![old_restoration.clone()],
                     invitation: Box::new(invite.clone()),
                     member: Member {
