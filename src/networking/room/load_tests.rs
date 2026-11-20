@@ -1,5 +1,6 @@
 use super::start_automatically_approved_fixture as start;
 use super::*;
+mod resource_soak;
 use std::{
     collections::HashSet,
     path::PathBuf,
