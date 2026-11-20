@@ -112,10 +112,10 @@ pub(super) unsafe fn handle_message(
     if parameter.0 == 0 {
         return None;
     }
-    let scale = context.pixels_per_point();
     if message == WM_MEASUREITEM {
         let item = unsafe { &mut *(parameter.0 as *mut MEASUREITEMSTRUCT) };
         if item.CtlType == ODT_MENU && item.itemData == ITEM_MARKER {
+            let scale = context.pixels_per_point();
             item.itemWidth = (268.0 * scale).round() as u32;
             item.itemHeight = (if item.itemID == 4 { 10.0 } else { 40.0 } * scale).round() as u32;
             return Some(LRESULT(1));
@@ -123,6 +123,7 @@ pub(super) unsafe fn handle_message(
     } else if message == WM_DRAWITEM {
         let item = unsafe { &*(parameter.0 as *const DRAWITEMSTRUCT) };
         if item.CtlType == ODT_MENU && item.itemData == ITEM_MARKER {
+            let scale = context.pixels_per_point();
             unsafe {
                 draw_item(item, scale);
             }
@@ -220,5 +221,59 @@ unsafe fn draw_item(item: &DRAWITEMSTRUCT, scale: f32) {
         }
         let _ = RestoreDC(item.hDC, saved);
         let _ = DeleteObject(font.into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc, time::Duration};
+
+    #[test]
+    fn unrelated_window_messages_do_not_reenter_the_locked_egui_context() {
+        let (completion_sender, completion_receiver) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let context = egui::Context::default();
+            context.input_mut(|_| {
+                // LPARAM is not a pointer for arbitrary Windows messages.
+                assert!(unsafe { handle_message(WM_SIZE, LPARAM(1), &context) }.is_none());
+                assert!(unsafe { handle_message(WM_MEASUREITEM, LPARAM(0), &context) }.is_none());
+                let mut measurement = MEASUREITEMSTRUCT {
+                    CtlType: ODT_MENU,
+                    itemData: ITEM_MARKER + 1,
+                    ..Default::default()
+                };
+                assert!(
+                    unsafe {
+                        handle_message(
+                            WM_MEASUREITEM,
+                            LPARAM((&mut measurement as *mut MEASUREITEMSTRUCT) as isize),
+                            &context,
+                        )
+                    }
+                    .is_none()
+                );
+                let drawing = DRAWITEMSTRUCT {
+                    CtlType: ODT_MENU,
+                    itemData: ITEM_MARKER + 1,
+                    ..Default::default()
+                };
+                assert!(
+                    unsafe {
+                        handle_message(
+                            WM_DRAWITEM,
+                            LPARAM((&drawing as *const DRAWITEMSTRUCT) as isize),
+                            &context,
+                        )
+                    }
+                    .is_none()
+                );
+            });
+            completion_sender.send(()).unwrap();
+        });
+        completion_receiver
+            .recv_timeout(Duration::from_secs(3))
+            .expect("Unrelated window messages tried to lock the egui context again");
+        worker.join().unwrap();
     }
 }
