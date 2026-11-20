@@ -108,5 +108,5 @@ fn native_registration_rejects_conflicts_routes_current_bindings_and_releases_on
     assert!(contender.errors.is_empty());
     assert_eq!(contender.state.active.get()[0], Some(binding));
     contender.configure(&Preferences::default(), None);
-    assert_eq!(contender.state.active.get(), [None; 4]);
+    assert_eq!(contender.state.active.get(), [None; ACTION_COUNT]);
 }

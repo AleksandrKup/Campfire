@@ -3,7 +3,7 @@ param(
     [ValidateSet(1, 2)][int]$Slot = 1,
     [string]$TargetDirectory,
     [ValidateSet('debug', 'release')][string]$BuildProfile = 'debug',
-    [ValidateSet('standard', 'attachments', 'gallery', 'admission', 'invitations', 'tiles', 'history', 'import', 'people', 'retention', 'unread', 'message-changes', 'reactions', 'global-keys', 'storage', 'stream-window')][string]$Scenario = 'standard',
+    [ValidateSet('standard', 'attachments', 'gallery', 'admission', 'invitations', 'tiles', 'history', 'import', 'people', 'retention', 'unread', 'message-changes', 'reactions', 'global-keys', 'storage', 'stream-window', 'overlay')][string]$Scenario = 'standard',
     [switch]$Wait
 )
 $ErrorActionPreference = 'Stop'
@@ -22,6 +22,7 @@ $testName = switch ($Scenario) {
     'message-changes' { 'app::message_changes::tests::message_changes_ui_fixture' }
     'reactions' { 'app::reactions::ui_fixture::message_reactions_ui_fixture' }
     'stream-window' { 'app::stream_window::tests::detached_stream_window_ui_fixture' }
+    'overlay' { 'app::game_overlay::tests::game_overlay_ui_fixture' }
     'global-keys' { 'app::shortcuts::tests::hidden_window_global_audio_shortcuts_ui_fixture' }
     default { 'isolated_portable_ui_fixture' }
 }

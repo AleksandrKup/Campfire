@@ -26,6 +26,7 @@ impl Campfire {
                 GlobalAction::Deafen => self.toggle_output(),
                 GlobalAction::Fullscreen => self.actions.push(Action::ToggleFull),
                 GlobalAction::Chat => self.actions.push(Action::ToggleCallChat),
+                GlobalAction::Overlay => self.toggle_game_overlay(),
             }
         }
     }

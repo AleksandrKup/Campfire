@@ -4,6 +4,7 @@ pub(crate) mod controls;
 pub(crate) mod file_transfer;
 pub(crate) mod friend_views;
 pub(crate) mod fullscreen_controls;
+pub(crate) mod game_overlay;
 pub(crate) mod interface_scale;
 pub(crate) mod message_time;
 pub(crate) mod motion;
