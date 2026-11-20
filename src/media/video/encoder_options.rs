@@ -37,7 +37,9 @@ pub(crate) struct Adapter {
 }
 
 pub(crate) fn adapters() -> anyhow::Result<Vec<Adapter>> {
-    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ERROR_NOT_FOUND, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIFactory1,
+    };
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }?;
     let mut result = Vec::new();
     for index in 0..64 {

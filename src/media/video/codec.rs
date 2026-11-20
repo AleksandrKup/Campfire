@@ -67,9 +67,11 @@ impl VideoEncoder {
     }
     pub fn encode(&mut self, frame: &Frame) -> Result<Vec<Bytes>> {
         let backend = self.inner.name().to_owned();
-        let output = self.inner.encode(frame).with_context(|| format!(
-            "Ошибка кодировщика {backend}. Можно выбрать другой режим в настройках трансляции"
-        ))?;
+        let output = self.inner.encode(frame).with_context(|| {
+            format!(
+                "Ошибка кодировщика {backend}. Можно выбрать другой режим в настройках трансляции"
+            )
+        })?;
         self.pack(output)
     }
     pub(crate) fn set_bitrate(&mut self, bits_per_second: u64) -> Result<()> {
