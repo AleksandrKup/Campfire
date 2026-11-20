@@ -317,6 +317,9 @@ impl Campfire {
             interface.checkbox(&mut preferences.enabled, "Показывать уведомления Windows");
             interface.add_enabled_ui(preferences.enabled, |interface| {
                 interface.checkbox(&mut preferences.messages, "Новые сообщения");
+                interface.add_enabled_ui(preferences.messages, |interface| {
+                    interface.checkbox(&mut preferences.mentions_only, "Только упоминания меня");
+                });
                 interface.checkbox(&mut preferences.calls, "Входящие звонки");
                 interface.checkbox(&mut preferences.show_content, "Показывать имена и текст");
             });

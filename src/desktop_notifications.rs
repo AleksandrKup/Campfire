@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 pub(crate) struct Preferences {
     pub enabled: bool,
     pub messages: bool,
+    pub mentions_only: bool,
     pub calls: bool,
     pub show_content: bool,
 }
@@ -15,6 +16,7 @@ impl Default for Preferences {
         Self {
             enabled: false,
             messages: true,
+            mentions_only: false,
             calls: true,
             show_content: false,
         }
@@ -24,6 +26,7 @@ impl Default for Preferences {
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
     Message,
+    Mention,
     Call,
 }
 
@@ -37,6 +40,7 @@ pub(crate) struct Delivery {
 pub(crate) struct Notifications {
     visible: bool,
     last_message: Option<Instant>,
+    last_mention: Option<Instant>,
     last_call: Option<Instant>,
 }
 
@@ -62,9 +66,14 @@ impl Notifications {
         }
         let (enabled, previous, generic) = match kind {
             Kind::Message => (
-                preferences.messages,
+                preferences.messages && !preferences.mentions_only,
                 &mut self.last_message,
                 "Новое сообщение в Campfire",
+            ),
+            Kind::Mention => (
+                preferences.messages,
+                &mut self.last_mention,
+                "Вас упомянули в Campfire",
             ),
             Kind::Call => (
                 preferences.calls,
@@ -96,6 +105,83 @@ impl Notifications {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mention_delivery_respects_privacy_dnd_and_opt_in_and_has_its_own_rate_limit() {
+        let now = Instant::now();
+        let mut notifications = Notifications::default();
+        let mut preferences = Preferences {
+            enabled: true,
+            mentions_only: true,
+            ..Default::default()
+        };
+        assert!(
+            notifications
+                .prepare(
+                    preferences,
+                    Kind::Message,
+                    background(),
+                    "Private content",
+                    now
+                )
+                .is_none()
+        );
+        for delivery in [
+            Delivery {
+                do_not_disturb: true,
+                ..background()
+            },
+            Delivery {
+                own_message: true,
+                ..background()
+            },
+            Delivery {
+                focused: true,
+                ..background()
+            },
+        ] {
+            assert!(
+                notifications
+                    .prepare(preferences, Kind::Mention, delivery, "Private content", now)
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            notifications
+                .prepare(
+                    preferences,
+                    Kind::Mention,
+                    background(),
+                    "Private content",
+                    now
+                )
+                .as_deref(),
+            Some("Вас упомянули в Campfire")
+        );
+        assert!(
+            notifications
+                .prepare(
+                    preferences,
+                    Kind::Mention,
+                    background(),
+                    "Private content",
+                    now
+                )
+                .is_none()
+        );
+        preferences.enabled = false;
+        assert!(
+            notifications
+                .prepare(
+                    preferences,
+                    Kind::Mention,
+                    background(),
+                    "Private content",
+                    now + Duration::from_secs(10)
+                )
+                .is_none()
+        );
+    }
     fn background() -> Delivery {
         Delivery {
             focused: false,

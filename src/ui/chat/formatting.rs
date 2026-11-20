@@ -124,11 +124,19 @@ fn message_blocks(message: &str) -> Option<Vec<MessageBlock<'_>>> {
 }
 
 pub(crate) fn show(interface: &mut egui::Ui, text: &str) {
+    show_with_mentions(interface, text, &std::collections::HashMap::new());
+}
+
+pub(crate) fn show_with_mentions(
+    interface: &mut egui::Ui,
+    text: &str,
+    mention_names: &std::collections::HashMap<String, String>,
+) {
     if !text
         .bytes()
         .any(|byte| matches!(byte, b'*' | b'_' | b'~' | b'`'))
     {
-        interface.label(text);
+        interface.label(crate::chat::mentions::display_text(text, mention_names));
         return;
     }
     let Some(blocks) = message_blocks(text) else {
@@ -140,7 +148,12 @@ pub(crate) fn show(interface: &mut egui::Ui, text: &str) {
             MessageBlock::Text(spans) => {
                 let mut job = LayoutJob::default();
                 for span in spans {
-                    let mut rich = RichText::new(span.text.as_ref());
+                    let rendered = if span.code {
+                        span.text.to_string()
+                    } else {
+                        crate::chat::mentions::display_text(span.text.as_ref(), mention_names)
+                    };
+                    let mut rich = RichText::new(rendered);
                     if span.code {
                         rich = rich.code().monospace();
                     } else if span.formatting.strong > 0 {
