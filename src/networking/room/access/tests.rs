@@ -240,7 +240,7 @@ fn real_quic_revocation_disconnects_the_key_rejects_its_old_permit_and_allows_a_
             .bind()
             .await
             .unwrap();
-        for address in [invite.host.clone(), neighbor_address] {
+        for address in [invite.host.clone(), neighbor_address.clone()] {
             let connection = attacker.connect(address, room::ALPN).await.unwrap();
             let (mut sender, mut receiver) = connection.open_bi().await.unwrap();
             room::protocol::write_wire(
@@ -289,6 +289,10 @@ fn real_quic_revocation_disconnects_the_key_rejects_its_old_permit_and_allows_a_
             |event| matches!(event, Event::MemberAccess(decisions) if decisions.iter().any(|decision| decision.member == guest_key && !decision.revoked && decision.generation == 2)),
         );
     }
+    let old_restoration = AccessStore::load(&root.join("host"), &invite)
+        .unwrap()
+        .decision(guest_key)
+        .unwrap();
     let restored = room::start(
         root.join("guest"),
         "Guest restored".into(),
@@ -304,10 +308,73 @@ fn real_quic_revocation_disconnects_the_key_rejects_its_old_permit_and_allows_a_
             .unwrap()
             .is_revoked(guest_key)
     );
-    for handle in [&host, &neighbor, &restored] {
+    host.commands
+        .blocking_send(Command::SetMemberAccess {
+            member: guest_key,
+            revoked: true,
+        })
+        .unwrap();
+    for handle in [&host, &neighbor] {
+        event_matching(
+            handle,
+            |event| matches!(event, Event::MemberAccess(decisions) if decisions.iter().any(|decision| decision.member == guest_key && decision.revoked && decision.generation == 3)),
+        );
+    }
+    event_matching(&restored, |event| matches!(event, Event::AccessRevoked));
+    restored.stop_and_wait().unwrap();
+    let identity = SecretKey::from_bytes(
+        &std::fs::read(root.join("guest/identity.key"))
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let attacker = room::loopback_endpoint_builder()
+            .unwrap()
+            .secret_key(identity)
+            .bind()
+            .await
+            .unwrap();
+        for address in [invite.host.clone(), neighbor_address] {
+            let connection = attacker.connect(address, room::ALPN).await.unwrap();
+            let (mut sender, mut receiver) = connection.open_bi().await.unwrap();
+            room::protocol::write_wire(
+                &mut sender,
+                &RoomMessage::SecureHello {
+                    access_decisions: vec![old_restoration.clone()],
+                    invitation: Box::new(invite.clone()),
+                    member: Member {
+                        structured_calls: true,
+                        name: "Guest".into(),
+                        address: attacker.addr(),
+                        presence: Presence::default(),
+                        contact: None,
+                    },
+                    permit: Some(old_permit.clone()),
+                    grant: None,
+                },
+            )
+            .await
+            .unwrap();
+            let RoomMessage::AccessRevoked(decision) = tokio::time::timeout(
+                Duration::from_secs(4),
+                room::protocol::read_wire(&mut receiver),
+            )
+            .await
+            .unwrap()
+            .unwrap() else {
+                panic!("Stale restoration bypassed a newer revocation");
+            };
+            assert_eq!(decision.generation, 3);
+            assert!(decision.revoked);
+            connection.close(0u32.into(), b"done");
+        }
+        attacker.close().await;
+    });
+    for handle in [&host, &neighbor] {
         let _ = handle.commands.blocking_send(Command::Stop);
     }
-    for handle in [&host, &neighbor, &restored] {
+    for handle in [&host, &neighbor] {
         handle.stop_and_wait().unwrap();
     }
 }

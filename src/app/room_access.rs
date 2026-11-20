@@ -65,25 +65,30 @@ impl Campfire {
             if revoked.is_empty() {
                 interface.weak("Отозванных ключей нет");
             }
-            for decision in revoked {
-                interface.push_id(decision.member, |interface| {
-                    interface.strong(&decision.name);
-                    interface.add(
-                        egui::Label::new(
-                            egui::RichText::new(decision.member.to_string()).monospace(),
-                        )
-                        .wrap(),
-                    );
-                    if creator && interface.button("Восстановить вход для ключа").clicked()
-                    {
-                        self.actions.push(Action::SetMemberAccess {
-                            member: decision.member,
-                            revoked: false,
+            egui::ScrollArea::vertical()
+                .id_salt("revoked_room_members")
+                .max_height(220.0)
+                .show(interface, |interface| {
+                    for decision in revoked {
+                        interface.push_id(decision.member, |interface| {
+                            interface.strong(&decision.name);
+                            interface.add(
+                                egui::Label::new(
+                                    egui::RichText::new(decision.member.to_string()).monospace(),
+                                )
+                                .wrap(),
+                            );
+                            if creator && interface.button("Восстановить вход для ключа").clicked()
+                            {
+                                self.actions.push(Action::SetMemberAccess {
+                                    member: decision.member,
+                                    revoked: false,
+                                });
+                            }
+                            interface.separator();
                         });
                     }
-                    interface.separator();
                 });
-            }
         });
     }
 }

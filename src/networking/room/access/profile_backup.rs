@@ -56,9 +56,6 @@ pub(crate) fn export_profile_access(settings: &Path) -> Result<Vec<AccessDecisio
     let mut decisions = Vec::new();
     for entry in entries {
         let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let Some(room) = name.strip_suffix(".access.json") else {
@@ -70,6 +67,10 @@ pub(crate) fn export_profile_access(settings: &Path) -> Result<Vec<AccessDecisio
                     .bytes()
                     .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
             "Некорректное имя файла доступа"
+        );
+        ensure!(
+            entry.file_type()?.is_file(),
+            "Решение доступа должно находиться в обычном файле"
         );
         decisions.extend(read_access_file(&entry.path(), room)?);
     }
