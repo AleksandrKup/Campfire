@@ -3,7 +3,6 @@ use crate::{media::audio, networking::room};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{HashSet, VecDeque},
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -155,6 +154,11 @@ fn detector_rejects_silence_and_wrong_frequency() {
 fn peer_voice_probe() {
     run_peer().unwrap();
 }
+
+fn peer_profile(run: &str, role: &str) -> String {
+    format!("voice-{run}-{role}")
+}
+
 fn run_peer() -> Result<()> {
     let role = std::env::var("CAMPFIRE_PROBE_ROLE")?;
     ensure!(role == "initiator" || role == "responder", "Invalid role");
@@ -176,6 +180,11 @@ fn run_peer() -> Result<()> {
             "Voice probe binary was not built from the requested clean revision"
         );
     }
+    crate::validate_ui_fixture_directory()?;
+    ensure!(
+        std::env::var("CAMPFIRE_TEST_PROFILE").as_deref() == Ok(peer_profile(&run, &role).as_str()),
+        "Voice probe requires the isolated profile for its run and role"
+    );
     let local = std::env::var("CAMPFIRE_PROBE_LOCAL").is_ok_and(|s| s == "1");
     let settings = std::env::var("CAMPFIRE_PROBE_SETTINGS")?;
     let data: serde_json::Value = serde_json::from_slice(&std::fs::read(settings)?)?;
@@ -184,12 +193,10 @@ fn run_peer() -> Result<()> {
             .as_str()
             .context("Missing last_invite")?,
     )?;
-    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target/voice-probe")
-        .join(&run)
-        .join(&role);
-    std::fs::create_dir_all(directory.join("Settings"))?;
-    let result_path = directory.join("result.json");
+    let data_paths = crate::storage::DataPaths::initialize()?;
+    let diagnostics = data_paths.settings.join("Diagnostics");
+    std::fs::create_dir_all(&diagnostics)?;
+    let result_path = diagnostics.join("voice-probe-result.json");
     match std::fs::remove_file(&result_path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -206,7 +213,7 @@ fn run_peer() -> Result<()> {
             "initiator"
         }
     );
-    let handle = room::start(directory.join("Settings"), name, Some(invite), local);
+    let handle = room::start(data_paths.settings, name, Some(invite), local);
     let deadline = Instant::now() + Duration::from_secs(if local { 30 } else { 3600 });
     eprintln!("Voice probe {role}: waiting for the other test peer ({run})");
     let peer = loop {
@@ -342,17 +349,17 @@ fn run_peer() -> Result<()> {
 #[test]
 #[ignore = "Requires real Windows output and process loopback; emits a quiet tone"]
 fn local_two_process_voice_probe() {
+    crate::validate_ui_fixture_directory().unwrap();
     let run = room::random_id()[..8].to_string();
-    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target/probe-local")
+    let directory = crate::storage::DataPaths::initialize()
+        .unwrap()
+        .settings
+        .join("Diagnostics/voice-probe-local")
         .join(&run);
-    std::fs::create_dir_all(directory.join("Host")).unwrap();
-    let host = room::start_automatically_approved_fixture(
-        directory.join("Host"),
-        "Probe host".into(),
-        None,
-        true,
-    );
+    let host_settings = directory.join("Host/DataCampfire/Settings");
+    std::fs::create_dir_all(&host_settings).unwrap();
+    let host =
+        room::start_automatically_approved_fixture(host_settings, "Probe host".into(), None, true);
     let invite = loop {
         if let room::Event::Ready { invite, .. } =
             host.events.recv_timeout(Duration::from_secs(10)).unwrap()
@@ -378,6 +385,7 @@ fn local_two_process_voice_probe() {
             .env("CAMPFIRE_PROBE_RUN", &run)
             .env("CAMPFIRE_PROBE_SETTINGS", &settings)
             .env("CAMPFIRE_PROBE_LOCAL", "1")
+            .env("CAMPFIRE_TEST_PROFILE", peer_profile(&run, role))
             .spawn()
             .unwrap()
     };
