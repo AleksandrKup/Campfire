@@ -1,5 +1,8 @@
 //! Explicitly opted-in voice transport + process-only playback loopback checks.
-use crate::{media::audio, networking::room};
+use crate::{
+    media::audio,
+    networking::{mode::EndpointMode, room},
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{HashSet, VecDeque},
@@ -176,6 +179,23 @@ fn probe_run_id() -> Result<String> {
     Ok(run)
 }
 
+fn probe_network_mode() -> Result<EndpointMode> {
+    match std::env::var("CAMPFIRE_PROBE_NETWORK_MODE").as_deref() {
+        Ok("internet") | Err(std::env::VarError::NotPresent) => Ok(EndpointMode::Internet),
+        Ok("local_network") => Ok(EndpointMode::LocalNetwork),
+        Ok("loopback") => Ok(EndpointMode::Loopback),
+        _ => anyhow::bail!("Invalid voice probe network mode"),
+    }
+}
+
+fn probe_network_name(mode: EndpointMode) -> &'static str {
+    match mode {
+        EndpointMode::Internet => "internet",
+        EndpointMode::LocalNetwork => "local_network",
+        EndpointMode::Loopback => "loopback",
+    }
+}
+
 fn probe_build() -> Result<(String, bool)> {
     let manifest: serde_json::Value = serde_json::from_str(crate::build_info::MANIFEST)?;
     let revision = manifest["git_revision"]
@@ -207,7 +227,7 @@ fn run_peer() -> Result<()> {
         );
     }
     require_probe_profile(&peer_profile(&run, &role))?;
-    let local = std::env::var("CAMPFIRE_PROBE_LOCAL").is_ok_and(|s| s == "1");
+    let mode = probe_network_mode()?;
     let settings = std::env::var("CAMPFIRE_PROBE_SETTINGS")?;
     let data: serde_json::Value = serde_json::from_slice(&std::fs::read(settings)?)?;
     let invite = room::Invite::parse(
@@ -235,8 +255,8 @@ fn run_peer() -> Result<()> {
             "initiator"
         }
     );
-    let handle = room::start(data_paths.settings, name, Some(invite), local);
-    let deadline = Instant::now() + Duration::from_secs(if local { 30 } else { 3600 });
+    let handle = room::start(data_paths.settings, name, Some(invite), mode);
+    let deadline = Instant::now() + Duration::from_secs(if mode.is_loopback() { 30 } else { 3600 });
     let waiting = format!("Voice probe {role}: waiting for the other test peer ({run})\n");
     eprint!("{waiting}");
     let peer = loop {
@@ -394,7 +414,7 @@ fn run_peer() -> Result<()> {
         "clean_build": clean_build,
         "passed": validation.is_ok(),
         "packet_session": session.map(|session| format!("{session:016x}")),
-        "network_mode": if local { "loopback" } else { "internet" },
+        "network_mode": probe_network_name(mode),
         "capture_mode": "process_output",
         "received": received.len(),
         "expected": packets.len(),
@@ -421,6 +441,16 @@ fn run_peer() -> Result<()> {
 #[test]
 #[ignore = "Requires real Windows output and process loopback; emits a quiet tone"]
 fn local_two_process_voice_probe() {
+    two_process_voice_probe(EndpointMode::Loopback);
+}
+
+#[test]
+#[ignore = "Opt-in voice probe over direct LAN addresses; emits a quiet tone"]
+fn lan_two_process_voice_probe() {
+    two_process_voice_probe(EndpointMode::LocalNetwork);
+}
+
+fn two_process_voice_probe(mode: EndpointMode) {
     crate::validate_ui_fixture_directory().unwrap();
     let run = room::random_id()[..8].to_string();
     let directory = crate::storage::DataPaths::initialize()
@@ -431,7 +461,7 @@ fn local_two_process_voice_probe() {
     let host_settings = directory.join("Host/DataCampfire/Settings");
     std::fs::create_dir_all(&host_settings).unwrap();
     let host =
-        room::start_automatically_approved_fixture(host_settings, "Probe host".into(), None, true);
+        room::start_automatically_approved_fixture(host_settings, "Probe host".into(), None, mode);
     let invite = loop {
         if let room::Event::Ready { invite, .. } =
             host.events.recv_timeout(Duration::from_secs(10)).unwrap()
@@ -456,7 +486,7 @@ fn local_two_process_voice_probe() {
             .env("CAMPFIRE_PROBE_ROLE", role)
             .env("CAMPFIRE_PROBE_RUN", &run)
             .env("CAMPFIRE_PROBE_SETTINGS", &settings)
-            .env("CAMPFIRE_PROBE_LOCAL", "1")
+            .env("CAMPFIRE_PROBE_NETWORK_MODE", probe_network_name(mode))
             .env("CAMPFIRE_TEST_PROFILE", peer_profile(&run, role))
             .spawn()
             .unwrap()

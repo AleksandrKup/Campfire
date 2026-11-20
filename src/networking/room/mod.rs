@@ -325,9 +325,9 @@ pub(crate) fn start_automatically_approved_fixture(
     settings: PathBuf,
     name: String,
     invite: Option<Invite>,
-    local: bool,
+    mode: impl Into<crate::networking::mode::EndpointMode>,
 ) -> RoomHandle {
-    let mut handle = start(settings, name, invite, local);
+    let mut handle = start(settings, name, invite, mode);
     let (events, receiver) = standard_channel::channel();
     let original = std::mem::replace(&mut handle.events, receiver);
     let commands = handle.commands.clone();
