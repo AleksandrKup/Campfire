@@ -212,6 +212,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rendered_mentions_use_the_current_name_but_inline_code_keeps_the_literal_token() {
+        let identity = "ab".repeat(32);
+        let names = std::collections::HashMap::from([(identity.clone(), "Player".into())]);
+        let context = egui::Context::default();
+        theme::apply_theme(&context);
+        let mut output = context.run_ui(egui::RawInput::default(), |interface| {
+            show_with_mentions(
+                interface,
+                &format!("**<@{identity}>** `<@{identity}>`"),
+                &names,
+            );
+        });
+        let rendered: String = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    Some(text.galley.job.text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        output.textures_delta.clear();
+        assert!(rendered.contains("@Player"), "{rendered}");
+        assert!(rendered.contains(&format!("<@{identity}>")), "{rendered}");
+    }
+
+    #[test]
     fn styled_unicode_and_inline_code_preserve_unrecognized_syntax() {
         let blocks = message_blocks(
             ".. **жирный и *курсив*** ~~чёрк~~ `**код**` [имя](https://example.com)\nконец",
