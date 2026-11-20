@@ -103,9 +103,11 @@ struct ActiveDownload {
 
 fn event_uses_active_connection(event: &InternalRoomEvent, peers: &ConnectedPeers) -> bool {
     match event {
-        InternalRoomEvent::Received(id, connection_id, _) => peers
-            .get(id)
-            .is_some_and(|(_, connection, _)| connection.stable_id() == *connection_id),
+        InternalRoomEvent::Received(id, connection_id, _) => {
+            peers.get(id).is_some_and(|(_, connection, _)| {
+                connection.stable_id() == *connection_id && connection.close_reason().is_none()
+            })
+        }
         _ => true,
     }
 }
@@ -1217,6 +1219,10 @@ mod tests {
                     ),
                 );
             }
+            new_incoming.close(0u32.into(), b"access revoked");
+            let queued =
+                InternalRoomEvent::Received(id, new_incoming.stable_id(), RoomMessage::Watch(true));
+            assert!(!event_uses_active_connection(&queued, &peers));
             drop((outgoing, replacement_outgoing, new_outgoing));
             Ok::<_, anyhow::Error>(())
         })

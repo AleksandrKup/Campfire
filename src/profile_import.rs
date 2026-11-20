@@ -173,12 +173,15 @@ pub(crate) fn apply_pending(directory: &Path) -> Result<bool> {
     let text = std::str::from_utf8(&bytes).context("Журнал восстановления повреждён")?;
     let payload = decode(text)?;
     crate::app::validate_import_settings(payload.settings.get())?;
+    let mut settings: serde_json::Value = serde_json::from_str(payload.settings.get())?;
+    settings["schema_version"] = crate::app::SETTINGS_SCHEMA_VERSION.into();
+    let settings = zeroize::Zeroizing::new(serde_json::to_vec(&settings)?);
     crate::networking::room::restore_profile_access(directory, &payload.access_decisions)?;
     for (filename, content) in [
         ("identity.key", payload.room_key.as_slice()),
         ("contacts.key", payload.contacts_key.as_slice()),
-        ("settings.json", payload.settings.get().as_bytes()),
-        ("settings.backup.json", payload.settings.get().as_bytes()),
+        ("settings.json", settings.as_slice()),
+        ("settings.backup.json", settings.as_slice()),
     ] {
         crate::storage::write_atomically(&directory.join(filename), content)
             .context("Восстановление не завершено. Освободите место и проверьте доступ к DataCampfire, затем запустите Campfire снова")?;
@@ -328,6 +331,14 @@ mod tests {
         fs::remove_dir(directory.join("contacts.key"))?;
         assert!(apply_pending(&directory)?);
         assert_eq!(fs::read(directory.join("contacts.key"))?, [9; 32]);
+        for filename in ["settings.json", "settings.backup.json"] {
+            let settings: serde_json::Value =
+                serde_json::from_slice(&fs::read(directory.join(filename))?)?;
+            assert_eq!(
+                settings["schema_version"],
+                crate::app::SETTINGS_SCHEMA_VERSION
+            );
+        }
         fs::remove_dir_all(directory)?;
         Ok(())
     }

@@ -228,6 +228,7 @@ pub(crate) fn load_settings(
 ) -> anyhow::Result<crate::storage::LoadedJson<Settings>> {
     // Check the version before decoding fields whose types a future release may
     // change. Otherwise an unsupported profile could be mistaken for corruption.
+    let mut published_schema = None;
     for filename in ["settings.json", "settings.backup.json"] {
         if let Ok(bytes) = std::fs::read(directory.join(filename))
             && let Ok(header) = serde_json::from_slice::<serde_json::Value>(&bytes)
@@ -235,6 +236,9 @@ pub(crate) fn load_settings(
                 .get("schema_version")
                 .and_then(|value| value.as_u64())
         {
+            if filename == "settings.json" {
+                published_schema = Some(version);
+            }
             anyhow::ensure!(
                 version <= u64::from(SETTINGS_SCHEMA_VERSION),
                 "Профиль создан более новой версией Campfire. Обновите приложение; настройки сохранены без изменений."
@@ -259,6 +263,10 @@ pub(crate) fn load_settings(
             .blocked_contacts
             .contains_key(&friend.address.id.to_string())
     });
+    // Publish compatibility protection before any network endpoint can start.
+    if published_schema != Some(u64::from(SETTINGS_SCHEMA_VERSION)) {
+        crate::storage::save_json(&directory.join("settings.json"), &loaded.value)?;
+    }
     Ok(loaded)
 }
 
