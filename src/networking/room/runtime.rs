@@ -275,6 +275,8 @@ pub(super) async fn run_room_service(
         crate::networking::binding::ServiceKind::Room,
     )
     .await?;
+    #[cfg(test)]
+    crate::load_profile::register_endpoint(&endpoint);
     if mode.uses_external_services() {
         let _ = events.send(Event::Status("Поиск маршрута подключения…".into()));
         let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
