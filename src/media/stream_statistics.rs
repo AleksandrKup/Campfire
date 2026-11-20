@@ -77,8 +77,16 @@ pub struct StreamStatistics {
     pub decode_errors: AtomicU64,
     pub presentation_skipped: AtomicU64,
     meter: Mutex<RateMeter>,
+    encoder: Mutex<Option<String>>,
 }
 impl StreamStatistics {
+    pub(crate) fn set_encoder(&self, name: &str) {
+        *self.encoder.lock().unwrap() = Some(name.to_owned());
+    }
+
+    pub(crate) fn encoder_name(&self) -> Option<String> {
+        self.encoder.lock().unwrap().clone()
+    }
     fn record(&self, frames: u64, bytes: u64) {
         let mut meter = self.meter.lock().unwrap();
         meter.record(frames, bytes, Instant::now());
@@ -127,8 +135,11 @@ impl StreamStatistics {
             } else {
                 ""
             };
+            let encoder = self
+                .encoder_name()
+                .unwrap_or_else(|| "ещё не запущен".into());
             format!(
-                "{}\nЦель кодера на зрителя: {target:.2} Мбит/с{adaptation}\nКадров подготовлено: {}\nВ очередь передано: {} байт\nБитрейт одного видеопотока с заголовками Campfire; не суммарный uplink. Пропуски до кодировщика не измеряются.",
+                "{}\nКодировщик: {encoder}\nЦель кодера на зрителя: {target:.2} Мбит/с{adaptation}\nКадров подготовлено: {}\nВ очередь передано: {} байт\nБитрейт одного видеопотока с заголовками Campfire; не суммарный uplink. Пропуски до кодировщика не измеряются.",
                 self.label(),
                 self.frames.load(Ordering::Relaxed),
                 self.bytes.load(Ordering::Relaxed)
