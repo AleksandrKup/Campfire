@@ -9,6 +9,8 @@ use std::{
 };
 
 pub(super) struct RoomSession {
+    pub(super) admission_delegations: Vec<room::AdmissionDelegation>,
+    pub(super) delegation_key_input: String,
     pub(super) shared_pins: Vec<room::SharedPin>,
     pub(super) access_decisions: Vec<room::AccessDecision>,
     pub(super) access_key_input: String,
@@ -36,6 +38,8 @@ pub(super) struct RoomSession {
 impl RoomSession {
     pub(super) fn new() -> Self {
         Self {
+            admission_delegations: Vec::new(),
+            delegation_key_input: String::new(),
             shared_pins: Vec::new(),
             access_decisions: Vec::new(),
             access_key_input: String::new(),
@@ -61,6 +65,8 @@ impl RoomSession {
     }
 
     fn disconnect(&mut self) {
+        self.admission_delegations.clear();
+        self.delegation_key_input.clear();
         self.shared_pins.clear();
         self.access_decisions.clear();
         self.access_key_input.clear();

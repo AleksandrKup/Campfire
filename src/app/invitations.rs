@@ -17,10 +17,14 @@ impl Campfire {
                     interface.label("Код доступен только первоначально выбранным ключам. Для другого состава создайте новый приватный звонок.");
                 } else {
                     interface.label("Отправь это приглашение своим друзьям");
-                    interface.label("Первый вход подтверждает создатель. Одобренные участники сохраняют доступ после истечения приглашения.");
+                    interface.label("Первый вход подтверждает создатель или назначенный им организатор. Одобренные участники сохраняют доступ после истечения приглашения.");
                 }
                 let expired = self.draw_invitation_options(interface);
                 self.draw_room_access_controls(interface);
+                self.draw_admission_delegations(interface);
+                if !self.room.private_call && self.can_confirm_admission() && interface.add_enabled(!expired, egui::Button::new("Подготовить приглашение через этот ПК")).clicked() {
+                    self.actions.push(super::Action::PrepareOrganizerInvitation);
+                }
                 let mut code = self.room.invite_output.clone();
                 egui::ScrollArea::vertical()
                     .id_salt("room_invitation_code")

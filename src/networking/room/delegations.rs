@@ -134,6 +134,16 @@ impl Delegations {
             .cloned()
             .collect()
     }
+    pub(super) fn for_members(&self, members: &[PublicKey]) -> Vec<AdmissionDelegation> {
+        let decisions = self
+            .decisions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        members
+            .iter()
+            .filter_map(|member| decisions.get(member).cloned())
+            .collect()
+    }
     pub(super) fn decision(&self, member: PublicKey) -> Option<AdmissionDelegation> {
         self.decisions
             .lock()
@@ -292,3 +302,48 @@ impl Delegations {
 
 #[cfg(test)]
 mod tests;
+
+const CLOSE_CODE: u32 = 0xCF04;
+const CLOSE_PREFIX: &[u8] = b"cf-admit1:";
+const MAX_CLOSE_BYTES: usize = 900;
+pub(super) fn close_revoked(
+    connection: &iroh::endpoint::Connection,
+    decision: &AdmissionDelegation,
+) -> Result<()> {
+    let mut reason = CLOSE_PREFIX.to_vec();
+    reason.extend(serde_json::to_vec(decision)?);
+    ensure!(
+        reason.len() <= MAX_CLOSE_BYTES,
+        "Подтверждение полномочий слишком большое"
+    );
+    connection.close(CLOSE_CODE.into(), &reason);
+    Ok(())
+}
+pub(super) fn decision_from_close(
+    connection: &iroh::endpoint::Connection,
+) -> Option<AdmissionDelegation> {
+    let iroh::endpoint::ConnectionError::ApplicationClosed(close) = connection.close_reason()?
+    else {
+        return None;
+    };
+    if close.error_code != CLOSE_CODE.into() || close.reason.len() > MAX_CLOSE_BYTES {
+        return None;
+    }
+    serde_json::from_slice(close.reason.strip_prefix(CLOSE_PREFIX)?).ok()
+}
+pub(super) fn send(
+    sender: tokio::sync::mpsc::Sender<super::RoomMessage>,
+    decisions: Vec<AdmissionDelegation>,
+) {
+    tokio::spawn(async move {
+        for batch in decisions.chunks(64) {
+            if sender
+                .send(super::RoomMessage::AdmissionDelegations(batch.to_vec()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+}

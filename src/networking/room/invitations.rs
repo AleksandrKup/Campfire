@@ -50,6 +50,7 @@ impl Invite {
     pub fn create(host: EndpointAddr, secret: String, identity: &SecretKey) -> Result<Self> {
         let mut invite = Self {
             version: 2,
+            admission_seed: None,
             host,
             secret,
             private_call_members: None,

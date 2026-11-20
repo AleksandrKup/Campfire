@@ -119,6 +119,37 @@ impl Campfire {
                             self.connect(Some(invite), None);
                         }
                     }
+                    Action::PrepareOrganizerInvitation => {
+                        self.room
+                            .handle
+                            .as_ref()
+                            .ok_or_else(|| anyhow::anyhow!("Сначала войдите в комнату"))?
+                            .commands
+                            .try_send(
+                                crate::networking::room::Command::PrepareOrganizerInvitation,
+                            )?;
+                    }
+                    Action::SetAdmissionDelegation {
+                        room_id,
+                        member,
+                        may_admit,
+                    } => {
+                        anyhow::ensure!(
+                            self.room.id.as_deref() == Some(room_id.as_str())
+                                && self.is_room_creator()
+                                && !self.room.private_call,
+                            "Полномочия изменяет создатель текущей общей комнаты"
+                        );
+                        self.room
+                            .handle
+                            .as_ref()
+                            .ok_or_else(|| anyhow::anyhow!("Сначала войдите в комнату"))?
+                            .commands
+                            .try_send(crate::networking::room::Command::SetAdmissionDelegation {
+                                member,
+                                may_admit,
+                            })?;
+                    }
                     Action::SetSharedPin {
                         room_id,
                         key,

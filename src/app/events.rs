@@ -187,6 +187,9 @@ impl Campfire {
                         self.load_room_history(&id);
                     }
                 }
+                Event::AdmissionDelegations(delegations) => {
+                    self.room.admission_delegations = delegations;
+                }
                 Event::SharedPins(pins) => {
                     self.room.shared_pins = pins;
                 }

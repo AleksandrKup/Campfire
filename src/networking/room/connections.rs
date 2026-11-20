@@ -73,65 +73,126 @@ async fn establish_handshake(
         connection.accept_bi().await?
     };
     let own = &hello.member;
-    let secure_hello = |grant| RoomMessage::SecureHello {
-        access_decisions: admission
-            .access
-            .for_members(&[own.address.id, connection.remote_id()]),
-        invitation: Box::new(admission.invitation()),
-        member: own.clone(),
-        permit: admission.own_permit(),
-        grant,
-    };
-    if outgoing {
-        write_wire(&mut send_stream, &secure_hello(None)).await?;
-    }
-    let remote = read_wire(&mut receive_stream).await?;
-    let (invitation, mut member, permit, grant, access_decisions) = match remote {
-        RoomMessage::AccessRevoked(decision) => {
-            if admission.access.apply(decision.clone())? {
-                let _ = internal
-                    .send(InternalRoomEvent::AccessChanged(decision))
-                    .await;
-            }
-            if admission.access.is_revoked(own.address.id) {
-                let _ = internal.send(InternalRoomEvent::OwnAccessRevoked).await;
-                bail!(super::access::RevokedAccess);
-            }
-            bail!("Узел использует устаревшее решение доступа");
-        }
-        RoomMessage::AdmissionRejected { expired_invitation } => {
-            let _ = internal
-                .send(InternalRoomEvent::AdmissionRejected(
-                    connection.remote_id().to_string(),
-                ))
-                .await;
-            if expired_invitation {
-                bail!(super::invitations::ExpiredInvitation);
-            }
-            bail!("Вход не подтверждён. Для нового запроса выйдите и подключитесь к комнате снова");
-        }
+    let secure_hello = |grant: Option<super::admission::Permit>,
+                        remote_permit: Option<&super::admission::Permit>| {
+        let permit = admission.own_permit();
+        let members = policy_members(
+            own.address.id,
+            connection.remote_id(),
+            permit.as_ref(),
+            remote_permit,
+        );
         RoomMessage::SecureHello {
-            invitation,
-            member,
+            admission_delegations: admission.delegations.for_members(&members),
+            access_decisions: admission.access.for_members(&members),
+            invitation: Box::new(admission.invitation()),
+            member: own.clone(),
             permit,
             grant,
-            access_decisions,
-        } => (invitation, member, permit, grant, access_decisions),
-        _ => bail!("Версия допуска в комнату не совпала"),
+        }
     };
+    if outgoing {
+        write_wire(&mut send_stream, &secure_hello(None, None)).await?;
+    }
+    let remote = read_wire(&mut receive_stream).await?;
+    let (invitation, mut member, permit, grant, access_decisions, admission_delegations) =
+        match remote {
+            RoomMessage::AdmissionAuthorityRejected(decision) => {
+                let changed = admission.delegations.apply_many(vec![decision])?;
+                if !changed.is_empty() {
+                    let _ = internal
+                        .send(InternalRoomEvent::DelegationsChanged(changed))
+                        .await;
+                }
+                bail!(
+                    "Допуск организатора отозван или заменён. Создатель может подтвердить вход заново"
+                );
+            }
+            RoomMessage::AccessRevoked(decision) => {
+                if admission.access.apply(decision.clone())? {
+                    let _ = internal
+                        .send(InternalRoomEvent::AccessChanged(decision))
+                        .await;
+                }
+                if admission.access.is_revoked(own.address.id) {
+                    let _ = internal.send(InternalRoomEvent::OwnAccessRevoked).await;
+                    bail!(super::access::RevokedAccess);
+                }
+                bail!("Узел использует устаревшее решение доступа");
+            }
+            RoomMessage::AdmissionRejected { expired_invitation } => {
+                let _ = internal
+                    .send(InternalRoomEvent::AdmissionRejected(
+                        connection.remote_id().to_string(),
+                    ))
+                    .await;
+                if expired_invitation {
+                    bail!(super::invitations::ExpiredInvitation);
+                }
+                bail!(
+                    "Вход не подтверждён. Для нового запроса выйдите и подключитесь к комнате снова"
+                );
+            }
+            RoomMessage::SecureHello {
+                invitation,
+                member,
+                permit,
+                grant,
+                access_decisions,
+                admission_delegations,
+            } => (
+                invitation,
+                member,
+                permit,
+                grant,
+                access_decisions,
+                admission_delegations,
+            ),
+            _ => bail!("Версия допуска в комнату не совпала"),
+        };
     ensure!(
         member.address.id == connection.remote_id(),
         "Идентичность не совпала"
     );
+    if let Some(grant) = &grant {
+        ensure!(
+            grant.delegated_by().unwrap_or(invitation.host.id) == member.address.id,
+            "Допуск должен выдать подключённый организатор"
+        );
+    }
+    let members = policy_members(
+        own.address.id,
+        member.address.id,
+        admission.own_permit().as_ref(),
+        permit.as_ref(),
+    );
     ensure!(
-        access_decisions.len() <= 2,
-        "Слишком много решений доступа в приветствии"
+        access_decisions.len() <= 4 && admission_delegations.len() <= 4,
+        "Слишком много решений политики в приветствии"
     );
     for decision in &access_decisions {
         ensure!(
-            decision.member == own.address.id || decision.member == member.address.id,
+            members.contains(&decision.member),
             "Решение доступа не относится к этому соединению"
         );
+    }
+    for decision in &admission_delegations {
+        ensure!(
+            members.contains(&decision.member),
+            "Полномочия не относятся к этому соединению"
+        );
+    }
+    let mut delegations = admission_delegations;
+    for proof in [permit.as_ref(), grant.as_ref()].into_iter().flatten() {
+        if let Some(certificate) = &proof.delegation {
+            delegations.push(certificate.clone());
+        }
+    }
+    let changed = admission.delegations.apply_many(delegations)?;
+    if !changed.is_empty() {
+        let _ = internal
+            .send(InternalRoomEvent::DelegationsChanged(changed))
+            .await;
     }
     for decision in admission.access.apply_many(access_decisions)? {
         let _ = internal
@@ -161,6 +222,13 @@ async fn establish_handshake(
                                     .decision(member.address.id)
                                     .context("Нет подтверждения отзыва")?,
                             )
+                        } else if let Some(certificate) = permit
+                            .as_ref()
+                            .and_then(|permit| permit.delegation.as_ref())
+                            && let Some(current) =
+                                admission.delegations.decision(certificate.member)
+                        {
+                            RoomMessage::AdmissionAuthorityRejected(current)
                         } else {
                             RoomMessage::AdmissionRejected {
                                 expired_invitation: error
@@ -190,14 +258,24 @@ async fn establish_handshake(
             .send(InternalRoomEvent::InvitationUpdated(*invitation))
             .await;
     }
+    let existing = permit
+        .as_ref()
+        .filter(|permit| admission.verify_permit(permit, member.address.id).is_ok());
+    let authorization = granted
+        .as_ref()
+        .filter(|permit| permit.delegation.is_none())
+        .or(existing)
+        .or(granted.as_ref())
+        .cloned();
     if !outgoing {
-        write_wire(&mut send_stream, &secure_hello(granted)).await?;
+        write_wire(&mut send_stream, &secure_hello(granted, permit.as_ref())).await?;
     }
     let id = connection.remote_id().to_string();
     let (sender, mut receiver) = mpsc::channel(128);
     let (accepted, admission) = tokio::sync::oneshot::channel();
     internal
         .send(InternalRoomEvent::Connected {
+            authorization,
             member,
             connection: connection.clone(),
             sender,
@@ -234,14 +312,31 @@ async fn establish_handshake(
             _ = connection.closed() => {}
         }
         let access_decision = super::access::decision_from_close(&connection);
+        let delegation = super::delegations::decision_from_close(&connection);
         let _ = internal
             .send(InternalRoomEvent::Disconnected(
                 id,
                 connection.stable_id(),
                 access_decision,
+                delegation,
             ))
             .await;
         connection.close(0u32.into(), b"link ended");
     });
     Ok(())
+}
+
+fn policy_members(
+    own: iroh::PublicKey,
+    remote: iroh::PublicKey,
+    own_permit: Option<&super::admission::Permit>,
+    remote_permit: Option<&super::admission::Permit>,
+) -> Vec<iroh::PublicKey> {
+    let mut members = std::collections::BTreeSet::from([own, remote]);
+    for permit in [own_permit, remote_permit].into_iter().flatten() {
+        if let Some(issuer) = permit.delegated_by() {
+            members.insert(issuer);
+        }
+    }
+    members.into_iter().collect()
 }

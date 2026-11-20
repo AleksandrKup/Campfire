@@ -186,3 +186,322 @@ fn permission_commit_cannot_diverge_on_backup_or_authoritative_file_write_errors
     );
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn real_quic_organizer_admits_a_new_key_after_creator_stops_and_preserves_chat_and_voice() {
+    use crate::networking::room::{self, Command, Event};
+    use room::tests::event_matching;
+    let root = crate::storage::DataPaths::initialize()
+        .unwrap()
+        .settings
+        .join("Diagnostics")
+        .join(format!("organizer-offline-{}", room::random_id()));
+    for name in ["creator", "organizer", "neighbor", "new"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    // Force the admission organizer to differ from the discovery coordinator.
+    let mut identities = [SecretKey::generate(), SecretKey::generate()];
+    identities.sort_by_key(|identity| identity.public().to_string());
+    std::fs::write(root.join("neighbor/identity.key"), identities[0].to_bytes()).unwrap();
+    std::fs::write(
+        root.join("organizer/identity.key"),
+        identities[1].to_bytes(),
+    )
+    .unwrap();
+    let creator = room::start(root.join("creator"), "Creator".into(), None, true);
+    let (invite, _) = room::admission_tests::ready(&creator);
+    let organizer = room::start(
+        root.join("organizer"),
+        "Organizer".into(),
+        Some(invite.clone()),
+        true,
+    );
+    let (_, organizer_id) = room::admission_tests::ready(&organizer);
+    room::admission_tests::approve(&creator, &organizer_id);
+    room::admission_tests::members(&creator, 2);
+    room::admission_tests::members(&organizer, 2);
+    let neighbor = room::start(
+        root.join("neighbor"),
+        "Neighbor".into(),
+        Some(invite.clone()),
+        true,
+    );
+    let (_, neighbor_id) = room::admission_tests::ready(&neighbor);
+    room::admission_tests::approve(&creator, &neighbor_id);
+    room::admission_tests::members(&creator, 3);
+    room::admission_tests::members(&organizer, 3);
+    room::admission_tests::members(&neighbor, 3);
+    let organizer_key = organizer_id.parse().unwrap();
+    creator
+        .commands
+        .blocking_send(Command::SetAdmissionDelegation {
+            member: organizer_key,
+            may_admit: true,
+        })
+        .unwrap();
+    let granted = |event: &Event| matches!(event, Event::AdmissionDelegations(decisions) if decisions.iter().any(|decision| decision.member == organizer_key && decision.may_admit));
+    event_matching(&creator, granted);
+    event_matching(&organizer, granted);
+    event_matching(&neighbor, granted);
+    organizer
+        .commands
+        .blocking_send(Command::PrepareOrganizerInvitation)
+        .unwrap();
+    let Event::InvitationUpdated(link) = event_matching(
+        &organizer,
+        |event| matches!(event, Event::InvitationUpdated(invite) if invite.admission_seed.is_some()),
+    ) else {
+        unreachable!()
+    };
+    link.validate().unwrap();
+    assert_eq!(link.room_id(), invite.room_id());
+    assert_eq!(link.admission_seed.as_ref().unwrap().id, organizer_key);
+    creator.stop_and_wait().unwrap();
+    drop(creator);
+    room::admission_tests::members(&organizer, 2);
+    room::admission_tests::members(&neighbor, 2);
+    let guest = room::start(root.join("new"), "New participant".into(), Some(link), true);
+    let (_, guest_id) = room::admission_tests::ready(&guest);
+    room::admission_tests::approve(&organizer, &guest_id);
+    expect_members(&organizer, "organizer after admitting new key", 3);
+    expect_members(&guest, "new guest after admission", 3);
+    expect_members(&neighbor, "neighbor after delegated admission", 3);
+    guest
+        .commands
+        .blocking_send(Command::Text {
+            channel: crate::chat::channels::TextChannel::General,
+            text: "Admitted without creator".into(),
+            media: None,
+            reply_to: None,
+        })
+        .unwrap();
+    for receiver in [&organizer, &neighbor] {
+        event_matching(
+            receiver,
+            |event| matches!(event, Event::Message(message) if message.author == guest_id && message.text == "Admitted without creator"),
+        );
+    }
+    room::tests::join_fixture_voice(&[&organizer, &neighbor, &guest]);
+    let packet = crate::media::voice_codec::VoiceEncoder::new()
+        .unwrap()
+        .encode(
+            crate::media::voice_codec::VoiceHeader {
+                session: 903,
+                sequence: 0,
+            },
+            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+        )
+        .unwrap();
+    guest.audio.blocking_send(packet.clone()).unwrap();
+    for receiver in [&organizer, &neighbor] {
+        assert_eq!(
+            receiver
+                .audio_events
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap()
+                .1,
+            packet
+        );
+    }
+    let reply = crate::media::voice_codec::VoiceEncoder::new()
+        .unwrap()
+        .encode(
+            crate::media::voice_codec::VoiceHeader {
+                session: 904,
+                sequence: 0,
+            },
+            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+        )
+        .unwrap();
+    neighbor.audio.blocking_send(reply.clone()).unwrap();
+    for receiver in [&organizer, &guest] {
+        assert_eq!(
+            receiver
+                .audio_events
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap()
+                .1,
+            reply
+        );
+    }
+    organizer
+        .commands
+        .blocking_send(Command::Text {
+            channel: crate::chat::channels::TextChannel::General,
+            text: "Organizer response".into(),
+            media: None,
+            reply_to: None,
+        })
+        .unwrap();
+    for receiver in [&guest, &neighbor] {
+        event_matching(
+            receiver,
+            |event| matches!(event, Event::Message(message) if message.author == organizer_id && message.text == "Organizer response"),
+        );
+    }
+    let stored: super::super::admission::Permit = serde_json::from_slice(
+        &std::fs::read(
+            root.join("new/RoomAdmission")
+                .join(format!("{}.permit.json", invite.room_id())),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored.delegated_by(), Some(organizer_key));
+    for handle in [&organizer, &neighbor, &guest] {
+        handle.stop_and_wait().unwrap();
+    }
+    drop((organizer, neighbor, guest));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn expect_members(handle: &super::super::RoomHandle, label: &str, expected: usize) {
+    use super::super::Event;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut last_members = Vec::new();
+    let mut statuses = Vec::new();
+    while std::time::Instant::now() < deadline {
+        match handle
+            .events
+            .recv_timeout(std::time::Duration::from_millis(100))
+        {
+            Ok(Event::Members(members)) => {
+                last_members = members.iter().map(|member| member.name.clone()).collect();
+                if members.len() == expected {
+                    return;
+                }
+            }
+            Ok(Event::Status(status)) => {
+                statuses.push(status);
+            }
+            Ok(Event::AdmissionRequested { member, .. }) => {
+                panic!("Unexpected approval on {label}: {}", member.name);
+            }
+            _ => {}
+        }
+    }
+    panic!("{label}: expected {expected}, members={last_members:?}, statuses={statuses:?}");
+}
+
+#[test]
+fn real_quic_revoking_admission_power_invalidates_guest_permit_and_creator_can_reconfirm_it() {
+    use crate::networking::room::{self, Command, Event};
+    use room::tests::event_matching;
+    let root = crate::storage::DataPaths::initialize()
+        .unwrap()
+        .settings
+        .join("Diagnostics")
+        .join(format!("organizer-revoke-{}", room::random_id()));
+    for name in ["creator", "organizer", "guest"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    let creator = room::start(root.join("creator"), "Creator".into(), None, true);
+    let (invite, _) = room::admission_tests::ready(&creator);
+    let organizer = room::start(
+        root.join("organizer"),
+        "Organizer".into(),
+        Some(invite.clone()),
+        true,
+    );
+    let (_, organizer_id) = room::admission_tests::ready(&organizer);
+    room::admission_tests::approve(&creator, &organizer_id);
+    room::admission_tests::members(&creator, 2);
+    room::admission_tests::members(&organizer, 2);
+    let organizer_key = organizer_id.parse().unwrap();
+    creator
+        .commands
+        .blocking_send(Command::SetAdmissionDelegation {
+            member: organizer_key,
+            may_admit: true,
+        })
+        .unwrap();
+    let granted = |event: &Event| matches!(event, Event::AdmissionDelegations(decisions) if decisions.iter().any(|decision| decision.member == organizer_key && decision.may_admit));
+    event_matching(&creator, granted);
+    event_matching(&organizer, granted);
+    organizer
+        .commands
+        .blocking_send(Command::PrepareOrganizerInvitation)
+        .unwrap();
+    let Event::InvitationUpdated(link) = event_matching(
+        &organizer,
+        |event| matches!(event, Event::InvitationUpdated(invite) if invite.admission_seed.is_some()),
+    ) else {
+        unreachable!()
+    };
+    let guest = room::start(root.join("guest"), "Guest".into(), Some(link), true);
+    let (_, guest_id) = room::admission_tests::ready(&guest);
+    // Keep the creator's independent request pending; the first permit must come from the organizer.
+    let Event::AdmissionRequested {
+        id: creator_request,
+        member,
+    } = event_matching(
+        &creator,
+        |event| matches!(event, Event::AdmissionRequested {member, ..} if member.address.id.to_string() == guest_id),
+    )
+    else {
+        unreachable!()
+    };
+    assert_eq!(member.address.id.to_string(), guest_id);
+    room::admission_tests::approve(&organizer, &guest_id);
+    expect_members(&organizer, "organizer with delegated guest", 3);
+    expect_members(&guest, "guest before creator approval", 2);
+    let permit_path = root
+        .join("guest/RoomAdmission")
+        .join(format!("{}.permit.json", invite.room_id()));
+    let original: super::super::admission::Permit =
+        serde_json::from_slice(&std::fs::read(&permit_path).unwrap()).unwrap();
+    assert_eq!(original.delegated_by(), Some(organizer_key));
+    creator
+        .commands
+        .blocking_send(Command::SetAdmissionDelegation {
+            member: organizer_key,
+            may_admit: false,
+        })
+        .unwrap();
+    let revoked = |event: &Event| matches!(event, Event::AdmissionDelegations(decisions) if decisions.iter().any(|decision| decision.member == organizer_key && !decision.may_admit));
+    event_matching(&creator, revoked);
+    event_matching(&organizer, revoked);
+    event_matching(&guest, revoked);
+    expect_members(&organizer, "organizer after power revocation", 2);
+    expect_members(&guest, "guest whose delegated permit was revoked", 1);
+    assert!(
+        !Delegations::load(&root.join("guest"), &invite)
+            .unwrap()
+            .decision(organizer_key)
+            .unwrap()
+            .may_admit
+    );
+    creator
+        .commands
+        .blocking_send(Command::AdmissionDecision {
+            id: creator_request,
+            allow: true,
+        })
+        .unwrap();
+    expect_members(&creator, "creator after reconfirmation", 3);
+    expect_members(&guest, "guest after creator reconfirmation", 3);
+    expect_members(&organizer, "ordinary member after reconfirmation", 3);
+    let confirmed: super::super::admission::Permit =
+        serde_json::from_slice(&std::fs::read(&permit_path).unwrap()).unwrap();
+    assert!(confirmed.delegated_by().is_none());
+    guest
+        .commands
+        .blocking_send(Command::Text {
+            channel: crate::chat::channels::TextChannel::General,
+            text: "Creator reconfirmed".into(),
+            media: None,
+            reply_to: None,
+        })
+        .unwrap();
+    for receiver in [&creator, &organizer] {
+        event_matching(
+            receiver,
+            |event| matches!(event, Event::Message(message) if message.author == guest_id && message.text == "Creator reconfirmed"),
+        );
+    }
+    for handle in [&creator, &organizer, &guest] {
+        handle.stop_and_wait().unwrap();
+    }
+    drop((creator, organizer, guest));
+    std::fs::remove_dir_all(root).unwrap();
+}
