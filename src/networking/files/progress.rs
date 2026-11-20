@@ -30,6 +30,7 @@ struct TransferState {
 pub struct TransferProgress {
     total: u64,
     received: AtomicU64,
+    resumed: AtomicU64,
     started: Instant,
     state: Mutex<TransferState>,
     cancellation: tokio::sync::watch::Sender<bool>,
@@ -37,6 +38,7 @@ pub struct TransferProgress {
 pub struct TransferSnapshot {
     pub phase: TransferPhase,
     pub received: u64,
+    pub resumed: u64,
     pub total: u64,
     pub bytes_per_second: f64,
 }
@@ -57,6 +59,7 @@ impl TransferProgress {
         Self {
             total,
             received: AtomicU64::new(0),
+            resumed: AtomicU64::new(0),
             started: Instant::now(),
             state: Mutex::new(TransferState {
                 phase: TransferPhase::Waiting,
@@ -76,9 +79,10 @@ impl TransferProgress {
         TransferSnapshot {
             phase: state.phase.clone(),
             received,
+            resumed: self.resumed.load(Ordering::Relaxed),
             total: self.total,
             bytes_per_second: if elapsed > 0.0 {
-                received as f64 / elapsed
+                received.saturating_sub(self.resumed.load(Ordering::Relaxed)) as f64 / elapsed
             } else {
                 0.0
             },
@@ -89,6 +93,13 @@ impl TransferProgress {
         if state.phase.cancellable() {
             self.cancellation.send_replace(true);
         }
+    }
+    pub(crate) fn cancellation_requested(&self) -> bool {
+        *self.cancellation.borrow()
+    }
+    pub(crate) fn resume_from(&self, bytes: u64) {
+        self.resumed.store(bytes, Ordering::Relaxed);
+        self.received.store(bytes, Ordering::Relaxed);
     }
     pub async fn cancelled(&self) {
         let mut cancellation = self.cancellation.subscribe();
