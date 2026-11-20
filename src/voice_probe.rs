@@ -215,7 +215,8 @@ fn run_peer() -> Result<()> {
     );
     let handle = room::start(data_paths.settings, name, Some(invite), local);
     let deadline = Instant::now() + Duration::from_secs(if local { 30 } else { 3600 });
-    eprintln!("Voice probe {role}: waiting for the other test peer ({run})");
+    let waiting = format!("Voice probe {role}: waiting for the other test peer ({run})\n");
+    eprint!("{waiting}");
     let peer = loop {
         ensure!(Instant::now() < deadline, "Other test peer did not connect");
         match handle.events.recv_timeout(Duration::from_millis(100)) {
@@ -342,7 +343,8 @@ fn run_peer() -> Result<()> {
         "microphone_opened": false
     });
     crate::storage::save_json(&result_path, &result)?;
-    eprintln!("VOICE_PROBE_RESULT {result}");
+    let report_line = format!("VOICE_PROBE_RESULT {result}\n");
+    eprint!("{report_line}");
     validation
 }
 
