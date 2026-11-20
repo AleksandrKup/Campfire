@@ -12,6 +12,30 @@ use std::{
 const MAX_PENDING_REACTIONS: usize = 4096;
 const PENDING_LIFETIME: Duration = Duration::from_secs(30);
 
+fn apply_and_save(
+    book: &mut ReactionBook,
+    actor: &str,
+    change: &ReactionChange,
+    save: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<bool> {
+    if !book.set(actor, change)? {
+        return Ok(false);
+    }
+    if let Err(error) = save() {
+        // A changed boolean had the opposite value before this operation.
+        // Restoring it also lets an identical retry reach the journal again.
+        book.set(
+            actor,
+            &ReactionChange {
+                enabled: !change.enabled,
+                ..change.clone()
+            },
+        )?;
+        return Err(error);
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod ui_fixture;
 
@@ -126,19 +150,16 @@ impl Campfire {
                 .copied()
                 .unwrap_or(message.timestamp),
         );
-        match self.chat.reactions.book.set(&actor, &change) {
-            Ok(true) => {
-                if let Some(room_id) = &self.room.id
-                    && let Err(error) =
-                        self.history_storage
-                            .append_reaction(room_id, &actor, &change, received_at)
-                {
-                    eprintln!("reaction history: {error:#}");
-                    self.status = "Не удалось сохранить реакцию".into();
-                }
-            }
-            Ok(false) => {}
-            Err(error) => self.status = error.to_string(),
+        let Some(room_id) = self.room.id.as_deref() else {
+            return;
+        };
+        let storage = &self.history_storage;
+        if let Err(error) = apply_and_save(&mut self.chat.reactions.book, &actor, &change, || {
+            storage.append_reaction(room_id, &actor, &change, received_at)
+        }) {
+            eprintln!("reaction history: {error:#}");
+            self.status =
+                "Не удалось сохранить реакцию; показано последнее сохранённое состояние".into();
         }
     }
 
@@ -152,6 +173,63 @@ impl Campfire {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locked_journal_rolls_back_and_an_identical_removal_retry_survives_reload() {
+        use std::{collections::HashSet, fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        let directory = crate::storage::DataPaths::initialize()
+            .unwrap()
+            .chats
+            .join(format!("reaction-retry-{}", room::random_id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let storage = crate::history::HistoryStorage::new(directory.clone());
+        let room_id = "b".repeat(64);
+        let actor = iroh::SecretKey::from_bytes(&[2; 32]).public().to_string();
+        let target: MessageKey = serde_json::from_value(serde_json::json!({"author":iroh::SecretKey::from_bytes(&[1;32]).public().to_string(),"id":"target"})).unwrap();
+        let mut change = ReactionChange {
+            target: target.clone(),
+            emoji: ReactionEmoji::Fire,
+            enabled: true,
+        };
+        let mut book = ReactionBook::default();
+        apply_and_save(&mut book, &actor, &change, || {
+            storage.append_reaction(&room_id, &actor, &change, 100)
+        })
+        .unwrap();
+        let path = directory.join("Reactions").join(format!("{room_id}.jsonl"));
+        let before = std::fs::read(&path).unwrap();
+        let locked = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(&path)
+            .unwrap();
+        change.enabled = false;
+        assert!(
+            apply_and_save(&mut book, &actor, &change, || storage
+                .append_reaction(&room_id, &actor, &change, 101))
+            .is_err()
+        );
+        assert!(book.contains(&target, change.emoji, &actor));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        drop(locked);
+        assert!(
+            apply_and_save(&mut book, &actor, &change, || storage
+                .append_reaction(&room_id, &actor, &change, 102))
+            .unwrap()
+        );
+        assert!(!book.contains(&target, change.emoji, &actor));
+        let loaded = storage
+            .load_reactions(&room_id, &HashSet::from([target.clone()]))
+            .unwrap();
+        assert!(!loaded.book.contains(&target, change.emoji, &actor));
+        assert!(
+            !apply_and_save(&mut book, &actor, &change, || panic!(
+                "A saved duplicate must not append again"
+            ))
+            .unwrap()
+        );
+    }
     #[test]
     fn out_of_order_text_applies_only_latest_actor_state_and_expires_missing_targets() {
         let target: MessageKey = serde_json::from_value(serde_json::json!({"author":iroh::SecretKey::from_bytes(&[1;32]).public().to_string(),"id":"target"})).unwrap();
