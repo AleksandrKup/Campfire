@@ -231,16 +231,19 @@ impl AccessStore {
         Ok(decision)
     }
     fn save(&self, decisions: &BTreeMap<PublicKey, AccessDecision>) -> Result<()> {
-        std::fs::create_dir_all(self.path.parent().unwrap())?;
-        crate::storage::save_json(
-            &self.path,
-            &StoredAccess {
-                version: 1,
-                decisions: decisions.values().cloned().collect(),
-            },
-        )
-        .context("Не удалось сохранить изменение доступа к комнате")
+        write_access_file(&self.path, decisions.values().cloned().collect())
+            .context("Не удалось сохранить изменение доступа к комнате")
     }
+}
+
+fn write_access_file(path: &std::path::Path, decisions: Vec<AccessDecision>) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(&StoredAccess {
+        version: 1,
+        decisions,
+    })?;
+    std::fs::create_dir_all(path.parent().context("Не найдена папка политики доступа")?)?;
+    // One authoritative file: no fallible backup write after committing the policy.
+    crate::storage::write_atomically(path, &bytes)
 }
 
 pub(super) fn close_revoked(connection: &Connection, decision: &AccessDecision) -> Result<()> {
