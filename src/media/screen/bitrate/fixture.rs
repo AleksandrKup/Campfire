@@ -106,6 +106,7 @@ struct ScenarioReport {
     scenario: Scenario,
     link: LinkMetrics,
     delay_samples: u64,
+    loss_samples: u64,
     blocked_video_writes: u64,
     final_video_bps_per_viewer: u64,
     video_packets_sent_per_viewer: u64,
@@ -341,6 +342,7 @@ async fn run_scenario(config: FixtureConfig, scenario: Scenario) -> Result<Scena
         scenario,
         link,
         delay_samples: feedback.delay_samples,
+        loss_samples: feedback.loss_samples,
         blocked_video_writes: feedback.blocked_writes,
         final_video_bps_per_viewer,
         video_packets_sent_per_viewer: if matches!(scenario, Scenario::VoiceOnly) {

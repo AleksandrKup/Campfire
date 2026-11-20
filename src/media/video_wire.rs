@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use iroh::endpoint::{Connection, PathId, RecvStream, SendStream};
+use iroh::endpoint::{Connection, PathId, PathStats, RecvStream, SendStream};
 use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
@@ -11,15 +11,15 @@ use tokio::{
 
 mod egress;
 
-use egress::VideoPathDelay;
 pub(crate) use egress::{VideoEgressFeedback, VideoSendPressure};
+use egress::{VideoPathDelay, VideoPathLoss};
 
 const VIDEO_SEND_TIMEOUT: Duration = Duration::from_millis(250);
 
-fn selected_path_rtt(connection: &Connection) -> Option<(PathId, Duration)> {
+fn selected_path_stats(connection: &Connection) -> Option<(PathId, PathStats)> {
     let paths = connection.paths();
     let path = paths.iter().find(|path| path.is_selected())?;
-    Some((path.id(), path.rtt()))
+    Some((path.id(), path.stats()))
 }
 
 // Each GOP is an ordered QUIC stream. No per-frame stream handshake or ACK wait.
@@ -32,6 +32,7 @@ pub(crate) fn send_stream(
     tokio::spawn(async move {
         let mut stream: Option<SendStream> = None;
         let mut delay = VideoPathDelay::default();
+        let mut loss = VideoPathLoss::default();
         let mut selected_path = None;
         loop {
             let bytes = tokio::select! {
@@ -72,14 +73,19 @@ pub(crate) fn send_stream(
             };
             let now = Instant::now();
             if delay.needs_sample(now)
-                && let Some((path, round_trip)) = selected_path_rtt(&connection)
+                && let Some((path, statistics)) = selected_path_stats(&connection)
             {
                 if selected_path != Some(path) {
                     delay = VideoPathDelay::default();
+                    loss = VideoPathLoss::default();
                     selected_path = Some(path);
                 }
-                if delay.observe(now, round_trip) {
+                if delay.observe(now, statistics.rtt) {
                     pressure.record_delay();
+                }
+                pressure.observe_path_rtt(now, statistics.rtt);
+                if loss.observe(now, statistics.sent_bytes, statistics.lost_bytes) {
+                    pressure.record_loss();
                 }
             }
             let result = tokio::time::timeout(VIDEO_SEND_TIMEOUT, async {
