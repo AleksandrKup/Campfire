@@ -265,11 +265,7 @@ impl Campfire {
                     .media_picker
                     .remove_message_texture(&MessageKey::from(&saved));
             }
-            if self.settings.read_markers.reconcile(
-                &pending.room_id,
-                &self.chat.messages,
-                &self.chat.history_own_id,
-            ) {
+            if self.reconcile_room_unread(&pending.room_id) {
                 self.settings_changed_at.get_or_insert_with(Instant::now);
             }
         }

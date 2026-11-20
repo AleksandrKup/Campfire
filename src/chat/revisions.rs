@@ -195,6 +195,10 @@ impl ChatMessage {
     }
 
     pub(crate) fn merge_revision(&mut self, incoming: &Self) -> Result<bool> {
+        ensure!(
+            self.channel == incoming.channel,
+            "Правка не может перенести сообщение в другой канал"
+        );
         let Some(change) = MessageChange::from_snapshot(incoming)? else {
             return Ok(false);
         };

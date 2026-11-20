@@ -10,6 +10,7 @@ use std::{
 };
 
 pub(super) struct ChatState {
+    pub(super) channel: crate::chat::channels::TextChannel,
     pub(super) history_room: Option<String>,
     pub(super) history_own_id: String,
     pub(super) read_suspended_until: Option<Instant>,
@@ -97,6 +98,7 @@ impl ChatState {
     }
     pub(super) fn new(media_directory: std::path::PathBuf) -> Self {
         Self {
+            channel: Default::default(),
             history_room: None,
             history_own_id: String::new(),
             read_suspended_until: None,
@@ -167,6 +169,7 @@ impl Campfire {
         }
         if let Some(handle) = &self.room.handle {
             match handle.commands.try_send(Command::Text {
+                channel: self.chat.channel,
                 text: self.chat.draft.trim_end().to_owned(),
                 media: self.chat.media_picker.selected().cloned(),
                 reply_to: self.chat.reply_to.clone(),
@@ -185,13 +188,18 @@ impl Campfire {
 
     pub(super) fn remember_draft(&mut self) {
         if let Some(room_id) = &self.room.id
-            && self.settings.drafts.remember(room_id, &self.chat.draft)
+            && self
+                .settings
+                .drafts
+                .remember(&self.chat.channel.scope(room_id), &self.chat.draft)
         {
             self.settings_changed_at = Some(Instant::now());
         }
     }
 
     pub(super) fn draw_chat(&mut self, interface: &mut egui::Ui) {
+        self.reveal_pending_message_channel();
+        let channel = self.chat.channel;
         let mention_names = self.mention_names();
         egui::Panel::bottom("composer")
             .frame(egui::Frame::new().fill(background_color()).inner_margin(9))
@@ -234,6 +242,10 @@ impl Campfire {
                             let mut editor = interface
                                 .add_enabled_ui(room_ready, |interface| {
                                     controls::message_editor(&mut self.chat.draft, editor_width)
+                                        .hint_text(format!(
+                                            "Сообщение в #{}",
+                                            channel.label().to_lowercase()
+                                        ))
                                         .show(interface)
                                 })
                                 .inner;
@@ -293,18 +305,18 @@ impl Campfire {
             .chat
             .history_room
             .as_ref()
-            .and_then(|room_id| self.settings.read_markers.first(room_id))
+            .and_then(|room_id| self.settings.read_markers.first(&channel.scope(room_id)))
             .cloned();
         let had_scroll_target = self.chat.message_scroll_target.is_some();
         let scroll = egui::ScrollArea::vertical()
-            .id_salt(("room_messages", self.chat.history_room.as_deref()))
+            .id_salt(("room_messages", self.chat.history_room.as_deref(), channel))
             .stick_to_bottom(self.chat.message_scroll_target.is_none())
             .auto_shrink([false, false])
             .show(interface, |interface| {
                 let can_reply = self.room.id.is_some() && self.room.handle.is_some();
-                if self.chat.messages.is_empty() {
+                if !self.chat.messages.iter().any(|message| message.channel == channel) {
                     interface.add_space(25.0);
-                    interface.heading("Добро пожаловать в #общий");
+                    interface.heading(format!("Добро пожаловать в #{}", channel.label().to_lowercase()));
                     interface.label(
                         RichText::new(
                             "Начало вашей переписки. Здесь можно отправлять сообщения и файлы.",
@@ -319,7 +331,7 @@ impl Campfire {
                         ((message.author.as_str(), message.id.as_str()), message)
                     }));
                 }
-                for message in &self.chat.messages {
+                for message in self.chat.messages.iter().filter(|message| message.channel == channel) {
                     if first_unread.as_ref().is_some_and(|key| key.matches(message)) {
                         interface.separator();
                         interface.colored_label(theme::danger_color(), "Новые сообщения");
@@ -484,7 +496,7 @@ impl Campfire {
             && self.can_read_chat(interface)
             && let Some(room_id) = self.chat.history_room.clone()
         {
-            self.mark_room_read(&room_id);
+            self.mark_channel_read(&room_id, channel);
         }
     }
 }

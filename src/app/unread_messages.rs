@@ -6,12 +6,28 @@ mod tests;
 
 impl Campfire {
     pub(super) fn mark_room_read(&mut self, room_id: &str) {
+        for channel in crate::chat::channels::TextChannel::ALL {
+            self.mark_channel_read(room_id, channel);
+        }
+    }
+
+    pub(super) fn mark_channel_read(
+        &mut self,
+        room_id: &str,
+        channel: crate::chat::channels::TextChannel,
+    ) {
+        let scope = channel.scope(room_id);
         let changed = if self.chat.history_room.as_deref() == Some(room_id) {
-            self.settings
-                .read_markers
-                .read_all(room_id, self.chat.messages.last())
+            self.settings.read_markers.read_all(
+                &scope,
+                self.chat
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|message| message.channel == channel),
+            )
         } else {
-            self.settings.read_markers.read_unloaded(room_id)
+            self.settings.read_markers.read_unloaded(&scope)
         };
         if changed {
             self.settings_changed_at.get_or_insert_with(Instant::now);
@@ -22,12 +38,8 @@ impl Campfire {
         if !std::mem::take(&mut self.chat.read_markers_need_reconcile) {
             return;
         }
-        if let Some(room_id) = &self.chat.history_room
-            && self.settings.read_markers.reconcile(
-                room_id,
-                &self.chat.messages,
-                &self.chat.history_own_id,
-            )
+        if let Some(room_id) = self.chat.history_room.clone()
+            && self.reconcile_room_unread(&room_id)
         {
             self.settings_changed_at.get_or_insert_with(Instant::now);
         }
@@ -37,14 +49,15 @@ impl Campfire {
         let Some(room_id) = self.chat.history_room.clone() else {
             return;
         };
-        let count = self.settings.read_markers.count(&room_id);
+        let scope = self.chat.channel.scope(&room_id);
+        let count = self.settings.read_markers.count(&scope);
         if count == 0 {
             return;
         }
         interface.horizontal_wrapped(|interface| {
             interface.strong(format!("Новые сообщения: {count}"));
             if interface.small_button("К первому").clicked()
-                && let Some(key) = self.settings.read_markers.first(&room_id)
+                && let Some(key) = self.settings.read_markers.first(&scope)
             {
                 self.actions.push(Action::JumpToMessage {
                     room_id: room_id.clone(),
@@ -52,7 +65,10 @@ impl Campfire {
                 });
             }
             if interface.small_button("Прочитано").clicked() {
-                self.actions.push(Action::MarkRoomRead(room_id.clone()));
+                self.actions.push(Action::MarkChannelRead {
+                    room_id: room_id.clone(),
+                    channel: self.chat.channel,
+                });
             }
         });
     }

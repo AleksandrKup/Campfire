@@ -94,10 +94,16 @@ fn run_attachment_fixture(gallery: bool) -> Result<()> {
                 Ok(Event::Members(members)) if members.len() > 1 && !sent => {
                     sent = host
                         .commands
-                        .blocking_send(Command::Offer(source.clone()))
+                        .blocking_send(Command::Offer {
+                            path: source.clone(),
+                            channel: Default::default(),
+                        })
                         .is_ok();
                     if gallery {
-                        let _ = host.commands.blocking_send(Command::Offer(picture.clone()));
+                        let _ = host.commands.blocking_send(Command::Offer {
+                            path: picture.clone(),
+                            channel: Default::default(),
+                        });
                     }
                 }
                 Ok(Event::Message(message)) => {

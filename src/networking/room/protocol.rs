@@ -103,6 +103,11 @@ pub(crate) fn normalized_display_name(value: &str) -> Option<String> {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChatMessage {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::chat::channels::TextChannel::is_general"
+    )]
+    pub channel: crate::chat::channels::TextChannel,
     pub id: String,
     pub author: String,
     pub name: String,

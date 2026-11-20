@@ -215,12 +215,14 @@ fn signed_admission_forms_a_mesh_and_cannot_be_bypassed_via_a_neighbor() {
             .await
             .unwrap();
         // No downgrade: a v2 room never accepts the old ALPN.
-        assert!(
-            attacker
-                .connect(first_address.clone(), b"campfire/room/4")
-                .await
-                .is_err()
-        );
+        for old_protocol in [b"campfire/room/4", b"campfire/room/8"] {
+            assert!(
+                attacker
+                    .connect(first_address.clone(), old_protocol.as_slice())
+                    .await
+                    .is_err()
+            );
+        }
         for permit in [None, Some(copied_permit)] {
             let connection = attacker
                 .connect(first_address.clone(), super::ALPN)
@@ -261,6 +263,7 @@ fn signed_admission_forms_a_mesh_and_cannot_be_bypassed_via_a_neighbor() {
     first
         .commands
         .blocking_send(Command::Text {
+            channel: crate::chat::channels::TextChannel::General,
             text: "signed mesh still works".into(),
             media: None,
             reply_to: None,

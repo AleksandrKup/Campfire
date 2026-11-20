@@ -1,3 +1,4 @@
+pub(crate) mod channels;
 mod identity;
 pub(crate) use identity::MessageKey;
 pub(crate) mod media;

@@ -134,7 +134,16 @@ impl Campfire {
                     }
                     self.room.name = invite.name.clone();
                     self.room.id = Some(invite.room_id());
-                    self.chat.draft = self.settings.drafts.text(&invite.room_id());
+                    self.chat.channel = self
+                        .settings
+                        .selected_text_channels
+                        .get(&invite.room_id())
+                        .copied()
+                        .unwrap_or_default();
+                    self.chat.draft = self
+                        .settings
+                        .drafts
+                        .text(&self.chat.channel.scope(&invite.room_id()));
                     if let Err(error) = self.remember_invitation(&invite) {
                         self.status = error.to_string();
                         continue;
@@ -253,10 +262,11 @@ impl Campfire {
                     self.notify_message(&message);
                     let received_at = room::timestamp();
                     if let Some(room_id) = &self.room.id
-                        && self
-                            .settings
-                            .read_markers
-                            .receive(room_id, &message, &self.room.own_id)
+                        && self.settings.read_markers.receive(
+                            &message.channel.scope(room_id),
+                            &message,
+                            &self.room.own_id,
+                        )
                     {
                         self.settings_changed_at.get_or_insert_with(Instant::now);
                     }

@@ -182,6 +182,7 @@ fn message_changes_ui_fixture() -> anyhow::Result<()> {
         |event| matches!(event, Event::Members(members) if members.len() == 2),
     )?;
     host.commands.blocking_send(Command::Text {
+        channel: crate::chat::channels::TextChannel::General,
         text: ORIGINAL.into(),
         media: None,
         reply_to: None,
@@ -194,6 +195,7 @@ fn message_changes_ui_fixture() -> anyhow::Result<()> {
         unreachable!()
     };
     peer.commands.blocking_send(Command::Text {
+        channel: crate::chat::channels::TextChannel::General,
         text: "Сообщение друга".into(),
         media: None,
         reply_to: None,

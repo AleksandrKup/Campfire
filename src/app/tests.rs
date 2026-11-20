@@ -1,6 +1,32 @@
 use super::{Settings, load_settings};
 
 #[test]
+fn channel_selection_and_drafts_survive_settings_reload_without_mixing_rooms() {
+    use crate::chat::channels::TextChannel;
+    let mut settings = Settings::default();
+    settings.drafts.remember("room", "General draft");
+    settings
+        .drafts
+        .remember(&TextChannel::Games.scope("room"), "Game draft");
+    settings
+        .selected_text_channels
+        .insert("room".into(), TextChannel::Games);
+    let restored: Settings =
+        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert_eq!(
+        restored.selected_text_channels.get("room"),
+        Some(&TextChannel::Games)
+    );
+    assert!(!restored.selected_text_channels.contains_key("other-room"));
+    assert_eq!(restored.drafts.text("room"), "General draft");
+    assert_eq!(
+        restored.drafts.text(&TextChannel::Games.scope("room")),
+        "Game draft"
+    );
+    assert_eq!(restored.schema_version, super::SETTINGS_SCHEMA_VERSION);
+}
+
+#[test]
 fn local_pins_survive_settings_reload_without_modifying_other_preferences() {
     let mut settings: Settings =
         serde_json::from_str(r#"{"name":"Synthetic","screen_fps":30}"#).unwrap();
@@ -276,6 +302,7 @@ fn run_admission_fixture(require_new_invitation: bool) -> anyhow::Result<()> {
             }
             anyhow::ensure!(joined, "Approve the first fixture identity before closing");
             first.commands.blocking_send(Command::Text {
+                channel: crate::chat::channels::TextChannel::General,
                 text: "Одобрение работает: сообщение от принятого участника".into(),
                 media: None,
                 reply_to: None,
@@ -391,7 +418,7 @@ fn future_profile_with_changed_field_type_is_never_replaced() {
         ));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("settings.json");
-    let original = br#"{"schema_version":2,"name":{"changed":"type"}}"#;
+    let original = br#"{"schema_version":3,"name":{"changed":"type"}}"#;
     std::fs::write(&path, original).unwrap();
     assert!(load_settings(&directory).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), original);
@@ -411,7 +438,7 @@ fn legacy_profile_keeps_unknown_fields_when_saved() {
     let path = directory.join("settings.json");
     std::fs::write(&path, br#"{"name":"Legacy","extension":{"enabled":true}}"#).unwrap();
     let loaded = load_settings(&directory).unwrap();
-    assert_eq!(loaded.value.schema_version, 1);
+    assert_eq!(loaded.value.schema_version, super::SETTINGS_SCHEMA_VERSION);
     assert_eq!(loaded.value.name, "Legacy");
     assert_eq!(loaded.value.microphone_gain_percent, 100);
     crate::storage::save_json(&path, &loaded.value).unwrap();

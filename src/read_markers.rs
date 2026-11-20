@@ -70,14 +70,20 @@ impl ReadMarkers {
         true
     }
 
-    pub(crate) fn reconcile(&mut self, room: &str, messages: &[ChatMessage], own_id: &str) -> bool {
+    pub(crate) fn reconcile<'message>(
+        &mut self,
+        room: &str,
+        messages: impl IntoIterator<Item = &'message ChatMessage>,
+        own_id: &str,
+    ) -> bool {
+        let messages: Vec<_> = messages.into_iter().collect();
         let Some(existing) = self.rooms.get(room) else {
             // A profile created before this feature starts with its saved
             // history read. Only subsequently received messages are new.
-            return self.read_all(room, messages.last());
+            return self.read_all(room, messages.last().copied());
         };
         if existing.read_saved_history_on_open {
-            return self.read_all(room, messages.last());
+            return self.read_all(room, messages.last().copied());
         }
         let mut replacement = existing.clone();
         let start = existing
@@ -95,14 +101,14 @@ impl ReadMarkers {
         let mut unread = messages[start..]
             .iter()
             .filter(|message| message.author != own_id && !message.is_deleted());
-        replacement.first_unread = unread.next().map(MessageKey::from);
+        replacement.first_unread = unread.next().map(|message| MessageKey::from(*message));
         replacement.unread = if replacement.first_unread.is_some() {
             1 + unread.count() as u64
         } else {
             0
         };
         if replacement.unread == 0 {
-            replacement.last_read = messages.last().map(MessageKey::from);
+            replacement.last_read = messages.last().map(|message| MessageKey::from(*message));
         }
         if replacement == *existing {
             return false;
@@ -117,6 +123,7 @@ mod tests {
     use super::*;
     fn message(author: &str, id: &str, timestamp: u64) -> ChatMessage {
         ChatMessage {
+            channel: crate::chat::channels::TextChannel::General,
             revision: None,
             id: id.into(),
             author: author.into(),
