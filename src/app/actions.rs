@@ -121,7 +121,13 @@ impl Campfire {
                     }
                     Action::LeaveRoom => self.leave_room(),
                     Action::JoinVoice => self.join_voice_channel()?,
-                    Action::EndCall => self.end_call(),
+                    Action::EndCall => {
+                        if self.room.private_call {
+                            self.leave_room();
+                        } else {
+                            self.end_call();
+                        }
+                    }
                     Action::ToggleMute => {
                         self.toggle_microphone();
                     }
@@ -285,6 +291,7 @@ impl Campfire {
                         self.start_selected_call(&room_id, targets)?
                     }
                     Action::CallFriend(id) => self.call_friend(id)?,
+                    Action::PrivateCall(friends) => self.start_private_call(friends)?,
                     Action::CancelInvitation(target) => {
                         if let Some(signal) = self.call.outgoing_calls.cancel(&target) {
                             let _ = self.send_call_outcome(
@@ -298,6 +305,17 @@ impl Campfire {
                         {
                             self.call.pending_friend_call = None;
                             self.call.pending_voice_channel = None;
+                        }
+                        if self.room.private_call
+                            && self.room.members.len() <= 1
+                            && self
+                                .call
+                                .outgoing_calls
+                                .entries
+                                .values()
+                                .all(|call| !call.phase.active())
+                        {
+                            self.leave_room();
                         }
                     }
                     Action::DismissInvitation(target) => {

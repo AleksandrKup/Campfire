@@ -311,6 +311,11 @@ impl Campfire {
                             });
                             interface.with_layout(egui::Layout::right_to_left(egui::Align::Center), |interface| {
                                 interface.menu_button("Ещё", |interface| {
+                                    if interface.add_enabled(is_online, egui::Button::new("Приватный звонок")).on_hover_text("Отдельный временный звонок только для приглашённых ключей").clicked() {
+                                        self.actions.push(Action::PrivateCall(vec![friend_id.clone()]));
+                                        interface.close();
+                                    }
+                                    interface.separator();
                                     for (label, block) in [("Удалить из друзей", false), ("Заблокировать", true)] {
                                         if interface.button(label).clicked() {
                                             self.actions.push(Action::ConfirmContactRemoval { id: friend_id.clone(), block });
@@ -330,6 +335,7 @@ impl Campfire {
                                 if interface.button("Позвонить").clicked() {
                                     self.actions.push(Action::CallFriend(friend_id.clone()));
                                 }
+
                             });
                         });
                     });

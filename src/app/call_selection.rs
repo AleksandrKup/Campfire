@@ -104,6 +104,7 @@ impl Campfire {
         });
         let mut open = true;
         let mut submitted = false;
+        let mut private_submission = None;
         egui::Window::new("Кому позвонить")
             .id(egui::Id::new("call_recipient_selection"))
             .open(&mut open).collapsible(false).default_width(420.0)
@@ -134,8 +135,13 @@ impl Campfire {
                     egui::Button::new(format!("Позвонить выбранным ({})", selection.selected.len()))).clicked() {
                     submitted = true;
                 }
+                let private_friends = self.private_call_friend_ids(&selection.selected);
+                if interface.add_enabled(private_friends.as_ref().is_some_and(|friends| !friends.is_empty()), egui::Button::new("Приватный звонок выбранным"))
+                    .on_hover_text("Отдельный временный звонок для выбранных подтверждённых друзей; остальные участники комнаты не получат доступ").clicked() { private_submission = private_friends; }
             });
-        if submitted {
+        if let Some(friends) = private_submission {
+            self.actions.push(Action::PrivateCall(friends));
+        } else if submitted {
             self.actions.push(Action::StartSelectedCall {
                 room_id: selection.room_id,
                 targets: selection.selected.into_iter().collect(),

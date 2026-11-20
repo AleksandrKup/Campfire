@@ -52,6 +52,7 @@ impl Invite {
             version: 2,
             host,
             secret,
+            private_call_members: None,
             name: super::default_room_name(),
             validity: InvitationValidity {
                 issued_at: 0,

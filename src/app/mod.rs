@@ -20,6 +20,7 @@ mod message_changes;
 mod navigation;
 mod people;
 mod pinned_messages;
+mod private_calls;
 mod profile_backup;
 mod profile_import;
 mod reactions;
@@ -323,6 +324,7 @@ enum Action {
         targets: Vec<CallTarget>,
     },
     CallFriend(String),
+    PrivateCall(Vec<String>),
     CancelInvitation(CallTarget),
     DismissInvitation(CallTarget),
     JumpToMessage {

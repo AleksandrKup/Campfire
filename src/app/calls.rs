@@ -413,6 +413,7 @@ impl Campfire {
     }
 
     pub(super) fn call_friend(&mut self, id: String) -> anyhow::Result<()> {
+        self.ensure_private_call_recipient(&id)?;
         let friend = self
             .settings
             .friends
