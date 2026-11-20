@@ -362,6 +362,10 @@ fn resume_notifications_keep_the_live_room_and_voice_route() -> anyhow::Result<(
 
 #[test]
 fn a_resumed_creator_recovers_a_returning_member_without_changing_its_own_address() {
+    recover_returning_member(false);
+}
+
+fn recover_returning_member(inspect_progress: bool) {
     let fixture = Fixture::new();
     let host = connect(&fixture.settings("unchanged-host"), "Host", None);
     let (invitation, host_id) = ready(&host);
@@ -390,8 +394,12 @@ fn a_resumed_creator_recovers_a_returning_member_without_changing_its_own_addres
     host.commands
         .blocking_send(Command::NetworkChanged)
         .unwrap();
-    members(&host, 2);
-    members(&guest, 2);
+    if inspect_progress {
+        observe_recovery(&host, &guest);
+    } else {
+        members(&host, 2);
+        members(&guest, 2);
+    }
     message(&host, &guest, "Создатель восстановил обратный маршрут");
     message(&guest, &host, "Без нового приглашения и нового допуска");
     super::tests::join_fixture_voice(&[&host, &guest]);
@@ -417,6 +425,64 @@ fn a_resumed_creator_recovers_a_returning_member_without_changing_its_own_addres
     }
     stop(host);
     stop(guest);
+}
+
+fn fixture_snapshot(handle: &RoomHandle) -> String {
+    let (reply, snapshot) = std::sync::mpsc::channel();
+    if handle
+        .commands
+        .try_send(Command::InspectFixtureConnections(reply))
+        .is_err()
+    {
+        return "snapshot command unavailable".into();
+    }
+    snapshot
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_else(|_| "actor snapshot timed out".into())
+}
+
+fn observe_recovery(host: &RoomHandle, guest: &RoomHandle) {
+    let started = std::time::Instant::now();
+    let mut connected = [false; 2];
+    let mut previous = [String::new(), String::new()];
+    while started.elapsed() < Duration::from_secs(15) {
+        for (index, (role, handle)) in [("host", host), ("guest", guest)].into_iter().enumerate() {
+            for event in handle.events.try_iter() {
+                match event {
+                    Event::Members(members) => connected[index] = members.len() == 2,
+                    Event::AdmissionRequested { .. } => {
+                        panic!("Recovery asked to approve an already admitted synthetic member")
+                    }
+                    _ => {}
+                }
+            }
+            let snapshot = fixture_snapshot(handle);
+            if snapshot != previous[index] {
+                eprintln!(
+                    "recovery {}ms {role}: {snapshot}",
+                    started.elapsed().as_millis()
+                );
+                previous[index] = snapshot;
+            }
+        }
+        if connected == [true, true] {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!(
+        "Recovery deadline: host [{}], guest [{}]",
+        previous[0], previous[1]
+    );
+}
+
+#[test]
+#[ignore = "Repeated synthetic recovery with redacted setup-phase snapshots; no real devices"]
+fn repeated_creator_resume_reports_setup_phases() {
+    for round in 1..=24 {
+        eprintln!("recovery phase round {round}/24");
+        recover_returning_member(true);
+    }
 }
 
 #[tokio::test]
@@ -458,6 +524,7 @@ async fn network_change_closes_stalled_handshakes_and_starts_a_fresh_attempt() -
         hello,
         super::protocol::RoomMessage::SecureHello { .. }
     ));
+    ensure!(fixture_snapshot(&guest) == "members=1, approvals=0, outgoing=[ReceiveHello]");
     // The synthetic host intentionally withholds its reply. A network change
     // must close this setup rather than wait for the 140-second admission limit.
     guest.commands.send(Command::NetworkChanged).await?;
@@ -474,6 +541,7 @@ async fn network_change_closes_stalled_handshakes_and_starts_a_fresh_attempt() -
         hello,
         super::protocol::RoomMessage::SecureHello { .. }
     ));
+    ensure!(fixture_snapshot(&guest) == "members=1, approvals=0, outgoing=[ReceiveHello]");
     ensure!(
         !guest
             .events

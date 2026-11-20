@@ -2,8 +2,35 @@ use super::{Arc, Endpoint, EndpointAddr, Handshake, InternalRoomEvent, mpsc};
 use std::collections::HashMap;
 use tokio::task::JoinHandle;
 
-#[derive(Clone)]
-pub(in crate::networking::room) struct AttemptId(Arc<()>);
+#[derive(Clone, Default)]
+pub(in crate::networking::room) struct AttemptId(Arc<AttemptProgress>);
+
+#[derive(Default)]
+struct AttemptProgress {
+    #[cfg(test)]
+    phase: std::sync::Mutex<SetupPhase>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::networking::room) enum SetupPhase {
+    #[default]
+    Transport,
+    ControlStream,
+    SendHello,
+    ReceiveHello,
+    Admission,
+    ReplyHello,
+    ActorQueue,
+    ActorAcceptance,
+}
+
+#[cfg(test)]
+impl AttemptId {
+    pub(in crate::networking::room) fn enter(&self, phase: SetupPhase) {
+        *self.0.phase.lock().unwrap() = phase;
+    }
+}
 
 struct Pending {
     identity: AttemptId,
@@ -36,7 +63,7 @@ impl PendingConnections {
         if self.contains(&peer) {
             return;
         }
-        let identity = AttemptId(Arc::new(()));
+        let identity = AttemptId::default();
         let worker = super::connect_to_member(
             endpoint,
             address,
@@ -70,6 +97,17 @@ impl PendingConnections {
         for (_, pending) in self.active.drain() {
             pending.worker.abort();
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::networking::room) fn fixture_phases(&self) -> Vec<SetupPhase> {
+        let mut phases: Vec<_> = self
+            .active
+            .values()
+            .map(|pending| *pending.identity.0.phase.lock().unwrap())
+            .collect();
+        phases.sort_by_key(|phase| *phase as u8);
+        phases
     }
 }
 
@@ -110,7 +148,7 @@ mod tests {
         });
         (
             Pending {
-                identity: AttemptId(Arc::new(())),
+                identity: AttemptId::default(),
                 worker,
             },
             ready,
@@ -124,6 +162,7 @@ mod tests {
         let mut attempts = PendingConnections::default();
         let (old, ready, closed, _release) = waiting();
         let obsolete = old.identity.clone();
+        obsolete.enter(SetupPhase::ReceiveHello);
         attempts.active.insert("peer".into(), old);
         ready.await.unwrap();
         attempts.cancel_all();
@@ -135,6 +174,8 @@ mod tests {
         let current = new.identity.clone();
         attempts.active.insert("peer".into(), new);
         ready.await.unwrap();
+        obsolete.enter(SetupPhase::ActorAcceptance);
+        assert_eq!(attempts.fixture_phases(), vec![SetupPhase::Transport]);
         assert!(!attempts.complete("peer", &obsolete));
         assert!(attempts.contains("peer"));
         assert_eq!(attempts.len(), 1);
