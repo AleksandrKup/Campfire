@@ -1,4 +1,5 @@
 pub(crate) mod message_changes;
+pub(crate) mod reactions;
 mod records;
 pub(crate) mod retention;
 mod rewrite;

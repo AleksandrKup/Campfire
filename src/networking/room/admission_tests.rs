@@ -215,7 +215,7 @@ fn signed_admission_forms_a_mesh_and_cannot_be_bypassed_via_a_neighbor() {
             .await
             .unwrap();
         // No downgrade: a v2 room never accepts the old ALPN.
-        for old_protocol in [b"campfire/room/4", b"campfire/room/8"] {
+        for old_protocol in [b"campfire/room/4", b"campfire/room/8", b"campfire/room/9"] {
             assert!(
                 attacker
                     .connect(first_address.clone(), old_protocol.as_slice())
