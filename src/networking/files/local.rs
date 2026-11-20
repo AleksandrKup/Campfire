@@ -3,29 +3,34 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::{Attachment, Registry, safe_name, valid_id};
+use super::{Attachment, Registry, outgoing_snapshot_name, safe_name, valid_id};
 /// Locate a previously downloaded attachment without contacting its sender.
 /// This restores the local open-file action; it does not revalidate the hash.
 pub fn existing_download(root: &std::path::Path, attachment: &Attachment) -> Option<PathBuf> {
-    existing_copy(root, attachment, "Received")
+    existing_copy(
+        &root.join("Received"),
+        attachment,
+        safe_name(&attachment.name),
+    )
 }
 
 pub fn existing_outgoing(root: &std::path::Path, attachment: &Attachment) -> Option<PathBuf> {
-    existing_copy(root, attachment, "Outgoing")
+    existing_copy(
+        &root.join("Outgoing"),
+        attachment,
+        outgoing_snapshot_name(&attachment.name),
+    )
 }
 
 fn existing_copy(
-    root: &std::path::Path,
+    directory: &std::path::Path,
     attachment: &Attachment,
-    directory: &str,
+    filename: String,
 ) -> Option<PathBuf> {
     if !valid_id(&attachment.id) {
         return None;
     }
-    let path = root
-        .join(directory)
-        .join(&attachment.id)
-        .join(safe_name(&attachment.name));
+    let path = directory.join(&attachment.id).join(filename);
     let metadata = std::fs::metadata(&path).ok()?;
     (metadata.is_file() && metadata.len() == attachment.size).then_some(path)
 }
@@ -159,7 +164,7 @@ pub async fn restore(root: &std::path::Path, registry: &Registry) -> Result<()> 
         if !valid_id(&attachment.id) || entry.file_name().to_string_lossy() != attachment.id {
             continue;
         }
-        let path = entry.path().join(safe_name(&attachment.name));
+        let path = entry.path().join(outgoing_snapshot_name(&attachment.name));
         if path.is_file() {
             registry
                 .write()

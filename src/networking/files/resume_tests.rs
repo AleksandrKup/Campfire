@@ -60,6 +60,52 @@ impl Drop for Fixture {
 }
 
 #[tokio::test]
+async fn a_long_outgoing_snapshot_survives_restart_and_keeps_older_downloads_visible() {
+    let fixture = Fixture::new(10);
+    let root = fixture.root.join("Files");
+    std::fs::create_dir_all(&fixture.root).unwrap();
+    let name = format!("{}.txt", "x".repeat(146));
+    let source = fixture.root.join(&name);
+    std::fs::write(&source, &fixture.payload).unwrap();
+    let attachment = prepare(source.clone(), root.clone(), Registry::default())
+        .await
+        .unwrap();
+    assert_eq!(attachment.name, format!("file_{name}"));
+    let snapshot = root
+        .join("Outgoing")
+        .join(&attachment.id)
+        .join(&attachment.name);
+    assert_eq!(
+        existing_outgoing(&root, &attachment).as_ref(),
+        Some(&snapshot)
+    );
+    let restored = Registry::default();
+    restore(&root, &restored).await.unwrap();
+    let (_, restored_snapshot) = restored.read().await.get(&attachment.id).unwrap().clone();
+    assert_eq!(std::fs::read(restored_snapshot).unwrap(), fixture.payload);
+
+    // Existing receivers applied the 150-character limit to the wire name.
+    let old_download = root
+        .join("Received")
+        .join(&attachment.id)
+        .join(attachment.name.chars().take(150).collect::<String>());
+    std::fs::create_dir_all(old_download.parent().unwrap()).unwrap();
+    std::fs::write(&old_download, &fixture.payload).unwrap();
+    assert_eq!(existing_download(&root, &attachment), Some(old_download));
+    verify_download(&root, &attachment).await.unwrap();
+    assert!(
+        prepare_batch(
+            vec![source, fixture.root.join("missing")],
+            root.clone(),
+            restored
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(std::fs::read_dir(root.join("Outgoing")).unwrap().count(), 1);
+}
+
+#[tokio::test]
 async fn long_unicode_names_fit_windows_and_previously_valid_names_stay_stable() {
     let fixture = Fixture::new(10);
     std::fs::create_dir_all(&fixture.root).unwrap();
