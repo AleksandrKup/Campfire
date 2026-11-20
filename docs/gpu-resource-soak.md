@@ -88,3 +88,23 @@ CAMPFIRE_GPU_SOAK_SAMPLE содержат выборки; CAMPFIRE_GPU_SOAK — 
 См. [Flush](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-flush)
 и [NV_DX_interop](https://registry.khronos.org/OpenGL/extensions/NV/WGL_NV_DX_interop.txt).
 Проверка первого кадра остаётся строгой, диагностический повтор не маскирует сбой.
+
+## Локализация дескрипторов
+
+После каждого закрытия добавляется handle_types: числовые категории PSS
+текущего тестового процесса (processes, threads, mutexes, events, sections,
+semaphores, other). Не запрашиваются имена объектов, содержимое памяти,
+контексты потоков или снимок экрана. Значения дескрипторов и идентификаторы
+процессов/потоков не читаются и не экспортируются. PSS snapshot и walk marker
+освобождаются до основного GetProcessHandleCount: диагностика не добавляет
+свои временные дескрипторы в последующую обычную выборку.
+
+Отдельный ignored-тест repeated_snapshots_release_their_kernel_handles
+прогревает сборщик и проверяет 64 последовательных обхода в изолированном
+процессе. Обычный тест создаёт 24 собственных неназванных события и проверяет,
+что они различаются как events; сериализуются только семь числовых групп.
+
+Типы PSS не охватывают все классы драйвера: неподдерживаемые объекты входят
+в other. Это средство локализации, а не исправление роста на другой GPU.
+Порог +32 остаётся прежним, неуспешный аппаратный прогон остаётся неуспешным.
+См. [PSS flags](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/ne-processsnapshot-pss_capture_flags).

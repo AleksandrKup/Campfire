@@ -72,6 +72,7 @@ struct GraphicsSample {
     #[serde(flatten)]
     process: ProcessSample,
     threads: u32,
+    handle_types: crate::process_resources::handle_types::HandleTypes,
     graphics_adapters: u32,
     graphics_local_bytes: u64,
     graphics_nonlocal_bytes: u64,
@@ -83,6 +84,7 @@ impl GraphicsSample {
         // Drop the temporary DXGI factory and adapter interfaces before sampling handles.
         let (graphics_adapters, graphics_local_bytes, graphics_nonlocal_bytes) = graphics_usage()?;
         let threads = crate::process_resources::current_process_thread_count()?;
+        let handle_types = crate::process_resources::handle_types::HandleTypes::read()?;
         let process = unsafe { GetCurrentProcess() };
         let gui_user_objects = unsafe { GetGuiResources(process, GR_USEROBJECTS) };
         ensure!(
@@ -92,6 +94,7 @@ impl GraphicsSample {
         Ok(Self {
             process: ProcessSample::read(round, started)?,
             threads,
+            handle_types,
             graphics_adapters,
             graphics_local_bytes,
             graphics_nonlocal_bytes,
@@ -290,6 +293,7 @@ fn measure_sessions(graphics_context: &glow::Context, config: Config) -> Result<
         "CAMPFIRE_GPU_SOAK {}",
         serde_json::to_string(&serde_json::json!({
             "schema_version":2, "config":config, "warmup_rounds":WARMUP_ROUNDS,
+            "handle_type_scope":"current-process PSS category counts only; no names, handle values, process identifiers, memory or thread contexts",
             "warmup_samples":warmup_samples, "warmup_high_water":reference,
             "measured_high_water":observed, "peak_growth":peak_growth, "final_growth":final_growth,
             "growth_reference":"maximum post-close values across the complete recorded warmup window",
@@ -430,6 +434,7 @@ fn metric_sample(private_mebibytes: usize, handles: u32) -> GraphicsSample {
             processor_milliseconds: 0,
         },
         threads: 2,
+        handle_types: Default::default(),
         graphics_adapters: 1,
         graphics_local_bytes: 0,
         graphics_nonlocal_bytes: 0,
