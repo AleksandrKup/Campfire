@@ -57,8 +57,11 @@ impl ProfileAvatar {
         let mut image =
             DynamicImage::from_decoder(decoder).context("Не удалось прочитать изображение")?;
         image.apply_orientation(orientation);
+        let (width, height) = (image.width(), image.height());
+        let square = width.min(height);
         let avatar = image
-            .resize_to_fill(SIDE, SIDE, FilterType::Lanczos3)
+            .crop_imm((width - square) / 2, (height - square) / 2, square, square)
+            .resize_exact(SIDE, SIDE, FilterType::Lanczos3)
             .into_rgba8();
         let mut png = Vec::new();
         PngEncoder::new(&mut png).write_image(
@@ -190,5 +193,25 @@ mod tests {
         assert!(ProfileAvatar::from_png(png(&RgbaImage::new(SIDE, SIDE - 1))).is_err());
         assert!(ProfileAvatar::from_png(png(&RgbaImage::new(SIDE + 1, SIDE))).is_err());
         assert!(serde_json::from_str::<ProfileAvatar>(r#""not an avatar""#).is_err());
+    }
+
+    #[test]
+    fn very_wide_and_tall_images_crop_to_the_center_before_resize() {
+        for (width, height) in [(8192, 1), (1, 8192)] {
+            let center = Rgba([230, 110, 40, 255]);
+            let original = RgbaImage::from_fn(width, height, |x, y| {
+                if x + y == 4095 {
+                    center
+                } else {
+                    Rgba([10, 20, 30, 255])
+                }
+            });
+            let avatar = ProfileAvatar::from_image(png(&original))
+                .unwrap()
+                .rgba()
+                .unwrap();
+            assert_eq!(avatar.dimensions(), (SIDE, SIDE));
+            assert!(avatar.pixels().all(|pixel| *pixel == center));
+        }
     }
 }

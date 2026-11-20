@@ -54,11 +54,12 @@ impl AvatarTexture {
             size / 2.0,
             theme::control_surface_color(),
         );
-        painter.image(
-            texture.id(),
-            rectangle,
-            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-            egui::Color32::WHITE,
+        painter.add(
+            egui::epaint::RectShape::filled(rectangle, size / 2.0, egui::Color32::WHITE)
+                .with_texture(
+                    texture.id(),
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                ),
         );
         if speaking {
             painter.circle_stroke(
@@ -71,17 +72,54 @@ impl AvatarTexture {
 }
 
 fn texture(context: &egui::Context, avatar: &ProfileAvatar) -> Option<egui::TextureHandle> {
-    let mut pixels = avatar.rgba()?;
+    let pixels = avatar.rgba()?;
     let dimensions = [pixels.width() as usize, pixels.height() as usize];
-    let radius = pixels.width() as f32 * 0.5;
-    for (x, y, pixel) in pixels.enumerate_pixels_mut() {
-        let distance = (x as f32 + 0.5 - radius).hypot(y as f32 + 0.5 - radius);
-        let coverage = (radius + 0.5 - distance).clamp(0.0, 1.0);
-        pixel.0[3] = (f32::from(pixel.0[3]) * coverage).round() as u8;
-    }
     Some(context.load_texture(
         "profile_avatar",
         egui::ColorImage::from_rgba_unmultiplied(dimensions, pixels.as_raw()),
         egui::TextureOptions::LINEAR,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_opaque_avatar_is_tessellated_as_a_circle() {
+        let context = egui::Context::default();
+        let avatar = ProfileAvatar::solid_for_test([230, 60, 70, 255]);
+        let mut texture = AvatarTexture::default();
+        let center = egui::pos2(60.0, 60.0);
+        let rectangle = egui::Rect::from_center_size(center, egui::Vec2::splat(60.0));
+        let mut output = context.run_ui(egui::RawInput::default(), |interface| {
+            texture.paint_at(
+                interface.painter(),
+                rectangle,
+                Some(&avatar),
+                "Avatar",
+                "key",
+                false,
+            );
+        });
+        let texture_id = texture.loaded.as_ref().unwrap().1.id();
+        let primitives = context.tessellate(output.shapes, output.pixels_per_point);
+        let vertices = primitives
+            .iter()
+            .filter_map(|primitive| match &primitive.primitive {
+                egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == texture_id => {
+                    Some(&mesh.vertices)
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>();
+        assert!(!vertices.is_empty());
+        assert!(
+            vertices
+                .iter()
+                .all(|vertex| vertex.pos.distance(center) <= 31.0)
+        );
+        output.textures_delta.clear();
+    }
 }
