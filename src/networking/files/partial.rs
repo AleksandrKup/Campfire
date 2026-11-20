@@ -148,14 +148,6 @@ impl PartialDownload {
         Ok(())
     }
 
-    pub async fn restart(&mut self) -> Result<()> {
-        self.file.set_len(0).await?;
-        self.file.seek(std::io::SeekFrom::Start(0)).await?;
-        self.offset = 0;
-        self.digest = Sha256::new();
-        Ok(())
-    }
-
     pub async fn close(self, discard: bool) -> Result<()> {
         let Self {
             file,
@@ -195,6 +187,14 @@ impl PartialDownload {
         drop(file);
         let published = destination.clone();
         tokio::task::spawn_blocking(move || -> Result<()> {
+            ensure!(
+                path.parent() == destination.parent(),
+                "Файлы публикации должны находиться в одной папке"
+            );
+            let directory = fs::canonicalize(path.parent().context("Нет папки частичной копии")?)?;
+            let path = directory.join(path.file_name().context("Нет имени частичной копии")?);
+            let destination =
+                directory.join(destination.file_name().context("Нет имени готовой копии")?);
             let source: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
             let target: Vec<_> = destination
                 .as_os_str()

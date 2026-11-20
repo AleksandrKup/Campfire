@@ -11,20 +11,16 @@ use super::{Attachment, Registry, partial::PartialDownload, progress::TransferPr
 struct FileHeader {
     #[serde(flatten)]
     attachment: Attachment,
-    #[serde(default, skip_serializing_if = "is_zero")]
     resume_offset: u64,
-}
-fn is_zero(value: &u64) -> bool {
-    *value == 0
 }
 
 #[cfg(test)]
 mod request_tests {
     use super::*;
     #[tokio::test]
-    async fn only_legacy_empty_or_exact_eight_byte_offsets_are_accepted() {
+    async fn only_exact_eight_byte_offsets_are_accepted() {
         assert_eq!(
-            requested_offset(std::io::Cursor::new(Vec::<u8>::new()))
+            requested_offset(std::io::Cursor::new(0_u64.to_be_bytes()))
                 .await
                 .unwrap(),
             0
@@ -35,7 +31,7 @@ mod request_tests {
                 .unwrap(),
             123
         );
-        for size in [1, 7, 9, 100] {
+        for size in [0, 1, 7, 9, 100] {
             assert!(
                 requested_offset(std::io::Cursor::new(vec![0; size]))
                     .await
@@ -53,7 +49,6 @@ async fn requested_offset(reader: impl tokio::io::AsyncRead + Unpin) -> Result<u
     )
     .await??;
     match tail.len() {
-        0 => Ok(0), // Legacy clients finish their request immediately after ID.
         8 => Ok(u64::from_be_bytes(
             tail.try_into().expect("Eight request bytes"),
         )),
@@ -232,8 +227,7 @@ async fn receive_partial(
         read_with_cancellation(progress, response.read_exact(&mut header)).await?;
         let header: FileHeader = serde_json::from_slice(&header)?;
         ensure!(&header.attachment == expected, "Данные файла не совпали с предложением");
-        ensure!(header.resume_offset == 0 || header.resume_offset == partial.offset, "Отправитель подтвердил неверное смещение");
-        if header.resume_offset == 0 { partial.restart().await?; }
+        ensure!(header.resume_offset == partial.offset, "Отправитель подтвердил неверное смещение");
         progress.resume_from(partial.offset);
         progress.receiving();
         let mut remaining = expected.size - partial.offset;
