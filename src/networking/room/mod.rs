@@ -35,7 +35,7 @@ pub use invitations::InvitationLifetime;
 use protocol::RoomMessage;
 pub(crate) use protocol::normalized_display_name;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
-const ALPN: &[u8] = b"campfire/room/9";
+const ALPN: &[u8] = b"campfire/room/10";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -62,6 +62,7 @@ pub enum Command {
         channel: crate::chat::channels::TextChannel,
     },
     ChangeMessage(crate::chat::revisions::MessageChange),
+    Reaction(crate::chat::reactions::ReactionChange),
     Watch {
         peer: String,
         enabled: bool,
@@ -105,6 +106,10 @@ pub enum Command {
     Stop,
 }
 pub enum Event {
+    Reaction {
+        actor: String,
+        change: crate::chat::reactions::ReactionChange,
+    },
     InvitationUpdated(Invite),
     AdmissionRequested {
         id: String,

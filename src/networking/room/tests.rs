@@ -18,6 +18,95 @@ fn text_command(text: impl Into<String>) -> Command {
 }
 
 #[test]
+fn real_quic_reactions_bind_actor_to_connection_and_remain_idempotent() {
+    use crate::chat::{
+        MessageKey,
+        reactions::{ReactionBook, ReactionChange, ReactionEmoji},
+    };
+    let root = crate::storage::DataPaths::initialize()
+        .unwrap()
+        .settings
+        .join("Diagnostics")
+        .join(format!("reactions-{}", random_id()));
+    let settings = |name: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let host = start(settings("host"), "Host".into(), None, true);
+    let Event::Ready {
+        invite,
+        own_id: host_id,
+    } = event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    let guest = start(settings("guest"), "Guest".into(), Some(invite), true);
+    let Event::Ready {
+        own_id: guest_id, ..
+    } = event_matching(&guest, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    event_matching(
+        &host,
+        |event| matches!(event, Event::Members(members) if members.len() == 2),
+    );
+    host.commands
+        .blocking_send(text_command("Reaction target"))
+        .unwrap();
+    let Event::Message(message) = event_matching(
+        &guest,
+        |event| matches!(event, Event::Message(message) if message.text == "Reaction target"),
+    ) else {
+        unreachable!()
+    };
+    let target = MessageKey::from(&message);
+    let mut book = ReactionBook::default();
+    for enabled in [true, true, false, false, true] {
+        guest
+            .commands
+            .blocking_send(Command::Reaction(ReactionChange {
+                target: target.clone(),
+                emoji: ReactionEmoji::Fire,
+                enabled,
+            }))
+            .unwrap();
+        let Event::Reaction { actor, change } =
+            event_matching(&host, |event| matches!(event, Event::Reaction { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(actor, guest_id);
+        assert_eq!(change.target, target);
+        assert_eq!(change.enabled, enabled);
+        book.set(&actor, &change).unwrap();
+        assert_eq!(
+            book.actors(&target, ReactionEmoji::Fire)
+                .map_or(0, |actors| actors.len()),
+            usize::from(enabled)
+        );
+    }
+    host.commands
+        .blocking_send(Command::Reaction(ReactionChange {
+            target: target.clone(),
+            emoji: ReactionEmoji::Fire,
+            enabled: true,
+        }))
+        .unwrap();
+    let Event::Reaction { actor, change } = event_matching(
+        &guest,
+        |event| matches!(event, Event::Reaction { actor, .. } if actor == &host_id),
+    ) else {
+        unreachable!()
+    };
+    book.set(&actor, &change).unwrap();
+    assert_eq!(book.actors(&target, ReactionEmoji::Fire).unwrap().len(), 2);
+    host.stop_and_wait().unwrap();
+    guest.stop_and_wait().unwrap();
+}
+
+#[test]
 fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected_channel() {
     use crate::chat::channels::TextChannel;
     let root = crate::storage::DataPaths::initialize()

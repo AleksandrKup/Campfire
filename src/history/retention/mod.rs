@@ -150,6 +150,22 @@ fn cleanup(
                 summary.failed_files += 1;
             }
         }
+        match storage.prune_reactions(room_id, cutoff, cancelled) {
+            Ok(super::rewrite::RewriteKind::Busy) => {
+                if !summary.busy_rooms.iter().any(|room| room == room_id) {
+                    summary.busy_rooms.push(room_id.into());
+                }
+            }
+            Ok(_) => {}
+            Err(_) if cancelled.load(Ordering::Relaxed) => {
+                summary.cancelled = true;
+                break;
+            }
+            Err(error) => {
+                eprintln!("reaction retention: {error:#}");
+                summary.failed_files += 1;
+            }
+        }
     }
     Ok(summary)
 }

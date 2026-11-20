@@ -9,6 +9,11 @@ pub(crate) struct MessageKey {
 }
 
 impl MessageKey {
+    pub(crate) fn is_valid(&self) -> bool {
+        self.author.len() <= 64
+            && self.author.parse::<iroh::EndpointId>().is_ok()
+            && crate::networking::files::valid_id(&self.id)
+    }
     pub(crate) fn matches_id(&self, author: &str, id: &str) -> bool {
         self.author == author && self.id == id
     }

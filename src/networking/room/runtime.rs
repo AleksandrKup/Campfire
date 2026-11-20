@@ -383,6 +383,18 @@ pub(super) async fn run_room_service(
                     }
                     let _ = events.send(Event::MessageChanged { author: own_id.clone(), change });
                 }
+                Some(Command::Reaction(change)) => {
+                    if !change.is_valid() {
+                        let _ = events.send(Event::Status("Некорректная реакция".into()));
+                        continue;
+                    }
+                    for (_, _, sender) in peers.values() {
+                        if sender.try_send(RoomMessage::Reaction(change.clone())).is_err() {
+                            let _ = events.send(Event::Status("Очередь отправки заполнена: реакция могла не дойти".into()));
+                        }
+                    }
+                    let _ = events.send(Event::Reaction { actor: own_id.clone(), change });
+                }
                 Some(Command::Offer { path, channel }) => {
                     let registry = registry.clone();
                     let root = files_root.clone();
@@ -673,6 +685,11 @@ pub(super) async fn run_room_service(
                 InternalRoomEvent::Received(id, _, RoomMessage::ChangeMessage(change)) => {
                     if peers.contains_key(&id) && change.validate().is_ok() {
                         let _ = events.send(Event::MessageChanged { author: id, change });
+                    }
+                }
+                InternalRoomEvent::Received(id, _, RoomMessage::Reaction(change)) => {
+                    if peers.contains_key(&id) && change.is_valid() {
+                        let _ = events.send(Event::Reaction { actor: id, change });
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::Text(mut message)) => {

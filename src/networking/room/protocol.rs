@@ -145,6 +145,7 @@ pub(super) enum RoomMessage {
     Roster(Vec<Member>),
     Text(ChatMessage),
     ChangeMessage(crate::chat::revisions::MessageChange),
+    Reaction(crate::chat::reactions::ReactionChange),
     Watch(bool),
     Presence(Presence),
     Contact(EndpointAddr),
@@ -227,6 +228,11 @@ mod mutation_tests {
             RoomMessage::ChangeMessage(deletion),
             RoomMessage::Text(edited),
             RoomMessage::Text(deleted),
+            RoomMessage::Reaction(crate::chat::reactions::ReactionChange {
+                target: serde_json::from_value(serde_json::json!({"author":iroh::SecretKey::from_bytes(&[1; 32]).public().to_string(),"id":"reaction-target"})).unwrap(),
+                emoji: crate::chat::reactions::ReactionEmoji::Fire,
+                enabled: true,
+            }),
         ]
         .iter()
         .map(|message| serde_json::to_vec(message).unwrap())

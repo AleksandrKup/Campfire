@@ -148,6 +148,7 @@ impl Campfire {
                     }
                     self.chat.messages.push(message);
                 }
+                self.load_room_reactions(room_id);
                 let previously_tracked =
                     crate::chat::channels::TextChannel::ALL
                         .iter()
@@ -257,7 +258,7 @@ impl Campfire {
             interface,
             "Хранение локальной истории",
             |interface| {
-                interface.label("Настройка действует на все комнаты на этом ПК. Вложения и черновики не удаляются. Для новых сообщений срок считается с получения на этом ПК, для старой истории — по времени сообщения.");
+                interface.label("Настройка действует на сообщения и реакции во всех комнатах на этом ПК. Вложения и черновики не удаляются. Для новых сообщений и реакций срок считается с получения на этом ПК, для старой истории — по времени сообщения.");
                 if let Some(error) = &self.history_retention.load_error {
                     interface.colored_label(
                         crate::ui::theme::danger_color(),
@@ -288,7 +289,7 @@ impl Campfire {
                     }
                 }
                 if let Some(period) = self.history_retention.candidate {
-                    interface.colored_label(crate::ui::theme::danger_color(), format!("Не применено. Сообщения старше выбранного срока ({}) будут безвозвратно удалены из локальной истории. Это не удаляет копии у друзей.", period.label()));
+                    interface.colored_label(crate::ui::theme::danger_color(), format!("Не применено. Сообщения и реакции старше выбранного срока ({}) будут безвозвратно удалены из локальной истории. Это не удаляет копии у друзей.", period.label()));
                     interface.horizontal(|interface| {
                         if interface.button("Включить и очистить историю").clicked()
                         {
