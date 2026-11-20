@@ -66,7 +66,9 @@ fn detached_stream_window_ui_fixture() -> Result<()> {
 #[derive(Debug)]
 enum Stage {
     FirstFrame(u64),
-    Minimized,
+    ChildMinimized,
+    ChildRestored,
+    RootMinimized,
     SecondFrame,
     Closed,
 }
@@ -81,19 +83,34 @@ struct WindowFixture {
 
 impl WindowFixture {
     fn advance(&mut self, context: &egui::Context) -> Result<bool> {
-        let (root_minimized, child_open) = context.input(|input| {
+        let id = viewport_id();
+        let (root_minimized, child) = context.input(|input| {
             (
                 input.viewport().minimized == Some(true),
-                input.raw.viewports.contains_key(&viewport_id()),
+                input
+                    .raw
+                    .viewports
+                    .get(&id)
+                    .map(|viewport| viewport.minimized),
             )
         });
         let renderer = &self.app.renderers[PEER];
         match self.stage {
-            Stage::FirstFrame(frame_id) if child_open && renderer.presented_on_gpu(frame_id) => {
-                context.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                self.stage = Stage::Minimized;
+            Stage::FirstFrame(frame_id)
+                if child.is_some() && renderer.presented_on_gpu(frame_id) =>
+            {
+                context.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(true));
+                self.stage = Stage::ChildMinimized;
             }
-            Stage::Minimized if root_minimized => {
+            Stage::ChildMinimized if child == Some(Some(true)) => {
+                self.app.open_stream_window(context, PEER.into())?;
+                self.stage = Stage::ChildRestored;
+            }
+            Stage::ChildRestored if child == Some(Some(false)) => {
+                context.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                self.stage = Stage::RootMinimized;
+            }
+            Stage::RootMinimized if root_minimized => {
                 self.app
                     .frames
                     .insert(PEER.into(), self.second_frame.clone());
@@ -103,10 +120,10 @@ impl WindowFixture {
                 if root_minimized && renderer.presented_on_gpu(self.second_frame.id) =>
             {
                 context.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                context.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Close);
+                context.send_viewport_cmd_to(id, egui::ViewportCommand::Close);
                 self.stage = Stage::Closed;
             }
-            Stage::Closed if !self.app.is_stream_in_window(PEER) && !child_open => {
+            Stage::Closed if !self.app.is_stream_in_window(PEER) && child.is_none() => {
                 ensure!(
                     self.app.players.contains_key(PEER),
                     "Closing the window stopped playback"

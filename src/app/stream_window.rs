@@ -44,7 +44,9 @@ impl Campfire {
                 last_frame: None,
             });
         }
-        context.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Focus);
+        let id = viewport_id();
+        context.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(false));
+        context.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
         Ok(())
     }
 
