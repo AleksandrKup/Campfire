@@ -38,6 +38,7 @@ mod tests {
         let hidden = ProfilePresence {
             mode: PresenceMode::Invisible,
             status: "Не передавать".into(),
+            activity: Some("Synthetic game".into()),
         };
         observed.observe(hidden.clone(), ObservationSource::IncomingRequest);
         assert!(!observed.profile.visible_to_friends(true));

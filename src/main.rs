@@ -12,6 +12,7 @@ mod desktop_integration;
 mod desktop_notifications;
 mod diagnostics;
 mod file_drop;
+mod game_activity;
 mod global_shortcuts;
 mod history;
 mod media;

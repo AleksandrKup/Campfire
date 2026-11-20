@@ -26,4 +26,16 @@ pub(crate) fn show(interface: &mut egui::Ui, presence: &ProfilePresence, connect
             )
             .on_hover_text(&presence.status);
     }
+    if let Some(name) = &presence.activity {
+        interface
+            .add(
+                egui::Label::new(
+                    RichText::new(format!("Играет в {name}"))
+                        .size(12.0)
+                        .color(GREEN),
+                )
+                .truncate(),
+            )
+            .on_hover_text(format!("Играет в {name}"));
+    }
 }

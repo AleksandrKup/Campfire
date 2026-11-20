@@ -78,6 +78,7 @@ impl eframe::App for Campfire {
         }
         self.poll_storage_usage();
         self.dismiss_suppressed_notification();
+        self.poll_game_activity();
         self.poll_events();
         self.poll_message_changes();
         self.poll_friend_requests();
