@@ -332,8 +332,6 @@ async fn establish_handshake(
         .or(granted.as_ref())
         .cloned();
     if !outgoing {
-        #[cfg(test)]
-        progress(SetupPhase::ReplyHello);
         write_wire(&mut send_stream, &secure_hello(granted, permit.as_ref())).await?;
     }
     let id = connection.remote_id().to_string();

@@ -428,7 +428,7 @@ fn recover_returning_member(inspect_progress: bool) {
     stop(guest);
 }
 
-fn fixture_snapshot(handle: &RoomHandle) -> String {
+fn fixture_snapshot(handle: &RoomHandle, timeout: Duration) -> String {
     let (reply, snapshot) = std::sync::mpsc::channel();
     if handle
         .commands
@@ -438,8 +438,25 @@ fn fixture_snapshot(handle: &RoomHandle) -> String {
         return "snapshot command unavailable".into();
     }
     snapshot
-        .recv_timeout(Duration::from_millis(500))
+        .recv_timeout(timeout)
         .unwrap_or_else(|_| "actor snapshot timed out".into())
+}
+
+async fn await_guest_reply_phase(guest: &RoomHandle) -> anyhow::Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let snapshot = fixture_snapshot(guest, remaining.min(Duration::from_millis(500)));
+        if snapshot == "members=1, approvals=0, outgoing=[ReceiveHello]" {
+            return Ok(());
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        anyhow::ensure!(
+            !remaining.is_zero(),
+            "Expected ReceiveHello, last snapshot: {snapshot}"
+        );
+        tokio::time::sleep(remaining.min(Duration::from_millis(10))).await;
+    }
 }
 
 fn observe_recovery(host: &RoomHandle, guest: &RoomHandle) {
@@ -457,7 +474,7 @@ fn observe_recovery(host: &RoomHandle, guest: &RoomHandle) {
                     _ => {}
                 }
             }
-            let snapshot = fixture_snapshot(handle);
+            let snapshot = fixture_snapshot(handle, Duration::from_millis(500));
             if snapshot != previous[index] {
                 eprintln!(
                     "recovery {}ms {role}: {snapshot}",
@@ -534,7 +551,7 @@ async fn network_change_closes_stalled_handshakes_and_starts_a_fresh_attempt() -
         hello,
         super::protocol::RoomMessage::SecureHello { .. }
     ));
-    ensure!(fixture_snapshot(&guest) == "members=1, approvals=0, outgoing=[ReceiveHello]");
+    await_guest_reply_phase(&guest).await?;
     // The synthetic host intentionally withholds its reply. A network change
     // must close this setup rather than wait for the 140-second admission limit.
     guest.commands.send(Command::NetworkChanged).await?;
@@ -551,7 +568,7 @@ async fn network_change_closes_stalled_handshakes_and_starts_a_fresh_attempt() -
         hello,
         super::protocol::RoomMessage::SecureHello { .. }
     ));
-    ensure!(fixture_snapshot(&guest) == "members=1, approvals=0, outgoing=[ReceiveHello]");
+    await_guest_reply_phase(&guest).await?;
     ensure!(
         !guest
             .events

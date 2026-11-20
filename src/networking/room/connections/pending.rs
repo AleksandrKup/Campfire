@@ -20,7 +20,6 @@ pub(in crate::networking::room) enum SetupPhase {
     SendHello,
     ReceiveHello,
     Admission,
-    ReplyHello,
     ActorQueue,
     ActorAcceptance,
 }
