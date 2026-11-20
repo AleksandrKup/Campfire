@@ -52,6 +52,7 @@ fn default_origin(context: &egui::Context) -> egui::Pos2 {
         input
             .viewport()
             .outer_rect
+            .filter(|_| input.viewport().minimized != Some(true))
             .map_or(egui::pos2(20.0, 60.0), |rect| {
                 rect.min + egui::vec2(20.0, 60.0)
             })

@@ -6,11 +6,11 @@ use windows::{
         Graphics::Gdi::ScreenToClient,
         System::Threading::GetCurrentThreadId,
         UI::{
-            Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass},
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
                 EnumThreadWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowTextW, HTCAPTION,
                 MA_NOACTIVATE, SWP_NOACTIVATE, SetWindowLongPtrW, WINDOWPOS, WM_MOUSEACTIVATE,
-                WM_NCHITTEST, WM_WINDOWPOSCHANGING, WS_EX_NOACTIVATE,
+                WM_NCDESTROY, WM_NCHITTEST, WM_WINDOWPOSCHANGING, WS_EX_NOACTIVATE,
             },
         },
     },
@@ -21,6 +21,7 @@ pub(super) const TITLE: &str = "Campfire — игровой оверлей";
 const SUBCLASS_ID: usize = 0x43464f56;
 
 struct State {
+    destroyed: Cell<bool>,
     non_activating: Cell<bool>,
     drag_region: Cell<Option<egui::Rect>>,
     #[cfg(test)]
@@ -70,20 +71,15 @@ fn configure(update: impl FnOnce(&Hook)) {
         return;
     };
     HOOK.with_borrow_mut(|hook| {
-        let installed = hook.as_ref().is_some_and(|hook| {
-            let mut reference = 0;
-            hook.window == window
-                && unsafe {
-                    GetWindowSubclass(window, Some(procedure), SUBCLASS_ID, Some(&mut reference))
-                }
-                .as_bool()
-                && reference == (&*hook.state as *const State) as usize
-        });
+        let installed = hook
+            .as_ref()
+            .is_some_and(|hook| hook.window == window && !hook.state.destroyed.get());
         if !installed {
             *hook = None;
             let candidate = Hook {
                 window,
                 state: Box::new(State {
+                    destroyed: Cell::new(false),
                     non_activating: Cell::new(true),
                     drag_region: Cell::new(None),
                     #[cfg(test)]
@@ -152,6 +148,11 @@ unsafe extern "system" fn procedure(
 ) -> LRESULT {
     // The owning hook removes the subclass before releasing its boxed state.
     let state = unsafe { &*(reference as *const State) };
+    if message == WM_NCDESTROY {
+        // Keep the boxed state until the next update, but never reuse its hook
+        // if Windows assigns this numeric handle to a newly created viewport.
+        state.destroyed.set(true);
+    }
     #[cfg(test)]
     if message == WM_NCHITTEST {
         state.hit_tests.set(state.hit_tests.get() + 1);
