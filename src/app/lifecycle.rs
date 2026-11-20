@@ -75,6 +75,7 @@ impl eframe::App for Campfire {
             self.settings_changed_at = None;
             self.save_settings();
         }
+        self.poll_storage_usage();
         self.dismiss_suppressed_notification();
         self.poll_events();
         self.poll_message_changes();

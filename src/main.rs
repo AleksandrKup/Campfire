@@ -25,6 +25,7 @@ mod profile_presence;
 mod read_markers;
 mod steam;
 mod storage;
+mod storage_usage;
 mod talk_shortcut;
 mod third_party_notices;
 mod ui;
