@@ -6,6 +6,7 @@ mod calls;
 mod chat;
 mod contact_controls;
 mod contacts;
+mod desktop_notifications;
 mod events;
 mod friend_requests;
 mod history_retention;
@@ -76,6 +77,7 @@ pub(crate) struct Settings {
     chat_density: crate::ui::chat::layout::ChatDensity,
     panel_widths: crate::ui::panel_widths::PanelWidths,
     notification_sounds: crate::notification_sounds::NotificationPreferences,
+    desktop_notifications: crate::desktop_notifications::Preferences,
     name: String,
     input_device: String,
     profile_presence: crate::profile_presence::ProfilePresence,
@@ -126,6 +128,7 @@ impl Default for Settings {
             chat_density: crate::ui::chat::layout::ChatDensity::default(),
             panel_widths: crate::ui::panel_widths::PanelWidths::default(),
             notification_sounds: crate::notification_sounds::NotificationPreferences::default(),
+            desktop_notifications: Default::default(),
             name: String::new(),
             input_device: String::new(),
             profile_presence: crate::profile_presence::ProfilePresence::default(),
@@ -312,6 +315,7 @@ impl Tile {
 }
 pub struct Campfire {
     storage_state: storage_settings::StorageState,
+    desktop_notifications: crate::desktop_notifications::Notifications,
     active_network_mode: crate::networking::mode::NetworkMode,
     paths: DataPaths,
     history_storage: crate::history::HistoryStorage,
@@ -464,6 +468,7 @@ impl Campfire {
         Self {
             desktop,
             storage_state: Default::default(),
+            desktop_notifications: Default::default(),
             exiting: false,
             paths,
             history_storage,

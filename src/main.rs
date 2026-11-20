@@ -9,6 +9,7 @@ mod call_states;
 mod chat;
 mod chat_drafts;
 mod desktop_integration;
+mod desktop_notifications;
 mod diagnostics;
 mod file_drop;
 mod history;

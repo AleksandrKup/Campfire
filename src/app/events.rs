@@ -246,6 +246,7 @@ impl Campfire {
                     {
                         self.status.clear();
                     }
+                    self.notify_message(&message);
                     let received_at = room::timestamp();
                     if let Some(room_id) = &self.room.id
                         && self
