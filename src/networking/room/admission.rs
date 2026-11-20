@@ -580,7 +580,7 @@ mod tests {
                 &invite
                     .encode()
                     .unwrap()
-                    .replacen("campfire2:", "campfire1:", 1)
+                    .replacen("campfire:", "campfire1:", 1)
             )
             .is_err()
         );
