@@ -27,6 +27,7 @@ fn publish_initial_baseline(
         core::{HRESULT, PCWSTR},
     };
 
+    let settings = fs::canonicalize(settings).context("Не удалось открыть каталог настроек")?;
     let path = settings.join(BASELINE_FILE);
     let temporary = settings.join(format!(
         ".dependency-notices-{}.tmp",
@@ -379,6 +380,27 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn first_license_baseline_is_published_in_a_long_settings_path() -> Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+
+        let fixture = Fixture::new();
+        let prefix_length = fixture.0.as_os_str().encode_wide().count() + 1;
+        let settings = fixture
+            .0
+            .join("x".repeat(245_usize.saturating_sub(prefix_length).max(1)));
+        fs::create_dir_all(&settings)?;
+        let target = settings.join(BASELINE_FILE);
+        assert!(target.as_os_str().encode_wide().count() > 260);
+
+        let snapshot = snapshot(&[("alpha", "1", 1)]);
+        let state = CatalogChanges::load_snapshot(&settings, snapshot);
+        let notification = state.notification();
+        assert!(notification.is_none(), "{notification:?}");
+        assert!(target.is_file());
+        Ok(())
     }
 
     #[test]
