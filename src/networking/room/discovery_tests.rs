@@ -61,6 +61,60 @@ fn message(sender: &RoomHandle, receiver: &RoomHandle, text: &str) {
 }
 
 #[test]
+fn a_creator_with_a_new_port_recovers_an_admitted_member_on_their_saved_route() {
+    use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
+
+    let fixture = Fixture::new();
+    let host_path = fixture.settings("host");
+    let guest_path = fixture.settings("guest");
+    let host = connect(&host_path, "Host", None);
+    let (old_invite, host_id) = ready(&host);
+    let guest = connect(&guest_path, "Guest", Some(old_invite.clone()));
+    let (_, guest_id) = ready(&guest);
+    approve(&host, &guest_id);
+    members(&host, 2);
+    members(&guest, 2);
+    message(&guest, &host, "До смены маршрута");
+    stop(host);
+    members(&guest, 1);
+
+    let ports_path = host_path.join("room-ports.json");
+    let ports: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&ports_path).unwrap()).unwrap();
+    let ipv4_port = ports["ipv4_port"].as_u64().unwrap() as u16;
+    let _old_ipv4 = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, ipv4_port)).unwrap();
+    let _old_ipv6 = ports["ipv6_port"]
+        .as_u64()
+        .map(|port| UdpSocket::bind((Ipv6Addr::UNSPECIFIED, port as u16)).unwrap());
+    std::fs::remove_file(ports_path).unwrap();
+
+    let host = connect(&host_path, "Host on a new route", Some(old_invite.clone()));
+    let (new_invite, recovered_host_id) = ready(&host);
+    assert_eq!(recovered_host_id, host_id);
+    assert_eq!(new_invite.room_id(), old_invite.room_id());
+    assert_eq!(new_invite.validity, old_invite.validity);
+    assert!(
+        new_invite
+            .host
+            .ip_addrs()
+            .all(|address| !old_invite.host.ip_addrs().any(|old| old == address))
+    );
+    members(&host, 2);
+    let Event::InvitationUpdated(fresh) = event_matching(
+        &guest,
+        |event| matches!(event, Event::InvitationUpdated(invite) if invite.host == new_invite.host),
+    ) else {
+        unreachable!()
+    };
+    assert_eq!(fresh.validity, old_invite.validity);
+    members(&guest, 2);
+    message(&host, &guest, "После смены маршрута создателя");
+    message(&guest, &host, "Ответ с тем же допущенным ключом");
+    stop(host);
+    stop(guest);
+}
+
+#[test]
 fn admitted_peers_recover_after_individual_and_simultaneous_restarts_without_the_creator() {
     let fixture = Fixture::new();
     let host_path = fixture.settings("host");
