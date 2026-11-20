@@ -144,6 +144,7 @@ impl Campfire {
                 },
             );
         }
+        self.draw_key_protection(interface);
         self.draw_profile_backup(interface);
         self.draw_profile_import(interface);
     }

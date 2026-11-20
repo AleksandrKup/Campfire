@@ -67,6 +67,7 @@ impl Permit {
 }
 
 pub(super) struct Admission {
+    pub(super) access: super::access::AccessStore,
     invite: Invite,
     current_invitation: Mutex<Invite>,
     identity: SecretKey,
@@ -82,6 +83,7 @@ impl Admission {
         identity: SecretKey,
     ) -> Result<Self> {
         invite.validate()?;
+        let access = super::access::AccessStore::load(settings, &invite)?;
         let directory = settings.join("RoomAdmission");
         std::fs::create_dir_all(&directory)?;
         let approved_path = directory.join(format!("{}.approved.json", invite.room_id()));
@@ -103,6 +105,7 @@ impl Admission {
             .and_then(|bytes| serde_json::from_slice::<Permit>(&bytes).ok())
             .filter(|permit| permit.verify(&invite, identity.public()).is_ok());
         Ok(Self {
+            access,
             current_invitation: Mutex::new(invite.clone()),
             invite,
             identity,
@@ -110,6 +113,21 @@ impl Admission {
             approved: Mutex::new(approved),
             own_permit: Mutex::new(own_permit),
         })
+    }
+
+    pub(super) fn ensure_access(&self, member: PublicKey) -> Result<()> {
+        if self.access.is_revoked(member) {
+            return Err(super::access::RevokedAccess.into());
+        }
+        Ok(())
+    }
+    pub(super) fn set_access(
+        &self,
+        member: PublicKey,
+        name: &str,
+        revoked: bool,
+    ) -> Result<super::AccessDecision> {
+        self.access.set(&self.identity, member, name, revoked)
     }
 
     pub(super) fn own_permit(&self) -> Option<Permit> {
@@ -162,6 +180,7 @@ impl Admission {
     }
 
     pub(super) fn remember_permit(&self, permit: Permit) -> Result<()> {
+        self.ensure_access(self.identity.public())?;
         permit.verify(&self.invite, self.identity.public())?;
         if self.invite.private_call_members.is_none() {
             crate::storage::save_json(
@@ -199,6 +218,7 @@ impl Admission {
             invitation.room_id() == self.invite.room_id(),
             "Приглашение относится к другой комнате"
         );
+        self.ensure_access(member.address.id)?;
         self.invite.ensure_private_call_member(member.address.id)?;
         if self.invite.private_call_members.is_some() {
             invitation.ensure_unexpired_at(clock())?;
@@ -233,6 +253,7 @@ impl Admission {
                 "Вход не подтверждён создателем комнаты"
             );
             invitation.ensure_unexpired_at(clock())?;
+            self.ensure_access(member.address.id)?;
             let mut approved = self.approved.lock().unwrap();
             let mut updated = approved.clone();
             updated.insert(member.address.id);
@@ -244,6 +265,7 @@ impl Admission {
             )?;
             *approved = updated;
         }
+        self.ensure_access(member.address.id)?;
         Ok(Some(Permit::issue(
             &self.invite,
             &self.identity,

@@ -441,8 +441,8 @@ fn legacy_profile_keeps_unknown_fields_when_saved() {
     assert_eq!(loaded.value.schema_version, super::SETTINGS_SCHEMA_VERSION);
     assert_eq!(loaded.value.name, "Legacy");
     assert_eq!(loaded.value.microphone_gain_percent, 100);
-    crate::storage::save_json(&path, &loaded.value).unwrap();
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(value["schema_version"], super::SETTINGS_SCHEMA_VERSION);
     assert_eq!(value["extension"]["enabled"], true);
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -533,4 +533,56 @@ fn network_mode_survives_reload_and_unknown_modes_do_not_enable_external_service
     let unknown: super::Settings =
         serde_json::from_value(serde_json::json!({"network_mode":"future_private_mode"})).unwrap();
     assert_eq!(unknown.network_mode, NetworkMode::LocalNetwork);
+}
+
+#[test]
+fn a_new_profile_publishes_its_schema_before_network_startup() -> anyhow::Result<()> {
+    let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!(
+            "new-profile-{}",
+            crate::networking::room::random_id()
+        ));
+    std::fs::create_dir_all(&directory)?;
+    let loaded = load_settings(&directory)?;
+    assert_eq!(loaded.value.schema_version, super::SETTINGS_SCHEMA_VERSION);
+    for filename in ["settings.json", "settings.backup.json"] {
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(directory.join(filename))?)?;
+        assert_eq!(settings["schema_version"], super::SETTINGS_SCHEMA_VERSION);
+    }
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[test]
+fn recovering_an_old_backup_cannot_remove_the_published_schema_guard() -> anyhow::Result<()> {
+    let directory = crate::storage::DataPaths::initialize()?
+        .settings
+        .join(format!(
+            "schema-recovery-{}",
+            crate::networking::room::random_id()
+        ));
+    std::fs::create_dir_all(&directory)?;
+    std::fs::write(
+        directory.join("settings.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version":super::SETTINGS_SCHEMA_VERSION,"name":{"invalid":"type"}
+        }))?,
+    )?;
+    std::fs::write(
+        directory.join("settings.backup.json"),
+        br#"{"schema_version":1,"name":"Recovered","extension":{"keep":true}}"#,
+    )?;
+    let loaded = load_settings(&directory)?;
+    assert!(loaded.notice.is_some());
+    assert_eq!(loaded.value.name, "Recovered");
+    for filename in ["settings.json", "settings.backup.json"] {
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(directory.join(filename))?)?;
+        assert_eq!(value["schema_version"], super::SETTINGS_SCHEMA_VERSION);
+        assert_eq!(value["extension"]["keep"], true);
+    }
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
 }
