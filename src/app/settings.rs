@@ -288,6 +288,24 @@ impl Campfire {
     }
 
     fn draw_notification_settings(&mut self, interface: &mut egui::Ui) {
+        settings_ui::section(interface, "Уведомления Windows", |interface| {
+            let previous = self.settings.desktop_notifications;
+            let preferences = &mut self.settings.desktop_notifications;
+            interface.checkbox(&mut preferences.enabled, "Показывать уведомления Windows");
+            interface.add_enabled_ui(preferences.enabled, |interface| {
+                interface.checkbox(&mut preferences.messages, "Новые сообщения");
+                interface.checkbox(&mut preferences.calls, "Входящие звонки");
+                interface.checkbox(&mut preferences.show_content, "Показывать имена и текст");
+            });
+            interface.small("Только когда Campfire не в фокусе. «Не беспокоить» отключает показ. Без показа содержимого Windows получает только общий текст события.");
+            interface.small("Уведомление значка трея; Windows может скрыть его своими настройками. Щелчок открывает Campfire, но не принимает звонок.");
+            if previous != *preferences {
+                self.settings_changed_at = Some(Instant::now());
+                if let Some(desktop) = &self.desktop {
+                    desktop.dismiss_notification();
+                }
+            }
+        });
         settings_ui::section(
             interface,
             "Звуковые уведомления",

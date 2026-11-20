@@ -1,6 +1,8 @@
 use super::*;
 use crate::networking::room::ChatMessage;
 use std::{
+    fs::OpenOptions,
+    io::Write,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -39,7 +41,7 @@ impl Fixture {
                 .any(|entry| entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with(".retention-"))
+                    .starts_with(".history-rewrite-"))
         );
     }
 }

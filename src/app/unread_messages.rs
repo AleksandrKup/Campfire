@@ -67,6 +67,7 @@ impl Campfire {
             && !self.friends_page
             && !self.fullscreen
             && !self.settings_dialog
+            && !self.message_changes.has_dialog()
             && !self.share_dialog
             && !self.room_dialog
             && !self.invite_dialog

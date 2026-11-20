@@ -185,6 +185,9 @@ impl RoomAttachments {
     pub fn downloaded(&mut self, attachment_id: &str) {
         self.previews.invalidate(Some(attachment_id));
     }
+    pub fn invalidate_messages(&mut self) {
+        self.cached_length = usize::MAX;
+    }
     pub fn show(
         &mut self,
         context: &egui::Context,
@@ -338,7 +341,7 @@ fn matching(messages: &[ChatMessage], filter: Filter, query: &str) -> Vec<usize>
         .enumerate()
         .rev()
         .filter_map(|(index, message)| {
-            if !filter.accepts(message) {
+            if message.is_deleted() || !filter.accepts(message) {
                 return None;
             }
             let searchable = format!(

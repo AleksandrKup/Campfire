@@ -108,6 +108,12 @@ pub struct ChatMessage {
     pub name: String,
     pub text: String,
     pub timestamp: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::chat::revisions::read_revision"
+    )]
+    pub(crate) revision: Option<crate::chat::revisions::MessageRevision>,
     #[serde(default)]
     pub attachment: Option<crate::networking::files::Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,6 +139,7 @@ pub(super) enum RoomMessage {
     },
     Roster(Vec<Member>),
     Text(ChatMessage),
+    ChangeMessage(crate::chat::revisions::MessageChange),
     Watch(bool),
     Presence(Presence),
     Contact(EndpointAddr),
@@ -181,11 +188,40 @@ mod mutation_tests {
         invite
     }
     async fn exercise(cases: usize) {
+        use crate::chat::revisions::{MessageChange, MessageOperation, MessageVersion};
+        let mut edited: ChatMessage = serde_json::from_value(serde_json::json!({"id":"message", "author":"author", "name":"Тест", "text":"Original", "timestamp":1})).unwrap();
+        let edit = MessageChange {
+            message_id: edited.id.clone(),
+            version: MessageVersion {
+                counter: 1,
+                nonce: "a".repeat(32),
+            },
+            changed_at: 2,
+            operation: MessageOperation::Edit {
+                text: "Updated".into(),
+            },
+        };
+        edit.apply_to("author", &mut edited).unwrap();
+        let mut deleted = edited.clone();
+        let deletion = MessageChange {
+            message_id: edited.id.clone(),
+            version: MessageVersion {
+                counter: 2,
+                nonce: "b".repeat(32),
+            },
+            changed_at: 3,
+            operation: MessageOperation::Delete,
+        };
+        deletion.apply_to("author", &mut deleted).unwrap();
         let payloads = [
             RoomMessage::Ring,
             RoomMessage::Watch(true),
             RoomMessage::Presence(Presence::default()),
             RoomMessage::InvitationUpdated(invitation()),
+            RoomMessage::ChangeMessage(edit),
+            RoomMessage::ChangeMessage(deletion),
+            RoomMessage::Text(edited),
+            RoomMessage::Text(deleted),
         ]
         .iter()
         .map(|message| serde_json::to_vec(message).unwrap())

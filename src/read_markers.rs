@@ -32,7 +32,7 @@ impl ReadMarkers {
     // The caller has already authenticated and deduplicated this message.
     // Arrival order, rather than the sender's wall clock, defines the marker.
     pub(crate) fn receive(&mut self, room: &str, message: &ChatMessage, own_id: &str) -> bool {
-        if message.author == own_id {
+        if message.author == own_id || message.is_deleted() {
             return false;
         }
         let marker = self.rooms.entry(room.into()).or_default();
@@ -94,7 +94,7 @@ impl ReadMarkers {
             .unwrap_or(0);
         let mut unread = messages[start..]
             .iter()
-            .filter(|message| message.author != own_id);
+            .filter(|message| message.author != own_id && !message.is_deleted());
         replacement.first_unread = unread.next().map(MessageKey::from);
         replacement.unread = if replacement.first_unread.is_some() {
             1 + unread.count() as u64
@@ -117,6 +117,7 @@ mod tests {
     use super::*;
     fn message(author: &str, id: &str, timestamp: u64) -> ChatMessage {
         ChatMessage {
+            revision: None,
             id: id.into(),
             author: author.into(),
             name: author.into(),

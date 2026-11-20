@@ -9,8 +9,11 @@ pub(crate) struct MessageKey {
 }
 
 impl MessageKey {
+    pub(crate) fn matches_id(&self, author: &str, id: &str) -> bool {
+        self.author == author && self.id == id
+    }
     pub(crate) fn matches(&self, message: &ChatMessage) -> bool {
-        self.author == message.author && self.id == message.id
+        self.matches_id(&message.author, &message.id)
     }
 }
 

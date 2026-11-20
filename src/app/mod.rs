@@ -6,12 +6,14 @@ mod calls;
 mod chat;
 mod contact_controls;
 mod contacts;
+mod desktop_notifications;
 mod events;
 mod friend_requests;
 mod history_retention;
 mod invitations;
 mod layout;
 mod lifecycle;
+mod message_changes;
 mod navigation;
 mod people;
 mod profile_backup;
@@ -75,6 +77,7 @@ pub(crate) struct Settings {
     chat_density: crate::ui::chat::layout::ChatDensity,
     panel_widths: crate::ui::panel_widths::PanelWidths,
     notification_sounds: crate::notification_sounds::NotificationPreferences,
+    desktop_notifications: crate::desktop_notifications::Preferences,
     name: String,
     input_device: String,
     profile_presence: crate::profile_presence::ProfilePresence,
@@ -125,6 +128,7 @@ impl Default for Settings {
             chat_density: crate::ui::chat::layout::ChatDensity::default(),
             panel_widths: crate::ui::panel_widths::PanelWidths::default(),
             notification_sounds: crate::notification_sounds::NotificationPreferences::default(),
+            desktop_notifications: Default::default(),
             name: String::new(),
             input_device: String::new(),
             profile_presence: crate::profile_presence::ProfilePresence::default(),
@@ -286,6 +290,19 @@ enum Action {
         message_key: crate::chat::MessageKey,
     },
     AcceptCall,
+    EditMessage {
+        room_id: String,
+        key: crate::chat::MessageKey,
+    },
+    DeleteMessage {
+        room_id: String,
+        key: crate::chat::MessageKey,
+    },
+    SubmitMessageChange {
+        room_id: String,
+        key: crate::chat::MessageKey,
+        operation: crate::chat::revisions::MessageOperation,
+    },
     DeclineCall,
 }
 
@@ -310,12 +327,14 @@ impl Tile {
     }
 }
 pub struct Campfire {
+    desktop_notifications: crate::desktop_notifications::Notifications,
     active_network_mode: crate::networking::mode::NetworkMode,
     paths: DataPaths,
     history_storage: crate::history::HistoryStorage,
     history_retention: history_retention::HistoryRetentionState,
     diagnostic_report: Option<std::path::PathBuf>,
     notice_browser: crate::third_party_notices::NoticeBrowser,
+    message_changes: message_changes::MessageChangesState,
     profile_backup: profile_backup::ProfileBackup,
     all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch,
     profile_import: profile_import::ProfileImport,
@@ -461,12 +480,14 @@ impl Campfire {
         };
         Self {
             desktop,
+            desktop_notifications: Default::default(),
             exiting: false,
             paths,
             history_storage,
             history_retention,
             diagnostic_report: None,
             notice_browser,
+            message_changes: Default::default(),
             profile_backup: profile_backup::ProfileBackup::default(),
             all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch::default(),
             profile_import: profile_import::ProfileImport::default(),
