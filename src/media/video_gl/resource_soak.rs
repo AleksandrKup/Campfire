@@ -81,12 +81,17 @@ impl GraphicsSample {
         // Drop the temporary DXGI factory and adapter interfaces before sampling handles.
         let (graphics_adapters, graphics_local_bytes, graphics_nonlocal_bytes) = graphics_usage()?;
         let process = unsafe { GetCurrentProcess() };
+        let gui_user_objects = unsafe { GetGuiResources(process, GR_USEROBJECTS) };
+        ensure!(
+            gui_user_objects > 0,
+            "Не удалось подтвердить USER-счётчик скрытого окна стенда"
+        );
         Ok(Self {
             process: ProcessSample::read(round, started)?,
             graphics_adapters,
             graphics_local_bytes,
             graphics_nonlocal_bytes,
-            gui_user_objects: unsafe { GetGuiResources(process, GR_USEROBJECTS) },
+            gui_user_objects,
             gui_gdi_objects: unsafe { GetGuiResources(process, GR_GDIOBJECTS) },
         })
     }
