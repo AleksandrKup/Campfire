@@ -50,7 +50,7 @@ fn deserialize_normal_bounds<'de, D: serde::Deserializer<'de>>(
 pub struct WindowPreferences {
     path: PathBuf,
     geometry: Option<WindowGeometry>,
-    changed_at: Option<Instant>,
+    save_after: Option<Instant>,
     pending_mode: Option<bool>,
     recovery_notice: Option<String>,
 }
@@ -64,7 +64,7 @@ impl WindowPreferences {
         Ok(Self {
             path,
             geometry,
-            changed_at: None,
+            save_after: None,
             pending_mode,
             recovery_notice: loaded.notice,
         })
@@ -128,23 +128,28 @@ impl WindowPreferences {
                 };
                 if geometry.is_valid() && self.geometry.as_ref() != Some(&geometry) {
                     self.geometry = Some(geometry);
-                    self.changed_at = Some(Instant::now());
+                    self.save_after = Some(Instant::now() + Duration::from_millis(500));
                 }
             }
         }
         if self
-            .changed_at
-            .is_some_and(|changed| changed.elapsed() >= Duration::from_millis(500))
+            .save_after
+            .is_some_and(|deadline| Instant::now() >= deadline)
         {
             self.flush();
         }
     }
     pub fn flush(&mut self) {
-        if self.changed_at.take().is_some()
+        if self.save_after.is_some()
             && let Some(geometry) = &self.geometry
-            && let Err(error) = crate::storage::save_json(&self.path, geometry)
         {
-            eprintln!("window save: {error:#}");
+            match crate::storage::save_json(&self.path, geometry) {
+                Ok(()) => self.save_after = None,
+                Err(error) => {
+                    eprintln!("window save: {error:#}");
+                    self.save_after = Some(Instant::now() + Duration::from_secs(5));
+                }
+            }
         }
     }
 }
@@ -159,6 +164,43 @@ fn native_handle(window: &impl HasWindowHandle) -> Option<HWND> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_save_keeps_the_latest_geometry_for_retry_without_another_move() -> anyhow::Result<()>
+    {
+        let directory = crate::storage::DataPaths::initialize()?
+            .settings
+            .join(format!(
+                "window-save-retry-{}",
+                crate::networking::room::random_id()
+            ));
+        std::fs::create_dir(&directory)?;
+        let mut preferences = WindowPreferences::load(&directory)?;
+        let expected = WindowGeometry {
+            normal_bounds: [-900, 60, -100, 680],
+            maximized: true,
+        };
+        preferences.geometry = Some(expected.clone());
+        preferences.save_after = Some(Instant::now());
+        // A directory at the destination prevents only this fixture's replace.
+        std::fs::create_dir(&preferences.path)?;
+        preferences.flush();
+        assert!(
+            preferences
+                .save_after
+                .is_some_and(|retry| retry > Instant::now())
+        );
+        std::fs::remove_dir(&preferences.path)?;
+        preferences.flush();
+        assert_eq!(
+            WindowPreferences::load(&directory)?.geometry,
+            Some(expected)
+        );
+        assert!(preferences.save_after.is_none());
+        std::fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
     #[test]
     fn portable_geometry_roundtrip_and_corrupt_bounds() {
         let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
