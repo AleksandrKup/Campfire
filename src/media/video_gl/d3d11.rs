@@ -68,7 +68,8 @@ struct VideoProcessor {
     size: Size,
     device: ID3D11Device,
     video_device: ID3D11VideoDevice,
-    context: ID3D11VideoContext1,
+    device_context: ID3D11DeviceContext,
+    video_context: ID3D11VideoContext1,
     formats: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
     output: ID3D11Texture2D,
@@ -80,7 +81,8 @@ impl VideoProcessor {
         let size = Size::new(source.width(), source.height());
         let device = source.device().clone();
         let video_device = device.cast::<ID3D11VideoDevice>()?;
-        let context = unsafe { device.GetImmediateContext()? }.cast::<ID3D11VideoContext1>()?;
+        let device_context = unsafe { device.GetImmediateContext()? };
+        let video_context = device_context.cast::<ID3D11VideoContext1>()?;
         let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             InputWidth: size.width,
@@ -123,7 +125,7 @@ impl VideoProcessor {
                 &view_description,
                 Some(&mut output_view),
             )?;
-            context.VideoProcessorSetOutputColorSpace1(
+            video_context.VideoProcessorSetOutputColorSpace1(
                 &processor,
                 DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
             );
@@ -132,7 +134,8 @@ impl VideoProcessor {
             size,
             device,
             video_device,
-            context,
+            device_context,
+            video_context,
             formats,
             processor,
             output,
@@ -159,7 +162,7 @@ impl VideoProcessor {
                 &description,
                 Some(&mut input_view),
             )?;
-            self.context
+            self.video_context
                 .VideoProcessorSetStreamColorSpace1(&self.processor, 0, input_color);
             let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
@@ -168,7 +171,7 @@ impl VideoProcessor {
                 )),
                 ..Default::default()
             };
-            let result = self.context.VideoProcessorBlt(
+            let result = self.video_context.VideoProcessorBlt(
                 &self.processor,
                 &self.output_view,
                 0,
@@ -176,6 +179,9 @@ impl VideoProcessor {
             );
             ManuallyDrop::drop(&mut stream.pInputSurface);
             result.context("Converting the D3D11 video texture")?;
+            // Submit the shared-texture write before WGL takes ownership.
+            // The interop lock synchronizes completion, not an unsubmitted batch.
+            self.device_context.Flush();
         }
         Ok(())
     }
