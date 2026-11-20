@@ -86,7 +86,7 @@ async fn interrupted_transfer_resumes_a_saved_prefix_and_excludes_it_from_transf
     let interrupted = fixture.progress();
     assert!(
         receive_download(
-            fixture.response(None, &fixture.payload[..32 * 1024]),
+            fixture.response(Some(0), &fixture.payload[..32 * 1024]),
             &fixture.attachment,
             fixture.root.clone(),
             &interrupted
@@ -121,13 +121,12 @@ async fn interrupted_transfer_resumes_a_saved_prefix_and_excludes_it_from_transf
 }
 
 #[tokio::test]
-async fn old_sender_restarts_without_mixing_prefix_and_full_payload() {
+async fn zero_offset_starts_a_new_file_and_missing_offset_preserves_a_saved_prefix() {
     for size in [0, 100] {
         let fixture = Fixture::new(size);
-        fixture.seed(&fixture.payload[..size / 2]);
         let progress = fixture.progress();
         let path = receive_download(
-            fixture.response(None, &fixture.payload),
+            fixture.response(Some(0), &fixture.payload),
             &fixture.attachment,
             fixture.root.clone(),
             &progress,
@@ -137,6 +136,69 @@ async fn old_sender_restarts_without_mixing_prefix_and_full_payload() {
         assert_eq!(std::fs::read(path).unwrap(), fixture.payload);
         assert_eq!(progress.snapshot().resumed, 0);
     }
+    let fixture = Fixture::new(100);
+    fixture.seed(&fixture.payload[..30]);
+    assert!(
+        receive_download(
+            fixture.response(None, &fixture.payload),
+            &fixture.attachment,
+            fixture.root.clone(),
+            &fixture.progress()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        std::fs::read(fixture.partial()).unwrap(),
+        fixture.payload[..30]
+    );
+    assert!(
+        receive_download(
+            fixture.response(Some(0), &fixture.payload),
+            &fixture.attachment,
+            fixture.root.clone(),
+            &fixture.progress()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        std::fs::read(fixture.partial()).unwrap(),
+        fixture.payload[..30]
+    );
+}
+
+#[tokio::test]
+async fn receiving_a_long_unicode_filename_publishes_and_keeps_an_existing_copy() {
+    use std::os::windows::ffi::OsStrExt;
+    let mut fixture = Fixture::new(100);
+    fixture.attachment.name = safe_name(&format!("{}.bin", "🔥".repeat(125)));
+    let expected = fixture
+        .root
+        .join("Received")
+        .join(&fixture.attachment.id)
+        .join(safe_name(&fixture.attachment.name));
+    assert!(expected.as_os_str().encode_wide().count() > 260);
+    let path = receive_download(
+        fixture.response(Some(0), &fixture.payload),
+        &fixture.attachment,
+        fixture.root.clone(),
+        &fixture.progress(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), fixture.payload);
+    assert!(
+        receive_download(
+            fixture.response(Some(0), &fixture.payload),
+            &fixture.attachment,
+            fixture.root.clone(),
+            &fixture.progress()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(std::fs::read(path).unwrap(), fixture.payload);
 }
 
 #[tokio::test]
@@ -221,7 +283,8 @@ async fn explicit_cancellation_discards_a_preexisting_prefix_and_does_not_create
 }
 
 #[tokio::test]
-async fn real_quic_sender_serves_suffix_and_accepts_a_legacy_request() -> anyhow::Result<()> {
+async fn real_quic_sender_resumes_an_interruption_and_accepts_an_explicit_zero_offset()
+-> anyhow::Result<()> {
     use crate::networking::room::loopback_endpoint_builder;
     const PROTOCOL: &[u8] = b"campfire/file-resume-test/1";
     let fixture = Fixture::new(256 * 1024);
@@ -305,12 +368,15 @@ async fn real_quic_sender_serves_suffix_and_accepts_a_legacy_request() -> anyhow
             .write_u32(fixture.attachment.id.len() as u32)
             .await?;
         request.write_all(fixture.attachment.id.as_bytes()).await?;
+        request.write_u64(0).await?;
         request.finish()?;
         let length = response.read_u32().await?;
         let mut header = vec![0; length as usize];
         response.read_exact(&mut header).await?;
-        let old_header: Attachment = serde_json::from_slice(&header)?;
-        assert_eq!(old_header, fixture.attachment);
+        let value: serde_json::Value = serde_json::from_slice(&header)?;
+        assert_eq!(value["resume_offset"], 0);
+        let received_header: Attachment = serde_json::from_value(value)?;
+        assert_eq!(received_header, fixture.attachment);
         assert_eq!(
             response.read_to_end(fixture.payload.len() + 1).await?,
             fixture.payload

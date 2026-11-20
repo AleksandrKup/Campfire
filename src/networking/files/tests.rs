@@ -70,15 +70,20 @@ fn transfer_fixture(payload: &[u8]) -> (PathBuf, Attachment) {
     };
     (root, attachment)
 }
+fn fixture_header_bytes(attachment: &Attachment) -> Vec<u8> {
+    let mut header = serde_json::to_value(attachment).unwrap();
+    header["resume_offset"] = 0.into();
+    serde_json::to_vec(&header).unwrap()
+}
 async fn fixture_header(writer: &mut tokio::io::DuplexStream, attachment: &Attachment) {
-    let header = serde_json::to_vec(attachment).unwrap();
+    let header = fixture_header_bytes(attachment);
     writer.write_u32(header.len() as u32).await.unwrap();
     writer.write_all(&header).await.unwrap();
 }
 #[tokio::test]
 async fn cancellation_waits_for_in_flight_file_creation_before_cleanup() {
     let (root, attachment) = transfer_fixture(b"payload");
-    let header = serde_json::to_vec(&attachment).unwrap();
+    let header = fixture_header_bytes(&attachment);
     let mut stream = (header.len() as u32).to_be_bytes().to_vec();
     stream.extend_from_slice(&header);
     let progress = Arc::new(crate::networking::files::progress::TransferProgress::new(
