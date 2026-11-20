@@ -3,7 +3,12 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use iroh::{PublicKey, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Mutex,
+    time::Duration,
+};
 use tokio::sync::{mpsc, oneshot};
 
 pub(super) const REQUEST_LIFETIME: Duration = Duration::from_secs(120);
@@ -126,6 +131,23 @@ impl Permit {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "authority", rename_all = "snake_case")]
+enum ApprovalAuthority {
+    Creator,
+    Organizer { permission_epoch: u64 },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredApprovals {
+    Scoped {
+        version: u8,
+        members: BTreeMap<PublicKey, ApprovalAuthority>,
+    },
+    Legacy(BTreeSet<PublicKey>),
+}
+
 pub(super) struct Admission {
     pub(super) access: super::access::AccessStore,
     pub(super) delegations: super::delegations::Delegations,
@@ -133,7 +155,7 @@ pub(super) struct Admission {
     current_invitation: Mutex<Invite>,
     identity: SecretKey,
     directory: PathBuf,
-    approved: Mutex<BTreeSet<PublicKey>>,
+    approved: Mutex<BTreeMap<PublicKey, ApprovalAuthority>>,
     own_permit: Mutex<Option<Permit>>,
 }
 
@@ -150,12 +172,30 @@ impl Admission {
         std::fs::create_dir_all(&directory)?;
         let approved_path = directory.join(format!("{}.approved.json", invite.room_id()));
         let approved = if let Some(members) = &invite.private_call_members {
-            members.clone()
+            members
+                .iter()
+                .map(|member| (*member, ApprovalAuthority::Creator))
+                .collect()
         } else {
             match std::fs::read(&approved_path) {
-                Ok(bytes) => serde_json::from_slice(&bytes)
-                    .context("Не удалось прочитать сохранённые допуски комнаты")?,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+                Ok(bytes) => match serde_json::from_slice::<StoredApprovals>(&bytes)
+                    .context("Не удалось прочитать сохранённые допуски комнаты")?
+                {
+                    StoredApprovals::Scoped { version, members } => {
+                        ensure!(version == 1, "Версия местных одобрений не поддерживается");
+                        members
+                    }
+                    // Legacy approvals were creator-only before delegated admission.
+                    // An organizer cannot infer an epoch from a bare saved key.
+                    StoredApprovals::Legacy(members) if identity.public() == invite.host.id => {
+                        members
+                            .into_iter()
+                            .map(|member| (member, ApprovalAuthority::Creator))
+                            .collect()
+                    }
+                    StoredApprovals::Legacy(_) => BTreeMap::new(),
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
                 Err(error) => return Err(error.into()),
             }
         };
@@ -274,7 +314,22 @@ impl Admission {
     }
 
     pub(super) fn has_approved(&self, member: &PublicKey) -> bool {
-        self.approved.lock().unwrap().contains(member)
+        self.approval_authority()
+            .is_some_and(|authority| self.approved.lock().unwrap().get(member) == Some(&authority))
+    }
+
+    fn approval_authority(&self) -> Option<ApprovalAuthority> {
+        if self.identity.public() == self.invite.host.id {
+            Some(ApprovalAuthority::Creator)
+        } else if !self.access.is_revoked(self.identity.public()) {
+            self.delegations
+                .active(self.identity.public())
+                .map(|certificate| ApprovalAuthority::Organizer {
+                    permission_epoch: certificate.permission_epoch,
+                })
+        } else {
+            None
+        }
     }
 
     pub(super) fn invitation(&self) -> Invite {
@@ -377,7 +432,11 @@ impl Admission {
             )?;
             return Ok(None);
         }
-        let locally_approved = self.has_approved(&member.address.id);
+        let authority = self
+            .approval_authority()
+            .context("Полномочия допуска истекли или отозваны")?;
+        let locally_approved =
+            self.approved.lock().unwrap().get(&member.address.id) == Some(&authority);
         let valid_existing =
             permit.is_some_and(|permit| self.verify_permit(permit, member.address.id).is_ok());
         if !locally_approved && valid_existing {
@@ -407,25 +466,29 @@ impl Admission {
             );
             invitation.ensure_unexpired_at(clock())?;
             ensure!(
-                self.can_approve(),
-                "Полномочия допуска истекли или отозваны до подтверждения"
+                self.approval_authority().as_ref() == Some(&authority),
+                "Полномочия допуска изменились до подтверждения"
             );
             self.ensure_access(member.address.id)?;
             let mut approved = self.approved.lock().unwrap();
             let mut updated = approved.clone();
-            updated.insert(member.address.id);
-            crate::storage::save_json(
+            updated.insert(member.address.id, authority.clone());
+            let bytes = serde_json::to_vec_pretty(&StoredApprovals::Scoped {
+                version: 1,
+                members: updated.clone(),
+            })?;
+            crate::storage::write_atomically(
                 &self
                     .directory
                     .join(format!("{}.approved.json", self.invite.room_id())),
-                &updated,
+                &bytes,
             )?;
             *approved = updated;
         }
         self.ensure_access(member.address.id)?;
         ensure!(
-            self.can_approve(),
-            "Полномочия допуска истекли или отозваны"
+            self.approval_authority().as_ref() == Some(&authority),
+            "Полномочия допуска изменились"
         );
         let permit = if self.identity.public() == self.invite.host.id {
             Permit::issue(&self.invite, &self.identity, member.address.id)
@@ -434,6 +497,13 @@ impl Admission {
                 .delegations
                 .active(self.identity.public())
                 .context("Полномочия допуска истекли или отозваны")?;
+            ensure!(
+                authority
+                    == ApprovalAuthority::Organizer {
+                        permission_epoch: certificate.permission_epoch
+                    },
+                "Полномочия допуска изменились"
+            );
             Permit::issue_delegated(&self.invite, &self.identity, member.address.id, certificate)?
         };
         Ok(Some(permit))

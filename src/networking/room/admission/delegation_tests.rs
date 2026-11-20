@@ -234,3 +234,173 @@ async fn accepting_a_valid_delegated_permit_does_not_reissue_or_launder_its_auth
     assert!(verifier.verify_permit(&permit, key).is_err());
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[tokio::test]
+async fn organizer_approval_requires_confirmation_after_revocation_regrant_and_restart() {
+    let (directory, creator, organizer, invite) = fixture();
+    let admission = Admission::load(&directory, invite.clone(), organizer.clone()).unwrap();
+    admission
+        .delegations
+        .set(&creator, organizer.public(), "Organizer", true)
+        .unwrap();
+    let guest = Member {
+        structured_calls: true,
+        name: "Guest".into(),
+        address: SecretKey::generate().public().into(),
+        presence: super::super::Presence::default(),
+        contact: None,
+    };
+    let (internal, mut incoming) = mpsc::channel(8);
+    let old_permit = {
+        let first = admission.authorize(&guest, None, &invite, &internal);
+        tokio::pin!(first);
+        tokio::select! {
+            result = &mut first => panic!("First entry skipped confirmation: {result:?}"),
+            event = incoming.recv() => {
+                let Some(InternalRoomEvent::AdmissionRequested { decision, .. }) = event else { panic!("Expected approval") };
+                decision.send(true).unwrap();
+            }
+        }
+        first.await.unwrap().unwrap()
+    };
+    admission
+        .delegations
+        .set(&creator, organizer.public(), "Organizer", false)
+        .unwrap();
+    admission
+        .delegations
+        .set(&creator, organizer.public(), "Organizer", true)
+        .unwrap();
+    drop(admission);
+    let restarted = Admission::load(&directory, invite.clone(), organizer).unwrap();
+    assert!(
+        restarted
+            .verify_permit(&old_permit, guest.address.id)
+            .is_err()
+    );
+    let (internal, mut incoming) = mpsc::channel(8);
+    let returning = restarted.authorize(&guest, Some(&old_permit), &invite, &internal);
+    tokio::pin!(returning);
+    tokio::select! {
+        result = &mut returning => panic!("Revoked approval survived a new epoch and restart: {result:?}"),
+        event = incoming.recv() => {
+            let Some(InternalRoomEvent::AdmissionRequested { decision, .. }) = event else { panic!("Expected fresh approval") };
+            decision.send(true).unwrap();
+        }
+    }
+    let new_permit = returning.await.unwrap().unwrap();
+    restarted
+        .verify_permit(&new_permit, guest.address.id)
+        .unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn renewal_in_the_same_epoch_preserves_saved_approval_after_restart() {
+    let (directory, creator, organizer, invite) = fixture();
+    let admission = Admission::load(&directory, invite.clone(), organizer.clone()).unwrap();
+    admission
+        .delegations
+        .set(&creator, organizer.public(), "Organizer", true)
+        .unwrap();
+    let guest = Member {
+        structured_calls: true,
+        name: "Guest".into(),
+        address: SecretKey::generate().public().into(),
+        presence: super::super::Presence::default(),
+        contact: None,
+    };
+    {
+        let (internal, mut incoming) = mpsc::channel(8);
+        let attempt = admission.authorize(&guest, None, &invite, &internal);
+        tokio::pin!(attempt);
+        tokio::select! {
+            result = &mut attempt => panic!("Expected initial approval: {result:?}"),
+            event = incoming.recv() => {
+                let Some(InternalRoomEvent::AdmissionRequested { decision, .. }) = event else { panic!("Expected request") };
+                decision.send(true).unwrap();
+            }
+        }
+        attempt.await.unwrap().unwrap();
+    }
+    admission
+        .delegations
+        .set(&creator, organizer.public(), "Renewed", true)
+        .unwrap();
+    drop(admission);
+    let restarted = Admission::load(&directory, invite.clone(), organizer).unwrap();
+    let (internal, mut incoming) = mpsc::channel(8);
+    let permit = tokio::time::timeout(
+        Duration::from_secs(2),
+        restarted.authorize(&guest, None, &invite, &internal),
+    )
+    .await
+    .expect("Renewal must not ask again")
+    .unwrap()
+    .unwrap();
+    restarted.verify_permit(&permit, guest.address.id).unwrap();
+    assert!(incoming.try_recv().is_err());
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn legacy_approvals_belong_only_to_the_creator_and_unknown_formats_fail_closed() {
+    let (directory, creator, organizer, invite) = fixture();
+    let guest = SecretKey::generate().public();
+    let approvals = directory.join("RoomAdmission");
+    std::fs::create_dir_all(&approvals).unwrap();
+    let saved = approvals.join(format!("{}.approved.json", invite.room_id()));
+    let legacy = serde_json::to_vec(&BTreeSet::from([guest])).unwrap();
+    std::fs::write(&saved, &legacy).unwrap();
+    let root = Admission::load(&directory, invite.clone(), creator.clone()).unwrap();
+    assert!(root.has_approved(&guest));
+    root.delegations
+        .set(&creator, organizer.public(), "Organizer", true)
+        .unwrap();
+    let delegated = Admission::load(&directory, invite.clone(), organizer).unwrap();
+    assert!(!delegated.has_approved(&guest));
+    assert_eq!(std::fs::read(&saved).unwrap(), legacy);
+    let newer = br#"{"version":2,"members":{}}"#;
+    std::fs::write(&saved, newer).unwrap();
+    assert!(Admission::load(&directory, invite, creator).is_err());
+    assert_eq!(std::fs::read(&saved).unwrap(), newer);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn revocation_and_regrant_while_approval_is_pending_requires_a_new_request() {
+    let (directory, creator, organizer, invite) = fixture();
+    let admission = Admission::load(&directory, invite.clone(), organizer.clone()).unwrap();
+    admission
+        .delegations
+        .set(&creator, organizer.public(), "Organizer", true)
+        .unwrap();
+    let guest = Member {
+        structured_calls: true,
+        name: "Guest".into(),
+        address: SecretKey::generate().public().into(),
+        presence: super::super::Presence::default(),
+        contact: None,
+    };
+    let (internal, mut incoming) = mpsc::channel(8);
+    let attempt = admission.authorize(&guest, None, &invite, &internal);
+    tokio::pin!(attempt);
+    tokio::select! {
+        result = &mut attempt => panic!("Expected approval: {result:?}"),
+        event = incoming.recv() => {
+            let Some(InternalRoomEvent::AdmissionRequested { decision, .. }) = event else { panic!("Expected request") };
+            admission.delegations.set(&creator, organizer.public(), "Organizer", false).unwrap();
+            admission.delegations.set(&creator, organizer.public(), "Organizer", true).unwrap();
+            decision.send(true).unwrap();
+        }
+    }
+    assert!(attempt.await.is_err());
+    assert!(!admission.has_approved(&guest.address.id));
+    assert!(
+        !directory
+            .join("RoomAdmission")
+            .join(format!("{}.approved.json", invite.room_id()))
+            .exists()
+    );
+    std::fs::remove_dir_all(directory).unwrap();
+}
