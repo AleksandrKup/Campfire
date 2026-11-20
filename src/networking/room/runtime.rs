@@ -152,6 +152,7 @@ pub(super) async fn run_room_service(
     channels: RoomChannels,
 ) -> Result<()> {
     let RoomChannels {
+        private_call_members,
         mut commands,
         events,
         mut audio,
@@ -213,15 +214,24 @@ pub(super) async fn run_room_service(
             .is_some_and(|saved| saved.host != own.address);
     let mut invite = match initial {
         Some(invite) => invite,
-        None => Invite::create(
-            endpoint.addr(),
-            URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()),
-            &secret_key,
-        )?,
+        None => match private_call_members {
+            Some(members) => Invite::create_private_call(
+                endpoint.addr(),
+                URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()),
+                &secret_key,
+                members,
+            )?,
+            None => Invite::create(
+                endpoint.addr(),
+                URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()),
+                &secret_key,
+            )?,
+        },
     };
     if is_host {
         invite.host = endpoint.addr();
     }
+    invite.ensure_private_call_member(endpoint.id())?;
     let admission = std::sync::Arc::new(super::admission::Admission::load(
         &settings,
         invite.clone(),

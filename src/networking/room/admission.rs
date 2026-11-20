@@ -46,6 +46,7 @@ impl Permit {
 
     pub(super) fn verify(&self, invite: &Invite, member: PublicKey) -> Result<()> {
         invite.validate()?;
+        invite.ensure_private_call_member(member)?;
         let now = timestamp();
         ensure!(
             self.version == 2 && self.room == invite.room_id() && self.member == member,
@@ -84,7 +85,9 @@ impl Admission {
         let directory = settings.join("RoomAdmission");
         std::fs::create_dir_all(&directory)?;
         let approved_path = directory.join(format!("{}.approved.json", invite.room_id()));
-        let approved = if identity.public() == invite.host.id {
+        let approved = if let Some(members) = &invite.private_call_members {
+            members.clone()
+        } else if identity.public() == invite.host.id {
             match std::fs::read(&approved_path) {
                 Ok(bytes) => serde_json::from_slice(&bytes)
                     .context("Не удалось прочитать сохранённые допуски комнаты")?,
@@ -148,6 +151,11 @@ impl Admission {
         );
         let mut invitation = self.invitation();
         invitation.host = address;
+        let lifetime = if invitation.private_call_members.is_some() {
+            super::InvitationLifetime::OneHour
+        } else {
+            lifetime
+        };
         invitation.renew(&self.identity, lifetime)?;
         self.remember_invitation(invitation.clone())?;
         Ok(invitation)
@@ -155,12 +163,14 @@ impl Admission {
 
     pub(super) fn remember_permit(&self, permit: Permit) -> Result<()> {
         permit.verify(&self.invite, self.identity.public())?;
-        crate::storage::save_json(
-            &self
-                .directory
-                .join(format!("{}.permit.json", self.invite.room_id())),
-            &permit,
-        )?;
+        if self.invite.private_call_members.is_none() {
+            crate::storage::save_json(
+                &self
+                    .directory
+                    .join(format!("{}.permit.json", self.invite.room_id())),
+                &permit,
+            )?;
+        }
         *self.own_permit.lock().unwrap() = Some(permit);
         Ok(())
     }
@@ -189,6 +199,10 @@ impl Admission {
             invitation.room_id() == self.invite.room_id(),
             "Приглашение относится к другой комнате"
         );
+        self.invite.ensure_private_call_member(member.address.id)?;
+        if self.invite.private_call_members.is_some() {
+            invitation.ensure_unexpired_at(clock())?;
+        }
         if member.address.id == self.invite.host.id {
             return Ok(None);
         }

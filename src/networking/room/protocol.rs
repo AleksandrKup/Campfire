@@ -14,6 +14,8 @@ pub struct Invite {
     pub version: u8,
     pub host: EndpointAddr,
     pub secret: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
     #[serde(default = "default_room_name")]
     pub name: String,
 }
@@ -26,6 +28,7 @@ impl Invite {
             self.version == 2 && self.secret.len() == 43,
             "Приглашение устарело или повреждено. Создайте новую комнату"
         );
+        self.validate_private_call_members()?;
         self.validate_signature()
     }
     pub fn encode(&self) -> Result<String> {
@@ -61,6 +64,12 @@ impl Invite {
         digest.update([self.version]);
         digest.update(self.host.id.as_bytes());
         digest.update(self.secret.as_bytes());
+        if let Some(members) = &self.private_call_members {
+            digest.update(b"campfire/private-call-members/1\0");
+            for member in members {
+                digest.update(member.as_bytes());
+            }
+        }
         format!("{:x}", digest.finalize())
     }
 }

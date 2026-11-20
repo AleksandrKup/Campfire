@@ -38,7 +38,9 @@ impl Campfire {
         }
         self.call.voice_channel = channel;
         self.call.last_spoke = Instant::now() - Duration::from_secs(1);
-        if let Some(room_id) = &self.room.id {
+        if let Some(room_id) = &self.room.id
+            && !self.room.private_call
+        {
             self.settings
                 .selected_voice_channels
                 .insert(room_id.clone(), channel);

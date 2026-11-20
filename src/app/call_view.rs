@@ -617,6 +617,9 @@ impl Campfire {
                         controls::avatar(interface, &name, &name, 72.0, false);
                         interface.heading(&name);
                         interface.label(format!("Зовёт в «{room}» · {channel}"));
+                        if self.call.in_voice {
+                            interface.label("Принятие завершит текущий голосовой сеанс.");
+                        }
                         interface.add_space(14.0);
                         interface.horizontal(|interface| {
                             if interface

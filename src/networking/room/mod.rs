@@ -25,6 +25,7 @@ mod invitation_tests;
 mod invitations;
 #[cfg(test)]
 mod load_tests;
+mod private_calls;
 mod protocol;
 mod recent_messages;
 mod runtime;
@@ -37,7 +38,7 @@ use protocol::RoomMessage;
 pub(crate) use protocol::normalized_display_name;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
 pub use voice::{VoiceEvents, VoiceSender};
-const ALPN: &[u8] = b"campfire/room/12";
+const ALPN: &[u8] = b"campfire/room/13";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -233,6 +234,7 @@ enum InternalRoomEvent {
     },
 }
 struct RoomChannels {
+    private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
     commands: mpsc::Receiver<Command>,
     events: standard_channel::Sender<Event>,
     audio: mpsc::Receiver<voice::QueuedVoice>,
@@ -251,7 +253,25 @@ pub fn start(
     invite: Option<Invite>,
     mode: impl Into<crate::networking::mode::EndpointMode>,
 ) -> RoomHandle {
-    let mode = mode.into();
+    start_with_private_members(settings, name, invite, mode.into(), None)
+}
+
+pub(crate) fn start_private_call(
+    settings: PathBuf,
+    name: String,
+    members: std::collections::BTreeSet<iroh::PublicKey>,
+    mode: impl Into<crate::networking::mode::EndpointMode>,
+) -> RoomHandle {
+    start_with_private_members(settings, name, None, mode.into(), Some(members))
+}
+
+fn start_with_private_members(
+    settings: PathBuf,
+    name: String,
+    invite: Option<Invite>,
+    mode: crate::networking::mode::EndpointMode,
+    private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
+) -> RoomHandle {
     #[cfg(test)]
     let (stop_confirmation, stopped) = standard_channel::channel();
     let (commands, receiver) = mpsc::channel(64);
@@ -280,6 +300,7 @@ pub fn start(
                 invite,
                 mode,
                 RoomChannels {
+                    private_call_members,
                     commands: receiver,
                     events: events.clone(),
                     audio: audio_receiver,

@@ -13,8 +13,12 @@ impl Campfire {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(context, |interface| {
                 interface.label(format!("Комната «{}»", self.room.name));
-                interface.label("Отправь это приглашение своим друзьям");
-                interface.label("Первый вход подтверждает создатель. Одобренные участники сохраняют доступ после истечения приглашения.");
+                if self.room.private_call {
+                    interface.label("Код доступен только первоначально выбранным ключам. Для другого состава создайте новый приватный звонок.");
+                } else {
+                    interface.label("Отправь это приглашение своим друзьям");
+                    interface.label("Первый вход подтверждает создатель. Одобренные участники сохраняют доступ после истечения приглашения.");
+                }
                 let expired = self.draw_invitation_options(interface);
                 let mut code = self.room.invite_output.clone();
                 egui::ScrollArea::vertical()
@@ -56,20 +60,27 @@ impl Campfire {
             interface.label("Новое приглашение может выдать создатель комнаты.");
             return expired;
         }
-        interface.horizontal(|interface| {
-            interface.label("Срок нового приглашения");
-            egui::ComboBox::from_id_salt("invitation_lifetime")
-                .selected_text(self.room.invitation_lifetime.label())
-                .show_ui(interface, |interface| {
-                    for lifetime in InvitationLifetime::ALL {
-                        interface.selectable_value(
-                            &mut self.room.invitation_lifetime,
-                            lifetime,
-                            lifetime.label(),
-                        );
-                    }
-                });
-        });
+        if self.room.private_call {
+            self.room.invitation_lifetime = InvitationLifetime::OneHour;
+            interface.label(
+                "Новое приглашение действует 1 час и сохраняет первоначальный состав звонка.",
+            );
+        } else {
+            interface.horizontal(|interface| {
+                interface.label("Срок нового приглашения");
+                egui::ComboBox::from_id_salt("invitation_lifetime")
+                    .selected_text(self.room.invitation_lifetime.label())
+                    .show_ui(interface, |interface| {
+                        for lifetime in InvitationLifetime::ALL {
+                            interface.selectable_value(
+                                &mut self.room.invitation_lifetime,
+                                lifetime,
+                                lifetime.label(),
+                            );
+                        }
+                    });
+            });
+        }
         if interface.button("Выдать новое приглашение").clicked() {
             let queued = self.room.handle.as_ref().is_some_and(|handle| {
                 handle
