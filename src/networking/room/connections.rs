@@ -6,6 +6,7 @@ use iroh::{Endpoint, EndpointAddr, endpoint::Connection};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 mod pending;
+mod transport;
 #[cfg(test)]
 use pending::SetupPhase;
 pub(super) use pending::{AttemptId, PendingConnections};
@@ -33,7 +34,7 @@ fn connect_to_member(
         let id = address.id.to_string();
         let lifetime = Duration::from_secs(140);
         let result = tokio::time::timeout(lifetime, async {
-            let connection = endpoint.connect(address, ALPN).await?;
+            let connection = transport::connect(&endpoint, address).await?;
             establish_attempt(
                 connection,
                 true,
