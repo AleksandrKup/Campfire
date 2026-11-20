@@ -36,7 +36,7 @@ mod discovery_tests;
 mod invitation_tests;
 mod invitations;
 #[cfg(test)]
-mod load_tests;
+pub(crate) mod load_tests;
 mod pins;
 mod private_calls;
 pub(crate) use pins::SharedPin;

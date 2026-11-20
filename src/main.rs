@@ -15,12 +15,16 @@ mod file_drop;
 mod game_activity;
 mod global_shortcuts;
 mod history;
+#[cfg(test)]
+mod load_profile;
 mod media;
 mod missed_calls;
 mod networking;
 mod notification_sounds;
 #[cfg(test)]
 mod parser_mutations;
+#[cfg(test)]
+mod process_resources;
 mod profile_avatar;
 mod profile_backup;
 mod profile_import;

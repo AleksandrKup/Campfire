@@ -7,10 +7,10 @@ const maximumLogBytes = 64 * 1024 * 1024;
 const supportedScope = 'loopback transport, Opus packets, file snapshots, synthetic video packets; no WASAPI/GPU/GUI or WAN';
 const mebibyte = 1024 * 1024;
 
-function requireValue(condition, message) {
+export function requireValue(condition, message) {
   if (!condition) throw new Error(message);
 }
-function integer(value, label, minimum = 0) {
+export function integer(value, label, minimum = 0) {
   requireValue(Number.isSafeInteger(value) && value >= minimum, 'Некорректное значение: ' + label);
   return value;
 }
@@ -70,13 +70,13 @@ export function parseSoakLog(text) {
     passed: outcome[1] === 'ok' && Number(outcome[3]) === 0 && growthPassed,
   };
 }
-function formatted(value, digits = 1) {
+export function formatted(value, digits = 1) {
   return new Intl.NumberFormat('ru-RU', { maximumFractionDigits: digits }).format(value);
 }
-function xml(text) {
+export function xml(text) {
   return String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 }
-function panel(title, unit, points, left, top, limit, nonnegative = false) {
+export function panel(title, unit, points, left, top, limit, nonnegative = false, timeLabel = 'Время после прогрева, с') {
   const chart = { left: left + 64, top: top + 45, width: 450, height: 185 };
   const maximumTime = Math.max(1, ...points.map(point => point.time));
   let minimumValue = Math.min(0, ...points.map(point => point.value));
@@ -105,7 +105,7 @@ function panel(title, unit, points, left, top, limit, nonnegative = false) {
   for (const point of points) {
     result += '<circle cx="' + horizontal(point.time) + '" cy="' + vertical(point.value) + '" r="2.7" class="point"><title>Цикл ' + point.round + ': ' + xml(formatted(point.value, 3)) + '</title></circle>';
   }
-  return result + '<text x="' + (chart.left + chart.width / 2) + '" y="' + (chart.top + chart.height + 40) + '" text-anchor="middle" class="muted">Время после прогрева, с</text></g>';
+  return result + '<text x="' + (chart.left + chart.width / 2) + '" y="' + (chart.top + chart.height + 40) + '" text-anchor="middle" class="muted">' + xml(timeLabel) + '</text></g>';
 }
 export function renderReportSvg(report) {
   const baseline = report.samples[0];
@@ -156,7 +156,14 @@ async function readBounded(filename) {
     return Buffer.concat(chunks);
   } finally { await file.close(); }
 }
-export async function writeReportFiles(logPath) {
+function renderResourceCsv(report) {
+  return ['round,elapsed_milliseconds,handles,private_bytes,working_set_bytes,processor_milliseconds',
+    ...report.samples.map(sample => Object.values(sample).join(','))].join('\n') + '\n';
+}
+export async function writeReportFiles(logPath, {
+  kind = 'soak', parseReport = parseSoakLog, renderChart = renderReportSvg, renderCsv = renderResourceCsv,
+} = {}) {
+  requireValue(['soak', 'mesh'].includes(kind), 'Неизвестный вид отчёта');
   const input = path.resolve(logPath);
   let directory = path.dirname(input);
   while (path.basename(directory).toLowerCase() !== 'datacampfire') {
@@ -168,7 +175,7 @@ export async function writeReportFiles(logPath) {
   const inputReal = await realpath(input);
   requireValue(inputReal.startsWith(dataRoot + path.sep), 'Журнал находится за пределами DataCampfire');
   const bytes = await readBounded(input);
-  const report = parseSoakLog(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  const report = parseReport(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   const sourceHash = createHash('sha256').update(bytes).digest('hex');
   // Validate each existing ancestor before creating anything below it.
   // In particular, do not follow a Settings/Diagnostics junction outside the profile.
@@ -183,11 +190,10 @@ export async function writeReportFiles(logPath) {
     requireValue(resolved.startsWith(dataRoot + path.sep), 'Папка отчётов находится за пределами DataCampfire');
     actualOutput = resolved;
   }
-  const prefix = path.join(actualOutput, 'soak-' + sourceHash.slice(0, 16));
-  const csv = ['round,elapsed_milliseconds,handles,private_bytes,working_set_bytes,processor_milliseconds',
-    ...report.samples.map(sample => Object.values(sample).join(','))].join('\n') + '\n';
+  const prefix = path.join(actualOutput, kind + '-' + sourceHash.slice(0, 16));
+  const csv = renderCsv(report);
   const files = [
-    [prefix + '.svg', renderReportSvg(report)],
+    [prefix + '.svg', renderChart(report)],
     [prefix + '.json', JSON.stringify({ ...report, source_log_sha256: sourceHash }, null, 2) + '\n'],
     [prefix + '.csv', csv],
   ];
