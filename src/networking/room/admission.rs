@@ -113,6 +113,10 @@ impl Admission {
         self.own_permit.lock().unwrap().clone()
     }
 
+    pub(super) fn has_approved(&self, member: &PublicKey) -> bool {
+        self.approved.lock().unwrap().contains(member)
+    }
+
     pub(super) fn invitation(&self) -> Invite {
         self.current_invitation.lock().unwrap().clone()
     }
@@ -194,7 +198,7 @@ impl Admission {
                 .verify(&self.invite, member.address.id)?;
             return Ok(None);
         }
-        let known = self.approved.lock().unwrap().contains(&member.address.id);
+        let known = self.has_approved(&member.address.id);
         if !known {
             invitation.ensure_unexpired_at(clock())?;
             let id = random_id();
