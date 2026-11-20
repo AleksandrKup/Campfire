@@ -24,6 +24,7 @@ mod share_preview;
 mod sharing;
 mod shortcuts;
 mod stream_viewers;
+mod stream_window;
 mod unread_messages;
 mod voice_settings;
 
@@ -250,6 +251,7 @@ enum Action {
     ToggleOwnStream,
     Watch(String),
     StopWatch(String),
+    OpenStreamWindow(String),
     StreamMute(String),
     StreamVolume(String),
     VoiceVolume(String),
@@ -358,6 +360,7 @@ pub struct Campfire {
     players: HashMap<String, crate::media::video::Player>,
     frames: HashMap<String, Arc<crate::media::video::DecodedVideoFrame>>,
     renderers: HashMap<String, crate::media::video_gl::Renderer>,
+    stream_window: Option<stream_window::StreamWindow>,
     graphics_context: Option<Arc<eframe::glow::Context>>,
     input_devices: crate::media::audio::DeviceList,
     output_devices: crate::media::audio::DeviceList,
@@ -516,6 +519,7 @@ impl Campfire {
             players: HashMap::new(),
             frames: HashMap::new(),
             renderers: HashMap::new(),
+            stream_window: None,
             graphics_context: creation_context.gl.clone(),
             input_devices,
             output_devices,

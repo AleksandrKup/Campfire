@@ -296,6 +296,7 @@ impl eframe::App for Campfire {
             self.missed_calls_dialog = false;
         }
         self.apply_actions(interface.ctx());
+        self.draw_stream_window(interface.ctx());
     }
     fn on_exit(&mut self, graphics_context: Option<&eframe::glow::Context>) {
         self.history_retention.stop();
