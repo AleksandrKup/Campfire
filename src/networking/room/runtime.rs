@@ -8,11 +8,12 @@ use super::{
 };
 use crate::call_states::{CallOutcome, CallSignal};
 use crate::profile_avatar::ProfileAvatar;
+use crate::profile_keys::{self, Identity};
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use iroh::{
-    Endpoint, SecretKey,
+    Endpoint,
     endpoint::{Connection, Side},
 };
 use std::{
@@ -215,24 +216,7 @@ pub(super) async fn run_room_service(
         video_send_pressure,
     } = channels;
     let mut voice_changes = voice_route.subscribe();
-    let key_path = settings.join("identity.key");
-    let secret_key = match std::fs::read(&key_path) {
-        Ok(bytes) => SecretKey::from_bytes(
-            &bytes
-                .try_into()
-                .map_err(|_| anyhow::anyhow!("Повреждён identity.key"))?,
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let key = SecretKey::generate();
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&key_path)?
-                .write_all_sync(&key.to_bytes())?;
-            key
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let secret_key = profile_keys::load_or_create(&settings, Identity::Room)?;
     let endpoint = crate::networking::binding::bind_profile_endpoint(
         &settings,
         secret_key.clone(),
@@ -1123,16 +1107,6 @@ pub(super) async fn run_room_service(
     endpoint.close().await;
     Ok(())
 }
-trait WriteKey {
-    fn write_all_sync(&mut self, bytes: &[u8]) -> std::io::Result<()>;
-}
-impl WriteKey for std::fs::File {
-    fn write_all_sync(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        std::io::Write::write_all(self, bytes)?;
-        self.sync_all()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

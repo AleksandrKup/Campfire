@@ -24,6 +24,7 @@ mod parser_mutations;
 mod profile_avatar;
 mod profile_backup;
 mod profile_import;
+mod profile_keys;
 mod profile_presence;
 mod read_markers;
 mod steam;
@@ -57,6 +58,7 @@ fn launch() -> anyhow::Result<()> {
 
 fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
     let _instance_lock = paths.lock_instance()?;
+    profile_keys::resume(&paths.settings)?;
     let restored_profile = profile_import::apply_pending(&paths.settings)?;
     let mut loaded_settings = app::load_settings(&paths.settings)?;
     if restored_profile {
