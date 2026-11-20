@@ -264,6 +264,7 @@ pub(crate) fn load_settings(
             .contains_key(&friend.address.id.to_string())
     });
     // Publish compatibility protection before any network endpoint can start.
+    // Recovery may have replaced a newer header with a legacy backup.
     if published_schema != Some(u64::from(SETTINGS_SCHEMA_VERSION)) || loaded.notice.is_some() {
         crate::storage::save_json(&directory.join("settings.json"), &loaded.value)?;
     }
