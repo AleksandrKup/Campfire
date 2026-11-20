@@ -205,6 +205,12 @@ impl Campfire {
         };
         let id = member.address.id.to_string();
         let own = id == self.room.own_id;
+        let in_window = is_stream && self.is_stream_in_window(&id);
+        let window_action = if in_window {
+            "Показать окно трансляции"
+        } else {
+            "Открыть в отдельном окне"
+        };
         let response = interface.interact(
             rect,
             egui::Id::new(("calltile", &id, is_stream)),
@@ -221,7 +227,12 @@ impl Campfire {
             if is_stream {
                 interface.separator();
                 self.stream_viewers_menu(interface, &member);
-                if interface.button("Увеличить трансляцию").clicked() {
+                if interface.button(window_action).clicked() {
+                    self.actions.push(Action::OpenStreamWindow(id.clone()));
+                    interface.close();
+                }
+                if !in_window && interface.button("Увеличить трансляцию").clicked()
+                {
                     self.actions.push(Action::Focus(id.clone()));
                     interface.close();
                 }
@@ -242,15 +253,19 @@ impl Campfire {
         interface
             .painter()
             .rect_filled(rect, 7.0, Color32::from_rgb(37, 39, 46));
-        if is_stream && let Some(frame) = self.frames.get(&id) {
-            let native = egui::vec2(frame.surface.width() as f32, frame.surface.height() as f32);
-            let scale = (rect.width() / native.x).min(rect.height() / native.y);
-            let area = egui::Rect::from_center_size(rect.center(), native * scale);
-            interface.scope_builder(egui::UiBuilder::new().max_rect(area), |interface| {
-                if let Some(renderer) = self.renderers.get(&id) {
-                    renderer.show(interface, frame.clone(), area.size());
-                }
-            });
+        if in_window {
+            interface.painter().with_clip_rect(rect.shrink(4.0)).text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "В отдельном окне",
+                egui::FontId::proportional(13.0),
+                TEXT,
+            );
+        } else if is_stream
+            && let Some(frame) = self.frames.get(&id)
+            && let Some(renderer) = self.renderers.get(&id)
+        {
+            renderer.show_fitted(interface, frame.clone(), rect);
         } else {
             controls::avatar_at(
                 interface.painter(),
@@ -377,13 +392,36 @@ impl Campfire {
                         }
                     },
                 );
-            } else if !self.frames.contains_key(&id) {
+            } else if !in_window && !self.frames.contains_key(&id) {
                 interface.painter().text(
                     rect.center() + egui::vec2(0.0, 55.0),
                     egui::Align2::CENTER_CENTER,
                     "Подключение…",
                     egui::FontId::proportional(12.0),
                     TEXT,
+                );
+            }
+            if rect.width() >= 200.0 && rect.height() >= 84.0 {
+                let horizontal_offset = if !own && self.players.contains_key(&id) {
+                    -82.0
+                } else {
+                    -44.0
+                };
+                let button_area = egui::Rect::from_min_size(
+                    rect.right_bottom() + egui::vec2(horizontal_offset, -42.0),
+                    Vec2::splat(34.0),
+                );
+                interface.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt(("stream_window", &id))
+                        .max_rect(button_area),
+                    |interface| {
+                        if controls::icon_button(interface, Icon::PopOut, in_window, window_action)
+                            .clicked()
+                        {
+                            self.actions.push(Action::OpenStreamWindow(id.clone()));
+                        }
+                    },
                 );
             }
             if !own && self.players.contains_key(&id) {
@@ -425,7 +463,11 @@ impl Campfire {
                 );
             }
             if response.double_clicked() {
-                self.actions.push(Action::Focus(id.clone()));
+                self.actions.push(if in_window {
+                    Action::OpenStreamWindow(id)
+                } else {
+                    Action::Focus(id)
+                });
             }
         }
     }

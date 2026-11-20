@@ -132,6 +132,7 @@ impl Campfire {
                     }
                     Action::Watch(id) => self.watch_stream(id)?,
                     Action::StopWatch(id) => self.remove_view(&id),
+                    Action::OpenStreamWindow(id) => self.open_stream_window(context, id)?,
                     Action::StreamMute(id) => {
                         let state = self.settings.stream_volumes.entry(id.clone()).or_default();
                         state.muted = !state.muted;

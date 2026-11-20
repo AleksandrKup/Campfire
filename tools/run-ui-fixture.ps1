@@ -2,7 +2,7 @@ param(
     [ValidatePattern('^[A-Za-z0-9_-]{1,32}$')][string]$FixtureName = 'smoke',
     [string]$TargetDirectory,
     [ValidateSet('debug', 'release')][string]$BuildProfile = 'debug',
-    [ValidateSet('standard', 'attachments', 'gallery', 'admission', 'invitations', 'tiles', 'history', 'import', 'people', 'retention', 'unread', 'message-changes')][string]$Scenario = 'standard',
+    [ValidateSet('standard', 'attachments', 'gallery', 'admission', 'invitations', 'tiles', 'history', 'import', 'people', 'retention', 'unread', 'message-changes', 'stream-window')][string]$Scenario = 'standard',
     [switch]$Wait
 )
 $ErrorActionPreference = 'Stop'
@@ -60,6 +60,7 @@ try {
         'retention' { 'app::history_retention::tests::history_retention_confirmation_ui_fixture' }
         'unread' { 'app::unread_messages::tests::unread_messages_ui_fixture' }
         'message-changes' { 'app::message_changes::tests::message_changes_ui_fixture' }
+        'stream-window' { 'app::stream_window::tests::detached_stream_window_ui_fixture' }
         default { 'isolated_portable_ui_fixture' }
     }
     if ($listing.ExitCode -ne 0 -or -not ((Get-Content -LiteralPath $testList) -contains "${testName}: test")) { throw 'Runner does not contain the selected isolated UI fixture' }
