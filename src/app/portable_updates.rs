@@ -1,66 +1,180 @@
 use super::Campfire;
 use crate::{portable_update, ui::settings as settings_ui};
 use eframe::egui;
+use std::{path::Path, sync::mpsc};
+
+#[derive(Default)]
+pub(super) struct PortableUpdateJob {
+    pending: Option<mpsc::Receiver<anyhow::Result<UpdateOutcome>>>,
+    error: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum UpdateOutcome {
+    Cancelled,
+    PublisherSaved,
+    InstallerStarted,
+}
+
+impl PortableUpdateJob {
+    fn start(
+        &mut self,
+        context: egui::Context,
+        work: impl FnOnce() -> anyhow::Result<UpdateOutcome> + Send + 'static,
+    ) -> std::io::Result<()> {
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        self.error = None;
+        let (sender, receiver) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("portable-update".into())
+            .spawn(move || {
+                let _ = sender.send(work());
+                context.request_repaint();
+            })?;
+        self.pending = Some(receiver);
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Option<anyhow::Result<UpdateOutcome>> {
+        let result = match self.pending.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(anyhow::anyhow!("Не удалось завершить проверку обновления"))
+            }
+        };
+        self.pending = None;
+        Some(result)
+    }
+}
 
 impl Campfire {
     pub(super) fn draw_portable_updates(&mut self, interface: &mut egui::Ui) {
         settings_ui::section(interface, "Обновления", |interface| {
-            if portable_update::publisher_is_pinned(&self.paths.root) {
+            let pinned = portable_update::publisher_is_pinned(&self.paths.root);
+            let busy = self.portable_update_job.pending.is_some();
+            let button = if pinned {
                 interface
                     .label("Выберите подписанный манифест из папки рядом с новым Campfire.exe.");
-                if interface.button("Выбрать обновление").clicked() {
-                    let result = self.choose_portable_update();
-                    show_error(result);
-                }
+                "Выбрать обновление"
             } else {
                 interface
                     .label("Добавьте открытый ключ, полученный напрямую от издателя Campfire.");
-                if interface.button("Добавить ключ издателя").clicked()
-                    && let Some(key_file) = rfd::FileDialog::new()
-                        .add_filter("Открытый ключ издателя", &["pub"])
-                        .pick_file()
-                {
-                    let result = portable_update::pin_publisher(&self.paths.root, &key_file);
-                    if result.is_ok() {
-                        self.status = "Ключ издателя сохранён".into();
-                    }
-                    show_error(result);
+                "Добавить ключ издателя"
+            };
+            if busy {
+                interface.horizontal(|interface| {
+                    interface.spinner();
+                    interface.label("Подготовка обновления…");
+                });
+            }
+            if interface
+                .add_enabled(!busy, egui::Button::new(button))
+                .clicked()
+            {
+                let data = self.paths.root.clone();
+                let result = self
+                    .portable_update_job
+                    .start(interface.ctx().clone(), move || {
+                        if pinned {
+                            choose_portable_update(&data)
+                        } else {
+                            choose_publisher_key(&data)
+                        }
+                    });
+                if let Err(error) = result {
+                    self.portable_update_job.error =
+                        Some(format!("Не удалось начать проверку обновления: {error}"));
                 }
+            }
+            if let Some(error) = &self.portable_update_job.error {
+                interface.colored_label(crate::ui::theme::danger_color(), error);
             }
         });
     }
 
-    fn choose_portable_update(&mut self) -> anyhow::Result<()> {
-        let Some(manifest) = rfd::FileDialog::new()
-            .add_filter("Манифест обновления Campfire", &["json"])
-            .pick_file()
-        else {
-            return Ok(());
-        };
-        let release = portable_update::checked_release(&self.paths.root, &manifest)?;
-        let response = rfd::MessageDialog::new()
-            .set_title("Обновление Campfire")
-            .set_description(format!(
-                "Подпись выпуска №{} проверена. Campfire закроется для установки.",
-                release.sequence
-            ))
-            .set_buttons(rfd::MessageButtons::OkCancel)
-            .show();
-        if response == rfd::MessageDialogResult::Ok {
-            portable_update::launch_installer(&self.paths.root, &manifest, &release)?;
-            self.exiting = true;
-            self.context.send_viewport_cmd(egui::ViewportCommand::Close);
+    pub(super) fn poll_portable_update(&mut self) {
+        match self.portable_update_job.poll() {
+            Some(Ok(UpdateOutcome::PublisherSaved)) => {
+                self.status = "Ключ издателя сохранён".into();
+            }
+            Some(Ok(UpdateOutcome::InstallerStarted)) => {
+                self.exiting = true;
+                self.context.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(Err(error)) => self.portable_update_job.error = Some(format!("{error:#}")),
+            Some(Ok(UpdateOutcome::Cancelled)) | None => {}
         }
-        Ok(())
     }
 }
 
-fn show_error(result: anyhow::Result<()>) {
-    if let Err(error) = result {
-        rfd::MessageDialog::new()
-            .set_title("Обновление Campfire")
-            .set_description(format!("{error:#}"))
-            .set_level(rfd::MessageLevel::Error)
-            .show();
+fn choose_publisher_key(data: &Path) -> anyhow::Result<UpdateOutcome> {
+    let Some(key_file) = rfd::FileDialog::new()
+        .add_filter("Открытый ключ издателя", &["pub"])
+        .pick_file()
+    else {
+        return Ok(UpdateOutcome::Cancelled);
+    };
+    portable_update::pin_publisher(data, &key_file)?;
+    Ok(UpdateOutcome::PublisherSaved)
+}
+
+fn choose_portable_update(data: &Path) -> anyhow::Result<UpdateOutcome> {
+    let Some(manifest) = rfd::FileDialog::new()
+        .add_filter("Манифест обновления Campfire", &["json"])
+        .pick_file()
+    else {
+        return Ok(UpdateOutcome::Cancelled);
+    };
+    let release = portable_update::checked_release(data, &manifest)?;
+    let response = rfd::MessageDialog::new()
+        .set_title("Обновление Campfire")
+        .set_description(format!(
+            "Подпись выпуска №{} проверена. Campfire закроется для установки.",
+            release.sequence
+        ))
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show();
+    if response != rfd::MessageDialogResult::Ok {
+        return Ok(UpdateOutcome::Cancelled);
+    }
+    portable_update::launch_installer(data, &manifest, &release)?;
+    Ok(UpdateOutcome::InstallerStarted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn waiting_for_an_update_leaves_polling_free_and_blocks_duplicate_jobs() -> anyhow::Result<()> {
+        let mut job = PortableUpdateJob::default();
+        let (release, waiting) = mpsc::channel();
+        let context = egui::Context::default();
+        job.start(context.clone(), move || {
+            waiting.recv_timeout(Duration::from_secs(5))?;
+            Ok(UpdateOutcome::InstallerStarted)
+        })?;
+        job.start(context, || {
+            panic!("duplicate portable update job");
+        })?;
+        for _ in 0..100 {
+            assert!(job.poll().is_none());
+        }
+        release.send(())?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(result) = job.poll() {
+                assert_eq!(result?, UpdateOutcome::InstallerStarted);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(job.pending.is_none());
+        Ok(())
     }
 }
