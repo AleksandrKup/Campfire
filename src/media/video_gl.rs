@@ -10,7 +10,7 @@ mod d3d11;
 #[cfg(test)]
 mod tests;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Renderer {
     state: Arc<Mutex<RendererState>>,
 }
@@ -31,7 +31,35 @@ struct Resources {
     downloaded: Option<(u64, I420)>,
 }
 impl Renderer {
-    pub fn show(&self, interface: &mut egui::Ui, frame: Arc<DecodedVideoFrame>, size: egui::Vec2) {
+    #[cfg(test)]
+    pub(crate) fn presented_on_gpu(&self, frame_id: u64) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .resources
+            .as_ref()
+            .and_then(|resources| resources.native.as_ref())
+            .is_some_and(|presenter| presenter.presents(frame_id))
+    }
+
+    pub(crate) fn show_fitted(
+        &self,
+        interface: &mut egui::Ui,
+        frame: Arc<DecodedVideoFrame>,
+        bounds: egui::Rect,
+    ) {
+        if !bounds.is_positive() {
+            return;
+        }
+        let native_size = egui::vec2(frame.surface.width() as f32, frame.surface.height() as f32);
+        let scale = (bounds.width() / native_size.x).min(bounds.height() / native_size.y);
+        let area = egui::Rect::from_center_size(bounds.center(), native_size * scale);
+        interface.scope_builder(egui::UiBuilder::new().max_rect(area), |interface| {
+            self.show(interface, frame, area.size());
+        });
+    }
+
+    fn show(&self, interface: &mut egui::Ui, frame: Arc<DecodedVideoFrame>, size: egui::Vec2) {
         let (rect, _) = interface.allocate_exact_size(size, egui::Sense::hover());
         let state = self.state.clone();
         interface.painter().add(egui::PaintCallback {

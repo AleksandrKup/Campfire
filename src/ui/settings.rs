@@ -10,6 +10,7 @@ pub enum SettingsPage {
     Application,
     Voice,
     Notifications,
+    Storage,
 }
 
 impl SettingsPage {
@@ -19,6 +20,7 @@ impl SettingsPage {
             Self::Application => "Приложение",
             Self::Voice => "Голос",
             Self::Notifications => "Уведомления",
+            Self::Storage => "Память и файлы",
         }
     }
 }
@@ -71,6 +73,7 @@ pub fn show(
                                 SettingsPage::Application,
                                 SettingsPage::Voice,
                                 SettingsPage::Notifications,
+                                SettingsPage::Storage,
                             ] {
                                 let selected = page == item;
                                 let label = RichText::new(item.label()).color(if selected {

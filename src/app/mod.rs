@@ -23,7 +23,9 @@ mod settings;
 mod share_preview;
 mod sharing;
 mod shortcuts;
+mod storage_settings;
 mod stream_viewers;
+mod stream_window;
 mod unread_messages;
 mod voice_settings;
 
@@ -94,6 +96,7 @@ pub(crate) struct Settings {
     show_call_chat: bool,
     last_invite: String,
     screen_resolution: ShareResolution,
+    screen_encoder: crate::media::video::encoder_options::EncoderMode,
     #[serde(rename = "screen_fps")]
     screen_frames_per_second: u32,
     #[serde(rename = "screen_mbps")]
@@ -147,6 +150,7 @@ impl Default for Settings {
             show_call_chat: true,
             last_invite: String::new(),
             screen_resolution: ShareResolution::default(),
+            screen_encoder: crate::media::video::encoder_options::EncoderMode::default(),
             screen_frames_per_second: 60,
             screen_megabits_per_second: 40,
             share_audio: true,
@@ -254,6 +258,7 @@ enum Action {
     ToggleOwnStream,
     Watch(String),
     StopWatch(String),
+    OpenStreamWindow(String),
     StreamMute(String),
     StreamVolume(String),
     VoiceVolume(String),
@@ -332,12 +337,15 @@ impl Tile {
     }
 }
 pub struct Campfire {
+    storage_state: storage_settings::StorageState,
     desktop_notifications: crate::desktop_notifications::Notifications,
     active_network_mode: crate::networking::mode::NetworkMode,
     paths: DataPaths,
     history_storage: crate::history::HistoryStorage,
     history_retention: history_retention::HistoryRetentionState,
     diagnostic_report: Option<std::path::PathBuf>,
+    graphics_diagnostics:
+        Option<Result<Vec<crate::media::video::encoder_options::Adapter>, String>>,
     notice_browser: crate::third_party_notices::NoticeBrowser,
     message_changes: message_changes::MessageChangesState,
     profile_backup: profile_backup::ProfileBackup,
@@ -363,6 +371,7 @@ pub struct Campfire {
     players: HashMap<String, crate::media::video::Player>,
     frames: HashMap<String, Arc<crate::media::video::DecodedVideoFrame>>,
     renderers: HashMap<String, crate::media::video_gl::Renderer>,
+    stream_window: Option<stream_window::StreamWindow>,
     graphics_context: Option<Arc<eframe::glow::Context>>,
     input_devices: crate::media::audio::DeviceList,
     output_devices: crate::media::audio::DeviceList,
@@ -491,12 +500,14 @@ impl Campfire {
             )
             .map_err(|error| format!("Глобальные клавиши недоступны: {error:#}")),
             desktop,
+            storage_state: Default::default(),
             desktop_notifications: Default::default(),
             exiting: false,
             paths,
             history_storage,
             history_retention,
             diagnostic_report: None,
+            graphics_diagnostics: None,
             notice_browser,
             message_changes: Default::default(),
             profile_backup: profile_backup::ProfileBackup::default(),
@@ -527,6 +538,7 @@ impl Campfire {
             players: HashMap::new(),
             frames: HashMap::new(),
             renderers: HashMap::new(),
+            stream_window: None,
             graphics_context: creation_context.gl.clone(),
             input_devices,
             output_devices,

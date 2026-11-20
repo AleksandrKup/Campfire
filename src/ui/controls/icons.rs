@@ -10,6 +10,7 @@ pub enum Icon {
     Hangup,
     Plus,
     Fullscreen,
+    PopOut,
     People,
     Chat,
     Back,
@@ -137,6 +138,15 @@ pub fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Colo
                 line([x * 4.0, y * 9.0], [x * 9.0, y * 9.0]);
                 line([x * 9.0, y * 9.0], [x * 9.0, y * 4.0]);
             }
+        }
+        Icon::PopOut => {
+            line([-8.0, -7.0], [-8.0, 8.0]);
+            line([-8.0, 8.0], [7.0, 8.0]);
+            line([7.0, 8.0], [7.0, 2.0]);
+            line([-8.0, -7.0], [-2.0, -7.0]);
+            line([-2.0, 2.0], [8.0, -8.0]);
+            line([2.0, -8.0], [8.0, -8.0]);
+            line([8.0, -8.0], [8.0, -2.0]);
         }
         Icon::People => {
             painter.circle_stroke(center + egui::vec2(-3.0, -4.0), 3.0, stroke);

@@ -315,6 +315,29 @@ impl Campfire {
                                 }
                             });
                         interface.add_space(6.0);
+                        interface.label("Кодировщик");
+                        egui::ComboBox::from_id_salt("screen_encoder")
+                            .selected_text(self.settings.screen_encoder.label())
+                            .show_ui(interface, |interface| {
+                                for mode in crate::media::video::encoder_options::EncoderMode::ALL {
+                                    interface.selectable_value(&mut self.settings.screen_encoder, mode, mode.label());
+                                }
+                            });
+                        interface.small("Аппаратный кодировщик выбирает Windows. Программный использует CPU; 4K60 зависит от мощности ПК. При ошибке режим и разрешение не меняются автоматически.");
+                        if interface.button("Показать графические адаптеры").clicked() {
+                            self.graphics_diagnostics = Some(crate::media::video::encoder_options::adapters().map_err(|error| format!("Не удалось прочитать адаптеры: {error:#}")));
+                        }
+                        if let Some(result) = &self.graphics_diagnostics {
+                            match result {
+                                Ok(adapters) => {
+                                    for adapter in adapters {
+                                        interface.small(format!("{} · {} МиБ выделенной памяти{}", adapter.name, adapter.dedicated_mebibytes, if adapter.software { " · программный адаптер" } else { "" }));
+                                    }
+                                    interface.small("Список адаптеров не подтверждает наличие видеокодера и не определяет, какой из них использует Windows.");
+                                }
+                                Err(error) => { interface.label(error); }
+                            }
+                        }
                         interface.label("Частота кадров");
                         interface.horizontal(|interface| {
                             interface.selectable_value(

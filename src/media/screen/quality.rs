@@ -32,6 +32,7 @@ impl ShareResolution {
 
 #[derive(Clone, Copy)]
 pub struct ShareQuality {
+    pub encoder: crate::media::video::encoder_options::EncoderMode,
     pub resolution: ShareResolution,
     pub frames_per_second: u32,
     pub megabits_per_second: u32,
