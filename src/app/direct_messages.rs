@@ -1,0 +1,258 @@
+use super::{Campfire, Settings};
+use crate::{
+    chat::direct_messages::{Delivery, Entry, MAX_TEXT_BYTES, Message},
+    networking::contacts::{Command, DirectEvent},
+};
+use eframe::egui;
+use iroh::EndpointId;
+use std::collections::HashSet;
+use tokio::sync::mpsc::Sender;
+
+#[derive(Default)]
+pub(super) struct DirectChat {
+    conversation: Option<Conversation>,
+    unread: HashSet<EndpointId>,
+}
+
+struct Conversation {
+    contact: EndpointId,
+    entries: Vec<Entry>,
+    draft: String,
+    sending: Option<(String, bool)>,
+    loading: bool,
+    status: Option<String>,
+}
+
+impl Conversation {
+    fn apply_entry(&mut self, entry: Entry) {
+        if let Some(saved) = self
+            .entries
+            .iter_mut()
+            .find(|saved| saved.same_message(&entry))
+        {
+            if saved.delivery != Delivery::Delivered {
+                *saved = entry;
+            }
+        } else {
+            self.entries.push(entry);
+        }
+    }
+
+    fn send(&mut self, commands: &Sender<Command>, message: Message, from_draft: bool) {
+        let message_id = message.id.clone();
+        if commands
+            .try_send(Command::SendDirectText {
+                contact: self.contact,
+                message,
+            })
+            .is_ok()
+        {
+            self.sending = Some((message_id, from_draft));
+            self.status = None;
+        } else {
+            self.status = Some("Очередь недоступна. Можно повторить отправку.".into());
+        }
+    }
+}
+
+impl DirectChat {
+    pub(super) fn has_unread(&self, contact: EndpointId) -> bool {
+        self.unread.contains(&contact)
+    }
+
+    pub(super) fn handle(&mut self, event: DirectEvent, settings: &Settings) {
+        let contact = match &event {
+            DirectEvent::History { contact, .. }
+            | DirectEvent::Received { contact, .. }
+            | DirectEvent::Sent { contact, .. } => *contact,
+        };
+        if !settings.accepts_contact(&contact.to_string()) {
+            return;
+        }
+        let Some(conversation) = self
+            .conversation
+            .as_mut()
+            .filter(|conversation| conversation.contact == contact)
+        else {
+            if matches!(event, DirectEvent::Received { .. }) {
+                self.unread.insert(contact);
+            }
+            return;
+        };
+        match event {
+            DirectEvent::History { entries, .. } => {
+                conversation.loading = false;
+                match entries {
+                    Ok(entries) => {
+                        let newer = std::mem::replace(&mut conversation.entries, entries);
+                        for entry in newer {
+                            conversation.apply_entry(entry);
+                        }
+                    }
+                    Err(error) => conversation.status = Some(error),
+                }
+            }
+            DirectEvent::Received { entry, .. } => conversation.apply_entry(entry),
+            DirectEvent::Sent {
+                message_id, entry, ..
+            } => {
+                if let Some((_, from_draft)) = conversation
+                    .sending
+                    .take_if(|(pending_id, _)| *pending_id == message_id)
+                    && from_draft
+                    && entry.is_ok()
+                {
+                    conversation.draft.clear();
+                }
+                match entry {
+                    Ok(entry) => conversation.apply_entry(entry),
+                    Err(error) => conversation.status = Some(error),
+                }
+            }
+        }
+    }
+}
+
+impl Campfire {
+    pub(super) fn open_direct_chat(&mut self, contact: EndpointId) {
+        if self
+            .direct_chat
+            .conversation
+            .as_ref()
+            .is_some_and(|conversation| conversation.contact == contact)
+        {
+            return;
+        }
+        if self
+            .contacts
+            .commands
+            .try_send(Command::ReadDirectHistory(contact))
+            .is_err()
+        {
+            self.status = "Список друзей ещё подключается".into();
+            return;
+        }
+        self.direct_chat.unread.remove(&contact);
+        self.direct_chat.conversation = Some(Conversation {
+            contact,
+            entries: Vec::new(),
+            draft: String::new(),
+            sending: None,
+            loading: true,
+            status: None,
+        });
+    }
+
+    pub(super) fn draw_direct_chat(&mut self, context: &egui::Context) {
+        let Some(conversation) = &mut self.direct_chat.conversation else {
+            return;
+        };
+        let Some(friend) = self
+            .settings
+            .friends
+            .iter()
+            .find(|friend| friend.address.id == conversation.contact)
+        else {
+            self.direct_chat.conversation = None;
+            return;
+        };
+        if self.fullscreen || self.settings_dialog || self.call.incoming_call.is_some() {
+            return;
+        }
+        let mut open = true;
+        let mut retry = None;
+        let commands = &self.contacts.commands;
+        let timezone = jiff::tz::TimeZone::system();
+        egui::Window::new(format!("Переписка с {}", friend.name))
+            .id(egui::Id::new(("direct_chat", conversation.contact)))
+            .open(&mut open)
+            .default_width(480.0)
+            .collapsible(false)
+            .show(context, |interface| {
+                if conversation.loading {
+                    interface.spinner();
+                } else if conversation.entries.is_empty() {
+                    interface.weak("Здесь пока нет сообщений");
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(340.0)
+                    .stick_to_bottom(true)
+                    .show(interface, |interface| {
+                        for entry in &conversation.entries {
+                            interface.horizontal_wrapped(|interface| {
+                                interface.strong(if entry.delivery == Delivery::Received {
+                                    &friend.name
+                                } else {
+                                    "Вы"
+                                });
+                                interface.weak(crate::ui::message_time::format_local_date_time(
+                                    entry.message.timestamp,
+                                    timezone.clone(),
+                                ));
+                            });
+                            interface.label(&entry.message.text);
+                            if entry.delivery == Delivery::Pending {
+                                interface.horizontal(|interface| {
+                                    interface.weak("Ожидает доставки");
+                                    if interface
+                                        .add_enabled(
+                                            conversation.sending.is_none(),
+                                            egui::Button::new("Повторить"),
+                                        )
+                                        .clicked()
+                                    {
+                                        retry = Some(entry.message.clone());
+                                    }
+                                });
+                            }
+                            interface.add_space(8.0);
+                        }
+                    });
+                if let Some(message) = retry {
+                    conversation.send(commands, message, false);
+                }
+                interface.separator();
+                let editable = conversation.sending.is_none() && !conversation.loading;
+                let composer = interface.add_enabled(
+                    editable,
+                    egui::TextEdit::multiline(&mut conversation.draft)
+                        .hint_text("Личное сообщение")
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                let text = conversation.draft.trim();
+                let fits = text.len() <= MAX_TEXT_BYTES;
+                if !fits {
+                    interface.colored_label(
+                        interface.visuals().error_fg_color,
+                        "Сообщение слишком длинное",
+                    );
+                }
+                let ready = editable && fits && !text.is_empty();
+                let shortcut = ready
+                    && composer.has_focus()
+                    && interface.input_mut(|input| {
+                        input.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)
+                    });
+                if interface
+                    .add_enabled(ready, egui::Button::new("Отправить"))
+                    .clicked()
+                    || shortcut
+                {
+                    match Message::new(text) {
+                        Ok(message) => conversation.send(commands, message, true),
+                        Err(error) => conversation.status = Some(error.to_string()),
+                    }
+                }
+                if conversation.sending.is_some() {
+                    interface.weak("Отправка…");
+                }
+                if let Some(status) = &conversation.status {
+                    interface.label(status);
+                }
+            });
+        if !open {
+            self.direct_chat.conversation = None;
+        }
+    }
+}

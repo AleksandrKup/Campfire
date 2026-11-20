@@ -240,6 +240,7 @@ impl eframe::App for Campfire {
             }
         }
         self.dialogs(interface.ctx());
+        self.draw_direct_chat(interface.ctx());
         if !self.settings_dialog
             && !self.room_dialog
             && !self.message_changes.has_dialog()

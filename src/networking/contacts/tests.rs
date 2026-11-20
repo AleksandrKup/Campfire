@@ -64,6 +64,7 @@ fn readable_address_name_preserves_contact_wire_format() {
         name: "Test reply".into(),
         address: address.clone(),
         presence: ProfilePresence::default(),
+        direct_receipt: None,
     };
     let serialized = serde_json::to_value(reply).unwrap();
     assert!(serialized.get("addr").is_some());
