@@ -42,12 +42,36 @@ impl Campfire {
             self.chat.pinned_messages_open = false;
             return;
         };
-        let pins: Vec<_> = self
-            .settings
-            .pinned_messages
-            .in_room(&room_id)
-            .cloned()
-            .collect();
+        let shared = self.chat.shared_pins_selected;
+        let creator = self.is_room_creator();
+        let shared_available = self.room.id.as_deref() == Some(room_id.as_str());
+        let pins: Vec<_> = if shared {
+            let mut decisions: Vec<_> = self
+                .room
+                .shared_pins
+                .iter()
+                .filter(|pin| pin.pinned && shared_available)
+                .collect();
+            decisions.sort_by(|left, right| {
+                right
+                    .issued_at
+                    .cmp(&left.issued_at)
+                    .then_with(|| left.key.cmp(&right.key))
+            });
+            decisions
+                .into_iter()
+                .map(|pin| crate::chat::pins::PinnedMessage {
+                    room_id: room_id.clone(),
+                    key: pin.key.clone(),
+                })
+                .collect()
+        } else {
+            self.settings
+                .pinned_messages
+                .in_room(&room_id)
+                .cloned()
+                .collect()
+        };
         let mut close = false;
         let mention_names = self.mention_names();
         let modal = egui::Modal::new(egui::Id::new("pinned_messages"))
@@ -59,10 +83,15 @@ impl Campfire {
             )
             .show(context, |interface| {
                 interface.set_width((context.content_rect().width() - 70.0).clamp(250.0, 620.0));
-                interface.heading("Мои закрепления");
-                interface.label("Закрепления видны только вам и сохраняются на этом ПК.");
+                interface.heading("Закреплённые сообщения");
+                interface.horizontal(|interface| {
+                    interface.selectable_value(&mut self.chat.shared_pins_selected, true, "Общие");
+                    interface.selectable_value(&mut self.chat.shared_pins_selected, false, "Мои");
+                });
+                interface.label(if shared { "Общие закрепления изменяет создатель комнаты. Оригиналы берутся из истории этого ПК." } else { "Личные закрепления видны только вам и сохраняются на этом ПК." });
+                if shared && !shared_available { interface.weak("Войдите в комнату, чтобы получить её общие закрепления."); }
                 if pins.is_empty() {
-                    interface.label("Нажмите правой кнопкой на сообщение → Закрепить для себя.");
+                    interface.label(if shared { "Общих закреплений пока нет." } else { "Нажмите правой кнопкой на сообщение → Закрепить для себя." });
                 }
                 egui::ScrollArea::vertical()
                     .max_height((context.content_rect().height() - 240.0).max(80.0))
@@ -105,6 +134,7 @@ impl Campfire {
                                         theme::muted_text_color(),
                                         "Сообщение удалено или отсутствует в локальной истории",
                                     );
+                                    interface.small(format!("Автор: {} · Сообщение: {}", pin.key.author(), pin.key.id()));
                                 }
                                 interface.horizontal(|interface| {
                                     if interface
@@ -117,13 +147,8 @@ impl Campfire {
                                         });
                                         close = true;
                                     }
-                                    if interface.button("Снять закрепление").clicked()
-                                    {
-                                        self.actions.push(Action::SetMessagePinned {
-                                            room_id: room_id.clone(),
-                                            key: pin.key.clone(),
-                                            pinned: false,
-                                        });
+                                    if (!shared || creator) && interface.button("Снять закрепление").clicked() {
+                                        self.actions.push(if shared { Action::SetSharedPin { room_id: room_id.clone(), key: pin.key.clone(), pinned: false } } else { Action::SetMessagePinned { room_id: room_id.clone(), key: pin.key.clone(), pinned: false } });
                                     }
                                 });
                                 interface.separator();

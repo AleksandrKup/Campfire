@@ -31,6 +31,7 @@ pub(super) struct ChatState {
     pub(super) history_search: crate::ui::chat::search::ChatSearch,
     pub(super) attachments: crate::ui::chat::attachments::RoomAttachments,
     pub(super) pinned_messages_open: bool,
+    pub(super) shared_pins_selected: bool,
     pub(super) message_scroll_target: Option<crate::chat::MessageKey>,
     pub(super) message_highlight: Option<(crate::chat::MessageKey, Instant)>,
 }
@@ -120,6 +121,7 @@ impl ChatState {
             history_search: crate::ui::chat::search::ChatSearch::default(),
             attachments: crate::ui::chat::attachments::RoomAttachments::default(),
             pinned_messages_open: false,
+            shared_pins_selected: true,
             message_scroll_target: None,
             message_highlight: None,
         }
@@ -320,6 +322,7 @@ impl Campfire {
             .auto_shrink([false, false])
             .show(interface, |interface| {
                 let can_reply = self.room.id.is_some() && self.room.handle.is_some();
+                let room_creator = self.is_room_creator();
                 if !self.chat.messages.iter().any(|message| message.channel == channel) {
                     interface.add_space(25.0);
                     interface.heading(format!("Добро пожаловать в #{}", channel.label().to_lowercase()));
@@ -477,6 +480,13 @@ impl Campfire {
                                 });
                             }
                             if let Some(room_id) = &self.room.id {
+                                if room_creator {
+                                    let pinned = self.room.shared_pins.iter().any(|pin| pin.key == key && pin.pinned);
+                                    if interface.button(if pinned { "Снять общее закрепление" } else { "Закрепить для комнаты" }).clicked() {
+                                        self.actions.push(Action::SetSharedPin {room_id: room_id.clone(), key: key.clone(), pinned: !pinned});
+                                        interface.close();
+                                    }
+                                }
                                 let pinned = self.settings.pinned_messages.contains(room_id, &key);
                                 if interface.button(if pinned { "Снять моё закрепление" } else { "Закрепить для себя" }).clicked() {
                                     self.actions.push(Action::SetMessagePinned { room_id: room_id.clone(), key: key.clone(), pinned: !pinned });

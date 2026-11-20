@@ -284,8 +284,9 @@ pub(super) async fn run_room_service(
     let admission = std::sync::Arc::new(super::admission::Admission::load(
         &settings,
         invite.clone(),
-        secret_key,
+        secret_key.clone(),
     )?);
+    let mut shared_pins = super::pins::SharedPins::load(&settings, &invite)?;
     // A cached denial still allows an authenticated handshake to learn a newer restoration.
     // No connection is activated while the effective decision remains revoked.
     let mut access_recovery = super::access::SelfAccessRecovery::new(std::time::Instant::now());
@@ -345,6 +346,7 @@ pub(super) async fn run_room_service(
         own_id: own_id.clone(),
     });
     let _ = events.send(Event::Members(vec![own.clone()]));
+    let _ = events.send(Event::SharedPins(shared_pins.all()));
     let access_decisions = admission.access.all();
     if !access_decisions.is_empty() {
         let _ = events.send(Event::MemberAccess(access_decisions));
@@ -675,6 +677,15 @@ pub(super) async fn run_room_service(
                     });
                     verifications.insert(id, worker);
                 }
+                Some(Command::SetSharedPin { key, pinned }) => {
+                    match shared_pins.set(&secret_key, key, pinned) {
+                        Ok(decision) => {
+                            for (_, _, sender) in peers.values() { super::pins::send(sender.clone(), vec![decision.clone()]); }
+                            let _ = events.send(Event::SharedPins(shared_pins.all()));
+                        }
+                        Err(error) => { let _ = events.send(Event::Status(error.to_string())); }
+                    }
+                }
                 Some(Command::SetMemberAccess { member, revoked }) => {
                     let name = peers.get(&member.to_string()).map(|(member, _, _)| member.name.clone())
                         .or_else(|| admission.access.decision(member).map(|decision| decision.name)).unwrap_or_default();
@@ -744,6 +755,12 @@ pub(super) async fn run_room_service(
                     broadcast_access(&peers, &decision);
                     if enforce_access(&admission, &peers, &mut voice_gates, own.address.id, &access_recovery, &events) { break; }
                 }
+                InternalRoomEvent::Received(_, _, RoomMessage::SharedPins(decisions)) => {
+                    if let Ok(changed) = shared_pins.apply_many(decisions) && !changed.is_empty() {
+                        for (_, _, sender) in peers.values() { super::pins::send(sender.clone(), changed.clone()); }
+                        let _ = events.send(Event::SharedPins(shared_pins.all()));
+                    }
+                }
                 InternalRoomEvent::Received(_, _, RoomMessage::AccessDecision(decision)) => {
                     if let Ok(true) = admission.access.apply(decision.clone()) {
                         broadcast_access(&peers, &decision);
@@ -783,6 +800,7 @@ pub(super) async fn run_room_service(
                     }
                     access_recovery.confirmed();
                     queue_access_updates(sender.clone(), admission.access.all());
+                    super::pins::send(sender.clone(), shared_pins.all());
                     crate::networking::files::serve(connection.clone(), registry.clone(), uploads.clone());
                     let (video_sender, video_receiver) = tokio::sync::broadcast::channel(16);
                     crate::media::video_wire::send_stream(

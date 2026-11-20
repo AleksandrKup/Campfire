@@ -32,7 +32,9 @@ mod invitation_tests;
 mod invitations;
 #[cfg(test)]
 mod load_tests;
+mod pins;
 mod private_calls;
+pub(crate) use pins::SharedPin;
 mod protocol;
 mod recent_messages;
 mod runtime;
@@ -45,7 +47,7 @@ use protocol::RoomMessage;
 pub(crate) use protocol::normalized_display_name;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
 pub use voice::{VoiceEvents, VoiceSender};
-const ALPN: &[u8] = b"campfire/room/15";
+const ALPN: &[u8] = b"campfire/room/16";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -56,6 +58,10 @@ pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
 }
 
 pub enum Command {
+    SetSharedPin {
+        key: crate::chat::MessageKey,
+        pinned: bool,
+    },
     SetMemberAccess {
         member: iroh::PublicKey,
         revoked: bool,
@@ -127,6 +133,7 @@ pub enum Command {
     Stop,
 }
 pub enum Event {
+    SharedPins(Vec<SharedPin>),
     MemberAccess(Vec<AccessDecision>),
     AccessRevoked,
     Reaction {
