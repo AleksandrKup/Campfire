@@ -8,7 +8,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::profile_backup::{
     MAX_PROFILE_CIPHERTEXT_BYTES, MAX_PROFILE_PLAINTEXT_BYTES, MAX_SCRYPT_WORK_FACTOR,
 };
-const PENDING_PROFILE: &str = "profile-import.pending.json";
+use crate::profile_keys::{self, Identity};
+pub(crate) const PENDING_PROFILE: &str = "profile-import.pending.json";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,12 +133,7 @@ pub(crate) fn schedule(directory: &Path, prepared: &PreparedProfile) -> Result<s
         crate::networking::room::random_id()
     ));
     fs::create_dir_all(&recovery).context("Не удалось сохранить прежний профиль")?;
-    for filename in [
-        "settings.json",
-        "settings.backup.json",
-        "identity.key",
-        "contacts.key",
-    ] {
+    for filename in ["settings.json", "settings.backup.json"] {
         let source = directory.join(filename);
         match fs::read(&source) {
             Ok(bytes) => {
@@ -147,7 +143,16 @@ pub(crate) fn schedule(directory: &Path, prepared: &PreparedProfile) -> Result<s
             Err(error) => return Err(error).context("Не удалось сохранить прежний профиль"),
         }
     }
-    crate::storage::write_atomically(&journal, prepared.payload.as_bytes())
+    for identity in [Identity::Room, Identity::Contacts] {
+        if let Some(key) = profile_keys::read_key(directory, identity)? {
+            profile_keys::write_secret_file(
+                directory,
+                &recovery.join(identity.filename()),
+                &key[..],
+            )?;
+        }
+    }
+    profile_keys::write_secret_file(directory, &journal, prepared.payload.as_bytes())
         .context("Не удалось запланировать восстановление")?;
     Ok(recovery)
 }
@@ -157,18 +162,23 @@ pub(crate) fn schedule(directory: &Path, prepared: &PreparedProfile) -> Result<s
 /// retries the entire transaction next time instead of using mixed identities.
 pub(crate) fn apply_pending(directory: &Path) -> Result<bool> {
     let journal = directory.join(PENDING_PROFILE);
-    let file = match fs::File::open(&journal) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error).context("Журнал восстановления недоступен"),
+    let Some(bytes) =
+        profile_keys::read_secret_file(&journal, MAX_PROFILE_PLAINTEXT_BYTES as usize)
+            .context("Журнал восстановления недоступен")?
+    else {
+        return Ok(false);
     };
-    let bytes = read_bounded(file, MAX_PROFILE_PLAINTEXT_BYTES)?;
     let text = std::str::from_utf8(&bytes).context("Журнал восстановления повреждён")?;
     let payload = decode(text)?;
     crate::app::validate_import_settings(payload.settings.get())?;
+    for (identity, key) in [
+        (Identity::Room, &payload.room_key),
+        (Identity::Contacts, &payload.contacts_key),
+    ] {
+        profile_keys::write_secret_file(directory, &directory.join(identity.filename()), key)
+            .context("Восстановление ключей не завершено. Проверьте доступ к DataCampfire и перезапустите Campfire")?;
+    }
     for (filename, content) in [
-        ("identity.key", payload.room_key.as_slice()),
-        ("contacts.key", payload.contacts_key.as_slice()),
         ("settings.json", payload.settings.get().as_bytes()),
         ("settings.backup.json", payload.settings.get().as_bytes()),
     ] {
@@ -183,6 +193,63 @@ pub(crate) fn apply_pending(directory: &Path) -> Result<bool> {
 mod tests {
     use super::*;
     use crate::storage::DataPaths;
+
+    #[test]
+    fn restoring_a_portable_copy_preserves_enabled_windows_key_protection() -> Result<()> {
+        let directory = DataPaths::initialize()?.settings.join(format!(
+            "protected-import-{}",
+            crate::networking::room::random_id()
+        ));
+        fs::create_dir_all(&directory)?;
+        fs::write(directory.join(Identity::Room.filename()), [51; 32])?;
+        fs::write(directory.join(Identity::Contacts.filename()), [53; 32])?;
+        profile_keys::set_enabled(&directory, true)?;
+
+        let imported_room = [61; 32];
+        let imported_contacts = [63; 32];
+        let source = serde_json::json!({
+            "format": "campfire-profile",
+            "version": 1,
+            "settings": {"name": "Restored profile"},
+            "room_key": imported_room,
+            "contacts_key": imported_contacts,
+        });
+        let prepared = PreparedProfile::validate(Zeroizing::new(source.to_string()))?;
+        let recovery = schedule(&directory, &prepared)?;
+        assert_ne!(
+            fs::read(directory.join(PENDING_PROFILE))?,
+            source.to_string().as_bytes()
+        );
+        assert_eq!(
+            *profile_keys::read_key(&recovery, Identity::Room)?.unwrap(),
+            [51; 32]
+        );
+        assert_ne!(
+            fs::read(recovery.join(Identity::Room.filename()))?,
+            [51; 32]
+        );
+        assert!(apply_pending(&directory)?);
+        assert!(!directory.join(PENDING_PROFILE).exists());
+        assert!(profile_keys::enabled(&directory)?);
+        assert_eq!(
+            *profile_keys::read_key(&directory, Identity::Room)?.unwrap(),
+            imported_room
+        );
+        assert_eq!(
+            *profile_keys::read_key(&directory, Identity::Contacts)?.unwrap(),
+            imported_contacts
+        );
+        assert_ne!(
+            fs::read(directory.join(Identity::Room.filename()))?,
+            imported_room
+        );
+        assert_ne!(
+            fs::read(directory.join(Identity::Contacts.filename()))?,
+            imported_contacts
+        );
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
 
     #[test]
     #[ignore = "Explicit synthetic profile import GUI fixture; no real keys, chats or microphone"]

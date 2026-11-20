@@ -15,6 +15,7 @@ mod game_activity;
 mod game_overlay;
 mod history_retention;
 mod invitations;
+mod key_protection;
 mod layout;
 mod lifecycle;
 mod mentions;
@@ -400,6 +401,7 @@ pub struct Campfire {
     profile_backup: profile_backup::ProfileBackup,
     all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch,
     profile_import: profile_import::ProfileImport,
+    key_protection: key_protection::KeyProtection,
     room: rooms::RoomSession,
     chat: chat::ChatState,
     call: calls::CallState,
@@ -574,6 +576,7 @@ impl Campfire {
             profile_backup: profile_backup::ProfileBackup::default(),
             all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch::default(),
             profile_import: profile_import::ProfileImport::default(),
+            key_protection: Default::default(),
             active_network_mode,
             room: rooms::RoomSession::new(),
             chat,
