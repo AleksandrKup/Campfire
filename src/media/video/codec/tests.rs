@@ -1,3 +1,5 @@
+mod activation_probe;
+
 use super::*;
 use crate::media::codec_workers::CodecWorkers;
 use moq_net::Timestamp;
