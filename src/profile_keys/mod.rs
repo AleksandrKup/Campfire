@@ -137,9 +137,6 @@ fn infer_existing_protection(directory: &Path) -> Result<Option<bool>> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
         };
-        if file.metadata()?.len() == KEY_BYTES as u64 {
-            continue;
-        }
         let mut prefix = [0; HEADER.len()];
         match file.read_exact(&mut prefix) {
             Ok(()) if prefix.as_slice() == HEADER => return Ok(Some(true)),
@@ -208,12 +205,7 @@ fn read_encoded(
         bytes.len() <= maximum_stored,
         "Файл защищённых данных слишком велик"
     );
-    let envelope = if maximum_plaintext == KEY_BYTES && bytes.len() == KEY_BYTES {
-        None
-    } else {
-        bytes.strip_prefix(HEADER)
-    };
-    let (plaintext, protected) = if let Some(envelope) = envelope {
+    let (plaintext, protected) = if let Some(envelope) = bytes.strip_prefix(HEADER) {
         ensure!(
             envelope.first() == Some(&VERSION),
             "Неподдерживаемая версия защиты ключей"

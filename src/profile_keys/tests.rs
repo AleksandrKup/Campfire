@@ -84,6 +84,60 @@ fn altered_or_missing_policy_never_writes_an_existing_protected_key_in_plaintext
     Ok(())
 }
 
+#[test]
+fn truncated_dpapi_key_cannot_replace_identity() -> Result<()> {
+    let directory = isolated_directory()?;
+    let original = load_or_create(&directory, Identity::Room)?.public();
+    set_enabled(&directory, true)?;
+    let key_path = directory.join(Identity::Room.filename());
+    let envelope = fs::read(&key_path)?;
+    let truncated = &envelope[..KEY_BYTES];
+    fs::write(&key_path, truncated)?;
+
+    assert!(load_or_create(&directory, Identity::Room).is_err());
+    assert_eq!(fs::read(&key_path)?, truncated);
+
+    fs::write(&key_path, envelope)?;
+    assert_eq!(
+        load_or_create(&directory, Identity::Room)?.public(),
+        original
+    );
+    fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+#[test]
+fn startup_rejects_truncated_dpapi_key_even_without_a_policy_file() -> Result<()> {
+    let directory = isolated_directory()?;
+    let original = load_or_create(&directory, Identity::Contacts)?.public();
+    set_enabled(&directory, true)?;
+    let key_path = directory.join(Identity::Contacts.filename());
+    let policy_path = directory.join(POLICY_FILE);
+    let envelope = fs::read(&key_path)?;
+    let truncated = &envelope[..KEY_BYTES];
+    fs::write(&key_path, truncated)?;
+    let previous_policy = fs::read(&policy_path)?;
+
+    assert!(resume(&directory).is_err());
+    assert_eq!(fs::read(&key_path)?, truncated);
+    assert_eq!(fs::read(&policy_path)?, previous_policy);
+
+    fs::remove_file(&policy_path)?;
+    assert!(resume(&directory).is_err());
+    assert_eq!(fs::read(&key_path)?, truncated);
+    assert!(!policy_path.exists());
+
+    fs::write(&key_path, envelope)?;
+    resume(&directory)?;
+    assert_eq!(
+        load_or_create(&directory, Identity::Contacts)?.public(),
+        original
+    );
+    assert!(enabled(&directory)?);
+    fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
 fn isolated_directory() -> Result<PathBuf> {
     let directory = crate::storage::DataPaths::initialize()?
         .settings
