@@ -258,10 +258,7 @@ impl Campfire {
         self.draw_contact_removal(context);
         if self.call.incoming_call.is_none()
             && self.friend_request.is_none()
-            && self
-                .profile_card
-                .as_ref()
-                .is_some_and(|profile| profile.show(context))
+            && self.show_profile_card(context)
         {
             self.profile_card = None;
         }

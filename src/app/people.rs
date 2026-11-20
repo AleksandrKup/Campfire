@@ -303,7 +303,7 @@ impl Campfire {
                     let presence = self.friend_presences.get(&friend_id).cloned().unwrap_or_default();
                     egui::Frame::new().inner_margin(12).show(interface, |interface| {
                         interface.horizontal(|interface| {
-                            controls::avatar(interface, &friend.name, &friend_id, 42.0, false);
+                            self.friend_avatars.show(interface, &friend.name, &friend_id);
                             interface.vertical(|interface| {
                                 if crate::ui::profile_card::name_button(interface, &friend.name) {
                                     self.profile_card = Some(crate::ui::profile_card::ProfileCard::new(

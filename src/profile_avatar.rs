@@ -16,10 +16,11 @@ use std::{
 pub(crate) const SIDE: u32 = 96;
 pub(crate) const MAX_PNG_BYTES: usize = 40 * 1024;
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) type AvatarDigest = [u8; 32];
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ProfileAvatar {
-    digest: [u8; 32],
+    digest: AvatarDigest,
     png: Arc<[u8]>,
 }
 
@@ -81,8 +82,12 @@ impl ProfileAvatar {
         })
     }
 
-    pub(crate) fn digest(&self) -> [u8; 32] {
+    pub(crate) fn digest(&self) -> AvatarDigest {
         self.digest
+    }
+
+    pub(crate) fn png(&self) -> &[u8] {
+        &self.png
     }
 
     pub(crate) fn rgba(&self) -> Option<RgbaImage> {

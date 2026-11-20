@@ -210,6 +210,7 @@ impl Settings {
         crate::networking::contacts::Profile {
             name: self.name.clone(),
             presence,
+            avatar: self.avatar.clone(),
         }
     }
     fn room_display_name(&self, room_id: Option<&str>) -> String {
@@ -429,6 +430,7 @@ pub struct Campfire {
     attachment_picker: attachment_picker::AttachmentPicker,
     profile_card: Option<crate::ui::profile_card::ProfileCard>,
     avatar_editor: profile_avatar::AvatarEditor,
+    friend_avatars: profile_avatar::FriendAvatars,
     room_dialog: bool,
     room_entry: RoomEntry,
     invalid_room_invite: bool,
@@ -607,6 +609,7 @@ impl Campfire {
             attachment_picker: Default::default(),
             profile_card: None,
             avatar_editor: Default::default(),
+            friend_avatars: Default::default(),
             room_dialog: false,
             room_entry: RoomEntry::default(),
             invalid_room_invite: false,

@@ -1,4 +1,5 @@
 use crate::call_states::{CallOutcome, CallSignal};
+use crate::profile_avatar::{AvatarDigest, ProfileAvatar};
 use crate::profile_presence::ProfilePresence;
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId, SecretKey};
@@ -10,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{RwLock, mpsc as channel};
+mod avatars;
 mod direct_messages;
 mod presence;
 mod protocol;
@@ -24,19 +26,21 @@ use protocol::exchange_contact_message;
 use protocol::{
     ContactMessage, ContactReply, ContactRequest, exchange_contact_message_with_profile,
 };
-const ALPN: &[u8] = b"campfire/contacts/7";
+const ALPN: &[u8] = b"campfire/contacts/8";
 pub(crate) use direct_messages::DirectEvent;
 
 #[derive(Clone)]
 pub struct Profile {
     pub name: String,
     pub(crate) presence: ProfilePresence,
+    pub(crate) avatar: Option<ProfileAvatar>,
 }
 impl From<&str> for Profile {
     fn from(name: &str) -> Self {
         Self {
             name: name.into(),
             presence: ProfilePresence::default(),
+            avatar: None,
         }
     }
 }
@@ -46,6 +50,7 @@ impl Profile {
             name: crate::networking::room::normalized_display_name(&self.name)
                 .unwrap_or_else(|| "Друг".into()),
             presence: self.presence.normalized(),
+            avatar: self.avatar.clone(),
         }
     }
 }
@@ -76,6 +81,10 @@ pub enum Command {
         contact: EndpointId,
         message: crate::chat::direct_messages::Message,
     },
+    FetchAvatar {
+        id: String,
+        digest: AvatarDigest,
+    },
     Stop,
 }
 pub enum Event {
@@ -86,6 +95,12 @@ pub enum Event {
         name: String,
         address: Option<EndpointAddr>,
         presence: ProfilePresence,
+        avatar_digest: Option<AvatarDigest>,
+    },
+    Avatar {
+        id: String,
+        digest: AvatarDigest,
+        avatar: Option<ProfileAvatar>,
     },
     Call {
         channel: crate::voice_channels::VoiceChannel,
@@ -138,6 +153,7 @@ enum Update {
         address: Option<EndpointAddr>,
         presence: ProfilePresence,
         source: ObservationSource,
+        avatar_digest: Option<AvatarDigest>,
     },
 }
 pub fn start(
@@ -329,6 +345,14 @@ async fn run_contact_service(
                         events.clone(),
                     );
                 }
+                Some(Command::FetchAvatar { id, digest }) => {
+                    let recipient = friends.read().await.iter()
+                        .find(|friend| friend.address.id.to_string() == id)
+                        .cloned();
+                    if let Some(recipient) = recipient {
+                        avatars::fetch(endpoint.clone(), recipient, digest, events.clone());
+                    }
+                }
                 Some(Command::Stop) | None => break,
             },
             Some(incoming)=endpoint.accept() => {
@@ -362,6 +386,12 @@ async fn run_contact_service(
                             })
                             .cloned()
                             .context("Неизвестный друг")?;
+                        if let ContactMessage::Avatar(digest) = request.body {
+                            ensure!(request.call_signal.is_none(), "Неверное состояние вызова");
+                            let avatar = profile.read().await.avatar.clone();
+                            avatars::send(&mut send_stream, avatar, digest).await?;
+                            return Ok(());
+                        }
                         if let Some(signal) = &request.call_signal {
                             ensure!(signal.is_valid(), "Неверный идентификатор вызова");
                             let consistent = match &request.body {
@@ -371,6 +401,7 @@ async fn run_contact_service(
                                         && *accepted == (signal.outcome == CallOutcome::Accepted)
                                 }
                                 ContactMessage::Ping
+                                | ContactMessage::Avatar(_)
                                 | ContactMessage::CallInChannel { .. }
                                 | ContactMessage::DirectText(_) => false,
                             };
@@ -399,6 +430,7 @@ async fn run_contact_service(
                                 address: endpoint.addr(),
                                 presence: own_profile.presence.for_contacts(),
                                 direct_receipt,
+                                avatar_digest: own_profile.avatar.as_ref().map(ProfileAvatar::digest),
                             },
                         )
                         .await?;
@@ -410,10 +442,12 @@ async fn run_contact_service(
                                 address: None,
                                 presence: request.presence.for_contacts(),
                                 source: ObservationSource::IncomingRequest,
+                                avatar_digest: None,
                             })
                             .await;
                         match request.body {
                             ContactMessage::Ping
+                            | ContactMessage::Avatar(_)
                             | ContactMessage::CallInChannel { .. }
                             | ContactMessage::DirectText(_) => {}
                             ContactMessage::Call(invite) => {
@@ -440,7 +474,7 @@ async fn run_contact_service(
                     .await;
                 });
             }
-            Some(Update::Seen{ id,name,address,presence,source } )=updates.recv() => {
+            Some(Update::Seen{ id,name,address,presence,source,avatar_digest } )=updates.recv() => {
                 if !friends.read().await.iter().any(|friend| friend.address.id.to_string() == id) { continue; }
                 last_seen.insert(id.clone(), Instant::now());
                 let changed = online.insert(id.clone(), true) != Some(true);
@@ -454,6 +488,7 @@ async fn run_contact_service(
                         name,
                         address,
                         presence,
+                        avatar_digest,
                     });
                 }
             }
@@ -473,6 +508,7 @@ async fn run_contact_service(
                             name: friend.name.clone(),
                             address: None,
                             presence: ProfilePresence::default(),
+                            avatar_digest: None,
                         });
                     }
                     let endpoint = endpoint.clone();
@@ -487,6 +523,7 @@ async fn run_contact_service(
                                     address: Some(reply.address),
                                     presence: reply.presence,
                                     source: ObservationSource::ProbeReply,
+                                    avatar_digest: reply.avatar_digest,
                                 })
                                 .await;
                         }

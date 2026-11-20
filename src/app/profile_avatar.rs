@@ -1,10 +1,16 @@
 use super::Campfire;
 use crate::{
-    profile_avatar::ProfileAvatar,
+    networking::contacts::Command,
+    profile_avatar::{AvatarDigest, ProfileAvatar},
     ui::{avatar::AvatarTexture, settings as settings_ui, theme::danger_color},
 };
 use eframe::egui;
-use std::sync::mpsc;
+use std::{
+    collections::HashMap,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc::Sender;
 
 #[derive(Default)]
 pub(super) struct AvatarEditor {
@@ -13,7 +19,115 @@ pub(super) struct AvatarEditor {
     error: Option<String>,
 }
 
+struct FriendAvatar {
+    digest: AvatarDigest,
+    retry_at: Instant,
+    image: Option<ProfileAvatar>,
+    texture: AvatarTexture,
+}
+
+#[derive(Default)]
+pub(super) struct FriendAvatars(HashMap<String, FriendAvatar>);
+
+impl FriendAvatars {
+    pub(super) fn observe(
+        &mut self,
+        id: &str,
+        digest: Option<AvatarDigest>,
+        commands: &Sender<Command>,
+    ) {
+        let Some(digest) = digest else {
+            self.remove(id);
+            return;
+        };
+        let now = Instant::now();
+        let friend = self.0.entry(id.into()).or_insert_with(|| FriendAvatar {
+            digest,
+            retry_at: now,
+            image: None,
+            texture: Default::default(),
+        });
+        if friend.digest != digest {
+            friend.digest = digest;
+            friend.retry_at = now;
+            friend.image = None;
+            friend.texture = Default::default();
+        }
+        if friend.image.is_none()
+            && friend.retry_at <= now
+            && commands
+                .try_send(Command::FetchAvatar {
+                    id: id.into(),
+                    digest,
+                })
+                .is_ok()
+        {
+            friend.retry_at = now + Duration::from_secs(10);
+        }
+    }
+
+    pub(super) fn receive(
+        &mut self,
+        id: &str,
+        digest: AvatarDigest,
+        avatar: Option<ProfileAvatar>,
+    ) {
+        if let Some(friend) = self.0.get_mut(id)
+            && friend.digest == digest
+            && avatar
+                .as_ref()
+                .is_some_and(|avatar| avatar.digest() == digest)
+        {
+            friend.image = avatar;
+        }
+    }
+
+    pub(super) fn remove(&mut self, id: &str) {
+        self.0.remove(id);
+    }
+
+    pub(super) fn show(&mut self, interface: &mut egui::Ui, name: &str, id: &str) {
+        if let Some(friend) = self.0.get_mut(id) {
+            friend
+                .texture
+                .show(interface, friend.image.as_ref(), name, id, 42.0, false);
+        } else {
+            crate::ui::controls::avatar(interface, name, id, 42.0, false);
+        }
+    }
+}
+
 impl Campfire {
+    pub(super) fn show_profile_card(&mut self, context: &egui::Context) -> bool {
+        let Some(profile) = &self.profile_card else {
+            return false;
+        };
+        let room_identity = profile.room_identity();
+        let contact_identity = profile.contact_identity();
+        let own_room = self.room.own_id.parse().ok();
+        let own_contact = self.contact_address.as_ref().map(|address| address.id);
+        let is_own_profile = room_identity.is_some() && room_identity == own_room
+            || contact_identity.is_some() && contact_identity == own_contact
+            || room_identity.is_none() && contact_identity.is_none();
+        profile.show(context, |interface, name, key| {
+            if is_own_profile {
+                self.avatar_editor.texture.show(
+                    interface,
+                    self.settings.avatar.as_ref(),
+                    name,
+                    key,
+                    42.0,
+                    false,
+                );
+            } else if let Some(contact) = contact_identity {
+                self.friend_avatars
+                    .show(interface, name, &contact.to_string());
+            } else {
+                crate::ui::controls::avatar(interface, name, key, 42.0, false);
+            }
+        })
+    }
+
     pub(super) fn draw_own_avatar(&mut self, interface: &mut egui::Ui, size: f32, speaking: bool) {
         self.avatar_editor.texture.show(
             interface,
