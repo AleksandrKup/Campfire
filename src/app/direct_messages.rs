@@ -256,3 +256,6 @@ impl Campfire {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
