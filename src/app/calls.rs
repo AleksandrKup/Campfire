@@ -274,6 +274,7 @@ impl Campfire {
             let _ = self.send_call_outcome(&target, call_id, CallOutcome::Busy);
             return;
         }
+        self.notify_incoming_call(&name);
         self.call.incoming_call = Some(IncomingCall {
             name,
             invite,

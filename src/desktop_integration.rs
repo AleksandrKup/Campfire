@@ -9,8 +9,10 @@ use windows::{
         System::Threading::CreateMutexW,
         UI::{
             Shell::{
-                DefSubclassProc, ExtractIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-                NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
+                DefSubclassProc, ExtractIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_REALTIME,
+                NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+                NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass,
+                Shell_NotifyIconW,
             },
             WindowsAndMessaging::*,
         },
@@ -19,6 +21,8 @@ use windows::{
 };
 
 const SUBCLASS_ID: usize = 0x43414D50;
+#[cfg(test)]
+mod notification_tests;
 const TRAY_MESSAGE: u32 = WM_APP + 71;
 const STARTUP_LINK: &str = "Campfire.lnk";
 #[cfg(not(test))]
@@ -173,6 +177,42 @@ impl DesktopIntegration {
     pub fn actions(&self) -> Vec<DesktopAction> {
         self.receiver.try_iter().collect()
     }
+
+    pub(crate) fn is_focused(&self) -> bool {
+        unsafe { GetForegroundWindow() == self.window }
+    }
+
+    pub(crate) fn notify(&self, body: &str) -> bool {
+        let mut data = self.state.icon_data;
+        data.uFlags = NIF_INFO | NIF_REALTIME;
+        data.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+        notification_text(&mut data.szInfoTitle, "Campfire");
+        notification_text(&mut data.szInfo, body);
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool()
+    }
+
+    pub(crate) fn dismiss_notification(&self) {
+        let mut data = self.state.icon_data;
+        data.uFlags = NIF_INFO;
+        data.szInfo.fill(0);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+    }
+}
+
+fn notification_text(destination: &mut [u16], text: &str) {
+    destination.fill(0);
+    let mut used = 0;
+    for character in text.chars().filter(|character| !character.is_control()) {
+        let mut units = [0; 2];
+        let encoded = character.encode_utf16(&mut units);
+        if used + encoded.len() >= destination.len() {
+            break;
+        }
+        destination[used..used + encoded.len()].copy_from_slice(encoded);
+        used += encoded.len();
+    }
 }
 impl Drop for DesktopIntegration {
     fn drop(&mut self) {
@@ -204,7 +244,7 @@ unsafe extern "system" fn window_callback(
     }
     if message == TRAY_MESSAGE {
         match parameter.0 as u32 {
-            WM_LBUTTONUP => state.send(DesktopAction::Show),
+            WM_LBUTTONUP | NIN_BALLOONUSERCLICK => state.send(DesktopAction::Show),
             WM_RBUTTONUP | WM_CONTEXTMENU => unsafe {
                 show_menu(window, state);
             },
@@ -326,6 +366,21 @@ pub fn set_startup(enabled: bool) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notification_buffers_are_terminated_without_split_surrogates_or_control_characters() {
+        let mut buffer = [0xffff; 6];
+        notification_text(&mut buffer, "a🔥🔥🔥");
+        assert_eq!(String::from_utf16(&buffer[..5]).unwrap(), "a🔥🔥");
+        assert_eq!(buffer[5], 0);
+        let mut small = [0xffff; 2];
+        notification_text(&mut small, "🔥");
+        assert_eq!(small, [0, 0]);
+        notification_text(&mut buffer, "\nа\0б\r");
+        assert_eq!(String::from_utf16(&buffer[..2]).unwrap(), "аб");
+        assert!(buffer[2..].iter().all(|unit| *unit == 0));
+        notification_text(&mut [], "test");
+    }
+
     #[test]
     fn session_lock_rejects_a_second_copy_until_first_exits() {
         let name = wide(std::ffi::OsStr::new(&format!(
