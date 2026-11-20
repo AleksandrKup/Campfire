@@ -26,6 +26,11 @@ impl DataPaths {
         let directory = executable.parent().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "Не найдена папка приложения")
         })?;
+        #[cfg(test)]
+        let directory =
+            test_profile_directory(directory, env::var_os("CAMPFIRE_TEST_PROFILE").as_deref())?;
+        #[cfg(test)]
+        let directory = directory.as_path();
         Self::in_directory(directory)
     }
 
@@ -44,6 +49,32 @@ impl DataPaths {
         }
         Ok(paths)
     }
+}
+
+#[cfg(test)]
+fn test_profile_directory(
+    directory: &std::path::Path,
+    profile: Option<&std::ffi::OsStr>,
+) -> io::Result<PathBuf> {
+    let Some(profile) = profile else {
+        return Ok(directory.to_path_buf());
+    };
+    let profile = profile
+        .to_str()
+        .filter(|profile| {
+            !profile.is_empty()
+                && profile.len() <= 32
+                && profile
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Некорректное имя тестового профиля",
+            )
+        })?;
+    Ok(directory.join("DataCampfire/Profiles").join(profile))
 }
 
 pub fn save_json<T: serde::Serialize + serde::de::DeserializeOwned>(
@@ -177,6 +208,22 @@ fn archive_corrupt_file(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn test_profiles_stay_inside_the_test_executables_data_folder() {
+        let directory = std::path::Path::new(r"C:\synthetic-test-slot");
+        assert_eq!(test_profile_directory(directory, None).unwrap(), directory);
+        let selected =
+            test_profile_directory(directory, Some(std::ffi::OsStr::new("appearance-1"))).unwrap();
+        assert_eq!(
+            selected,
+            directory.join("DataCampfire/Profiles/appearance-1")
+        );
+        for invalid in ["", "../outside", "a/b", "a\\b", "C:outside", "a b", "🔥"] {
+            assert!(
+                test_profile_directory(directory, Some(std::ffi::OsStr::new(invalid))).is_err()
+            );
+        }
+    }
     #[derive(Default, serde::Serialize, serde::Deserialize)]
     struct TestSettings {
         name: String,
