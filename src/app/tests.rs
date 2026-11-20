@@ -543,3 +543,35 @@ fn a_new_profile_publishes_its_schema_before_network_startup() -> anyhow::Result
     std::fs::remove_dir_all(directory)?;
     Ok(())
 }
+
+#[test]
+fn recovering_an_old_backup_cannot_remove_the_published_schema_guard() -> anyhow::Result<()> {
+    let directory = crate::storage::DataPaths::initialize()?
+        .settings
+        .join(format!(
+            "schema-recovery-{}",
+            crate::networking::room::random_id()
+        ));
+    std::fs::create_dir_all(&directory)?;
+    std::fs::write(
+        directory.join("settings.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version":super::SETTINGS_SCHEMA_VERSION,"name":{"invalid":"type"}
+        }))?,
+    )?;
+    std::fs::write(
+        directory.join("settings.backup.json"),
+        br#"{"schema_version":1,"name":"Recovered","extension":{"keep":true}}"#,
+    )?;
+    let loaded = load_settings(&directory)?;
+    assert!(loaded.notice.is_some());
+    assert_eq!(loaded.value.name, "Recovered");
+    for filename in ["settings.json", "settings.backup.json"] {
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(directory.join(filename))?)?;
+        assert_eq!(value["schema_version"], super::SETTINGS_SCHEMA_VERSION);
+        assert_eq!(value["extension"]["keep"], true);
+    }
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
