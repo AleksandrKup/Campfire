@@ -31,6 +31,7 @@ mod runtime;
 mod stream_viewers;
 #[cfg(test)]
 mod tests;
+mod voice;
 pub use invitations::InvitationLifetime;
 use protocol::RoomMessage;
 pub(crate) use protocol::normalized_display_name;

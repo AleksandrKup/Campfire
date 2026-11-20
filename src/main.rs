@@ -31,6 +31,7 @@ mod storage_usage;
 mod talk_shortcut;
 mod third_party_notices;
 mod ui;
+mod voice_channels;
 #[cfg(test)]
 mod voice_probe;
 
