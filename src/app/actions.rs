@@ -6,6 +6,15 @@ use eframe::egui;
 use std::time::Instant;
 
 impl Campfire {
+    pub(super) fn toggle_microphone(&mut self) {
+        self.microphone_check.take();
+        self.call.muted = !self.call.muted;
+    }
+
+    pub(super) fn toggle_output(&mut self) {
+        self.microphone_check.take();
+        self.call.deafened = !self.call.deafened;
+    }
     pub(super) fn apply_actions(&mut self, context: &egui::Context) {
         for action in std::mem::take(&mut self.actions) {
             let result = (|| -> anyhow::Result<()> {
@@ -107,12 +116,10 @@ impl Campfire {
                     Action::JoinVoice => self.join_voice_channel()?,
                     Action::EndCall => self.end_call(),
                     Action::ToggleMute => {
-                        self.microphone_check.take();
-                        self.call.muted = !self.call.muted;
+                        self.toggle_microphone();
                     }
                     Action::ToggleDeafen => {
-                        self.microphone_check.take();
-                        self.call.deafened = !self.call.deafened;
+                        self.toggle_output();
                     }
                     Action::ShowShare => {
                         self.share_preview.take();
@@ -197,6 +204,7 @@ impl Campfire {
                             }
                             self.friends_page = false;
                             self.voice_page = false;
+                            self.settings.show_call_chat = true;
                             self.chat.message_scroll_target = Some(message_key.clone());
                             self.chat.message_highlight = Some((message_key, Instant::now()));
                         }
@@ -206,6 +214,10 @@ impl Campfire {
                         self.fullscreen_controls.reveal(Instant::now());
                         context
                             .send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                    }
+                    Action::ToggleCallChat => {
+                        self.settings.show_call_chat = !self.settings.show_call_chat;
+                        self.save_settings();
                     }
                     Action::Attach => {
                         if let Some(path) = rfd::FileDialog::new()

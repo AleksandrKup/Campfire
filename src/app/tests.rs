@@ -1,6 +1,25 @@
 use super::{Settings, load_settings};
 
 #[test]
+fn global_bindings_and_hidden_call_chat_survive_a_portable_profile_reload() {
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert!(settings.show_call_chat);
+    assert!(
+        settings
+            .global_shortcuts
+            .entries
+            .iter()
+            .all(|entry| !entry.enabled)
+    );
+    settings.show_call_chat = false;
+    settings.global_shortcuts.entries[0].enabled = true;
+    let restored: Settings =
+        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert!(!restored.show_call_chat);
+    assert_eq!(settings.global_shortcuts, restored.global_shortcuts);
+}
+
+#[test]
 fn screen_encoder_choice_is_portable_and_old_profiles_keep_hardware() {
     use crate::media::video::encoder_options::EncoderMode;
     let mut settings: Settings = serde_json::from_str("{}").unwrap();
