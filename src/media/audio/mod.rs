@@ -14,6 +14,8 @@ mod devices;
 mod echo;
 mod packet_sender;
 mod playback;
+#[cfg(test)]
+mod resource_soak;
 pub(crate) use packet_sender::AudioPacketSender;
 #[cfg(test)]
 mod tests;
