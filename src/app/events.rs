@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 impl Campfire {
     pub(super) fn poll_events(&mut self) {
         self.poll_contacts();
+        self.poll_attachment_picker();
         self.poll_history_retention();
         self.reconcile_unread_after_cleanup();
         self.apply_audio_device_preferences();
