@@ -14,6 +14,11 @@ target/ui-fixtures/slot-2/Campfire-test.exe
 проверяется в списке скопированного бинарника. Работающий слот не заменяется,
 параллельная операция того же слота блокируется файловой блокировкой.
 
+При первом запуске пустой target или target с одними тестовыми профилями не
+очищается: Cargo сам создаёт служебную метку. Если в каталоге без CACHEDIR.TAG
+найдены старые fingerprint приложения, запуск останавливается до компиляции;
+нужно выбрать существующий корректно инициализированный Cargo target.
+
 ```powershell
 ./tools/run-local-tests.ps1 -Slot 1
 ./tools/run-local-tests.ps1 -Slot 2 -BuildProfile release -TestArguments @('hardware_4k60', '--ignored', '--nocapture', '--test-threads=1')
