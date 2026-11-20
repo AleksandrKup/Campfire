@@ -273,7 +273,11 @@ fn remove_copy(root: &Path, copy: &LocalCopy) -> Result<()> {
 
 pub(crate) enum Event {
     Scanned(Box<Usage>),
-    Removed { attachment_id: String, path: PathBuf, bytes: u64 },
+    Removed {
+        attachment_id: String,
+        path: PathBuf,
+        bytes: u64,
+    },
     Failed(String),
 }
 enum Operation {

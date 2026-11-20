@@ -21,7 +21,9 @@ fn event_from(job: &Job) -> Event {
     let started = std::time::Instant::now();
     loop {
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
-        if let Some(event) = job.poll() { return event; }
+        if let Some(event) = job.poll() {
+            return event;
+        }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
@@ -29,7 +31,12 @@ fn event_from(job: &Job) -> Event {
 #[test]
 fn removing_a_partial_keeps_the_completed_copy_and_its_cached_actions() {
     use crate::networking::files::progress::TransferProgress;
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("storage-cache-{}", crate::networking::room::random_id()));
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!(
+            "storage-cache-{}",
+            crate::networking::room::random_id()
+        ));
     let data = root.join("DataCampfire");
     let directory = data.join("Files/Received/attachment");
     std::fs::create_dir_all(&directory).unwrap();
@@ -38,18 +45,36 @@ fn removing_a_partial_keeps_the_completed_copy_and_its_cached_actions() {
     std::fs::write(&complete, b"finished").unwrap();
     std::fs::write(&partial, b"prefix").unwrap();
     let scan = Job::scan(data.clone()).unwrap();
-    let Event::Scanned(usage) = event_from(&scan) else { panic!("Scan failed"); };
+    let Event::Scanned(usage) = event_from(&scan) else {
+        panic!("Scan failed");
+    };
     drop(scan);
     let mut chat = crate::app::chat::ChatState::new(data.join("Settings/Media"));
-    chat.downloaded.insert("attachment".into(), complete.clone());
-    chat.file_verifications.insert("attachment".into(), crate::ui::file_transfer::VerificationStatus::Valid { checked_at: 1 });
+    chat.downloaded
+        .insert("attachment".into(), complete.clone());
+    chat.file_verifications.insert(
+        "attachment".into(),
+        crate::ui::file_transfer::VerificationStatus::Valid { checked_at: 1 },
+    );
     let progress = Arc::new(TransferProgress::new(8));
     progress.complete();
     chat.downloads.insert("attachment".into(), progress);
     for partial_copy in [true, false] {
-        let copy = usage.copies.iter().find(|copy| copy.is_partial() == partial_copy).unwrap().clone();
+        let copy = usage
+            .copies
+            .iter()
+            .find(|copy| copy.is_partial() == partial_copy)
+            .unwrap()
+            .clone();
         let job = Job::remove(data.clone(), copy).unwrap();
-        let Event::Removed { attachment_id, path, .. } = event_from(&job) else { panic!("Removal failed"); };
+        let Event::Removed {
+            attachment_id,
+            path,
+            ..
+        } = event_from(&job)
+        else {
+            panic!("Removal failed");
+        };
         drop(job);
         assert_eq!(chat.forget_local_copy(&attachment_id, &path), !partial_copy);
         if partial_copy {
