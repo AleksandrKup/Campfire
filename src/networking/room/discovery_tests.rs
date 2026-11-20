@@ -1,4 +1,5 @@
 use super::admission_tests::{approve, members, ready};
+mod rebind_control;
 use super::tests::event_matching;
 use super::{Command, Event, Invite, RoomHandle};
 use crate::networking::mode::NetworkMode;
