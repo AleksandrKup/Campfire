@@ -52,6 +52,16 @@ fn profile_presence_defaults_and_custom_status_survive_profile_serialization() {
 }
 
 #[test]
+fn saved_presence_cannot_publish_game_activity_without_a_live_probe() {
+    let settings: Settings = serde_json::from_str(
+        r#"{"name":"Synthetic friend","profile_presence":{"activity":"Injected game"}}"#,
+    )
+    .unwrap();
+    assert!(!settings.game_activity.enabled);
+    assert!(settings.contact_profile().presence.activity.is_none());
+}
+
+#[test]
 fn room_nicknames_survive_profile_reload_without_changing_global_name() {
     let settings: Settings = serde_json::from_str(
         r#"{"name":"Общее имя","room_nicknames":{"room-a":"Костёр","room-b":"Игра"}}"#,

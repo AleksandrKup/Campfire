@@ -38,12 +38,19 @@ impl PresenceMode {
 pub(crate) struct ProfilePresence {
     pub(crate) mode: PresenceMode,
     pub(crate) status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) activity: Option<String>,
 }
 
 impl ProfilePresence {
     pub(crate) fn normalized(&self) -> Self {
         Self {
             mode: self.mode,
+            activity: self
+                .activity
+                .as_deref()
+                .map(crate::game_activity::normalize_name)
+                .filter(|name| !name.is_empty()),
             status: self
                 .status
                 .chars()
@@ -64,6 +71,7 @@ impl ProfilePresence {
             Self {
                 mode: self.mode,
                 status: String::new(),
+                activity: None,
             }
         } else {
             self.normalized()
@@ -87,9 +95,11 @@ mod tests {
         let presence = ProfilePresence {
             mode: PresenceMode::Invisible,
             status: "Личный статус".into(),
+            activity: Some("Synthetic game".into()),
         };
         assert!(!presence.visible_to_friends(true));
         assert!(presence.for_contacts().status.is_empty());
+        assert!(presence.for_contacts().activity.is_none());
         assert_eq!(presence.in_shared_room(), ProfilePresence::default());
         assert!(PresenceMode::Invisible.allows_ringtone());
         assert!(!PresenceMode::DoNotDisturb.allows_ringtone());
@@ -101,6 +111,7 @@ mod tests {
         let presence = ProfilePresence {
             mode: PresenceMode::Away,
             status: format!("\n{}\0", "🔥".repeat(200)),
+            activity: None,
         };
         assert_eq!(presence.normalized().status.chars().count(), 128);
         let restored: ProfilePresence =

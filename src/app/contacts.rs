@@ -51,7 +51,7 @@ impl Campfire {
                 .contacts
                 .commands
                 .try_send(crate::networking::contacts::Command::Profile(
-                    self.settings.contact_profile(),
+                    self.live_contact_profile(),
                 ))
                 .is_ok()
         {
