@@ -7,7 +7,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -64,10 +63,19 @@ struct Probe {
     selection: Selection,
     cancelled: Arc<AtomicBool>,
     receiver: mpsc::Receiver<Result<bool, String>>,
-    worker: Option<JoinHandle<()>>,
 }
 impl Probe {
     fn start(selection: Selection) -> Result<Self> {
+        Self::start_with(selection, |executable, stopping| {
+            process::is_running(&executable, &stopping)
+                .map_err(|error| format!("Проверка игры: {error:#}"))
+        })
+    }
+
+    fn start_with(
+        selection: Selection,
+        inspect: impl FnOnce(PathBuf, Arc<AtomicBool>) -> Result<bool, String> + Send + 'static,
+    ) -> Result<Self> {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stopping = cancelled.clone();
         let executable = selection.executable.clone();
@@ -75,15 +83,16 @@ impl Probe {
         let worker = std::thread::Builder::new()
             .name("campfire-game-probe".into())
             .spawn(move || {
-                let result = process::is_running(&executable, &stopping)
-                    .map_err(|error| format!("Проверка игры: {error:#}"));
+                let result = inspect(executable, stopping);
                 let _ = sender.send(result);
             })?;
+        // The worker owns its path, cancellation flag and sender, never UI state.
+        // Detach: a blocked filesystem call must not hold up closing Campfire.
+        drop(worker);
         Ok(Self {
             selection,
             cancelled,
             receiver,
-            worker: Some(worker),
         })
     }
     fn poll(&self) -> Option<Result<bool, String>> {
@@ -97,9 +106,6 @@ impl Probe {
 impl Drop for Probe {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
     }
 }
 

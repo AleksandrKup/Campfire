@@ -27,9 +27,11 @@ use windows::{
 };
 
 pub(super) fn is_running(executable: &Path, cancelled: &AtomicBool) -> Result<bool> {
+    ensure!(!cancelled.load(Ordering::Relaxed), "Проверка остановлена");
     let selected = executable
         .canonicalize()
         .context("Выбранный EXE недоступен")?;
+    ensure!(!cancelled.load(Ordering::Relaxed), "Проверка остановлена");
     let basename = selected
         .file_name()
         .context("Нет имени EXE")?

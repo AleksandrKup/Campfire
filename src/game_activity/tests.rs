@@ -120,3 +120,38 @@ fn asynchronous_probe_publishes_and_disabling_clears_activity() {
     assert!(activity.public_name(&preferences, true).is_none());
     assert!(activity.probe.is_none());
 }
+
+#[test]
+fn closing_activity_does_not_wait_for_a_blocked_filesystem_probe() {
+    let selection = selected().selection().unwrap().unwrap();
+    let (entered, waiting) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let (finished, completed) = mpsc::channel();
+    let probe = Probe::start_with(selection, move |_executable, cancelled| {
+        let _ = entered.send(());
+        let _ = released.recv();
+        let _ = finished.send(cancelled.load(Ordering::Relaxed));
+        Ok(false)
+    })
+    .unwrap();
+    waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+    let activity = Activity {
+        probe: Some(probe),
+        ..Default::default()
+    };
+    let (dropped, closed) = mpsc::channel();
+    let closing = std::thread::spawn(move || {
+        drop(activity);
+        let _ = dropped.send(());
+    });
+    let closed_without_waiting = closed.recv_timeout(Duration::from_secs(1)).is_ok();
+    // Release even when testing the old blocking-join implementation.
+    let _ = release.send(());
+    let cancellation_seen = completed.recv_timeout(Duration::from_secs(2)).unwrap();
+    closing.join().unwrap();
+    assert!(
+        closed_without_waiting,
+        "Closing waited for the filesystem probe"
+    );
+    assert!(cancellation_seen);
+}
