@@ -191,6 +191,7 @@ impl Campfire {
                             }
                             self.friends_page = false;
                             self.voice_page = false;
+                            self.settings.show_call_chat = true;
                             self.chat.message_scroll_target = Some(message_key.clone());
                             self.chat.message_highlight = Some((message_key, Instant::now()));
                         }
@@ -200,6 +201,10 @@ impl Campfire {
                         self.fullscreen_controls.reveal(Instant::now());
                         context
                             .send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                    }
+                    Action::ToggleCallChat => {
+                        self.settings.show_call_chat = !self.settings.show_call_chat;
+                        self.save_settings();
                     }
                     Action::Attach => {
                         if let Some(path) = rfd::FileDialog::new()

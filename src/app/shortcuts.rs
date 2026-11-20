@@ -2,6 +2,28 @@ use super::{Action, Campfire};
 use eframe::egui;
 
 impl Campfire {
+    pub(super) fn poll_global_shortcuts(&mut self, context: &egui::Context) {
+        let talk = self.active_talk_shortcut();
+        let Ok(registration) = &mut self.global_shortcuts else {
+            return;
+        };
+        registration.configure(&self.settings.global_shortcuts, talk);
+        for action in registration.actions(context) {
+            use crate::global_shortcuts::Action as GlobalAction;
+            if matches!(action, GlobalAction::Fullscreen | GlobalAction::Chat) {
+                context.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                context.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                context.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            self.actions.push(match action {
+                GlobalAction::Mute => Action::ToggleMute,
+                GlobalAction::Deafen => Action::ToggleDeafen,
+                GlobalAction::Fullscreen => Action::ToggleFull,
+                GlobalAction::Chat => Action::ToggleCallChat,
+            });
+        }
+    }
+
     pub(super) fn active_talk_shortcut(&self) -> Option<crate::talk_shortcut::TalkShortcut> {
         self.settings
             .push_to_talk
@@ -51,6 +73,7 @@ impl Campfire {
         if self.room.id.is_some()
             && interface.input_mut(|input| Shortcut::Search.take(input, talk_shortcut))
         {
+            self.settings.show_call_chat = true;
             self.chat.history_search.open();
         }
         if self.chat.history_search.is_open() {
