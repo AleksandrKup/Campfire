@@ -108,27 +108,92 @@ fn check_stream(
 }
 
 fn encode_stream(idle: &mut IdleCodec<VideoEncoder>, size: Size, luma: u8) -> Result<Vec<Bytes>> {
-    let mut encoder = VideoEncoder::for_sharing(
-        size.width,
-        size.height,
-        60,
-        24_000_000,
-        EncoderMode::Hardware,
-        idle,
-    )?;
-    ensure!(encoder.is_reusable(), "Expected Media Foundation");
     let mut pixels = vec![128; I420::len(size)?];
     pixels[..(size.width * size.height) as usize].fill(luma);
     let mut frame = Frame::new(Surface::I420(I420::new(size, pixels)?), Timestamp::ZERO);
+    let mut encoder =
+        VideoEncoder::for_sharing(&frame, 60, 24_000_000, EncoderMode::Hardware, idle)?;
+    ensure!(encoder.is_reusable(), "Expected Media Foundation");
+    let packets = encode_frames(&mut encoder, &mut frame)?;
+    idle.store(encoder);
+    Ok(packets)
+}
+
+fn encode_frames(encoder: &mut VideoEncoder, frame: &mut Frame) -> Result<Vec<Bytes>> {
     let mut packets = Vec::new();
     for index in 0..8 {
         frame.timestamp = Timestamp::from_micros(index * 1_000_000 / 60)?;
-        packets.extend(encoder.encode(&frame)?);
+        packets.extend(encoder.encode(frame)?);
     }
     packets.extend(encoder.drain_packets()?);
     ensure!(packets.len() == 8, "Expected eight encoded frames");
-    idle.store(encoder);
     Ok(packets)
+}
+
+#[test]
+#[ignore = "Requires native Media Foundation H.264 and distinct D3D11 devices"]
+fn sharing_reuses_a_texture_encoder_only_on_the_original_d3d11_device() -> Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    let encoders = Arc::new(CodecWorkers::default());
+    let (tested, results) = mpsc::sync_channel(1);
+    let worker = encoders.start(move |idle| {
+        let _ = tested.send(check_texture_devices(idle));
+    });
+    results.recv()??;
+    drop(worker);
+    encoders.release_idle();
+    Ok(())
+}
+
+fn check_texture_devices(idle: &mut IdleCodec<VideoEncoder>) -> Result<()> {
+    let packets = encode_stream(idle, Size::new(640, 360), 115)?;
+    let mut first = decode_native_frame(&packets)?;
+    let mut other = decode_native_frame(&packets)?;
+    let first_device = EncoderInput::from_surface(&first.surface)?;
+    ensure!(
+        !first_device.matches(&other.surface),
+        "The fixture must use two distinct devices"
+    );
+
+    let mut encoder =
+        VideoEncoder::for_sharing(&first, 60, 8_000_000, EncoderMode::Hardware, idle)?;
+    let original_session = encoder.session;
+    encode_frames(&mut encoder, &mut first)?;
+    idle.store(encoder);
+
+    let mut resumed =
+        VideoEncoder::for_sharing(&first, 60, 8_000_000, EncoderMode::Hardware, idle)?;
+    ensure!(resumed.session == original_session.wrapping_add(1));
+    let resumed_packets = encode_frames(&mut resumed, &mut first)?;
+    let first_packet = EncodedVideoPacket::parse(resumed_packets[0].clone())?;
+    ensure!(first_packet.sequence == 0 && first_packet.keyframe);
+    ensure!(!resumed.matches_input(&other));
+    let resumed_session = resumed.session;
+    idle.store(resumed);
+
+    let mut replacement =
+        VideoEncoder::for_sharing(&other, 60, 8_000_000, EncoderMode::Hardware, idle)?;
+    ensure!(replacement.session != resumed_session.wrapping_add(1));
+    ensure!(replacement.matches_input(&other) && !replacement.matches_input(&first));
+    let replacement_packets = encode_frames(&mut replacement, &mut other)?;
+    let first_packet = EncodedVideoPacket::parse(replacement_packets[0].clone())?;
+    ensure!(first_packet.sequence == 0 && first_packet.keyframe);
+    Ok(())
+}
+
+fn decode_native_frame(packets: &[Bytes]) -> Result<Frame> {
+    let mut decoder = VideoDecoder::new();
+    for packet in packets {
+        if let Some(frame) = decoder.decode(packet.clone())?.pop() {
+            let frame = Arc::into_inner(frame).context("Synthetic frame is still shared")?;
+            ensure!(
+                matches!(frame.surface, Surface::Texture(_)),
+                "Expected native NV12"
+            );
+            return Ok(Frame::new(frame.surface, Timestamp::ZERO));
+        }
+    }
+    anyhow::bail!("No synthetic texture was decoded")
 }
 
 fn decode_stream(
