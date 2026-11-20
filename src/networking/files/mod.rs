@@ -40,10 +40,27 @@ pub fn valid_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
+const SOURCE_NAME_CHARS: usize = 150;
+
 fn safe_name(name: &str) -> String {
+    sanitize_name(name, SOURCE_NAME_CHARS)
+}
+
+// prepare() stores the wire name verbatim after adding the protective prefix
+// to up to 150 source characters. Preserve that prefix on outgoing lookups.
+fn outgoing_snapshot_name(name: &str) -> String {
+    let prefix_chars = if name.starts_with("file_") {
+        "file_".len()
+    } else {
+        0
+    };
+    sanitize_name(name, SOURCE_NAME_CHARS + prefix_chars)
+}
+
+fn sanitize_name(name: &str, max_chars: usize) -> String {
     let cleaned: String = name
         .chars()
-        .take(150)
+        .take(max_chars)
         .map(|character| {
             if character.is_control() || "<>:\"/\\|?*".contains(character) {
                 '_'
