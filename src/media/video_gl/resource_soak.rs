@@ -23,6 +23,7 @@ use winit::platform::windows::EventLoopBuilderExtWindows;
 
 const WARMUP_ROUNDS: u16 = 16;
 const MAXIMUM_HANDLE_GROWTH: u32 = 32;
+const MAXIMUM_THREAD_GROWTH: u32 = 8;
 const MAXIMUM_PRIVATE_GROWTH: usize = 64 * 1024 * 1024;
 const MAXIMUM_GRAPHICS_GROWTH: u64 = 128 * 1024 * 1024;
 const MAXIMUM_GUI_GROWTH: u32 = 8;
@@ -70,6 +71,7 @@ impl Config {
 struct GraphicsSample {
     #[serde(flatten)]
     process: ProcessSample,
+    threads: u32,
     graphics_adapters: u32,
     graphics_local_bytes: u64,
     graphics_nonlocal_bytes: u64,
@@ -80,6 +82,7 @@ impl GraphicsSample {
     fn read(round: u16, started: Instant) -> Result<Self> {
         // Drop the temporary DXGI factory and adapter interfaces before sampling handles.
         let (graphics_adapters, graphics_local_bytes, graphics_nonlocal_bytes) = graphics_usage()?;
+        let threads = crate::process_resources::current_process_thread_count()?;
         let process = unsafe { GetCurrentProcess() };
         let gui_user_objects = unsafe { GetGuiResources(process, GR_USEROBJECTS) };
         ensure!(
@@ -88,6 +91,7 @@ impl GraphicsSample {
         );
         Ok(Self {
             process: ProcessSample::read(round, started)?,
+            threads,
             graphics_adapters,
             graphics_local_bytes,
             graphics_nonlocal_bytes,
@@ -139,6 +143,7 @@ fn graphics_usage() -> Result<(u32, u64, u64)> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct ResourceLevels {
     handles: u32,
+    threads: u32,
     private_bytes: usize,
     graphics_local_bytes: u64,
     graphics_nonlocal_bytes: u64,
@@ -149,6 +154,7 @@ impl ResourceLevels {
     fn from_sample(sample: &GraphicsSample) -> Self {
         Self {
             handles: sample.process.handles,
+            threads: sample.threads,
             private_bytes: sample.process.private_bytes,
             graphics_local_bytes: sample.graphics_local_bytes,
             graphics_nonlocal_bytes: sample.graphics_nonlocal_bytes,
@@ -162,6 +168,7 @@ impl ResourceLevels {
         for sample in samples {
             let levels = Self::from_sample(sample);
             result.handles = result.handles.max(levels.handles);
+            result.threads = result.threads.max(levels.threads);
             result.private_bytes = result.private_bytes.max(levels.private_bytes);
             result.graphics_local_bytes =
                 result.graphics_local_bytes.max(levels.graphics_local_bytes);
@@ -176,6 +183,7 @@ impl ResourceLevels {
     fn growth_since(&self, reference: &Self) -> Self {
         Self {
             handles: self.handles.saturating_sub(reference.handles),
+            threads: self.threads.saturating_sub(reference.threads),
             private_bytes: self.private_bytes.saturating_sub(reference.private_bytes),
             graphics_local_bytes: self
                 .graphics_local_bytes
@@ -192,6 +200,11 @@ impl ResourceLevels {
         }
     }
     fn ensure_within_limits(&self) -> Result<()> {
+        ensure!(
+            self.threads <= MAXIMUM_THREAD_GROWTH,
+            "GPU-сеансы: пик роста потоков {}",
+            self.threads
+        );
         ensure!(
             self.handles <= MAXIMUM_HANDLE_GROWTH,
             "GPU-сеансы: пик роста дескрипторов {}",
@@ -283,7 +296,7 @@ fn measure_sessions(graphics_context: &glow::Context, config: Config) -> Result<
             "cold_to_final_growth":cold_to_final, "warm_end_to_final_growth":warm_end_to_final,
             "samples":samples, "input_frames_per_session":60, "minimum_presented_frames_per_session":55,
             "debug_assertions":cfg!(debug_assertions), "width":3840, "height":2160,
-            "handle_growth_limit":MAXIMUM_HANDLE_GROWTH, "private_growth_limit_bytes":MAXIMUM_PRIVATE_GROWTH,
+            "thread_growth_limit":MAXIMUM_THREAD_GROWTH, "handle_growth_limit":MAXIMUM_HANDLE_GROWTH, "private_growth_limit_bytes":MAXIMUM_PRIVATE_GROWTH,
             "graphics_growth_limit_bytes":MAXIMUM_GRAPHICS_GROWTH, "gui_growth_limit":MAXIMUM_GUI_GROWTH,
             "scope":"synthetic hardware H264 encode/decode and native/fallback D3D11/OpenGL presentation; retained hidden context; no capture, WASAPI, live room or WAN",
             "graphics_memory_scope":"current-process DXGI usage, node 0 of each hardware adapter; no adapter identifiers"
@@ -416,6 +429,7 @@ fn metric_sample(private_mebibytes: usize, handles: u32) -> GraphicsSample {
             working_set_bytes: 0,
             processor_milliseconds: 0,
         },
+        threads: 2,
         graphics_adapters: 1,
         graphics_local_bytes: 0,
         graphics_nonlocal_bytes: 0,
