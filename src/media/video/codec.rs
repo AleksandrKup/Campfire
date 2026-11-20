@@ -7,9 +7,34 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
 use super::encoder_options::EncoderMode;
 use super::{EncodedVideoPacket, is_keyframe, validate_dimensions};
+
+enum EncoderInput {
+    SystemMemory,
+    Direct3D(ID3D11Device),
+}
+
+impl EncoderInput {
+    fn from_surface(surface: &Surface) -> Result<Self> {
+        Ok(match surface {
+            Surface::I420(_) => Self::SystemMemory,
+            Surface::Texture(texture) => Self::Direct3D(texture.device().clone()),
+            _ => anyhow::bail!("Неподдерживаемый тип кадра для кодирования"),
+        })
+    }
+
+    fn matches(&self, surface: &Surface) -> bool {
+        match (self, surface) {
+            (Self::SystemMemory, Surface::I420(_)) => true,
+            (Self::Direct3D(device), Surface::Texture(texture)) => device == texture.device(),
+            _ => false,
+        }
+    }
+}
+
 pub struct VideoEncoder {
     inner: encode::Encoder,
     session: u64,
@@ -18,6 +43,7 @@ pub struct VideoEncoder {
     height: u32,
     frames_per_second: u32,
     bits_per_second: u64,
+    input: Option<EncoderInput>,
 }
 impl VideoEncoder {
     pub fn new(
@@ -66,21 +92,23 @@ impl VideoEncoder {
             height,
             frames_per_second,
             bits_per_second,
+            input: None,
         })
     }
     pub(crate) fn for_sharing(
-        width: u32,
-        height: u32,
+        first_frame: &Frame,
         frames_per_second: u32,
         bits_per_second: u64,
         mode: EncoderMode,
         idle: &mut IdleCodec<Self>,
     ) -> Result<Self> {
+        let size = first_frame.size();
         if let Some(mut cached) = idle.take()
             && mode == EncoderMode::Hardware
             && cached.is_reusable()
             && (cached.width, cached.height, cached.frames_per_second)
-                == (width, height, frames_per_second)
+                == (size.width, size.height, frames_per_second)
+            && cached.matches_input(first_frame)
             && (cached.bits_per_second == bits_per_second
                 || cached.set_bitrate(bits_per_second).is_ok())
             && cached.inner.cut().is_ok()
@@ -89,12 +117,26 @@ impl VideoEncoder {
             cached.sequence = 0;
             return Ok(cached);
         }
-        match mode {
-            EncoderMode::Hardware => Self::new(width, height, frames_per_second, bits_per_second),
-            EncoderMode::Software => {
-                Self::with_mode(width, height, frames_per_second, bits_per_second, mode)
+        let mut encoder = match mode {
+            EncoderMode::Hardware => {
+                Self::new(size.width, size.height, frames_per_second, bits_per_second)
             }
-        }
+            EncoderMode::Software => Self::with_mode(
+                size.width,
+                size.height,
+                frames_per_second,
+                bits_per_second,
+                mode,
+            ),
+        }?;
+        encoder.input = Some(EncoderInput::from_surface(&first_frame.surface)?);
+        Ok(encoder)
+    }
+
+    pub(crate) fn matches_input(&self, frame: &Frame) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(|input| input.matches(&frame.surface))
     }
     pub(crate) fn backend_name(&self) -> &str {
         self.inner.name()
