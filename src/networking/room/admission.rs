@@ -151,6 +151,11 @@ impl Admission {
         );
         let mut invitation = self.invitation();
         invitation.host = address;
+        let lifetime = if invitation.private_call_members.is_some() {
+            super::InvitationLifetime::OneHour
+        } else {
+            lifetime
+        };
         invitation.renew(&self.identity, lifetime)?;
         self.remember_invitation(invitation.clone())?;
         Ok(invitation)

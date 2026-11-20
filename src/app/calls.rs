@@ -286,7 +286,10 @@ impl Campfire {
         {
             return;
         }
-        if self.call.in_voice
+        let private_invitation = invite
+            .as_ref()
+            .is_some_and(|invite| invite.private_call_members.is_some());
+        if (self.call.in_voice && !private_invitation)
             || self.call.incoming_call.is_some()
             || self
                 .call

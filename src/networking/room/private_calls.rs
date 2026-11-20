@@ -19,6 +19,13 @@ impl Invite {
     pub(super) fn validate_private_call_members(&self) -> Result<()> {
         if let Some(members) = &self.private_call_members {
             ensure!(
+                self.validity
+                    .expires_at
+                    .saturating_sub(self.validity.issued_at)
+                    <= 3600,
+                "Приглашение приватного звонка действует не больше часа"
+            );
+            ensure!(
                 members.len() >= 2 && members.contains(&self.host.id),
                 "Неверный состав приватного звонка"
             );
