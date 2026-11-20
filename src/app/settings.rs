@@ -283,6 +283,20 @@ impl Campfire {
             }
         });
         crate::application_shortcuts::show(interface, self.active_talk_shortcut());
+        let errors = match &self.global_shortcuts {
+            Ok(registration) => registration.errors.clone(),
+            Err(error) => vec![error.clone()],
+        };
+        if crate::global_shortcuts::show(interface, &mut self.settings.global_shortcuts, &errors) {
+            self.settings_changed_at = Some(Instant::now());
+        }
+        if let Ok(registration) = &mut self.global_shortcuts
+            && interface
+                .button("Повторить регистрацию глобальных клавиш")
+                .clicked()
+        {
+            registration.retry();
+        }
         settings_ui::section(interface, "Завершение работы", |interface| {
             if interface
                 .button(RichText::new("Выйти из Campfire").color(danger_color()))

@@ -1,0 +1,73 @@
+use super::*;
+
+#[test]
+fn defaults_do_not_register_and_duplicate_bindings_disable_both_actions() {
+    let mut preferences: Preferences = serde_json::from_str("{}").unwrap();
+    assert_eq!(preferences, Preferences::default());
+    assert_eq!(preferences.validated(None).0, [None; 4]);
+    preferences.entries[0].enabled = true;
+    preferences.entries[1] = preferences.entries[0];
+    let (active, errors) = preferences.validated(None);
+    assert_eq!(active, [None; 4]);
+    assert_eq!(errors.len(), 2);
+    let restored: Preferences =
+        serde_json::from_slice(&serde_json::to_vec(&preferences).unwrap()).unwrap();
+    assert_eq!(restored, preferences);
+}
+
+#[test]
+fn talk_modifiers_reserve_overlapping_chords_and_invalid_keys_never_register() {
+    let mut preferences = Preferences::default();
+    preferences.entries[0].enabled = true;
+    let binding = &mut preferences.entries[0].binding;
+    binding.control = true;
+    binding.shift = true;
+    let talk = TalkShortcut {
+        virtual_key: binding.virtual_key,
+        ..Default::default()
+    };
+    assert!(preferences.validated(Some(talk)).0[0].is_none());
+    let right_control = TalkShortcut {
+        virtual_key: 0xa3,
+        ..Default::default()
+    };
+    assert!(preferences.validated(Some(right_control)).0[0].is_none());
+    assert!(preferences.validated(Some(TalkShortcut::default())).0[0].is_some());
+    for virtual_key in [0, 0x7b, 0xffff, 0x41] {
+        preferences.entries[0].binding = Binding {
+            virtual_key,
+            ..Default::default()
+        };
+        assert!(preferences.validated(None).0[0].is_none());
+    }
+}
+
+#[test]
+fn native_chords_use_physical_keys_and_only_consume_the_matching_modifiers() {
+    let binding = Binding {
+        virtual_key: 0x4d,
+        control: true,
+        shift: true,
+        alt: false,
+    };
+    let mut event = egui::Event::Key {
+        key: egui::Key::F,
+        physical_key: Some(egui::Key::M),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+    };
+    assert!(binding.matches_event(&event));
+    if let egui::Event::Key { modifiers, .. } = &mut event {
+        modifiers.alt = true;
+    }
+    assert!(!binding.matches_event(&event));
+    assert_eq!(
+        Binding {
+            virtual_key: 0x30,
+            ..Default::default()
+        }
+        .egui_key(),
+        Some(egui::Key::Num0)
+    );
+}
