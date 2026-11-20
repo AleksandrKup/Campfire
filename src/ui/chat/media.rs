@@ -1,5 +1,6 @@
 use crate::chat::media::{ChatMedia, MAX_NAME_CHARACTERS, MediaKind, decode_png, read_png};
 use crate::ui::controls::{self, Icon};
+use crate::ui::keyboard::menu;
 use crate::ui::theme::{muted_text_color, surface_color};
 use eframe::egui;
 use std::{
@@ -259,7 +260,8 @@ impl ChatMediaPicker {
                         false,
                         "Управление паками",
                     );
-                    egui::Popup::menu(&menu).show(|interface| {
+                    let popup = egui::Popup::menu(&menu);
+                    menu::button(&menu, popup, |interface| {
                         if interface.button("Обновить паки").clicked() {
                             self.reload(kind);
                             interface.close();

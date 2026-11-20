@@ -1,6 +1,7 @@
 use super::{Action, Campfire};
 use crate::media::screen::ShareResolution;
 use crate::ui::controls::{self, Icon};
+use crate::ui::keyboard::{Panel, menu};
 use crate::ui::theme::{background_color, muted_text_color, sidebar_color};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::time::Instant;
@@ -27,7 +28,7 @@ impl Campfire {
                 .any(|member| member.presence.sharing || member.presence.voice)
     }
 
-    pub(super) fn main_content(&mut self, interface: &mut egui::Ui) {
+    pub(super) fn main_content(&mut self, interface: &mut egui::Ui) -> egui::Rect {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(background_color()).inner_margin(0))
             .show(interface, |interface| {
@@ -67,9 +68,9 @@ impl Campfire {
                                     } else {
                                         &channel_title
                                     };
-                                    interface.add(
-                                        egui::Label::new(RichText::new(title).strong().size(18.0))
-                                            .truncate(),
+                                    Panel::Content.heading(
+                                        interface,
+                                        RichText::new(title).strong().size(18.0),
                                     );
                                     if !self.friends_page && !self.room.name.is_empty() {
                                         interface
@@ -121,7 +122,8 @@ impl Campfire {
                                             false,
                                             "Звонок и вложения",
                                         );
-                                        egui::Popup::menu(&menu).show(|interface| {
+                                        let popup = egui::Popup::menu(&menu);
+                                        menu::button(&menu, popup, |interface| {
                                             if interface.button("Позвонить в комнате").clicked()
                                             {
                                                 self.actions.push(Action::CallRoom);
@@ -247,7 +249,9 @@ impl Campfire {
                         .inner_margin(10)
                         .show(interface, |interface| self.draw_chat(interface));
                 }
-            });
+            })
+            .response
+            .rect
     }
 
     pub(super) fn dialogs(&mut self, context: &egui::Context) {
