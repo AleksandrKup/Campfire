@@ -26,6 +26,7 @@ pub(super) struct ChatState {
     pub(super) media_picker: crate::ui::chat::media::ChatMediaPicker,
     pub(super) history_search: crate::ui::chat::search::ChatSearch,
     pub(super) attachments: crate::ui::chat::attachments::RoomAttachments,
+    pub(super) pinned_messages_open: bool,
     pub(super) message_scroll_target: Option<crate::chat::MessageKey>,
     pub(super) message_highlight: Option<(crate::chat::MessageKey, Instant)>,
 }
@@ -110,6 +111,7 @@ impl ChatState {
             media_picker: crate::ui::chat::media::ChatMediaPicker::new(media_directory),
             history_search: crate::ui::chat::search::ChatSearch::default(),
             attachments: crate::ui::chat::attachments::RoomAttachments::default(),
+            pinned_messages_open: false,
             message_scroll_target: None,
             message_highlight: None,
         }
@@ -129,6 +131,7 @@ impl ChatState {
     }
 
     pub(super) fn close_room(&mut self) {
+        self.pinned_messages_open = false;
         self.attachments.reset_room();
         self.media_picker.reset_room();
         self.history_search.reset_room();
@@ -338,6 +341,9 @@ impl Campfire {
                                     });
                                 }
                             }
+                            if !message.is_deleted() && self.chat.history_room.as_ref().is_some_and(|room_id| self.settings.pinned_messages.contains(room_id, &crate::chat::MessageKey::from(message))) {
+                                interface.small(egui::RichText::new("Закреплено для вас").color(accent_color()));
+                            }
                             crate::ui::chat::layout::show_message(
                                 interface,
                                 self.settings.chat_density,
@@ -423,6 +429,13 @@ impl Campfire {
                     if can_reply && !message.is_deleted() {
                         row.response.interact(egui::Sense::click()).context_menu(|interface| {
                             let key = crate::chat::MessageKey::from(message);
+                            if let Some(room_id) = &self.room.id {
+                                let pinned = self.settings.pinned_messages.contains(room_id, &key);
+                                if interface.button(if pinned { "Снять моё закрепление" } else { "Закрепить для себя" }).clicked() {
+                                    self.actions.push(Action::SetMessagePinned { room_id: room_id.clone(), key: key.clone(), pinned: !pinned });
+                                    interface.close();
+                                }
+                            }
                             if interface.button("Ответить").clicked() {
                                 self.actions.push(Action::ReplyTo(crate::chat::replies::ReplyReference::new(&message.author, &message.id)));
                                 interface.close();
