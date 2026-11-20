@@ -4,6 +4,9 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tokio::sync::RwLock;
 
 mod local;
+mod partial;
+#[cfg(test)]
+mod resume_tests;
 #[cfg(test)]
 mod tests;
 mod transfer;
@@ -46,7 +49,7 @@ fn safe_name(name: &str) -> String {
         .collect();
     let cleaned = cleaned.trim_matches([' ', '.']);
     // A prefix also avoids Windows device names such as CON, NUL and COM1.
-    if cleaned.starts_with("file_") {
+    let prefixed = if cleaned.starts_with("file_") {
         cleaned.to_owned()
     } else {
         format!(
@@ -57,5 +60,16 @@ fn safe_name(name: &str) -> String {
                 cleaned
             }
         )
-    }
+    };
+    // Keep every previously valid Windows name unchanged. The character cap
+    // above alone cannot bound UTF-16 when the source contains emoji.
+    let mut units = 0;
+    let bounded: String = prefixed
+        .chars()
+        .take_while(|character| {
+            units += character.len_utf16();
+            units <= 255
+        })
+        .collect();
+    bounded.trim_end_matches([' ', '.']).to_owned()
 }

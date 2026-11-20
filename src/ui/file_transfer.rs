@@ -59,6 +59,12 @@ pub fn download_button(
     let snapshot = progress.snapshot();
     interface.label(snapshot.phase.label());
     if snapshot.phase.active() {
+        if snapshot.resumed > 0 {
+            interface.small(format!(
+                "Докачка: ранее сохранено {}",
+                format_bytes(snapshot.resumed)
+            ));
+        }
         let fraction = if snapshot.total > 0 {
             snapshot.received as f64 / snapshot.total as f64
         } else {
@@ -84,7 +90,7 @@ pub fn download_button(
         matches!(
             snapshot.phase,
             TransferPhase::Cancelled | TransferPhase::Failed(_)
-        ) && interface.small_button("Повторить скачивание").clicked()
+        ) && interface.small_button("Повторить / докачать").on_hover_text("После обрыва сохранённая часть используется повторно. Явная отмена удаляет частичную копию; старый отправитель начнёт передачу заново.").clicked()
     }
 }
 pub(crate) fn format_bytes(bytes: u64) -> String {

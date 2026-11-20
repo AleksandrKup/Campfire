@@ -3,6 +3,12 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::io::AsyncWriteExt;
 
 use super::*;
+fn data_entries(directory: &std::path::Path) -> usize {
+    std::fs::read_dir(directory)
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_name() != ".download.lock")
+        .count()
+}
 #[test]
 fn local_outgoing_preview_lookup_keeps_received_and_outgoing_separate_and_rejects_traversal() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -64,15 +70,20 @@ fn transfer_fixture(payload: &[u8]) -> (PathBuf, Attachment) {
     };
     (root, attachment)
 }
+fn fixture_header_bytes(attachment: &Attachment) -> Vec<u8> {
+    let mut header = serde_json::to_value(attachment).unwrap();
+    header["resume_offset"] = 0.into();
+    serde_json::to_vec(&header).unwrap()
+}
 async fn fixture_header(writer: &mut tokio::io::DuplexStream, attachment: &Attachment) {
-    let header = serde_json::to_vec(attachment).unwrap();
+    let header = fixture_header_bytes(attachment);
     writer.write_u32(header.len() as u32).await.unwrap();
     writer.write_all(&header).await.unwrap();
 }
 #[tokio::test]
 async fn cancellation_waits_for_in_flight_file_creation_before_cleanup() {
     let (root, attachment) = transfer_fixture(b"payload");
-    let header = serde_json::to_vec(&attachment).unwrap();
+    let header = fixture_header_bytes(&attachment);
     let mut stream = (header.len() as u32).to_be_bytes().to_vec();
     stream.extend_from_slice(&header);
     let progress = Arc::new(crate::networking::files::progress::TransferProgress::new(
@@ -129,9 +140,7 @@ async fn cancellation_waits_for_in_flight_file_creation_before_cleanup() {
             .unwrap(),
     };
     assert!(result.is_err());
-    let remaining = std::fs::read_dir(root.join("Received").join(attachment_id))
-        .unwrap()
-        .count();
+    let remaining = data_entries(&root.join("Received").join(attachment_id));
     std::fs::remove_dir_all(root).unwrap();
     assert!(
         waited_for_creation,
@@ -175,7 +184,7 @@ async fn cancellation_interrupts_a_stalled_partial_file_and_removes_it() {
     sender.abort();
     assert!(result.is_err());
     let directory = root.join("Received").join(&attachment.id);
-    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
+    assert_eq!(data_entries(&directory), 0);
     std::fs::remove_dir_all(root).unwrap();
 }
 #[tokio::test]
@@ -205,7 +214,7 @@ async fn verified_download_reports_actual_bytes_and_keeps_an_existing_copy() {
     let offered = attachment.clone();
     let sender = tokio::spawn(async move {
         fixture_header(&mut writer, &offered).await;
-        writer.write_all(&payload).await.unwrap();
+        let _ = writer.write_all(&payload).await;
     });
     let retry = crate::networking::files::progress::TransferProgress::new(attachment.size);
     assert!(
@@ -214,10 +223,7 @@ async fn verified_download_reports_actual_bytes_and_keeps_an_existing_copy() {
             .is_err()
     );
     sender.await.unwrap();
-    assert_eq!(
-        std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
-        1
-    );
+    assert_eq!(data_entries(path.parent().unwrap()), 1);
     std::fs::remove_dir_all(root).unwrap();
 }
 #[tokio::test]
@@ -236,12 +242,7 @@ async fn corrupt_payload_never_becomes_a_downloaded_file() {
             .is_err()
     );
     sender.await.unwrap();
-    assert_eq!(
-        std::fs::read_dir(root.join("Received").join(attachment.id))
-            .unwrap()
-            .count(),
-        0
-    );
+    assert_eq!(data_entries(&root.join("Received").join(attachment.id)), 0);
     std::fs::remove_dir_all(root).unwrap();
 }
 #[test]
