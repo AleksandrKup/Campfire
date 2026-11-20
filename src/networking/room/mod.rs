@@ -35,7 +35,7 @@ pub use invitations::InvitationLifetime;
 use protocol::RoomMessage;
 pub(crate) use protocol::normalized_display_name;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
-const ALPN: &[u8] = b"campfire/room/6";
+const ALPN: &[u8] = b"campfire/room/7";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -57,6 +57,7 @@ pub enum Command {
         reply_to: Option<crate::chat::replies::ReplyReference>,
     },
     Offer(PathBuf),
+    ChangeMessage(crate::chat::revisions::MessageChange),
     Watch {
         peer: String,
         enabled: bool,
@@ -113,6 +114,10 @@ pub enum Event {
     Members(Vec<Member>),
     ConnectionStatus(HashMap<String, crate::networking::connection_status::ConnectionStatus>),
     Message(ChatMessage),
+    MessageChanged {
+        author: String,
+        change: crate::chat::revisions::MessageChange,
+    },
     Status(String),
     FileSaved {
         id: String,
@@ -181,7 +186,7 @@ impl Drop for RoomHandle {
 }
 #[cfg(test)]
 impl RoomHandle {
-    pub(super) fn stop_and_wait(&self) -> Result<()> {
+    pub(crate) fn stop_and_wait(&self) -> Result<()> {
         let _ = self.commands.blocking_send(Command::Stop);
         self.stopped
             .recv_timeout(std::time::Duration::from_secs(10))

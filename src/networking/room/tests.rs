@@ -17,6 +17,110 @@ fn text_command(text: impl Into<String>) -> Command {
 }
 
 #[test]
+fn message_changes_bind_the_author_to_the_connection_and_deliver_edits_and_deletion() {
+    use crate::chat::revisions::{MessageChange, MessageOperation};
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("message-changes-network-{}", random_id()));
+    let settings = |name: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let host = start(settings("host"), "Host".into(), None, true);
+    let Event::Ready {
+        invite,
+        own_id: host_id,
+    } = event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    let guest = start(settings("guest"), "Guest".into(), Some(invite), true);
+    let Event::Ready {
+        own_id: guest_id, ..
+    } = event_matching(&guest, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    event_matching(
+        &host,
+        |event| matches!(event, Event::Members(members) if members.len() == 2),
+    );
+    host.commands
+        .blocking_send(text_command("Исходный текст"))
+        .unwrap();
+    let Event::Message(mut original) = event_matching(
+        &host,
+        |event| matches!(event, Event::Message(message) if message.text == "Исходный текст"),
+    ) else {
+        unreachable!()
+    };
+    let Event::Message(mut received) = event_matching(
+        &guest,
+        |event| matches!(event, Event::Message(message) if message.id == original.id),
+    ) else {
+        unreachable!()
+    };
+    let edit = MessageChange::new(
+        &original,
+        &host_id,
+        MessageOperation::Edit {
+            text: "Исправленный текст".into(),
+        },
+    )
+    .unwrap();
+    host.commands
+        .blocking_send(Command::ChangeMessage(edit.clone()))
+        .unwrap();
+    let Event::MessageChanged { author, change } = event_matching(
+        &guest,
+        |event| matches!(event, Event::MessageChanged { author, .. } if author == &host_id),
+    ) else {
+        unreachable!()
+    };
+    assert!(change.apply_to(&author, &mut received).unwrap());
+    assert_eq!(received.text, "Исправленный текст");
+    edit.apply_to(&host_id, &mut original).unwrap();
+    let mut forged = edit.clone();
+    forged.version.counter += 1;
+    forged.operation = MessageOperation::Edit {
+        text: "Чужая правка".into(),
+    };
+    guest
+        .commands
+        .blocking_send(Command::ChangeMessage(forged))
+        .unwrap();
+    let Event::MessageChanged { author, change } = event_matching(
+        &host,
+        |event| matches!(event, Event::MessageChanged { author, .. } if author == &guest_id),
+    ) else {
+        unreachable!()
+    };
+    assert!(change.apply_to(&author, &mut original).is_err());
+    assert_eq!(original.text, "Исправленный текст");
+    let deletion = MessageChange::new(&original, &host_id, MessageOperation::Delete).unwrap();
+    host.commands
+        .blocking_send(Command::ChangeMessage(deletion))
+        .unwrap();
+    let Event::MessageChanged { author, change } = event_matching(
+        &guest,
+        |event| matches!(event, Event::MessageChanged { author, change } if author == &host_id && matches!(change.operation, MessageOperation::Delete)),
+    ) else {
+        unreachable!()
+    };
+    change.apply_to(&author, &mut received).unwrap();
+    assert!(received.is_deleted() && received.text.is_empty());
+    guest.commands.blocking_send(Command::Stop).unwrap();
+    host.commands.blocking_send(Command::Stop).unwrap();
+    guest.stop_and_wait().unwrap();
+    host.stop_and_wait().unwrap();
+    drop(guest);
+    drop(host);
+    assert!(root.starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn selected_room_call_rings_only_chosen_peers_and_an_empty_selection_never_broadcasts() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("target")

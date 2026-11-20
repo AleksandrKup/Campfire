@@ -77,6 +77,7 @@ impl eframe::App for Campfire {
         }
         self.dismiss_suppressed_notification();
         self.poll_events();
+        self.poll_message_changes();
         self.poll_friend_requests();
         context.request_repaint_after(Duration::from_millis(
             if !self.players.is_empty() || self.sharing.is_some() || self.pending_share.is_some() {
@@ -149,6 +150,7 @@ impl eframe::App for Campfire {
                 || interface.ctx().egui_wants_keyboard_input()
                 || self.share_dialog
                 || self.settings_dialog
+                || self.message_changes.has_dialog()
                 || self.profile_card.is_some()
                 || self.invite_dialog
                 || self.room_dialog
@@ -215,6 +217,7 @@ impl eframe::App for Campfire {
         self.dialogs(interface.ctx());
         if !self.settings_dialog
             && !self.room_dialog
+            && !self.message_changes.has_dialog()
             && !self.invite_dialog
             && !self.share_dialog
             && self.call.incoming_call.is_none()

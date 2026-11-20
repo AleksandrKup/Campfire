@@ -164,6 +164,22 @@ impl Campfire {
                             self.focus = Some(id);
                         }
                     }
+                    Action::EditMessage { room_id, key } => {
+                        self.begin_message_edit(room_id, key)?
+                    }
+                    Action::DeleteMessage { room_id, key } => {
+                        self.begin_message_delete(room_id, key)?
+                    }
+                    Action::SubmitMessageChange {
+                        room_id,
+                        key,
+                        operation,
+                    } => {
+                        if let Err(error) = self.submit_message_change(room_id, key, operation) {
+                            self.message_changes.dialog_error(&error.to_string());
+                            return Err(error);
+                        }
+                    }
                     Action::JumpToMessage {
                         room_id,
                         message_key,

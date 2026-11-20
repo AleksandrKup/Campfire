@@ -37,16 +37,23 @@ pub fn show_message(
     can_reply: bool,
     draw_attachments: impl FnOnce(&mut egui::Ui),
 ) -> bool {
-    let time = crate::ui::message_time::format_message_time(
+    let mut time = crate::ui::message_time::format_message_time(
         message.timestamp,
         jiff::tz::TimeZone::system(),
     );
-    let text = (!message.text.is_empty()
-        && message
-            .media
-            .as_ref()
-            .is_none_or(|media| message.text != media.fallback()))
-    .then_some(message.text.as_str());
+    if message.revision.is_some() && !message.is_deleted() {
+        time.push_str(" · изменено");
+    }
+    let text = if message.is_deleted() {
+        Some("Сообщение удалено")
+    } else {
+        (!message.text.is_empty()
+            && message
+                .media
+                .as_ref()
+                .is_none_or(|media| message.text != media.fallback()))
+        .then_some(message.text.as_str())
+    };
     let mut reply_requested = false;
     match density {
         ChatDensity::Comfortable => {
@@ -57,9 +64,11 @@ pub fn show_message(
                         reply_requested = header(interface, &message.name, &time, can_reply);
                     });
                     if let Some(text) = text {
-                        formatting::show(interface, text);
+                        show_text(interface, text, message.is_deleted());
                     }
-                    draw_attachments(interface);
+                    if !message.is_deleted() {
+                        draw_attachments(interface);
+                    }
                 });
             });
         }
@@ -69,17 +78,27 @@ pub fn show_message(
                 interface.horizontal_wrapped(|interface| {
                     reply_requested = header(interface, &message.name, &time, can_reply);
                     if let Some(inline_text) = text.filter(|text| !text.contains('\n')) {
-                        formatting::show(interface, inline_text);
+                        show_text(interface, inline_text, message.is_deleted());
                     }
                 });
                 if let Some(multiline_text) = text.filter(|text| text.contains('\n')) {
-                    formatting::show(interface, multiline_text);
+                    show_text(interface, multiline_text, message.is_deleted());
                 }
-                draw_attachments(interface);
+                if !message.is_deleted() {
+                    draw_attachments(interface);
+                }
             });
         }
     }
     reply_requested
+}
+
+fn show_text(interface: &mut egui::Ui, text: &str, deleted: bool) {
+    if deleted {
+        interface.label(RichText::new(text).italics().color(theme::MUTED));
+    } else {
+        formatting::show(interface, text);
+    }
 }
 
 fn header(interface: &mut egui::Ui, name: &str, time: &str, can_reply: bool) -> bool {

@@ -97,6 +97,9 @@ struct SearchPredicate {
 
 impl SearchPredicate {
     fn matches(&self, message: &ChatMessage) -> bool {
+        if message.is_deleted() {
+            return false;
+        }
         if (self.files == FileFilter::WithFiles && message.attachment.is_none())
             || (self.files == FileFilter::WithoutFiles && message.attachment.is_some())
         {
@@ -166,6 +169,10 @@ impl ChatSearch {
     }
     pub fn reset_room(&mut self) {
         *self = Self::default();
+    }
+    pub fn invalidate_messages(&mut self) {
+        self.cache = None;
+        self.matches.clear();
     }
 
     fn refresh(&mut self, room: &str, messages: &[ChatMessage]) {
@@ -457,6 +464,7 @@ mod tests {
     #[test]
     fn unicode_text_author_dates_and_attachments_are_filtered_together() {
         let messages = vec![ChatMessage {
+            revision: None,
             id: "one".into(),
             author: "peer-key".into(),
             name: "Алиса".into(),

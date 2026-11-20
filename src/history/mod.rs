@@ -1,5 +1,7 @@
+pub(crate) mod message_changes;
 mod records;
 pub(crate) mod retention;
+mod rewrite;
 
 use crate::networking::room::ChatMessage;
 use anyhow::{Context, Result, ensure};
