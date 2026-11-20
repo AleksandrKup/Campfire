@@ -69,11 +69,25 @@ fn release_media_foundation_between_encoder_activations() -> Result<()> {
 #[test]
 #[ignore = "requires a hardware H.264 Media Foundation encoder"]
 fn release_com_and_media_foundation_between_encoder_activations() -> Result<()> {
+    measure_platform_cycles(com_and_media_foundation_cycle)
+}
+
+#[test]
+#[ignore = "requires a hardware H.264 Media Foundation encoder"]
+fn release_worker_thread_between_encoder_activations() -> Result<()> {
     measure_platform_cycles(|activate_encoder| {
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
-        let _com = ComApartment;
-        media_foundation_cycle(activate_encoder)
+        // Sample in the caller after the OS thread exits and its handle is released.
+        thread::Builder::new()
+            .spawn(move || com_and_media_foundation_cycle(activate_encoder))?
+            .join()
+            .map_err(|_| anyhow::anyhow!("Media Foundation worker panicked"))?
     })
+}
+
+fn com_and_media_foundation_cycle(activate_encoder: bool) -> Result<()> {
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+    let _com = ComApartment;
+    media_foundation_cycle(activate_encoder)
 }
 
 fn media_foundation_cycle(activate_encoder: bool) -> Result<()> {
