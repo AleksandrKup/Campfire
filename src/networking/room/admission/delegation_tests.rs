@@ -193,3 +193,44 @@ fn private_calls_cannot_delegate_admission_or_use_a_public_room_delegated_permit
     assert!(permit.verify(&private, member).is_err());
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[tokio::test]
+async fn accepting_a_valid_delegated_permit_does_not_reissue_or_launder_its_authority() {
+    let (directory, creator, organizer, invite) = fixture();
+    let second = SecretKey::generate();
+    let verifier = Admission::load(&directory, invite.clone(), second.clone()).unwrap();
+    verifier
+        .delegations
+        .set(&creator, organizer.public(), "First organizer", true)
+        .unwrap();
+    verifier
+        .delegations
+        .set(&creator, second.public(), "Second organizer", true)
+        .unwrap();
+    let certificate = verifier.delegations.active(organizer.public()).unwrap();
+    let key = SecretKey::generate().public();
+    let permit = Permit::issue_delegated(&invite, &organizer, key, certificate).unwrap();
+    let member = Member {
+        structured_calls: true,
+        name: "Previously admitted".into(),
+        address: key.into(),
+        presence: super::super::Presence::default(),
+        contact: None,
+    };
+    let (internal, mut incoming) = mpsc::channel(8);
+    assert!(
+        verifier
+            .authorize(&member, Some(&permit), &invite, &internal)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(incoming.try_recv().is_err());
+    assert!(!verifier.has_approved(&key));
+    verifier
+        .delegations
+        .set(&creator, organizer.public(), "First organizer", false)
+        .unwrap();
+    assert!(verifier.verify_permit(&permit, key).is_err());
+    std::fs::remove_dir_all(directory).unwrap();
+}

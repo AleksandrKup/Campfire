@@ -202,7 +202,7 @@ pub(super) enum RoomMessage {
         invitation: Box<Invite>,
         member: Member,
         permit: Option<super::admission::Permit>,
-        grant: Option<super::admission::Permit>,
+        grant: Option<Box<super::admission::Permit>>,
     },
     Roster(Vec<Member>),
     Text(ChatMessage),

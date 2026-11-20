@@ -88,7 +88,7 @@ async fn establish_handshake(
             invitation: Box::new(admission.invitation()),
             member: own.clone(),
             permit,
-            grant,
+            grant: grant.map(Box::new),
         }
     };
     if outgoing {
@@ -144,7 +144,7 @@ async fn establish_handshake(
                 invitation,
                 member,
                 permit,
-                grant,
+                grant.map(|permit| *permit),
                 access_decisions,
                 admission_delegations,
             ),
@@ -185,7 +185,7 @@ async fn establish_handshake(
     let mut delegations = admission_delegations;
     for proof in [permit.as_ref(), grant.as_ref()].into_iter().flatten() {
         if let Some(certificate) = &proof.delegation {
-            delegations.push(certificate.clone());
+            delegations.push(certificate.as_ref().clone());
         }
     }
     let changed = admission.delegations.apply_many(delegations)?;

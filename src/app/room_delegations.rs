@@ -61,3 +61,44 @@ impl Campfire {
         });
     }
 }
+
+pub(super) fn member_management_button(
+    interface: &mut egui::Ui,
+    room: &super::rooms::RoomSession,
+    member: &crate::networking::room::Member,
+    creator: bool,
+) -> Option<Action> {
+    if !creator || room.private_call || member.address.id.to_string() == room.own_id {
+        return None;
+    }
+    let room_id = room.id.clone()?;
+    let active = room.admission_delegations.iter().any(|decision| {
+        decision.member == member.address.id
+            && decision.may_admit
+            && decision.expires_at > crate::networking::room::timestamp()
+    });
+    let revoked = room
+        .access_decisions
+        .iter()
+        .any(|decision| decision.member == member.address.id && decision.revoked);
+    if interface
+        .add_enabled(
+            active || !revoked,
+            egui::Button::new(if active {
+                "Отозвать право подтверждать вход"
+            } else {
+                "Разрешить подтверждать вход на 7 дней"
+            }),
+        )
+        .clicked()
+    {
+        interface.close();
+        Some(Action::SetAdmissionDelegation {
+            room_id,
+            member: member.address.id,
+            may_admit: !active,
+        })
+    } else {
+        None
+    }
+}

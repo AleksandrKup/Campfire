@@ -25,7 +25,10 @@ mod admission_tests;
 mod avatar_tests;
 mod connections;
 mod delegations;
-pub(crate) use delegations::AdmissionDelegation;
+pub(crate) use delegations::{
+    AdmissionDelegation, export_profile_delegations, restore_profile_delegations,
+    validate_profile_delegations,
+};
 mod discovery;
 #[cfg(test)]
 mod discovery_tests;

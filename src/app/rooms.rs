@@ -257,7 +257,7 @@ impl Campfire {
                                 .margin(egui::Margin::symmetric(12, 10))
                                 .hint_text("Например, Вечер у костра"),
                         );
-                        interface.label("Вход новых участников подтверждает создатель. Одобренные ключи запоминаются.");
+                        interface.label("Вход новых участников подтверждает создатель или назначенный организатор. Одобренные ключи запоминаются.");
                         (
                             field,
                             "Создать комнату",
@@ -273,7 +273,7 @@ impl Campfire {
                                 .margin(egui::Margin::symmetric(12, 10))
                                 .hint_text("Вставьте приглашение из Campfire"),
                         );
-                        interface.label("Первый вход требует подтверждения создателя комнаты.");
+                        interface.label("Первый вход подтверждает создатель или назначенный организатор.");
                         if Invite::parse(&self.invite_input).is_ok_and(|invite| invite.is_expired()) {
                             interface.colored_label(danger_color(), "Приглашение истекло. Вернуться смогут только ранее одобренные участники.");
                         }

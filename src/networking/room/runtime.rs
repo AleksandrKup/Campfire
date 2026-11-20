@@ -87,10 +87,9 @@ fn close_invalid_authority(
                 .decision(issuer)
                 .filter(|decision| decision.revoked)
         })
+        && super::access::close_revoked(connection, &decision).is_ok()
     {
-        if super::access::close_revoked(connection, &decision).is_ok() {
-            return;
-        }
+        return;
     }
     if let Some(decision) = admission.delegations.decision(issuer)
         && super::delegations::close_revoked(connection, &decision).is_ok()
@@ -407,7 +406,7 @@ pub(super) async fn run_room_service(
         let status = if admission.own_permit().is_some() {
             "Восстанавливаем связи с участниками комнаты…"
         } else {
-            "Подключение: первый вход требует подтверждения создателя…"
+            "Подключение: первый вход требует подтверждения организатора комнаты…"
         };
         let _ = events.send(Event::Status(status.into()));
     }
@@ -426,6 +425,12 @@ pub(super) async fn run_room_service(
             _ = connection_status_tick.tick() => {
                 if admission.access.is_revoked(own.address.id) && !access_recovery.waiting(std::time::Instant::now()) {
                     let _ = events.send(Event::AccessRevoked); break;
+                }
+                if !admission.can_approve() {
+                    for (id, (_, decision)) in std::mem::take(&mut pending_admissions) {
+                        let _ = decision.send(false);
+                        let _ = events.send(Event::AdmissionFinished(id));
+                    }
                 }
                 pending_watch_updates.retain(|peer, enabled| {
                     watch_update_needs_retry(&peers, peer, *enabled)
@@ -889,6 +894,19 @@ pub(super) async fn run_room_service(
                         close_invalid_authority(&admission, &connection, member.address.id, permit);
                         continue;
                     }
+                    if authorization.is_none() && member.address.id != invite.host.id
+                        && admission.delegations.active(member.address.id).is_none() {
+                        connection.close(0u32.into(), b"organizer lease expired before admission");
+                        continue;
+                    }
+                    // Queue bootstrap routes before snapshots can fill this new control queue.
+                    let mut initial_roster = room_members(&own, &peers);
+                    initial_roster.retain(|entry| entry.address.id != member.address.id);
+                    initial_roster.push(member.clone());
+                    if sender.try_send(RoomMessage::Roster(initial_roster)).is_err() {
+                        connection.close(0u32.into(), b"bootstrap cancelled");
+                        continue;
+                    }
                     // Start reading control messages only for the connection kept in the roster.
                     if !acknowledge_candidate(&connection, peers.get(&id).map(|(_, current, _)| current), accepted) {
                         continue;
@@ -933,7 +951,6 @@ pub(super) async fn run_room_service(
                     }
                     directory.remember_authenticated(member.address.clone());
                     recent_messages.replay(&id, &sender);
-                    let roster_recipient = sender.clone();
                     peers.insert(id, (member, connection, sender));
                     if !is_host {
                         let _ = events.send(Event::Status(String::new()));
@@ -941,8 +958,6 @@ pub(super) async fn run_room_service(
                     let mut members = vec![own.clone()];
                     members.extend(peers.values().map(|(member, _, _)| member.clone()));
                     let _ = events.send(Event::Members(members.clone()));
-                    // A newly admitted peer needs routes even when this node is not the coordinator.
-                    let _ = roster_recipient.try_send(RoomMessage::Roster(members.clone()));
                     if coordinates_discovery(&own_id, &invite.host.id.to_string(), &peers) {
                         broadcast_roster(&peers, &members);
                     }

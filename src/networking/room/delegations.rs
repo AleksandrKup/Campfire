@@ -300,6 +300,10 @@ impl Delegations {
     }
 }
 
+mod profile_backup;
+pub(crate) use profile_backup::{
+    export_profile_delegations, restore_profile_delegations, validate_profile_delegations,
+};
 #[cfg(test)]
 mod tests;
 

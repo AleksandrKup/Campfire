@@ -505,3 +505,309 @@ fn real_quic_revoking_admission_power_invalidates_guest_permit_and_creator_can_r
     drop((creator, organizer, guest));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn restoring_older_delegations_cannot_restore_revoked_power_and_tampering_is_atomic() {
+    let (directory, creator, invite, store, member) = fixture();
+    let granted = store.set(&creator, member, "Organizer", true).unwrap();
+    let backup = export_profile_delegations(&directory).unwrap();
+    let revoked = store.set(&creator, member, "Organizer", false).unwrap();
+    restore_profile_delegations(&directory, &backup).unwrap();
+    assert_eq!(
+        Delegations::load(&directory, &invite)
+            .unwrap()
+            .decision(member),
+        Some(revoked)
+    );
+    let before = std::fs::read(&store.path).unwrap();
+    let mut altered = granted;
+    altered.may_admit = false;
+    assert!(restore_profile_delegations(&directory, &[altered]).is_err());
+    assert_eq!(std::fs::read(&store.path).unwrap(), before);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+#[test]
+fn encrypted_profile_restore_preserves_delegations_access_policy_and_windows_key_protection() {
+    use crate::profile_keys::{self, Identity};
+    let (directory, creator, invite, store, organizer) = fixture();
+    let granted = store.set(&creator, organizer, "Organizer", true).unwrap();
+    let access = super::super::access::AccessStore::load(&directory, &invite).unwrap();
+    let denied_member = SecretKey::generate().public();
+    access.set(&creator, denied_member, "Denied", true).unwrap();
+    std::fs::write(directory.join("identity.key"), creator.to_bytes()).unwrap();
+    std::fs::write(directory.join("contacts.key"), [7; 32]).unwrap();
+    profile_keys::set_enabled(&directory, true).unwrap();
+    let paths = crate::storage::DataPaths {
+        root: directory.clone(),
+        settings: directory.clone(),
+        chats: directory.join("Chats"),
+        files: directory.join("Files"),
+    };
+    let password =
+        || age::secrecy::SecretString::from("synthetic-delegation-backup-passphrase".to_owned());
+    let backup = crate::profile_backup::export(
+        &paths,
+        r#"{"schema_version":1,"name":"Organizer backup"}"#,
+        password(),
+    )
+    .unwrap();
+    let prepared = crate::profile_import::inspect(&backup, password()).unwrap();
+    let target = directory.join("protected-restored");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("identity.key"), [23; 32]).unwrap();
+    std::fs::write(target.join("contacts.key"), [29; 32]).unwrap();
+    profile_keys::set_enabled(&target, true).unwrap();
+    let recovery = crate::profile_import::schedule(&target, &prepared).unwrap();
+    assert!(
+        std::fs::read(target.join(crate::profile_import::PENDING_PROFILE))
+            .unwrap()
+            .starts_with(b"CampfireDPAPI\0")
+    );
+    assert_eq!(
+        *profile_keys::read_key(&recovery, Identity::Room)
+            .unwrap()
+            .unwrap(),
+        [23; 32]
+    );
+    assert!(crate::profile_import::apply_pending(&target).unwrap());
+    assert!(profile_keys::enabled(&target).unwrap());
+    assert_eq!(
+        *profile_keys::read_key(&target, Identity::Room)
+            .unwrap()
+            .unwrap(),
+        creator.to_bytes()
+    );
+    assert_ne!(
+        std::fs::read(target.join("identity.key")).unwrap(),
+        creator.to_bytes()
+    );
+    assert_eq!(
+        Delegations::load(&target, &invite)
+            .unwrap()
+            .decision(organizer),
+        Some(granted)
+    );
+    assert!(
+        super::super::access::AccessStore::load(&target, &invite)
+            .unwrap()
+            .is_revoked(denied_member)
+    );
+    for filename in ["settings.json", "settings.backup.json"] {
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(target.join(filename)).unwrap()).unwrap();
+        assert_eq!(
+            settings["schema_version"],
+            crate::app::SETTINGS_SCHEMA_VERSION
+        );
+    }
+    let restored = Delegations::load(&target, &invite).unwrap();
+    let revoked = restored
+        .set(&creator, organizer, "Organizer", false)
+        .unwrap();
+    crate::profile_import::schedule(&target, &prepared).unwrap();
+    crate::profile_import::apply_pending(&target).unwrap();
+    assert_eq!(
+        Delegations::load(&target, &invite)
+            .unwrap()
+            .decision(organizer),
+        Some(revoked.clone())
+    );
+    for version in [1, 2] {
+        let legacy = serde_json::json!({"format":"campfire-profile","version":version,
+            "settings":{"schema_version":1}, "room_key":creator.to_bytes().to_vec(), "contacts_key":vec![7;32]});
+        profile_keys::write_secret_file(
+            &target,
+            &target.join(crate::profile_import::PENDING_PROFILE),
+            legacy.to_string().as_bytes(),
+        )
+        .unwrap();
+        assert!(crate::profile_import::apply_pending(&target).unwrap());
+        assert_eq!(
+            Delegations::load(&target, &invite)
+                .unwrap()
+                .decision(organizer),
+            Some(revoked.clone())
+        );
+        assert!(profile_keys::enabled(&target).unwrap());
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(target.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(
+            settings["schema_version"],
+            crate::app::SETTINGS_SCHEMA_VERSION
+        );
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn real_quic_pending_request_closes_when_the_organizer_loses_admission_power() {
+    use crate::networking::room::{self, Command, Event};
+    use room::tests::event_matching;
+    let root = crate::storage::DataPaths::initialize()
+        .unwrap()
+        .settings
+        .join("Diagnostics")
+        .join(format!("organizer-pending-{}", room::random_id()));
+    for name in ["creator", "organizer", "guest"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    let creator = room::start(root.join("creator"), "Creator".into(), None, true);
+    let (invite, _) = room::admission_tests::ready(&creator);
+    let organizer = room::start(
+        root.join("organizer"),
+        "Organizer".into(),
+        Some(invite.clone()),
+        true,
+    );
+    let (_, organizer_id) = room::admission_tests::ready(&organizer);
+    room::admission_tests::approve(&creator, &organizer_id);
+    room::admission_tests::members(&creator, 2);
+    room::admission_tests::members(&organizer, 2);
+    let organizer_key = organizer_id.parse().unwrap();
+    creator
+        .commands
+        .blocking_send(Command::SetAdmissionDelegation {
+            member: organizer_key,
+            may_admit: true,
+        })
+        .unwrap();
+    event_matching(
+        &organizer,
+        |event| matches!(event, Event::AdmissionDelegations(decisions) if decisions.iter().any(|decision| decision.member == organizer_key && decision.may_admit)),
+    );
+    organizer
+        .commands
+        .blocking_send(Command::PrepareOrganizerInvitation)
+        .unwrap();
+    let Event::InvitationUpdated(link) = event_matching(
+        &organizer,
+        |event| matches!(event, Event::InvitationUpdated(invite) if invite.admission_seed.is_some()),
+    ) else {
+        unreachable!()
+    };
+    let guest = room::start(root.join("guest"), "Unapproved".into(), Some(link), true);
+    let (_, guest_id) = room::admission_tests::ready(&guest);
+    let Event::AdmissionRequested {
+        id: request,
+        member,
+    } = event_matching(
+        &organizer,
+        |event| matches!(event, Event::AdmissionRequested {member, ..} if member.address.id.to_string() == guest_id),
+    )
+    else {
+        unreachable!()
+    };
+    assert_eq!(member.address.id.to_string(), guest_id);
+    creator
+        .commands
+        .blocking_send(Command::SetAdmissionDelegation {
+            member: organizer_key,
+            may_admit: false,
+        })
+        .unwrap();
+    event_matching(
+        &organizer,
+        |event| matches!(event, Event::AdmissionFinished(id) if id == &request),
+    );
+    assert!(
+        !root
+            .join("guest/RoomAdmission")
+            .join(format!("{}.permit.json", invite.room_id()))
+            .exists()
+    );
+    assert!(
+        !root
+            .join("organizer/RoomAdmission")
+            .join(format!("{}.approved.json", invite.room_id()))
+            .exists()
+    );
+    for handle in [&creator, &organizer, &guest] {
+        handle.stop_and_wait().unwrap();
+    }
+    drop((creator, organizer, guest));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn real_quic_an_offline_assigned_organizer_learns_its_certificate_without_creator_or_old_permit() {
+    use crate::networking::room::{self, Command, Event};
+    use room::tests::event_matching;
+    let root = crate::storage::DataPaths::initialize()
+        .unwrap()
+        .settings
+        .join("Diagnostics")
+        .join(format!("organizer-bootstrap-{}", room::random_id()));
+    for name in ["creator", "neighbor", "organizer"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    let organizer_key = SecretKey::generate();
+    std::fs::write(
+        root.join("organizer/identity.key"),
+        organizer_key.to_bytes(),
+    )
+    .unwrap();
+    let creator = room::start(root.join("creator"), "Creator".into(), None, true);
+    let (invite, _) = room::admission_tests::ready(&creator);
+    let neighbor = room::start(
+        root.join("neighbor"),
+        "Neighbor".into(),
+        Some(invite.clone()),
+        true,
+    );
+    let (_, neighbor_id) = room::admission_tests::ready(&neighbor);
+    room::admission_tests::approve(&creator, &neighbor_id);
+    room::admission_tests::members(&creator, 2);
+    let Event::Members(members) = event_matching(
+        &neighbor,
+        |event| matches!(event, Event::Members(members) if members.len() == 2),
+    ) else {
+        unreachable!()
+    };
+    let address = members
+        .iter()
+        .find(|member| member.address.id.to_string() == neighbor_id)
+        .unwrap()
+        .address
+        .clone();
+    creator
+        .commands
+        .blocking_send(Command::SetAdmissionDelegation {
+            member: organizer_key.public(),
+            may_admit: true,
+        })
+        .unwrap();
+    event_matching(
+        &neighbor,
+        |event| matches!(event, Event::AdmissionDelegations(decisions) if decisions.iter().any(|decision| decision.member == organizer_key.public() && decision.may_admit)),
+    );
+    creator.stop_and_wait().unwrap();
+    drop(creator);
+    room::admission_tests::members(&neighbor, 1);
+    let mut link = invite.clone();
+    link.admission_seed = Some(address);
+    let organizer = room::start(
+        root.join("organizer"),
+        "New organizer".into(),
+        Some(link),
+        true,
+    );
+    room::admission_tests::ready(&organizer);
+    event_matching(
+        &organizer,
+        |event| matches!(event, Event::AdmissionDelegations(decisions) if decisions.iter().any(|decision| decision.member == organizer_key.public() && decision.may_admit)),
+    );
+    expect_members(&organizer, "offline-assigned organizer", 2);
+    expect_members(&neighbor, "peer trusting creator certificate", 2);
+    let saved = Delegations::load(&root.join("organizer"), &invite).unwrap();
+    assert!(saved.active(organizer_key.public()).is_some());
+    assert!(
+        root.join("organizer/RoomAdmission")
+            .join(format!("{}.permit.json", invite.room_id()))
+            .exists()
+    );
+    for handle in [&organizer, &neighbor] {
+        handle.stop_and_wait().unwrap();
+    }
+    drop((organizer, neighbor));
+    std::fs::remove_dir_all(root).unwrap();
+}

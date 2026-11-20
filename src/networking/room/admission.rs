@@ -18,7 +18,7 @@ pub(super) struct Permit {
     expires: u64,
     signature: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) delegation: Option<super::delegations::AdmissionDelegation>,
+    pub(super) delegation: Option<Box<super::delegations::AdmissionDelegation>>,
 }
 
 impl Permit {
@@ -78,7 +78,7 @@ impl Permit {
                 .saturating_add(PERMIT_LIFETIME)
                 .min(certificate.expires_at),
             signature: String::new(),
-            delegation: Some(certificate),
+            delegation: Some(Box::new(certificate)),
         };
         permit.signature = URL_SAFE_NO_PAD.encode(identity.sign(&permit.signed_bytes()).to_bytes());
         permit.verify(invite, member)?;
@@ -175,7 +175,7 @@ impl Admission {
             own_permit: Mutex::new(own_permit),
         };
         if let Some(certificate) = admission.own_permit().and_then(|permit| permit.delegation) {
-            admission.delegations.apply_many(vec![certificate])?;
+            admission.delegations.apply_many(vec![*certificate])?;
         }
         admission.refresh_own_permit()?;
         Ok(admission)
@@ -365,6 +365,11 @@ impl Admission {
         if member.address.id == self.invite.host.id {
             return Ok(None);
         }
+        // A creator-signed active organizer certificate explicitly admits its key.
+        // This also lets an offline organizer learn a renewed certificate from a peer.
+        if self.delegations.active(member.address.id).is_some() {
+            return Ok(None);
+        }
         if !self.can_approve() {
             self.verify_permit(
                 permit.context("Вход ещё не подтверждён организатором комнаты")?,
@@ -372,8 +377,15 @@ impl Admission {
             )?;
             return Ok(None);
         }
-        let known = self.has_approved(&member.address.id)
-            || permit.is_some_and(|permit| self.verify_permit(permit, member.address.id).is_ok());
+        let locally_approved = self.has_approved(&member.address.id);
+        let valid_existing =
+            permit.is_some_and(|permit| self.verify_permit(permit, member.address.id).is_ok());
+        if !locally_approved && valid_existing {
+            // Preserve the original issuer. A connection must not silently turn a
+            // delegated permit into an independent approval by another organizer.
+            return Ok(None);
+        }
+        let known = locally_approved;
         if !known {
             invitation.ensure_unexpired_at(clock())?;
             let id = random_id();
@@ -391,7 +403,7 @@ impl Admission {
                 .await;
             ensure!(
                 matches!(allowed, Ok(Ok(true))),
-                "Вход не подтверждён создателем комнаты"
+                "Вход не подтверждён организатором комнаты"
             );
             invitation.ensure_unexpired_at(clock())?;
             ensure!(

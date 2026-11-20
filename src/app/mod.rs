@@ -60,7 +60,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub(crate) const SETTINGS_SCHEMA_VERSION: u32 = 6;
+pub(crate) const SETTINGS_SCHEMA_VERSION: u32 = 7;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedRoom {
