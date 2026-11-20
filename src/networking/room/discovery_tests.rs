@@ -12,13 +12,13 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        Self {
-            root: crate::storage::DataPaths::initialize()
-                .unwrap()
-                .settings
-                .join("Diagnostics")
-                .join(format!("room-recovery-{}", super::random_id())),
-        }
+        let root = crate::storage::DataPaths::initialize()
+            .unwrap()
+            .settings
+            .join("Diagnostics")
+            .join(format!("room-recovery-{}", super::random_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        Self { root }
     }
     fn settings(&self, name: &str) -> PathBuf {
         let path = self.root.join(name).join("DataCampfire/Settings");
@@ -417,4 +417,71 @@ fn a_resumed_creator_recovers_a_returning_member_without_changing_its_own_addres
     }
     stop(host);
     stop(guest);
+}
+
+#[tokio::test]
+async fn network_change_closes_stalled_handshakes_and_starts_a_fresh_attempt() -> anyhow::Result<()>
+{
+    use anyhow::{Context, ensure};
+    use base64::Engine;
+    let fixture = Fixture::new();
+    let identity = iroh::SecretKey::generate();
+    let endpoint = super::loopback_endpoint_builder()?
+        .secret_key(identity.clone())
+        .alpns(vec![super::ALPN.to_vec()])
+        .bind()
+        .await?;
+    let invitation = Invite::create(
+        endpoint.addr(),
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([17u8; 32]),
+        &identity,
+    )?;
+    let guest = connect(
+        &fixture.settings("stalled-guest"),
+        "Guest",
+        Some(invitation),
+    );
+    let (_, guest_id) = ready(&guest);
+    let accept = || async {
+        endpoint
+            .accept()
+            .await
+            .context("Fixture endpoint closed")?
+            .await
+            .map_err(anyhow::Error::from)
+    };
+    let first = tokio::time::timeout(Duration::from_secs(5), accept()).await??;
+    let (_writing, mut reading) =
+        tokio::time::timeout(Duration::from_secs(5), first.accept_bi()).await??;
+    let hello = super::protocol::read_wire(&mut reading).await?;
+    ensure!(matches!(
+        hello,
+        super::protocol::RoomMessage::SecureHello { .. }
+    ));
+    // The synthetic host intentionally withholds its reply. A network change
+    // must close this setup rather than wait for the 140-second admission limit.
+    guest.commands.send(Command::NetworkChanged).await?;
+    tokio::time::timeout(Duration::from_secs(2), first.closed())
+        .await
+        .context("NetworkChanged left the obsolete handshake open")?;
+    let second = tokio::time::timeout(Duration::from_secs(8), accept()).await??;
+    ensure!(second.remote_id().to_string() == guest_id);
+    ensure!(first.stable_id() != second.stable_id());
+    let (_writing, mut reading) =
+        tokio::time::timeout(Duration::from_secs(5), second.accept_bi()).await??;
+    let hello = super::protocol::read_wire(&mut reading).await?;
+    ensure!(matches!(
+        hello,
+        super::protocol::RoomMessage::SecureHello { .. }
+    ));
+    ensure!(
+        !guest
+            .events
+            .try_iter()
+            .any(|event| matches!(event, Event::Ready { .. }))
+    );
+    tokio::task::spawn_blocking(move || stop(guest)).await?;
+    tokio::time::timeout(Duration::from_secs(2), second.closed()).await?;
+    endpoint.close().await;
+    Ok(())
 }
