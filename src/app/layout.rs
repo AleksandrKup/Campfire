@@ -3,6 +3,7 @@ use crate::media::screen::ShareResolution;
 use crate::ui::controls::{self, Icon};
 use crate::ui::theme::{BACKGROUND_COLOR, MUTED, SIDEBAR_COLOR};
 use eframe::egui::{self, Color32, RichText, Vec2};
+use std::time::Instant;
 
 fn share_resolution_label(resolution: ShareResolution) -> String {
     match resolution.maximum_size() {
@@ -12,6 +13,20 @@ fn share_resolution_label(resolution: ShareResolution) -> String {
 }
 
 impl Campfire {
+    pub(super) fn call_chat_is_visible(&self) -> bool {
+        self.settings.show_call_chat || !self.call_stage_is_active()
+    }
+
+    fn call_stage_is_active(&self) -> bool {
+        self.voice_page
+            || self.call.in_voice
+            || self
+                .room
+                .members
+                .iter()
+                .any(|member| member.presence.sharing || member.presence.voice)
+    }
+
     pub(super) fn main_content(&mut self, interface: &mut egui::Ui) {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BACKGROUND_COLOR).inner_margin(0))
@@ -181,15 +196,19 @@ impl Campfire {
                     });
                     return;
                 }
-                let call_active = self.voice_page
-                    || self.call.in_voice
-                    || self
-                        .room
-                        .members
-                        .iter()
-                        .any(|member| member.presence.sharing || member.presence.voice);
+                let call_active = self.call_stage_is_active();
                 if call_active {
-                    let height = (interface.available_height() * 0.52).clamp(190.0, 480.0);
+                    if interface
+                        .checkbox(&mut self.settings.show_call_chat, "Показывать чат звонка")
+                        .changed()
+                    {
+                        self.settings_changed_at = Some(Instant::now());
+                    }
+                    let height = if self.settings.show_call_chat {
+                        (interface.available_height() * 0.52).clamp(190.0, 480.0)
+                    } else {
+                        (interface.available_height() - 49.0).max(80.0)
+                    };
                     egui::Panel::top("call_stage")
                         .exact_size(height + 49.0)
                         .frame(
@@ -208,9 +227,11 @@ impl Campfire {
                             self.call_controls(interface);
                         });
                 }
-                egui::Frame::new()
-                    .inner_margin(10)
-                    .show(interface, |interface| self.draw_chat(interface));
+                if !call_active || self.settings.show_call_chat {
+                    egui::Frame::new()
+                        .inner_margin(10)
+                        .show(interface, |interface| self.draw_chat(interface));
+                }
             });
     }
 

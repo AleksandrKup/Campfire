@@ -94,6 +94,8 @@ pub(crate) struct Settings {
     voice_activation: crate::media::voice_activation::VoiceActivation,
     push_to_talk: bool,
     talk_shortcut: crate::talk_shortcut::TalkShortcut,
+    global_shortcuts: crate::global_shortcuts::Preferences,
+    show_call_chat: bool,
     last_invite: String,
     screen_resolution: ShareResolution,
     screen_encoder: crate::media::video::encoder_options::EncoderMode,
@@ -147,6 +149,8 @@ impl Default for Settings {
             voice_activation: crate::media::voice_activation::VoiceActivation::default(),
             push_to_talk: false,
             talk_shortcut: crate::talk_shortcut::TalkShortcut::default(),
+            global_shortcuts: crate::global_shortcuts::Preferences::default(),
+            show_call_chat: true,
             last_invite: String::new(),
             screen_resolution: ShareResolution::default(),
             screen_encoder: crate::media::video::encoder_options::EncoderMode::default(),
@@ -267,6 +271,7 @@ enum Action {
     ToggleFavoriteRoom(String),
     Focus(String),
     ToggleFull,
+    ToggleCallChat,
     Attach,
     Send,
     MarkRoomRead(String),
@@ -408,6 +413,7 @@ pub struct Campfire {
     window_preferences: crate::ui::window_preferences::WindowPreferences,
     friend_search: String,
     desktop: Option<crate::desktop_integration::DesktopIntegration>,
+    global_shortcuts: Result<crate::global_shortcuts::Registration, String>,
     exiting: bool,
 }
 
@@ -495,6 +501,11 @@ impl Campfire {
             Err(error) => (None, format!("Трей недоступен: {error:#}")),
         };
         Self {
+            global_shortcuts: crate::global_shortcuts::Registration::new(
+                creation_context,
+                &creation_context.egui_ctx,
+            )
+            .map_err(|error| format!("Глобальные клавиши недоступны: {error:#}")),
             desktop,
             game_activity: Default::default(),
             storage_state: Default::default(),

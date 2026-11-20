@@ -66,6 +66,7 @@ impl Campfire {
         window_visible
             && !self.friends_page
             && !self.fullscreen
+            && self.call_chat_is_visible()
             && !self.settings_dialog
             && !self.message_changes.has_dialog()
             && !self.share_dialog
