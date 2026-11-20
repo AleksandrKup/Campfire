@@ -33,6 +33,7 @@ mod room_delegations;
 mod rooms;
 mod settings;
 mod share_preview;
+mod share_settings;
 mod sharing;
 mod shortcuts;
 mod storage_settings;
@@ -43,6 +44,8 @@ mod unread_messages;
 mod voice_channels;
 mod voice_settings;
 
+#[cfg(test)]
+mod layout_fixture;
 mod network_settings;
 mod resume;
 #[cfg(test)]

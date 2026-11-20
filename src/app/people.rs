@@ -10,14 +10,20 @@ impl Campfire {
     pub(super) fn draw_profile_dock(&mut self, interface: &mut egui::Ui) {
         if self.call.in_voice || self.sharing.is_some() || !self.players.is_empty() {
             interface.horizontal(|interface| {
-                interface.colored_label(
-                    success_color(),
-                    if self.call.in_voice {
-                        "Голос подключён"
-                    } else {
-                        "Трансляция"
-                    },
-                );
+                let status_width =
+                    (interface.available_width() - 68.0 - 2.0 * interface.spacing().item_spacing.x)
+                        .max(1.0);
+                let status = if self.call.in_voice {
+                    "Голос подключён"
+                } else {
+                    "Трансляция"
+                };
+                interface
+                    .add_sized(
+                        egui::vec2(status_width, 34.0),
+                        egui::Label::new(RichText::new(status).color(success_color())).truncate(),
+                    )
+                    .on_hover_text(status);
                 interface.with_layout(
                     egui::Layout::right_to_left(egui::Align::Center),
                     |interface| {
@@ -257,6 +263,74 @@ impl Campfire {
         (panel.response.rect, maximum)
     }
 
+    fn draw_friend_actions(
+        &mut self,
+        interface: &mut egui::Ui,
+        friend: &crate::networking::contacts::Friend,
+        is_online: bool,
+        is_favorite: bool,
+    ) {
+        let friend_id = friend.address.id.to_string();
+
+        interface.menu_button("Ещё", |interface| {
+            if interface
+                .add_enabled(is_online, egui::Button::new("Приватный звонок"))
+                .on_hover_text("Отдельный временный звонок только для приглашённых ключей")
+                .clicked()
+            {
+                self.actions
+                    .push(Action::PrivateCall(vec![friend_id.clone()]));
+                interface.close();
+            }
+            interface.separator();
+            for (label, block) in [("Удалить из друзей", false), ("Заблокировать", true)]
+            {
+                if interface.button(label).clicked() {
+                    self.actions.push(Action::ConfirmContactRemoval {
+                        id: friend_id.clone(),
+                        block,
+                    });
+                    interface.close();
+                }
+            }
+        });
+        if interface
+            .small_button(if is_favorite { "★" } else { "☆" })
+            .on_hover_text(if is_favorite {
+                "Убрать из избранного"
+            } else {
+                "В избранное"
+            })
+            .clicked()
+        {
+            self.actions
+                .push(Action::ToggleFavorite(friend.address.id.to_string()));
+        }
+        interface.menu_button("Громкость", |interface| {
+            if voice_volume_controls(
+                interface,
+                &mut self.settings.voice_volumes,
+                &friend.room_peer,
+            ) {
+                self.actions
+                    .push(Action::VoiceVolume(friend.room_peer.clone()));
+            }
+        });
+        if interface.button("Позвонить").clicked() {
+            self.actions.push(Action::CallFriend(friend_id.clone()));
+        }
+        if interface
+            .button(if self.direct_chat.has_unread(friend.address.id) {
+                "Новое сообщение"
+            } else {
+                "Написать"
+            })
+            .clicked()
+        {
+            self.open_direct_chat(friend.address.id);
+        }
+    }
+
     pub(super) fn draw_friend_list(&mut self, interface: &mut egui::Ui) {
         use crate::ui::friend_views::{FriendFilter, visible_friends};
         let online_count = self
@@ -323,9 +397,15 @@ impl Campfire {
                     let is_favorite = self.settings.favorite_friends.contains(&friend.address.id.to_string());
                     let presence = self.friend_presences.get(&friend_id).cloned().unwrap_or_default();
                     egui::Frame::new().inner_margin(12).show(interface, |interface| {
+                        let compact = interface.available_width() < 720.0;
                         interface.horizontal(|interface| {
                             self.friend_avatars.show(interface, &friend.name, &friend_id, 42.0, false);
-                            interface.vertical(|interface| {
+                            let identity_width = (interface.available_width()
+                                - if compact { 0.0 } else { 380.0 }).max(1.0);
+                            interface.allocate_ui_with_layout(
+                                egui::vec2(identity_width, 42.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |interface| {
                                 if crate::ui::profile_card::name_button(interface, &friend.name) {
                                     self.profile_card = Some(crate::ui::profile_card::ProfileCard::new(
                                         friend.name.clone(),
@@ -334,42 +414,21 @@ impl Campfire {
                                     ));
                                 }
                                 crate::ui::presence::show(interface, &presence, is_online);
-                            });
-                            interface.with_layout(egui::Layout::right_to_left(egui::Align::Center), |interface| {
-                                interface.menu_button("Ещё", |interface| {
-                                    if interface.add_enabled(is_online, egui::Button::new("Приватный звонок")).on_hover_text("Отдельный временный звонок только для приглашённых ключей").clicked() {
-                                        self.actions.push(Action::PrivateCall(vec![friend_id.clone()]));
-                                        interface.close();
-                                    }
-                                    interface.separator();
-                                    for (label, block) in [("Удалить из друзей", false), ("Заблокировать", true)] {
-                                        if interface.button(label).clicked() {
-                                            self.actions.push(Action::ConfirmContactRemoval { id: friend_id.clone(), block });
-                                            interface.close();
-                                        }
-                                    }
-                                });
-                                if interface.small_button(if is_favorite { "★" } else { "☆" })
-                                    .on_hover_text(if is_favorite { "Убрать из избранного" } else { "В избранное" }).clicked() {
-                                    self.actions.push(Action::ToggleFavorite(friend.address.id.to_string()));
-                                }
-                                interface.menu_button("Громкость", |interface| {
-                                    if voice_volume_controls(interface, &mut self.settings.voice_volumes, &friend.room_peer) {
-                                        self.actions.push(Action::VoiceVolume(friend.room_peer.clone()));
-                                    }
-                                });
-                                if interface.button("Позвонить").clicked() {
-                                    self.actions.push(Action::CallFriend(friend_id.clone()));
-                                }
-                                if interface.button(if self.direct_chat.has_unread(friend.address.id) {
-                                    "Новое сообщение"
-                                } else {
-                                    "Написать"
-                                }).clicked() {
-                                    self.open_direct_chat(friend.address.id);
-                                }
-                            });
+                                },
+                            );
+                            if !compact {
+                                interface.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |interface| self.draw_friend_actions(interface, &friend, is_online, is_favorite),
+                                );
+                            }
                         });
+                        if compact {
+                            interface.add_space(5.0);
+                            interface.horizontal_wrapped(|interface| {
+                                self.draw_friend_actions(interface, &friend, is_online, is_favorite);
+                            });
+                        }
                     });
                     interface.separator();
                 }

@@ -1,7 +1,7 @@
 mod archive;
 
 use super::{ChatSearch, Query};
-use crate::ui::theme::{danger_color, muted_text_color, surface_color};
+use crate::ui::theme::{danger_color, muted_text_color};
 use archive::{ArchiveHit, ArchiveKey, ArchivePage};
 use eframe::egui::{self, RichText};
 use std::{
@@ -166,14 +166,9 @@ impl AllRoomsSearch {
         }
         self.poll();
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("all_rooms_history_search"))
+        let modal = crate::ui::dialog::modal(egui::Id::new("all_rooms_history_search"))
             .backdrop_color(egui::Color32::from_black_alpha(145))
-            .frame(
-                egui::Frame::new()
-                    .fill(surface_color())
-                    .corner_radius(16)
-                    .inner_margin(20),
-            )
+            .frame(crate::ui::dialog::frame(20))
             .show(context, |interface| {
                 self.draw_dialog(interface, context, directory, current_room, &mut close)
             });
