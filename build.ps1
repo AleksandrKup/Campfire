@@ -13,35 +13,61 @@ try {
     New-Item -ItemType Directory -Path $buildTarget -Force | Out-Null
     $buildLock = [IO.File]::Open((Join-Path $buildTarget 'campfire-test-build.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     . (Join-Path $PSScriptRoot 'tools/test-runner-build.ps1')
-    # Cargo can reuse build-script output from another worktree in a shared
-    # target. Rebuild this package, retaining compiled third-party dependencies.
-    Clear-CampfireTestPackage $buildTarget release
     $expectedSource = Get-CampfireBuildSource $PSScriptRoot
-    $buildMessages = @(cargo build --release --locked --target-dir $buildTarget --message-format=json-render-diagnostics)
-    if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
-    $applicationArtifacts = @(
-        foreach ($message in $buildMessages) {
-            $artifact = $message | ConvertFrom-Json
-            if ($artifact.reason -eq 'compiler-artifact' -and
-                $artifact.target.name -eq 'campfire' -and
-                $artifact.target.kind -contains 'bin' -and
-                $artifact.executable) {
-                $artifact.executable
+    $stampPath = Join-Path $buildTarget 'campfire-release-source.json'
+    $stamp = $null
+    if (Test-Path -LiteralPath $stampPath) {
+        try { $stamp = Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json } catch { $stamp = $null }
+    }
+    # Reuse the verified package only for this exact checkout and tracked state.
+    # Dependencies survive cleanup when switching worktrees or source revisions.
+    $rebuilt = $false
+    if ($null -eq $stamp -or $stamp.schema_version -ne 1 -or $stamp.project -ne $PSScriptRoot -or
+        -not (Test-CampfireBuildSource $expectedSource $stamp.source)) {
+        Clear-CampfireTestPackage $buildTarget release
+        $rebuilt = $true
+    }
+    while ($true) {
+        $buildMessages = @(cargo build --release --locked --target-dir $buildTarget --message-format=json-render-diagnostics)
+        if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+        $applicationArtifacts = @(
+            foreach ($message in $buildMessages) {
+                $artifact = $message | ConvertFrom-Json
+                if ($artifact.reason -eq 'compiler-artifact' -and
+                    $artifact.target.name -eq 'campfire' -and
+                    $artifact.target.kind -contains 'bin' -and
+                    $artifact.executable) {
+                    $artifact.executable
+                }
             }
+        )
+        if ($applicationArtifacts.Count -ne 1) {
+            throw 'Cargo did not report exactly one Campfire executable'
         }
-    )
-    if ($applicationArtifacts.Count -ne 1) {
-        throw 'Cargo did not report exactly one Campfire executable'
+        $applicationMessage = $buildMessages | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -eq $applicationArtifacts[0] }
+        $buildScript = @($buildMessages | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'build-script-executed' -and $_.package_id -eq $applicationMessage.package_id })
+        if ($buildScript.Count -ne 1) { throw 'Cargo did not report exactly one Campfire build manifest' }
+        $currentSource = Get-CampfireBuildSource $PSScriptRoot
+        if (-not (Test-CampfireBuildSource $expectedSource $currentSource)) {
+            throw 'Source changed during compilation; the executable will not be distributed'
+        }
+        try {
+            $manifest = Get-Content -LiteralPath (Join-Path $buildScript[0].out_dir 'build-manifest.json') -Raw | ConvertFrom-Json
+            Assert-CampfireBuildManifest $manifest $expectedSource $currentSource
+        } catch {
+            if ($rebuilt) { throw }
+            # A direct Cargo invocation may have replaced shared build-script
+            # output since the verified run. Retry package-clean exactly once.
+            Clear-CampfireTestPackage $buildTarget release
+            $rebuilt = $true
+            continue
+        }
+        break
     }
     $distribution = Join-Path $PSScriptRoot 'dist'
     New-Item -ItemType Directory -Path $distribution -Force | Out-Null
-    $applicationMessage = $buildMessages | ForEach-Object { $_ | ConvertFrom-Json } |
-        Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -eq $applicationArtifacts[0] }
-    $buildScript = @($buildMessages | ForEach-Object { $_ | ConvertFrom-Json } |
-        Where-Object { $_.reason -eq 'build-script-executed' -and $_.package_id -eq $applicationMessage.package_id })
-    if ($buildScript.Count -ne 1) { throw 'Cargo did not report exactly one Campfire build manifest' }
-    $manifest = Get-Content -LiteralPath (Join-Path $buildScript[0].out_dir 'build-manifest.json') -Raw | ConvertFrom-Json
-    Assert-CampfireBuildManifest $manifest $expectedSource (Get-CampfireBuildSource $PSScriptRoot)
     Copy-Item -LiteralPath $applicationArtifacts[0] -Destination (Join-Path $distribution 'Campfire.exe') -Force
     $releaseManifest = [ordered]@{
         schema_version = 1
@@ -51,6 +77,8 @@ try {
     }
     $manifestPath = Join-Path $distribution 'Campfire.manifest.json'
     [IO.File]::WriteAllText($manifestPath, ($releaseManifest | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+    $stamp = @{schema_version=1;project=$PSScriptRoot;source=$expectedSource}
+    [IO.File]::WriteAllText($stampPath, ($stamp | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
     Write-Output (Join-Path $distribution 'Campfire.exe')
     Write-Output $manifestPath
     if (-not $SkipInstall) {
