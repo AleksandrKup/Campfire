@@ -66,6 +66,7 @@ pub struct Friend {
     pub token: String,
 }
 pub enum Command {
+    NetworkChanged,
     Friends(Vec<Friend>),
     Profile(Profile),
     Call {
@@ -335,6 +336,10 @@ async fn run_contact_service(
                     if let Some(recipient) = recipient {
                         avatars::fetch(endpoint.clone(), recipient, digest, events.clone());
                     }
+                }
+                Some(Command::NetworkChanged) => {
+                    endpoint.network_change().await;
+                    tick.reset_immediately();
                 }
                 Some(Command::Stop) | None => break,
             },

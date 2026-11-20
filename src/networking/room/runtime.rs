@@ -790,6 +790,10 @@ pub(super) async fn run_room_service(
                     };
                     let _ = completed.send(disconnected);
                 }
+                Some(Command::NetworkChanged) => {
+                    endpoint.network_change().await;
+                    refresh.reset_immediately();
+                }
                 Some(Command::Stop) | None => break,
             },
             Some(incoming_connection) = endpoint.accept() => {

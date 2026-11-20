@@ -44,6 +44,7 @@ mod voice_channels;
 mod voice_settings;
 
 mod network_settings;
+mod resume;
 #[cfg(test)]
 mod tests;
 
@@ -489,6 +490,7 @@ pub struct Campfire {
     window_preferences: crate::ui::window_preferences::WindowPreferences,
     friend_search: String,
     desktop: Option<crate::desktop_integration::DesktopIntegration>,
+    resume_monitor: Option<crate::network_resume::Monitor>,
     global_shortcuts: Result<crate::global_shortcuts::Registration, String>,
     exiting: bool,
     #[cfg(test)]
@@ -582,6 +584,9 @@ impl Campfire {
             Err(error) => (None, format!("Трей недоступен: {error:#}")),
         };
         Self {
+            resume_monitor: crate::network_resume::Monitor::new(creation_context.egui_ctx.clone())
+                .inspect_err(|error| eprintln!("Уведомления возобновления сети: {error:#}"))
+                .ok(),
             global_shortcuts: crate::global_shortcuts::Registration::new(
                 creation_context,
                 &creation_context.egui_ctx,

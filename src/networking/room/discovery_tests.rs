@@ -321,3 +321,41 @@ fn surviving_mesh_recovers_one_dropped_edge_without_restarting_members() {
         stop(participant);
     }
 }
+
+#[test]
+fn resume_notifications_keep_the_live_room_and_voice_route() -> anyhow::Result<()> {
+    let fixture = Fixture::new();
+    let host = connect(&fixture.settings("resume-host"), "Host", None);
+    let (invitation, host_id) = ready(&host);
+    let guest = connect(&fixture.settings("resume-guest"), "Guest", Some(invitation));
+    let (_, guest_id) = ready(&guest);
+    approve(&host, &guest_id);
+    members(&host, 2);
+    members(&guest, 2);
+    super::tests::join_fixture_voice(&[&host, &guest]);
+    let monitor = crate::network_resume::Monitor::new(eframe::egui::Context::default())?;
+    let (contacts, _contact_messages) = tokio::sync::mpsc::channel(16);
+    for room in [&host, &guest] {
+        monitor.simulate_resume();
+        crate::network_resume::forward_pending(&monitor, &contacts, Some(&room.commands));
+    }
+    // Text commands follow the resume commands in the same actor queues.
+    message(&host, &guest, "После уведомления возобновления");
+    message(&guest, &host, "Ответ без нового приглашения");
+    let packet = crate::media::voice_codec::VoiceEncoder::new()?.encode(
+        crate::media::voice_codec::VoiceHeader {
+            session: 502,
+            sequence: 0,
+        },
+        &[0; crate::media::voice_codec::FRAME_SAMPLES],
+    )?;
+    for (sender, receiver, expected) in [(&host, &guest, host_id), (&guest, &host, guest_id)] {
+        sender.audio.blocking_send(packet.clone())?;
+        let (author, received) = receiver.audio_events.recv_timeout(Duration::from_secs(5))?;
+        assert_eq!(author, expected);
+        assert_eq!(received, packet);
+    }
+    stop(host);
+    stop(guest);
+    Ok(())
+}

@@ -63,6 +63,7 @@ pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
 }
 
 pub enum Command {
+    NetworkChanged,
     #[cfg(test)]
     DisconnectFixturePeer {
         peer: String,

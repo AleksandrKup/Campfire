@@ -17,6 +17,7 @@ mod global_shortcuts;
 mod history;
 mod media;
 mod missed_calls;
+mod network_resume;
 mod networking;
 mod notification_sounds;
 #[cfg(test)]
