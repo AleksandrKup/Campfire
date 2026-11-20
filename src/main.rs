@@ -21,6 +21,7 @@ mod networking;
 mod notification_sounds;
 #[cfg(test)]
 mod parser_mutations;
+mod profile_avatar;
 mod profile_backup;
 mod profile_import;
 mod profile_presence;

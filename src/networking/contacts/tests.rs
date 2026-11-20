@@ -65,6 +65,7 @@ fn readable_address_name_preserves_contact_wire_format() {
         address: address.clone(),
         presence: ProfilePresence::default(),
         direct_receipt: None,
+        avatar_digest: None,
     };
     let serialized = serde_json::to_value(reply).unwrap();
     assert!(serialized.get("addr").is_some());
@@ -244,6 +245,7 @@ fn friends_presence_is_authenticated_and_survives_outside_rooms() {
             .blocking_send(Command::Profile(Profile {
                 name: "Alice".into(),
                 presence,
+                avatar: None,
             }))
             .unwrap();
         let event = matching_event(&bob, |event| {

@@ -7,11 +7,20 @@ pub(super) async fn read_json_packet<T: DeserializeOwned>(
     stream: &mut (impl AsyncRead + Unpin),
     maximum_bytes: usize,
 ) -> Result<T> {
+    Ok(serde_json::from_slice(
+        &read_payload(stream, maximum_bytes).await?,
+    )?)
+}
+
+pub(super) async fn read_payload(
+    stream: &mut (impl AsyncRead + Unpin),
+    maximum_bytes: usize,
+) -> Result<Vec<u8>> {
     let length = stream.read_u32().await? as usize;
     ensure!(length <= maximum_bytes, "Слишком большой пакет");
     let mut bytes = vec![0; length];
     stream.read_exact(&mut bytes).await?;
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(bytes)
 }
 
 #[cfg(test)]

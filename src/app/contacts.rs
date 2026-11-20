@@ -82,12 +82,24 @@ impl Campfire {
                     name,
                     address,
                     presence,
+                    avatar_digest,
                 } => {
                     if !self.settings.accepts_contact(&id) {
                         continue;
                     }
                     self.friend_online
                         .insert(id.clone(), presence.visible_to_friends(online));
+                    if online && address.is_some() {
+                        self.friend_avatars.observe(&id, avatar_digest, |digest| {
+                            self.contacts
+                                .commands
+                                .try_send(crate::networking::contacts::Command::FetchAvatar {
+                                    id: id.clone(),
+                                    digest,
+                                })
+                                .is_ok()
+                        });
+                    }
                     if online {
                         self.friend_presences.insert(id.clone(), presence);
                     } else {
@@ -122,6 +134,11 @@ impl Campfire {
                                 self.settings.friends.clone(),
                             ),
                         );
+                    }
+                }
+                crate::networking::contacts::Event::Avatar { id, avatar } => {
+                    if self.settings.accepts_contact(&id) {
+                        self.friend_avatars.receive(&id, avatar);
                     }
                 }
                 crate::networking::contacts::Event::Call {

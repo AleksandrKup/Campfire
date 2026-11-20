@@ -1,5 +1,6 @@
 use super::{ALPN, Friend};
 use crate::call_states::CallSignal;
+use crate::profile_avatar::AvatarDigest;
 use crate::profile_presence::ProfilePresence;
 use anyhow::{Result, ensure};
 use iroh::{
@@ -12,6 +13,7 @@ use tokio::io::AsyncWriteExt;
 #[derive(Serialize, Deserialize)]
 pub(super) enum ContactMessage {
     Ping,
+    Avatar(AvatarDigest),
     Call(crate::networking::room::Invite),
     CallInChannel {
         invite: crate::networking::room::Invite,
@@ -40,6 +42,8 @@ pub(super) struct ContactReply {
     pub(super) presence: ProfilePresence,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) direct_receipt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) avatar_digest: Option<AvatarDigest>,
 }
 #[cfg(test)]
 pub(super) async fn exchange_contact_message(

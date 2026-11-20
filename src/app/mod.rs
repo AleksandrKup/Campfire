@@ -23,6 +23,7 @@ mod navigation;
 mod people;
 mod pinned_messages;
 mod private_calls;
+mod profile_avatar;
 mod profile_backup;
 mod profile_import;
 mod reactions;
@@ -96,6 +97,8 @@ pub(crate) struct Settings {
     name: String,
     input_device: String,
     profile_presence: crate::profile_presence::ProfilePresence,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avatar: Option<crate::profile_avatar::ProfileAvatar>,
     game_activity: crate::game_activity::Preferences,
     room_nicknames: HashMap<String, String>,
     output_device: String,
@@ -156,6 +159,7 @@ impl Default for Settings {
             name: String::new(),
             input_device: String::new(),
             profile_presence: crate::profile_presence::ProfilePresence::default(),
+            avatar: None,
             game_activity: Default::default(),
             room_nicknames: HashMap::new(),
             output_device: String::new(),
@@ -206,6 +210,7 @@ impl Settings {
         crate::networking::contacts::Profile {
             name: self.name.clone(),
             presence,
+            avatar: self.avatar.clone(),
         }
     }
     fn room_display_name(&self, room_id: Option<&str>) -> String {
@@ -424,6 +429,8 @@ pub struct Campfire {
     file_drop: crate::file_drop::FileDrop,
     attachment_picker: attachment_picker::AttachmentPicker,
     profile_card: Option<crate::ui::profile_card::ProfileCard>,
+    avatar_editor: profile_avatar::AvatarEditor,
+    friend_avatars: profile_avatar::AvatarCache,
     room_dialog: bool,
     room_entry: RoomEntry,
     invalid_room_invite: bool,
@@ -601,6 +608,8 @@ impl Campfire {
             file_drop: crate::file_drop::FileDrop::default(),
             attachment_picker: Default::default(),
             profile_card: None,
+            avatar_editor: Default::default(),
+            friend_avatars: Default::default(),
             room_dialog: false,
             room_entry: RoomEntry::default(),
             invalid_room_invite: false,

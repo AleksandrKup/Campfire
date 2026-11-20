@@ -16,11 +16,14 @@ fn direct_contact_service_authenticates_presence_and_calls_without_external_serv
         status: "В локальной сети".into(),
         activity: Some("Synthetic game".into()),
     };
+    let avatar = ProfileAvatar::solid_for_test([88, 139, 210, 255]);
+    let digest = avatar.digest();
     let service = start(
         root.clone(),
         Profile {
             name: "Receiver".into(),
             presence: presence.clone(),
+            avatar: Some(avatar.clone()),
         },
         vec![],
         NetworkMode::LocalNetwork,
@@ -53,6 +56,7 @@ fn direct_contact_service_authenticates_presence_and_calls_without_external_serv
             {
                 assert_eq!(reply.presence, presence);
                 assert_eq!(reply.address.relay_urls().count(), 0);
+                assert_eq!(reply.avatar_digest, Some(digest));
                 break;
             }
             ensure!(
@@ -68,6 +72,27 @@ fn direct_contact_service_authenticates_presence_and_calls_without_external_serv
                 .await
                 .is_err()
         );
+        assert_eq!(
+            avatars::fetch_on_connection(&endpoint, &recipient, digest).await?,
+            Some(avatar),
+        );
+        assert!(
+            avatars::fetch_on_connection(&endpoint, &recipient, [0; 32])
+                .await?
+                .is_none()
+        );
+        assert!(
+            avatars::fetch_on_connection(&endpoint, &unauthorized, digest)
+                .await
+                .is_err()
+        );
+        let outsider = EndpointMode::LocalNetwork.builder()?.bind().await?;
+        assert!(
+            avatars::fetch_on_connection(&outsider, &recipient, digest)
+                .await
+                .is_err()
+        );
+        outsider.close().await;
         let key = SecretKey::generate();
         let invitation =
             crate::networking::room::Invite::create(key.public().into(), "x".repeat(43), &key)?;
