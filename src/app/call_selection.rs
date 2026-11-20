@@ -187,6 +187,7 @@ impl Campfire {
                 .ok_or_else(|| anyhow::anyhow!("Комната отключена"))?
                 .commands
                 .try_send(Command::Ring {
+                    channel: self.call.voice_channel,
                     call_id: call_id.clone(),
                     recipients: Some(peers),
                 })?;

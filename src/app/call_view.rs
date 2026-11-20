@@ -111,6 +111,7 @@ impl Campfire {
             &self.room.own_id,
             self.sharing.is_some() && !self.settings.hide_own_stream,
             self.settings.only_streams,
+            self.call.voice_channel,
         );
         if let Some(focus) = &self.focus {
             tiles.retain(
@@ -143,7 +144,7 @@ impl Campfire {
                         RichText::new(if self.settings.only_streams {
                             "Сейчас нет трансляций"
                         } else {
-                            "Голосовая комната"
+                            self.call.voice_channel.label()
                         })
                         .size(21.0),
                     );
@@ -575,6 +576,7 @@ impl Campfire {
         self.draw_friend_request_dialog(context);
         if let Some(call) = &self.call.incoming_call {
             let name = call.name.clone();
+            let channel = call.voice_channel.label();
             let room = call
                 .invite
                 .as_ref()
@@ -589,7 +591,7 @@ impl Campfire {
                     interface.vertical_centered(|interface| {
                         controls::avatar(interface, &name, &name, 72.0, false);
                         interface.heading(&name);
-                        interface.label(format!("Зовёт в комнату «{room}»"));
+                        interface.label(format!("Зовёт в «{room}» · {channel}"));
                         interface.add_space(14.0);
                         interface.horizontal(|interface| {
                             if interface

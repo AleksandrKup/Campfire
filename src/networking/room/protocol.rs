@@ -83,6 +83,8 @@ pub struct Presence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     pub voice: bool,
+    pub(crate) voice_channel: Option<crate::voice_channels::VoiceChannel>,
+    pub(crate) voice_epoch: u64,
     pub muted: bool,
     pub deafened: bool,
     pub sharing: bool,
@@ -90,6 +92,31 @@ pub struct Presence {
     pub system_audio: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) stream_viewers: Vec<iroh::EndpointId>,
+}
+
+impl Presence {
+    pub(crate) fn is_in_voice_channel(&self, channel: crate::voice_channels::VoiceChannel) -> bool {
+        self.voice && self.voice_channel == Some(channel)
+    }
+    pub(super) fn voice_route(&self) -> super::voice::VoiceRoute {
+        if self.voice && self.voice_channel.is_some() && self.voice_epoch != 0 {
+            super::voice::VoiceRoute {
+                channel: self.voice_channel,
+                epoch: self.voice_epoch,
+            }
+        } else {
+            Default::default()
+        }
+    }
+
+    pub(super) fn set_voice_route(&mut self, route: super::voice::VoiceRoute) {
+        self.voice = route.channel.is_some();
+        self.voice_channel = route.channel;
+        self.voice_epoch = route.epoch;
+        if !self.voice {
+            self.speaking = false;
+        }
+    }
 }
 
 pub(crate) fn normalized_display_name(value: &str) -> Option<String> {
@@ -165,6 +192,10 @@ pub(super) enum RoomMessage {
     FriendDecisionAck(String),
     Ring,
     CallSignal(CallSignal),
+    CallInChannel {
+        signal: CallSignal,
+        channel: crate::voice_channels::VoiceChannel,
+    },
 }
 pub(super) async fn write_wire(send_stream: &mut SendStream, value: &RoomMessage) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;

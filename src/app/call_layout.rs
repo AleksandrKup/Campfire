@@ -80,6 +80,7 @@ pub(super) fn collect_call_tiles(
     own_id: &str,
     own_stream_visible: bool,
     only_streams: bool,
+    channel: crate::voice_channels::VoiceChannel,
 ) -> Vec<Tile> {
     let mut tiles = Vec::new();
     for member in members {
@@ -96,7 +97,7 @@ pub(super) fn collect_call_tiles(
         tiles.extend(
             members
                 .iter()
-                .filter(|member| member.presence.voice)
+                .filter(|member| member.presence.is_in_voice_channel(channel))
                 .cloned()
                 .map(Tile::Person),
         );
@@ -169,6 +170,7 @@ mod tests {
             address: iroh::EndpointAddr::new(iroh::SecretKey::from_bytes(&[index; 32]).public()),
             presence: Presence {
                 voice: true,
+                voice_channel: Some(crate::voice_channels::VoiceChannel::General),
                 sharing: true,
                 ..Default::default()
             },
@@ -177,10 +179,16 @@ mod tests {
         let own_id = members[0].address.id.to_string();
         let remote_id = members[1].address.id.to_string();
         let keys = |own_stream_visible, only_streams| {
-            collect_call_tiles(&members, &own_id, own_stream_visible, only_streams)
-                .iter()
-                .map(Tile::key)
-                .collect::<Vec<_>>()
+            collect_call_tiles(
+                &members,
+                &own_id,
+                own_stream_visible,
+                only_streams,
+                crate::voice_channels::VoiceChannel::General,
+            )
+            .iter()
+            .map(Tile::key)
+            .collect::<Vec<_>>()
         };
         assert_eq!(
             keys(false, false),
@@ -205,5 +213,43 @@ mod tests {
         let restored: Settings =
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert!(restored.hide_own_stream);
+    }
+
+    #[test]
+    fn voice_tiles_follow_the_selected_channel_while_room_streams_stay_visible() {
+        use crate::voice_channels::VoiceChannel;
+        let members: Vec<_> = VoiceChannel::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, channel)| Member {
+                structured_calls: true,
+                name: format!("Friend {index}"),
+                address: iroh::EndpointAddr::new(
+                    iroh::SecretKey::from_bytes(&[index as u8 + 1; 32]).public(),
+                ),
+                presence: Presence {
+                    voice: true,
+                    voice_channel: Some(channel),
+                    sharing: true,
+                    ..Default::default()
+                },
+                contact: None,
+            })
+            .collect();
+        let own_id = members[0].address.id.to_string();
+        let selected_id = members[1].address.id.to_string();
+        let keys: Vec<_> = collect_call_tiles(&members, &own_id, true, false, VoiceChannel::Games)
+            .iter()
+            .map(Tile::key)
+            .collect();
+        assert_eq!(keys.len(), 4);
+        assert!(keys.contains(&TileKey::Person(selected_id)));
+        assert!(!keys.contains(&TileKey::Person(own_id)));
+        assert_eq!(
+            keys.iter()
+                .filter(|key| matches!(key, TileKey::Stream(_)))
+                .count(),
+            3
+        );
     }
 }

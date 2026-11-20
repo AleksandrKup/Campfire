@@ -34,6 +34,7 @@ mod stream_viewers;
 mod stream_window;
 mod text_channels;
 mod unread_messages;
+mod voice_channels;
 mod voice_settings;
 
 mod network_settings;
@@ -53,7 +54,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub(crate) const SETTINGS_SCHEMA_VERSION: u32 = 3;
+pub(crate) const SETTINGS_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedRoom {
@@ -126,6 +127,7 @@ pub(crate) struct Settings {
     voice_volumes: HashMap<String, u16>,
     drafts: crate::chat_drafts::ChatDrafts,
     selected_text_channels: HashMap<String, crate::chat::channels::TextChannel>,
+    selected_voice_channels: HashMap<String, crate::voice_channels::VoiceChannel>,
     favorite_friends: HashSet<String>,
     friend_filter: crate::ui::friend_views::FriendFilter,
     friends: Vec<crate::networking::contacts::Friend>,
@@ -183,6 +185,7 @@ impl Default for Settings {
             voice_volumes: HashMap::new(),
             drafts: crate::chat_drafts::ChatDrafts::default(),
             selected_text_channels: HashMap::new(),
+            selected_voice_channels: HashMap::new(),
             favorite_friends: HashSet::new(),
             friend_filter: crate::ui::friend_views::FriendFilter::All,
             friends: vec![],
@@ -297,6 +300,7 @@ enum Action {
         channel: crate::chat::channels::TextChannel,
     },
     SelectTextChannel(crate::chat::channels::TextChannel),
+    SelectVoiceChannel(crate::voice_channels::VoiceChannel),
     ReplyTo(crate::chat::replies::ReplyReference),
     Reveal(std::path::PathBuf),
     SteamName,

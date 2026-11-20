@@ -272,6 +272,7 @@ fn friends_presence_is_authenticated_and_survives_outside_rooms() {
     alice
         .commands
         .blocking_send(Command::Call {
+            channel: crate::voice_channels::VoiceChannel::General,
             friend: bob_address.id.to_string(),
             invite: invite.clone(),
             call_id: None,
@@ -287,17 +288,22 @@ fn friends_presence_is_authenticated_and_survives_outside_rooms() {
         }
     }
     assert!(rang);
-    for outcome in [
+    for (index, outcome) in [
         CallOutcome::Accepted,
         CallOutcome::Declined,
         CallOutcome::Busy,
         CallOutcome::Expired,
         CallOutcome::Cancelled,
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let channel = crate::voice_channels::VoiceChannel::ALL[index % 3];
         let call_id = crate::networking::room::random_id();
         alice
             .commands
             .blocking_send(Command::Call {
+                channel,
                 friend: bob_address.id.to_string(),
                 invite: invite.clone(),
                 call_id: Some(call_id.clone()),
@@ -306,6 +312,7 @@ fn friends_presence_is_authenticated_and_survives_outside_rooms() {
         let Event::Call {
             id: caller,
             call_id: Some(received_id),
+            channel: received_channel,
             ..
         } = matching_event(&bob, |event| {
             matches!(
@@ -320,6 +327,7 @@ fn friends_presence_is_authenticated_and_survives_outside_rooms() {
             unreachable!()
         };
         assert_eq!(received_id, call_id);
+        assert_eq!(received_channel, channel);
         let Event::CallDelivered {
             call_id: delivered_id,
             structured,

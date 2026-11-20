@@ -1,0 +1,303 @@
+use super::*;
+use crate::media::voice_codec::{FRAME_SAMPLES, VoiceEncoder};
+
+fn packet() -> Bytes {
+    VoiceEncoder::new()
+        .unwrap()
+        .encode(
+            VoiceHeader {
+                session: 42,
+                sequence: 0,
+            },
+            &[0; FRAME_SAMPLES],
+        )
+        .unwrap()
+}
+
+fn remote_route() -> VoiceRoute {
+    VoiceRoute {
+        channel: Some(VoiceChannel::General),
+        epoch: 11,
+    }
+}
+
+#[test]
+fn real_quic_keeps_voice_channels_separate_and_moves_a_speaker_without_old_capture_frames() {
+    use crate::networking::room::{self, Event, RoomHandle};
+    use room::tests::event_matching;
+    let root = crate::storage::DataPaths::initialize()
+        .unwrap()
+        .settings
+        .join("Diagnostics")
+        .join(format!("voice-channels-{}", room::random_id()));
+    let settings = |name: &str| {
+        let directory = root.join(name).join("DataCampfire/Settings");
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    };
+    let host =
+        room::start_automatically_approved_fixture(settings("host"), "Host".into(), None, true);
+    let Event::Ready {
+        invite,
+        own_id: host_id,
+    } = event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    let first = room::start_automatically_approved_fixture(
+        settings("first"),
+        "First".into(),
+        Some(invite.clone()),
+        true,
+    );
+    let Event::Ready {
+        own_id: first_id, ..
+    } = event_matching(&first, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    let second = room::start_automatically_approved_fixture(
+        settings("second"),
+        "Second".into(),
+        Some(invite),
+        true,
+    );
+    let Event::Ready {
+        own_id: second_id, ..
+    } = event_matching(&second, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    for handle in [&host, &first, &second] {
+        event_matching(
+            handle,
+            |event| matches!(event, Event::Members(members) if members.len() == 3),
+        );
+    }
+    let mut expected = HashMap::from([
+        (host_id.clone(), VoiceChannel::General),
+        (first_id.clone(), VoiceChannel::General),
+        (second_id.clone(), VoiceChannel::Games),
+    ]);
+    let converged = |handle: &RoomHandle, channels: &HashMap<String, VoiceChannel>| {
+        event_matching(
+            handle,
+            |event| matches!(event, Event::Members(members) if members.len() == 3 && members.iter().all(|member| member.presence.voice && member.presence.voice_channel == channels.get(&member.address.id.to_string()).copied())),
+        );
+    };
+    host.audio.select_channel(Some(VoiceChannel::General));
+    first.audio.select_channel(Some(VoiceChannel::General));
+    second.audio.select_channel(Some(VoiceChannel::Games));
+    for handle in [&host, &first, &second] {
+        converged(handle, &expected);
+    }
+    let original_capture = host.audio.capture_sender();
+    let bytes = packet();
+    host.audio.blocking_send(bytes.clone()).unwrap();
+    assert_eq!(
+        first
+            .audio_events
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap(),
+        (host_id.clone(), bytes.clone())
+    );
+    assert!(matches!(
+        second.audio_events.recv_timeout(Duration::from_millis(100)),
+        Err(standard_channel::RecvTimeoutError::Timeout)
+    ));
+    second.audio.blocking_send(bytes.clone()).unwrap();
+    assert!(matches!(
+        host.audio_events.recv_timeout(Duration::from_millis(100)),
+        Err(standard_channel::RecvTimeoutError::Timeout)
+    ));
+    assert!(matches!(
+        first.audio_events.recv_timeout(Duration::from_millis(100)),
+        Err(standard_channel::RecvTimeoutError::Timeout)
+    ));
+    host.audio.select_channel(Some(VoiceChannel::Games));
+    expected.insert(host_id.clone(), VoiceChannel::Games);
+    for handle in [&host, &first, &second] {
+        converged(handle, &expected);
+    }
+    assert!(!original_capture.try_send_packet(bytes.clone()));
+    host.audio.blocking_send(bytes.clone()).unwrap();
+    assert_eq!(
+        second
+            .audio_events
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap(),
+        (host_id.clone(), bytes.clone())
+    );
+    assert!(matches!(
+        first.audio_events.recv_timeout(Duration::from_millis(100)),
+        Err(standard_channel::RecvTimeoutError::Timeout)
+    ));
+    first.audio.select_channel(Some(VoiceChannel::Games));
+    expected.insert(first_id.clone(), VoiceChannel::Games);
+    for handle in [&host, &first, &second] {
+        converged(handle, &expected);
+    }
+    host.audio.blocking_send(bytes.clone()).unwrap();
+    assert_eq!(
+        first
+            .audio_events
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap(),
+        (host_id.clone(), bytes.clone())
+    );
+    assert_eq!(
+        second
+            .audio_events
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap(),
+        (host_id, bytes)
+    );
+    let old_first = first.audio.capture_sender();
+    first.audio.select_channel(None);
+    assert!(!old_first.try_send_packet(packet()));
+    // A stale UI command cannot reopen a route after the listener has left.
+    first
+        .commands
+        .blocking_send(room::Command::Presence(room::Presence {
+            voice: true,
+            voice_channel: Some(VoiceChannel::Games),
+            voice_epoch: 123,
+            ..Default::default()
+        }))
+        .unwrap();
+    event_matching(
+        &host,
+        |event| matches!(event, Event::Members(members) if members.iter().any(|member| member.address.id.to_string() == first_id && !member.presence.voice)),
+    );
+    second.stop_and_wait().unwrap();
+    first.stop_and_wait().unwrap();
+    host.stop_and_wait().unwrap();
+}
+
+#[test]
+fn a_microphone_sender_keeps_its_capture_epoch_after_a_channel_move() {
+    let (sender, mut outgoing) = VoiceSender::channel(4);
+    sender.select_channel(Some(VoiceChannel::General));
+    let original = sender.local_route().current();
+    let capture = sender.capture_sender();
+    assert!(capture.try_send_packet(packet()));
+    sender.select_channel(Some(VoiceChannel::Games));
+    assert!(!capture.try_send_packet(packet()));
+    assert_ne!(
+        outgoing.try_recv().unwrap().route,
+        sender.local_route().current()
+    );
+    assert!(sender.capture_sender().try_send_packet(packet()));
+    assert_eq!(
+        outgoing.try_recv().unwrap().route,
+        sender.local_route().current()
+    );
+    sender.select_channel(None);
+    sender.select_channel(Some(VoiceChannel::General));
+    assert_ne!(sender.local_route().current().epoch, original.epoch);
+}
+
+#[test]
+fn returning_to_a_channel_discards_its_old_listener_queue_without_blocking_the_gui() {
+    let (sender, _) = VoiceSender::channel(4);
+    sender.select_channel(Some(VoiceChannel::General));
+    let local = sender.local_route();
+    let before = local.current();
+    let source = remote_route();
+    let gate = PeerVoiceGate::new(source);
+    let queued = QueuedVoice {
+        route: source,
+        packet: packet(),
+    };
+    let old_bytes = encode(&queued, before).unwrap();
+    let (incoming, receiver) = standard_channel::sync_channel(256);
+    let events = VoiceEvents::new(receiver, local.clone());
+    for _ in 0..MAX_DISCARDED_PER_POLL {
+        assert!(
+            incoming
+                .try_send(ReceivedVoice::parse("peer", old_bytes.clone(), &gate, before).unwrap())
+                .is_ok()
+        );
+    }
+    sender.select_channel(Some(VoiceChannel::Games));
+    sender.select_channel(Some(VoiceChannel::General));
+    let now = local.current();
+    let fresh = encode(&queued, now).unwrap();
+    assert!(
+        incoming
+            .try_send(ReceivedVoice::parse("peer", fresh, &gate, now).unwrap())
+            .is_ok()
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Err(standard_channel::TryRecvError::Empty)
+    ));
+    assert_eq!(events.try_recv().unwrap(), ("peer".into(), queued.packet));
+}
+
+#[test]
+fn replacing_or_stopping_a_connection_invalidates_already_received_frames() {
+    let (sender, _) = VoiceSender::channel(4);
+    sender.select_channel(Some(VoiceChannel::General));
+    let local = sender.local_route().current();
+    let source = remote_route();
+    let bytes = encode(
+        &QueuedVoice {
+            route: source,
+            packet: packet(),
+        },
+        local,
+    )
+    .unwrap();
+    let mut gates = PeerVoiceGates::default();
+    let old = gates.insert("peer".into(), source);
+    let received = ReceivedVoice::parse("peer", bytes.clone(), &old, local).unwrap();
+    let new = gates.insert("peer".into(), source);
+    old.update(source);
+    assert!(!received.accepted_by(local));
+    assert!(ReceivedVoice::parse("peer", bytes.clone(), &old, local).is_none());
+    assert!(ReceivedVoice::parse("peer", bytes.clone(), &new, local).is_some());
+    drop(gates);
+    assert!(ReceivedVoice::parse("peer", bytes, &new, local).is_none());
+}
+
+#[test]
+fn voice_envelopes_reject_legacy_frames_unknown_channels_and_wrong_routes() {
+    let source = remote_route();
+    let local = VoiceRoute {
+        channel: Some(VoiceChannel::General),
+        epoch: 22,
+    };
+    let gate = PeerVoiceGate::new(source);
+    let payload = packet();
+    let queued = QueuedVoice {
+        route: source,
+        packet: payload.clone(),
+    };
+    let bytes = encode(&queued, local).unwrap();
+    assert!(ReceivedVoice::parse("peer", bytes.clone(), &gate, local).is_some());
+    assert!(ReceivedVoice::parse("peer", payload, &gate, local).is_none());
+    for length in 0..HEADER_BYTES + 21 {
+        assert!(ReceivedVoice::parse("peer", bytes.slice(..length), &gate, local).is_none());
+    }
+    for (index, replacement) in [(4, 2), (5, 255)] {
+        let mut changed = bytes.to_vec();
+        changed[index] = replacement;
+        assert!(ReceivedVoice::parse("peer", changed.into(), &gate, local).is_none());
+    }
+    assert!(
+        ReceivedVoice::parse(
+            "peer",
+            bytes.clone(),
+            &gate,
+            VoiceRoute { epoch: 23, ..local }
+        )
+        .is_none()
+    );
+    let other = VoiceRoute {
+        channel: Some(VoiceChannel::Games),
+        epoch: 22,
+    };
+    assert!(ReceivedVoice::parse("peer", bytes, &gate, other).is_none());
+    assert!(encode(&queued, other).is_none());
+}

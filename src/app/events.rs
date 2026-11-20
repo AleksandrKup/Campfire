@@ -51,7 +51,10 @@ impl Campfire {
             }
         }
         if let Some(handle) = &self.room.handle {
-            while let Ok((id, packet)) = handle.audio_events.try_recv() {
+            for _ in 0..128 {
+                let Ok((id, packet)) = handle.audio_events.try_recv() else {
+                    break;
+                };
                 if self.call.in_voice
                     && let Some(audio) = &self.call.audio
                 {
@@ -151,8 +154,17 @@ impl Campfire {
                     }
                     self.save_settings();
                     self.status.clear();
-                    if self.call.join_voice_when_ready {
-                        self.call.join_voice_when_ready = false;
+                    self.call.voice_channel = self
+                        .settings
+                        .selected_voice_channel(self.room.id.as_deref());
+                    if let Some(channel) = self.call.pending_voice_channel.take() {
+                        self.call.voice_channel = channel;
+                        if let Some(room_id) = &self.room.id {
+                            self.settings
+                                .selected_voice_channels
+                                .insert(room_id.clone(), channel);
+                            self.settings_changed_at = Some(Instant::now());
+                        }
                         if let Err(error) = self.join_voice_channel() {
                             self.status = error.to_string();
                         }
@@ -317,7 +329,8 @@ impl Campfire {
                     peer,
                     name,
                     call_id,
-                } => self.receive_call(CallTarget::RoomPeer(peer), name, None, call_id),
+                    channel,
+                } => self.receive_call(CallTarget::RoomPeer(peer), name, None, call_id, channel),
                 Event::CallAnswered { peer, signal } => {
                     self.receive_call_answer(CallTarget::RoomPeer(peer), Some(signal), false)
                 }
@@ -364,10 +377,12 @@ impl Campfire {
             }
         }
         if self.room.presence_tick.elapsed() >= Duration::from_millis(100) {
-            let presence = Presence {
+            let mut presence = Presence {
                 profile: self.live_profile_presence().in_shared_room(),
                 display_name: Some(self.settings.room_display_name(self.room.id.as_deref())),
                 voice: self.call.in_voice,
+                voice_channel: None,
+                voice_epoch: 0,
                 muted: self.call.muted,
                 deafened: self.call.deafened,
                 sharing: self.sharing.is_some(),
@@ -378,6 +393,9 @@ impl Campfire {
                 system_audio: self.desktop_audio.is_some(),
                 stream_viewers: Vec::new(),
             };
+            if let Some(handle) = &self.room.handle {
+                handle.audio.apply_presence(&mut presence);
+            }
             if presence != self.room.last_presence
                 && let Some(handle) = &self.room.handle
                 && handle

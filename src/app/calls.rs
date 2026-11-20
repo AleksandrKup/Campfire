@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 pub(super) struct IncomingCall {
     pub(super) name: String,
+    pub(super) voice_channel: crate::voice_channels::VoiceChannel,
     pub(super) invite: Option<Invite>,
     pub(super) target: CallTarget,
     pub(super) call_id: Option<String>,
@@ -15,6 +16,7 @@ pub(super) struct CallState {
     pub(super) selection: Option<super::call_selection::CallSelection>,
     pub(super) audio: Option<crate::media::audio::Audio>,
     pub(super) in_voice: bool,
+    pub(super) voice_channel: crate::voice_channels::VoiceChannel,
     pub(super) muted: bool,
     pub(super) deafened: bool,
     pub(super) last_spoke: Instant,
@@ -24,7 +26,7 @@ pub(super) struct CallState {
     pub(super) outgoing_calls: crate::call_states::OutgoingCalls,
     cancelled_incoming: crate::call_states::CancelledIncomingCalls,
     pub(super) queued_room_call: Option<String>,
-    pub(super) join_voice_when_ready: bool,
+    pub(super) pending_voice_channel: Option<crate::voice_channels::VoiceChannel>,
     pub(super) talk_gate: crate::talk_shortcut::TalkGate,
 }
 
@@ -34,6 +36,7 @@ impl CallState {
             selection: None,
             audio: None,
             in_voice: false,
+            voice_channel: Default::default(),
             muted: false,
             deafened: false,
             last_spoke: Instant::now() - Duration::from_secs(1),
@@ -43,7 +46,7 @@ impl CallState {
             outgoing_calls: crate::call_states::OutgoingCalls::default(),
             cancelled_incoming: crate::call_states::CancelledIncomingCalls::default(),
             queued_room_call: None,
-            join_voice_when_ready: false,
+            pending_voice_channel: None,
             talk_gate: crate::talk_shortcut::TalkGate::default(),
         }
     }
@@ -71,7 +74,11 @@ impl Campfire {
             && let Some(handle) = &self.room.handle
         {
             let previous = audio.input_device_id().unwrap_or_default().to_owned();
-            match audio.microphone(handle.audio.clone(), &self.settings.input_device, true) {
+            match audio.microphone(
+                handle.audio.capture_sender(),
+                &self.settings.input_device,
+                true,
+            ) {
                 Ok(()) => self.status = "Микрофон изменён".into(),
                 Err(error) => {
                     self.settings.input_device = previous;
@@ -108,18 +115,23 @@ impl Campfire {
             return Ok(());
         }
         self.ensure_audio_output()?;
-        let sender = self
+        let handle = self
             .room
             .handle
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?
-            .audio
-            .clone();
-        self.call
-            .audio
-            .as_mut()
-            .unwrap()
-            .microphone(sender, &self.settings.input_device, true)?;
+            .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?;
+        handle.audio.select_channel(Some(self.call.voice_channel));
+        let sender = handle.audio.capture_sender();
+        if let Err(error) =
+            self.call
+                .audio
+                .as_mut()
+                .unwrap()
+                .microphone(sender, &self.settings.input_device, true)
+        {
+            handle.audio.select_channel(None);
+            return Err(error);
+        }
         self.call.in_voice = true;
         self.voice_page = true;
         self.friends_page = false;
@@ -132,8 +144,15 @@ impl Campfire {
         self.call.talk_gate = crate::talk_shortcut::TalkGate::default();
         self.stop_share();
         self.call.in_voice = false;
-        if let (Some(audio), Some(handle)) = (&mut self.call.audio, &self.room.handle) {
-            let _ = audio.microphone(handle.audio.clone(), &self.settings.input_device, false);
+        if let Some(handle) = &self.room.handle {
+            handle.audio.select_channel(None);
+            if let Some(audio) = &mut self.call.audio {
+                let _ = audio.microphone(
+                    handle.audio.capture_sender(),
+                    &self.settings.input_device,
+                    false,
+                );
+            }
         }
         let ids = self.players.keys().cloned().collect::<Vec<_>>();
         for id in ids {
@@ -175,7 +194,10 @@ impl Campfire {
         Ok(())
     }
 
-    fn cancel_pending_invitations(&mut self) {
+    pub(super) fn cancel_pending_invitations(&mut self) {
+        if let Some(audio) = &self.call.audio {
+            audio.remove_peer("__ring");
+        }
         let targets = self
             .call
             .outgoing_calls
@@ -193,7 +215,7 @@ impl Campfire {
             let _ = self.send_call_outcome(&call.target, call.call_id, CallOutcome::Declined);
         }
         self.call.pending_friend_call = None;
-        self.call.join_voice_when_ready = false;
+        self.call.pending_voice_channel = None;
         self.call.queued_room_call = None;
         self.call.selection = None;
     }
@@ -217,9 +239,9 @@ impl Campfire {
                 && self.room.id.as_ref() != Some(&invite.room_id())
             {
                 self.connect(Some(invite), None);
-                self.call.join_voice_when_ready = true;
+                self.call.pending_voice_channel = Some(call.voice_channel);
             } else {
-                self.join_voice_channel()?;
+                self.select_voice_channel(call.voice_channel)?;
             }
         }
         Ok(())
@@ -231,6 +253,7 @@ impl Campfire {
         name: String,
         invite: Option<Invite>,
         call_id: Option<String>,
+        voice_channel: crate::voice_channels::VoiceChannel,
     ) {
         let denied = match &target {
             CallTarget::Contact(identity) => !self.settings.accepts_contact(identity),
@@ -249,6 +272,7 @@ impl Campfire {
             return;
         }
         if self.call.in_voice
+            && self.call.voice_channel == voice_channel
             && invite
                 .as_ref()
                 .is_none_or(|invite| self.room.id.as_ref() == Some(&invite.room_id()))
@@ -277,6 +301,7 @@ impl Campfire {
         self.notify_incoming_call(&name);
         self.call.incoming_call = Some(IncomingCall {
             name,
+            voice_channel,
             invite,
             target,
             call_id,
@@ -377,6 +402,7 @@ impl Campfire {
                 .try_send(crate::networking::contacts::Command::Call {
                     friend: friend.into(),
                     invite,
+                    channel: self.call.voice_channel,
                     call_id: Some(call_id.clone()),
                 })
         {
@@ -394,10 +420,16 @@ impl Campfire {
             .find(|friend| friend.address.id.to_string() == id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("Друг не найден"))?;
-        if self.room.members.iter().any(|member| {
-            member.address.id.to_string() == friend.room_peer && member.presence.voice
-        }) {
-            return self.join_voice_channel();
+        if let Some(channel) = self
+            .room
+            .members
+            .iter()
+            .find(|member| {
+                member.address.id.to_string() == friend.room_peer && member.presence.voice
+            })
+            .and_then(|member| member.presence.voice_channel)
+        {
+            return self.select_voice_channel(channel);
         }
         let target = CallTarget::Contact(id.clone());
         if self.call.outgoing_calls.active(&target) {
@@ -419,7 +451,7 @@ impl Campfire {
                 .outgoing_calls
                 .start(target, friend.name, call_id, Instant::now(), None);
             self.call.pending_friend_call = Some(id);
-            self.call.join_voice_when_ready = true;
+            self.call.pending_voice_channel = Some(crate::voice_channels::VoiceChannel::General);
         } else {
             self.join_voice_channel()?;
             self.call

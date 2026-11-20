@@ -1,5 +1,4 @@
 use anyhow::{Context, Result, bail};
-use bytes::Bytes;
 use cpal::{
     InputCallbackInfo, OutputCallbackInfo, SampleFormat, Stream,
     traits::{DeviceTrait, HostTrait, StreamTrait},
@@ -8,7 +7,6 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::sync::mpsc;
 
 use super::Audio;
 use super::capture::MicrophonePacketizer;
@@ -99,7 +97,7 @@ impl PreparedOutput {
 impl Audio {
     pub(super) fn prepare_microphone(
         &self,
-        sender: mpsc::Sender<Bytes>,
+        sender: impl super::AudioPacketSender,
         input_id: &str,
     ) -> Result<Stream> {
         let host = cpal::default_host();

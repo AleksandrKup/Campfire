@@ -306,6 +306,7 @@ fn run_fixture(interactive: bool) -> Result<()> {
                 contact: None,
                 presence: Presence {
                     voice: true,
+                    voice_channel: Some(crate::voice_channels::VoiceChannel::General),
                     speaking,
                     ..Default::default()
                 },

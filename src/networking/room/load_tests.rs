@@ -110,6 +110,7 @@ pub(super) fn run_mesh_scenario(peer_count: usize) {
             &[0; crate::media::voice_codec::FRAME_SAMPLES],
         )
         .unwrap();
+    super::tests::join_fixture_voice(&handles.iter().collect::<Vec<_>>());
     handles[0].audio.blocking_send(packet.clone()).unwrap();
     for handle in handles.iter().skip(1) {
         let (_, received) = handle

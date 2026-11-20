@@ -85,6 +85,16 @@ impl PlaybackChannel {
     }
 }
 pub(super) type Mixer = Arc<Mutex<HashMap<String, PlaybackChannel>>>;
+pub(super) fn reset_voice_channels(channels: &mut HashMap<String, PlaybackChannel>) {
+    for (name, channel) in channels {
+        if !name.starts_with("screen:") && !name.starts_with("__") {
+            *channel = PlaybackChannel {
+                gain: channel.gain,
+                ..Default::default()
+            };
+        }
+    }
+}
 pub(super) fn set_notification_gains(
     channels: &mut HashMap<String, PlaybackChannel>,
     volume_percent: u16,
@@ -261,6 +271,11 @@ impl Audio {
         if let Ok(mut mixer) = self.mixer.lock() {
             mixer.remove(peer);
             mixer.remove(&format!("screen:{peer}"));
+        }
+    }
+    pub fn clear_voice_playback(&self) {
+        if let Ok(mut mixer) = self.mixer.lock() {
+            reset_voice_channels(&mut mixer);
         }
     }
     pub fn ringtone(&self, volume_percent: u16) {

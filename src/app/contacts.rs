@@ -129,7 +129,14 @@ impl Campfire {
                     name,
                     invite,
                     call_id,
-                } => self.receive_call(CallTarget::Contact(id), name, Some(invite), call_id),
+                    channel,
+                } => self.receive_call(
+                    CallTarget::Contact(id),
+                    name,
+                    Some(invite),
+                    call_id,
+                    channel,
+                ),
                 crate::networking::contacts::Event::Answer {
                     id,
                     accepted,
@@ -180,7 +187,7 @@ impl Campfire {
             })
         {
             self.call.pending_friend_call = None;
-            self.call.join_voice_when_ready = false;
+            self.call.pending_voice_channel = None;
         }
         if self.call.incoming_call.is_some()
             && self.call.ring_tick.elapsed() > Duration::from_secs(3)
