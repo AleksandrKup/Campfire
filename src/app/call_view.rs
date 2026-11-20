@@ -78,6 +78,12 @@ impl Campfire {
                 self.actions.push(Action::EndCall);
             }
             interface.separator();
+            if interface
+                .selectable_label(self.settings.game_overlay.enabled, "Оверлей")
+                .clicked()
+            {
+                self.actions.push(Action::ToggleGameOverlay);
+            }
             interface.checkbox(&mut self.settings.only_streams, "Только трансляции");
             if controls::icon_button(
                 interface,

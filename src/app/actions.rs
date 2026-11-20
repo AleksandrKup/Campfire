@@ -216,6 +216,7 @@ impl Campfire {
                             self.chat.message_highlight = Some((message_key, Instant::now()));
                         }
                     }
+                    Action::ToggleGameOverlay => self.toggle_game_overlay(),
                     Action::ToggleFull => {
                         self.fullscreen = !self.fullscreen;
                         self.fullscreen_controls.reveal(Instant::now());

@@ -4,6 +4,12 @@ use eframe::egui::{self, Color32, Vec2};
 use std::time::{Duration, Instant};
 
 impl eframe::App for Campfire {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // Main panels paint their own background; transparent child viewports
+        // need an empty surface so the overlay opacity stays meaningful.
+        [0.0; 4]
+    }
+
     fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_global_shortcuts(context);
         if !self.settings_dialog
@@ -82,6 +88,7 @@ impl eframe::App for Campfire {
         self.poll_events();
         self.poll_message_changes();
         self.poll_friend_requests();
+        self.update_game_overlay(context);
         context.request_repaint_after(Duration::from_millis(
             if !self.players.is_empty() || self.sharing.is_some() || self.pending_share.is_some() {
                 8
@@ -93,6 +100,19 @@ impl eframe::App for Campfire {
         ));
     }
     fn ui(&mut self, interface: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if interface.input(|input| {
+            input.viewport().visible() == Some(false) || input.viewport().minimized == Some(true)
+        }) {
+            // Eframe still services a hidden parent while a child is visible.
+            // Keep the child viewport tree alive without rebuilding main panels.
+            self.draw_stream_window(interface.ctx());
+            self.draw_game_overlay(interface.ctx());
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.main_ui_frames += 1;
+        }
         self.handle_application_shortcuts(interface);
         let room = self
             .room
@@ -318,6 +338,7 @@ impl eframe::App for Campfire {
         }
         self.apply_actions(interface.ctx());
         self.draw_stream_window(interface.ctx());
+        self.draw_game_overlay(interface.ctx());
     }
     fn on_exit(&mut self, graphics_context: Option<&eframe::glow::Context>) {
         self.history_retention.stop();

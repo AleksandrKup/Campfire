@@ -10,6 +10,7 @@ mod desktop_notifications;
 mod events;
 mod friend_requests;
 mod game_activity;
+mod game_overlay;
 mod history_retention;
 mod invitations;
 mod layout;
@@ -101,6 +102,7 @@ pub(crate) struct Settings {
     push_to_talk: bool,
     talk_shortcut: crate::talk_shortcut::TalkShortcut,
     global_shortcuts: crate::global_shortcuts::Preferences,
+    game_overlay: crate::ui::game_overlay::Preferences,
     show_call_chat: bool,
     last_invite: String,
     screen_resolution: ShareResolution,
@@ -159,6 +161,7 @@ impl Default for Settings {
             push_to_talk: false,
             talk_shortcut: crate::talk_shortcut::TalkShortcut::default(),
             global_shortcuts: crate::global_shortcuts::Preferences::default(),
+            game_overlay: Default::default(),
             show_call_chat: true,
             last_invite: String::new(),
             screen_resolution: ShareResolution::default(),
@@ -256,6 +259,7 @@ pub(crate) fn validate_import_settings(json: &str) -> anyhow::Result<String> {
 }
 
 enum Action {
+    ToggleGameOverlay,
     SetHistoryRetention(crate::history::retention::RetentionPeriod),
     RunHistoryCleanup,
     ExportDiagnostics,
@@ -399,6 +403,7 @@ pub struct Campfire {
     frames: HashMap<String, Arc<crate::media::video::DecodedVideoFrame>>,
     renderers: HashMap<String, crate::media::video_gl::Renderer>,
     stream_window: Option<stream_window::StreamWindow>,
+    game_overlay: game_overlay::GameOverlay,
     graphics_context: Option<Arc<eframe::glow::Context>>,
     input_devices: crate::media::audio::DeviceList,
     output_devices: crate::media::audio::DeviceList,
@@ -436,6 +441,8 @@ pub struct Campfire {
     desktop: Option<crate::desktop_integration::DesktopIntegration>,
     global_shortcuts: Result<crate::global_shortcuts::Registration, String>,
     exiting: bool,
+    #[cfg(test)]
+    main_ui_frames: usize,
 }
 
 impl Campfire {
@@ -533,6 +540,8 @@ impl Campfire {
             storage_state: Default::default(),
             desktop_notifications: Default::default(),
             exiting: false,
+            #[cfg(test)]
+            main_ui_frames: 0,
             paths,
             history_storage,
             history_retention,
@@ -569,6 +578,7 @@ impl Campfire {
             frames: HashMap::new(),
             renderers: HashMap::new(),
             stream_window: None,
+            game_overlay: Default::default(),
             graphics_context: creation_context.gl.clone(),
             input_devices,
             output_devices,

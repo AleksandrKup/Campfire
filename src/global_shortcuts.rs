@@ -13,18 +13,28 @@ pub(crate) enum Action {
     Deafen,
     Fullscreen,
     Chat,
+    Overlay,
 }
 impl Action {
-    pub const ALL: [Self; 4] = [Self::Mute, Self::Deafen, Self::Fullscreen, Self::Chat];
+    pub const ALL: [Self; 5] = [
+        Self::Mute,
+        Self::Deafen,
+        Self::Fullscreen,
+        Self::Chat,
+        Self::Overlay,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Mute => "Микрофон",
             Self::Deafen => "Весь звук",
             Self::Fullscreen => "Полный экран",
             Self::Chat => "Чат во время звонка",
+            Self::Overlay => "Игровой оверлей",
         }
     }
 }
+
+const ACTION_COUNT: usize = Action::ALL.len();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -88,6 +98,8 @@ pub(crate) struct Entry {
 #[serde(default)]
 pub(crate) struct Preferences {
     pub entries: [Entry; 4],
+    // A separate optional field preserves existing four-entry JSON arrays.
+    pub overlay: Entry,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -99,14 +111,27 @@ impl Default for Preferences {
                     ..Default::default()
                 },
             }),
+            overlay: Entry {
+                enabled: false,
+                binding: Binding {
+                    virtual_key: 0x75,
+                    ..Default::default()
+                },
+            },
         }
     }
 }
 impl Preferences {
-    fn validated(&self, talk: Option<TalkShortcut>) -> ([Option<Binding>; 4], Vec<String>) {
-        let mut active = [None; 4];
+    fn all_entries(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().chain(std::iter::once(&self.overlay))
+    }
+    fn validated(
+        &self,
+        talk: Option<TalkShortcut>,
+    ) -> ([Option<Binding>; ACTION_COUNT], Vec<String>) {
+        let mut active = [None; ACTION_COUNT];
         let mut errors = Vec::new();
-        for (index, entry) in self.entries.iter().enumerate() {
+        for (index, entry) in self.all_entries().enumerate() {
             if !entry.enabled {
                 continue;
             }
@@ -114,7 +139,7 @@ impl Preferences {
                 Some("недопустимое сочетание")
             } else if talk.is_some_and(|talk| entry.binding.conflicts_with_talk(talk)) {
                 Some("занято Push-to-Talk")
-            } else if self.entries.iter().enumerate().any(|(other, candidate)| {
+            } else if self.all_entries().enumerate().any(|(other, candidate)| {
                 other != index && candidate.enabled && candidate.binding == entry.binding
             }) {
                 Some("совпадает с другим действием")
@@ -142,7 +167,12 @@ pub(crate) fn show(
         "Глобальные сочетания",
         |interface| {
             interface.label("Работают и в игре, и в трее. По умолчанию выключены. Windows резервирует включённые сочетания до выхода из Campfire. Push-to-Talk имеет приоритет.");
-            for (index, entry) in preferences.entries.iter_mut().enumerate() {
+            for (index, entry) in preferences
+                .entries
+                .iter_mut()
+                .chain(std::iter::once(&mut preferences.overlay))
+                .enumerate()
+            {
                 interface.push_id(index, |interface| {
                     interface.checkbox(&mut entry.enabled, Action::ALL[index].label());
                     interface.horizontal_wrapped(|interface| {
