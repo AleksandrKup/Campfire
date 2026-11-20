@@ -33,7 +33,10 @@ fn native_4k_video_presentation() -> Result<()> {
                 .gl
                 .as_ref()
                 .context("No OpenGL context")
-                .and_then(|gl| verify_native_presentation(gl));
+                .and_then(|gl| {
+                    verify_failed_texture_allocation(gl)?;
+                    verify_native_presentation(gl)
+                });
             *report.lock().unwrap() = Some(checked);
             Ok(Box::new(HiddenFixture))
         }),
@@ -47,6 +50,33 @@ fn native_4k_video_presentation() -> Result<()> {
 }
 
 struct HiddenFixture;
+
+fn verify_failed_texture_allocation(gl: &glow::Context) -> Result<()> {
+    let mut allocated = Vec::new();
+    let previous = unsafe { gl.get_parameter_texture(glow::TEXTURE_BINDING_2D) };
+    let result = Resources::with_texture_allocator(gl, || unsafe {
+        if allocated.len() == 2 {
+            return Err("synthetic third texture allocation failure".into());
+        }
+        let texture = gl.create_texture()?;
+        // A generated GL name becomes a texture object on first bind.
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        allocated.push(texture);
+        Ok(texture)
+    });
+    unsafe { gl.bind_texture(glow::TEXTURE_2D, previous) };
+    ensure!(
+        result.err().as_deref() == Some("synthetic third texture allocation failure"),
+        "The fixture did not reach the third texture allocation"
+    );
+    ensure!(
+        allocated
+            .into_iter()
+            .all(|texture| !unsafe { gl.is_texture(texture) }),
+        "A failed renderer retained a plane texture"
+    );
+    Ok(())
+}
 
 impl eframe::App for HiddenFixture {
     fn ui(&mut self, interface: &mut egui::Ui, _: &mut eframe::Frame) {
