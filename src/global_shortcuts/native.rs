@@ -31,6 +31,20 @@ pub(crate) struct Registration {
     pub errors: Vec<String>,
 }
 impl Registration {
+    #[cfg(test)]
+    pub(crate) fn is_visible(&self) -> bool {
+        unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.window).as_bool() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn post_synthetic_action(&self, action: Action) -> anyhow::Result<()> {
+        let index = Action::ALL.iter().position(|candidate| *candidate == action).unwrap();
+        let binding = self.state.active.get()[index].ok_or_else(|| anyhow::anyhow!("Synthetic action is not registered"))?;
+        let parameter = LPARAM(((u32::from(binding.virtual_key) << 16) | modifiers(binding).0) as isize);
+        unsafe { windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(self.window), WM_HOTKEY, WPARAM((FIRST_ID + index as i32) as usize), parameter) }?;
+        Ok(())
+    }
+
     pub fn new(
         window: &impl HasWindowHandle,
         context: &eframe::egui::Context,

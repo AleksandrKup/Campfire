@@ -6,6 +6,15 @@ use eframe::egui;
 use std::time::Instant;
 
 impl Campfire {
+    pub(super) fn toggle_microphone(&mut self) {
+        self.microphone_check.take();
+        self.call.muted = !self.call.muted;
+    }
+
+    pub(super) fn toggle_output(&mut self) {
+        self.microphone_check.take();
+        self.call.deafened = !self.call.deafened;
+    }
     pub(super) fn apply_actions(&mut self, context: &egui::Context) {
         for action in std::mem::take(&mut self.actions) {
             let result = (|| -> anyhow::Result<()> {
@@ -102,12 +111,10 @@ impl Campfire {
                     Action::JoinVoice => self.join_voice_channel()?,
                     Action::EndCall => self.end_call(),
                     Action::ToggleMute => {
-                        self.microphone_check.take();
-                        self.call.muted = !self.call.muted;
+                        self.toggle_microphone();
                     }
                     Action::ToggleDeafen => {
-                        self.microphone_check.take();
-                        self.call.deafened = !self.call.deafened;
+                        self.toggle_output();
                     }
                     Action::ShowShare => {
                         self.share_preview.take();

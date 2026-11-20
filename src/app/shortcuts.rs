@@ -1,26 +1,32 @@
 use super::{Action, Campfire};
 use eframe::egui;
 
+#[cfg(test)]
+mod tests;
+
 impl Campfire {
     pub(super) fn poll_global_shortcuts(&mut self, context: &egui::Context) {
         let talk = self.active_talk_shortcut();
-        let Ok(registration) = &mut self.global_shortcuts else {
-            return;
+        let actions = match &mut self.global_shortcuts {
+            Ok(registration) => {
+                registration.configure(&self.settings.global_shortcuts, talk);
+                registration.actions(context)
+            }
+            Err(_) => return,
         };
-        registration.configure(&self.settings.global_shortcuts, talk);
-        for action in registration.actions(context) {
+        for action in actions {
             use crate::global_shortcuts::Action as GlobalAction;
             if matches!(action, GlobalAction::Fullscreen | GlobalAction::Chat) {
                 context.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 context.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 context.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
-            self.actions.push(match action {
-                GlobalAction::Mute => Action::ToggleMute,
-                GlobalAction::Deafen => Action::ToggleDeafen,
-                GlobalAction::Fullscreen => Action::ToggleFull,
-                GlobalAction::Chat => Action::ToggleCallChat,
-            });
+            match action {
+                GlobalAction::Mute => self.toggle_microphone(),
+                GlobalAction::Deafen => self.toggle_output(),
+                GlobalAction::Fullscreen => self.actions.push(Action::ToggleFull),
+                GlobalAction::Chat => self.actions.push(Action::ToggleCallChat),
+            }
         }
     }
 
