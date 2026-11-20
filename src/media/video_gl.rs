@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 
 mod d3d11;
 #[cfg(test)]
+mod resource_soak;
+#[cfg(test)]
 mod tests;
 
 #[derive(Clone, Default)]

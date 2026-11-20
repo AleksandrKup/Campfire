@@ -56,7 +56,7 @@ impl eframe::App for HiddenFixture {
     }
 }
 
-fn verify_native_presentation(gl: &glow::Context) -> Result<()> {
+pub(super) fn verify_native_presentation(gl: &glow::Context) -> Result<()> {
     let size = Size::new(3840, 2160);
     thread::scope(|workers| {
         let (sender, receiver) = mpsc::sync_channel(1);
