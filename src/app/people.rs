@@ -220,6 +220,16 @@ impl Campfire {
                                 &format!("Действия участника · {}", member.name),
                                 talk,
                                 |interface| {
+                                    if let Some(action) =
+                                        super::room_delegations::member_management_button(
+                                            interface,
+                                            &self.room,
+                                            member,
+                                            can_manage_access,
+                                        )
+                                    {
+                                        self.actions.push(action);
+                                    }
                                     if super::room_access::revoke_button(
                                         interface,
                                         member,

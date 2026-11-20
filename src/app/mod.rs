@@ -29,6 +29,7 @@ mod profile_backup;
 mod profile_import;
 mod reactions;
 mod room_access;
+mod room_delegations;
 mod rooms;
 mod settings;
 mod share_preview;
@@ -59,7 +60,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub(crate) const SETTINGS_SCHEMA_VERSION: u32 = 6;
+pub(crate) const SETTINGS_SCHEMA_VERSION: u32 = 7;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedRoom {
@@ -282,6 +283,12 @@ pub(crate) fn validate_import_settings(json: &str) -> anyhow::Result<String> {
 }
 
 enum Action {
+    PrepareOrganizerInvitation,
+    SetAdmissionDelegation {
+        room_id: String,
+        member: iroh::PublicKey,
+        may_admit: bool,
+    },
     SetSharedPin {
         room_id: String,
         key: crate::chat::MessageKey,
