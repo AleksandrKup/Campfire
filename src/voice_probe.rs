@@ -11,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod host;
+
 struct OutputCapture {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<Result<Vec<f32>>>>,
@@ -159,9 +161,7 @@ fn peer_profile(run: &str, role: &str) -> String {
     format!("voice-{run}-{role}")
 }
 
-fn run_peer() -> Result<()> {
-    let role = std::env::var("CAMPFIRE_PROBE_ROLE")?;
-    ensure!(role == "initiator" || role == "responder", "Invalid role");
+fn probe_run_id() -> Result<String> {
     let run = std::env::var("CAMPFIRE_PROBE_RUN")?;
     ensure!(
         !run.is_empty()
@@ -171,20 +171,40 @@ fn run_peer() -> Result<()> {
                 .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'),
         "Invalid run ID"
     );
+    Ok(run)
+}
+
+fn probe_build() -> Result<(String, bool)> {
     let manifest: serde_json::Value = serde_json::from_str(crate::build_info::MANIFEST)?;
-    let revision = manifest["git_revision"].as_str().unwrap_or("unavailable");
+    let revision = manifest["git_revision"]
+        .as_str()
+        .unwrap_or("unavailable")
+        .to_owned();
     let clean_build = manifest["modified_checkout"].as_bool() == Some(false);
+    Ok((revision, clean_build))
+}
+
+fn require_probe_profile(profile: &str) -> Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    ensure!(
+        std::env::var("CAMPFIRE_TEST_PROFILE").as_deref() == Ok(profile),
+        "Voice probe requires the isolated profile for its run and role"
+    );
+    Ok(())
+}
+
+fn run_peer() -> Result<()> {
+    let role = std::env::var("CAMPFIRE_PROBE_ROLE")?;
+    ensure!(role == "initiator" || role == "responder", "Invalid role");
+    let run = probe_run_id()?;
+    let (revision, clean_build) = probe_build()?;
     if let Ok(expected) = std::env::var("CAMPFIRE_PROBE_REVISION") {
         ensure!(
             clean_build && revision == expected,
             "Voice probe binary was not built from the requested clean revision"
         );
     }
-    crate::validate_ui_fixture_directory()?;
-    ensure!(
-        std::env::var("CAMPFIRE_TEST_PROFILE").as_deref() == Ok(peer_profile(&run, &role).as_str()),
-        "Voice probe requires the isolated profile for its run and role"
-    );
+    require_probe_profile(&peer_profile(&run, &role))?;
     let local = std::env::var("CAMPFIRE_PROBE_LOCAL").is_ok_and(|s| s == "1");
     let settings = std::env::var("CAMPFIRE_PROBE_SETTINGS")?;
     let data: serde_json::Value = serde_json::from_slice(&std::fs::read(settings)?)?;
