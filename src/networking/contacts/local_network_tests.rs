@@ -1,6 +1,5 @@
 use super::*;
 use crate::networking::mode::{EndpointMode, NetworkMode};
-use image::{ExtendedColorType, ImageEncoder, RgbaImage, codecs::png::PngEncoder};
 
 #[test]
 fn direct_contact_service_authenticates_presence_and_calls_without_external_services() -> Result<()>
@@ -17,11 +16,7 @@ fn direct_contact_service_authenticates_presence_and_calls_without_external_serv
         status: "В локальной сети".into(),
         activity: Some("Synthetic game".into()),
     };
-    let side = crate::profile_avatar::SIDE;
-    let pixels = RgbaImage::from_pixel(side, side, image::Rgba([88, 139, 210, 255]));
-    let mut png = Vec::new();
-    PngEncoder::new(&mut png).write_image(pixels.as_raw(), side, side, ExtendedColorType::Rgba8)?;
-    let avatar = ProfileAvatar::from_png(png)?;
+    let avatar = ProfileAvatar::solid_for_test([88, 139, 210, 255]);
     let digest = avatar.digest();
     let service = start(
         root.clone(),

@@ -17,9 +17,24 @@ impl AvatarTexture {
         size: f32,
         speaking: bool,
     ) {
+        let (rectangle, _) =
+            interface.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+        self.paint_at(interface.painter(), rectangle, avatar, name, key, speaking);
+    }
+
+    pub(crate) fn paint_at(
+        &mut self,
+        painter: &egui::Painter,
+        rectangle: egui::Rect,
+        avatar: Option<&ProfileAvatar>,
+        name: &str,
+        key: &str,
+        speaking: bool,
+    ) {
+        let size = rectangle.width();
         let Some(avatar) = avatar else {
             self.loaded = None;
-            controls::avatar(interface, name, key, size, speaking);
+            controls::avatar_at(painter, rectangle.center(), name, key, size, speaking);
             return;
         };
         let digest = avatar.digest();
@@ -28,15 +43,12 @@ impl AvatarTexture {
             .as_ref()
             .is_none_or(|(current, _)| *current != digest)
         {
-            self.loaded = texture(interface.ctx(), avatar).map(|texture| (digest, texture));
+            self.loaded = texture(painter.ctx(), avatar).map(|texture| (digest, texture));
         }
         let Some((_, texture)) = &self.loaded else {
-            controls::avatar(interface, name, key, size, speaking);
+            controls::avatar_at(painter, rectangle.center(), name, key, size, speaking);
             return;
         };
-        let (rectangle, _) =
-            interface.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
-        let painter = interface.painter();
         painter.circle_filled(
             rectangle.center(),
             size / 2.0,

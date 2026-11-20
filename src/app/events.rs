@@ -189,6 +189,7 @@ impl Campfire {
                 }
                 Event::ConnectionStatus(status) => {
                     self.room.connection_status = status;
+                    self.fetch_room_avatars();
                 }
                 Event::Members(members) => {
                     let removed = self
@@ -204,6 +205,7 @@ impl Campfire {
                         .collect::<Vec<_>>();
                     for id in removed {
                         self.room.connection_status.remove(&id);
+                        self.room.avatars.remove(&id);
                         let target = CallTarget::RoomPeer(id.clone());
                         self.clear_disconnected_incoming(&target);
                         if let Some(call) = self.call.outgoing_calls.entries.get(&target) {
@@ -262,7 +264,9 @@ impl Campfire {
                         }
                     }
                     self.room.members = members;
+                    self.fetch_room_avatars();
                 }
+                Event::Avatar { peer, avatar } => self.room.avatars.receive(&peer, avatar),
                 Event::MessageChanged { author, change } => {
                     self.receive_message_change(author, change)
                 }
@@ -388,6 +392,7 @@ impl Campfire {
         if self.room.presence_tick.elapsed() >= Duration::from_millis(100) {
             let mut presence = Presence {
                 profile: self.live_profile_presence().in_shared_room(),
+                avatar_digest: None,
                 display_name: Some(self.settings.room_display_name(self.room.id.as_deref())),
                 voice: self.call.in_voice,
                 voice_channel: None,
@@ -416,6 +421,7 @@ impl Campfire {
             }
             self.room.presence_tick = Instant::now();
         }
+        self.publish_room_avatar();
         self.poll_private_call();
     }
 }

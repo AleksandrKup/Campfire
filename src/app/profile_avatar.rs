@@ -1,6 +1,6 @@
 use super::Campfire;
 use crate::{
-    networking::contacts::Command,
+    networking::room::Command,
     profile_avatar::{AvatarDigest, ProfileAvatar},
     ui::{avatar::AvatarTexture, settings as settings_ui, theme::danger_color},
 };
@@ -10,7 +10,36 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use tokio::sync::mpsc::Sender;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_avatar_requests_and_late_images_do_not_override_current_membership() {
+        let mut cache = AvatarCache::default();
+        let former = ProfileAvatar::solid_for_test([20, 40, 80, 255]);
+        let current = ProfileAvatar::solid_for_test([80, 40, 20, 255]);
+        let id = "same-authenticated-key";
+        let mut requested = Vec::new();
+        let mut enqueue = |digest| {
+            requested.push(digest);
+            true
+        };
+        cache.observe(id, Some(former.digest()), &mut enqueue);
+        cache.observe(id, Some(former.digest()), &mut enqueue);
+        cache.observe(id, Some(current.digest()), &mut enqueue);
+        cache.receive(id, former.clone());
+        assert!(cache.0[id].image.is_none());
+        cache.receive(id, current.clone());
+        assert_eq!(cache.0[id].image.as_ref(), Some(&current));
+        cache.observe(id, Some(current.digest()), &mut enqueue);
+        cache.observe(id, None, &mut enqueue);
+        cache.receive(id, current.clone());
+        assert!(!cache.0.contains_key(id));
+        assert_eq!(requested, [former.digest(), current.digest()]);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct AvatarEditor {
@@ -19,7 +48,7 @@ pub(super) struct AvatarEditor {
     error: Option<String>,
 }
 
-struct FriendAvatar {
+struct CachedAvatar {
     digest: AvatarDigest,
     retry_at: Instant,
     image: Option<ProfileAvatar>,
@@ -27,58 +56,59 @@ struct FriendAvatar {
 }
 
 #[derive(Default)]
-pub(super) struct FriendAvatars(HashMap<String, FriendAvatar>);
+pub(super) struct AvatarCache(HashMap<String, CachedAvatar>);
 
-impl FriendAvatars {
+impl AvatarCache {
     pub(super) fn observe(
         &mut self,
         id: &str,
         digest: Option<AvatarDigest>,
-        commands: &Sender<Command>,
+        request: impl FnOnce(AvatarDigest) -> bool,
     ) {
         let Some(digest) = digest else {
             self.remove(id);
             return;
         };
         let now = Instant::now();
-        let friend = self.0.entry(id.into()).or_insert_with(|| FriendAvatar {
+        let avatar = self.0.entry(id.into()).or_insert_with(|| CachedAvatar {
             digest,
             retry_at: now,
             image: None,
             texture: Default::default(),
         });
-        if friend.digest != digest {
-            friend.digest = digest;
-            friend.retry_at = now;
-            friend.image = None;
-            friend.texture = Default::default();
+        if avatar.digest != digest {
+            avatar.digest = digest;
+            avatar.retry_at = now;
+            avatar.image = None;
+            avatar.texture = Default::default();
         }
-        if friend.image.is_none()
-            && friend.retry_at <= now
-            && commands
-                .try_send(Command::FetchAvatar {
-                    id: id.into(),
-                    digest,
-                })
-                .is_ok()
-        {
-            friend.retry_at = now + Duration::from_secs(10);
+        if avatar.image.is_none() && avatar.retry_at <= now && request(digest) {
+            avatar.retry_at = now + Duration::from_secs(10);
         }
     }
 
-    pub(super) fn receive(
-        &mut self,
-        id: &str,
-        digest: AvatarDigest,
-        avatar: Option<ProfileAvatar>,
-    ) {
-        if let Some(friend) = self.0.get_mut(id)
-            && friend.digest == digest
-            && avatar
-                .as_ref()
-                .is_some_and(|avatar| avatar.digest() == digest)
+    pub(super) fn receive(&mut self, id: &str, avatar: ProfileAvatar) {
+        if let Some(cached) = self.0.get_mut(id)
+            && cached.digest == avatar.digest()
+            && cached.image.is_none()
         {
-            friend.image = avatar;
+            cached.image = Some(avatar);
+        }
+    }
+
+    fn set_local(&mut self, id: &str, avatar: Option<ProfileAvatar>) {
+        if let Some(avatar) = avatar {
+            self.0.insert(
+                id.into(),
+                CachedAvatar {
+                    digest: avatar.digest(),
+                    retry_at: Instant::now(),
+                    image: Some(avatar),
+                    texture: Default::default(),
+                },
+            );
+        } else {
+            self.remove(id);
         }
     }
 
@@ -86,18 +116,95 @@ impl FriendAvatars {
         self.0.remove(id);
     }
 
-    pub(super) fn show(&mut self, interface: &mut egui::Ui, name: &str, id: &str) {
-        if let Some(friend) = self.0.get_mut(id) {
-            friend
-                .texture
-                .show(interface, friend.image.as_ref(), name, id, 42.0, false);
+    pub(super) fn show(
+        &mut self,
+        interface: &mut egui::Ui,
+        name: &str,
+        id: &str,
+        size: f32,
+        speaking: bool,
+    ) {
+        let (rectangle, _) =
+            interface.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+        self.paint_at(interface.painter(), rectangle, name, id, speaking);
+    }
+
+    pub(super) fn paint_at(
+        &mut self,
+        painter: &egui::Painter,
+        rectangle: egui::Rect,
+        name: &str,
+        id: &str,
+        speaking: bool,
+    ) {
+        if let Some(avatar) = self.0.get_mut(id) {
+            avatar.texture.paint_at(
+                painter,
+                rectangle,
+                avatar.image.as_ref(),
+                name,
+                id,
+                speaking,
+            );
         } else {
-            crate::ui::controls::avatar(interface, name, id, 42.0, false);
+            crate::ui::controls::avatar_at(
+                painter,
+                rectangle.center(),
+                name,
+                id,
+                rectangle.width(),
+                speaking,
+            );
         }
     }
 }
 
 impl Campfire {
+    pub(super) fn publish_room_avatar(&mut self) {
+        let Some(handle) = &self.room.handle else {
+            return;
+        };
+        if self.room.id.is_none() {
+            return;
+        }
+        let avatar = self.settings.avatar.as_ref();
+        let digest = avatar.map(ProfileAvatar::digest);
+        if self.room.published_avatar != digest
+            && handle
+                .commands
+                .try_send(Command::SetAvatar(avatar.cloned()))
+                .is_ok()
+        {
+            self.room.published_avatar = digest;
+            self.room
+                .avatars
+                .set_local(&self.room.own_id, avatar.cloned());
+        }
+    }
+
+    pub(super) fn fetch_room_avatars(&mut self) {
+        let Some(handle) = &self.room.handle else {
+            return;
+        };
+        for member in &self.room.members {
+            let id = member.address.id.to_string();
+            if id == self.room.own_id {
+                continue;
+            }
+            self.room
+                .avatars
+                .observe(&id, member.presence.avatar_digest, |digest| {
+                    handle
+                        .commands
+                        .try_send(Command::FetchAvatar {
+                            peer: id.clone(),
+                            digest,
+                        })
+                        .is_ok()
+                });
+        }
+    }
+
     pub(super) fn show_profile_card(&mut self, context: &egui::Context) -> bool {
         let Some(profile) = &self.profile_card else {
             return false;
@@ -121,9 +228,9 @@ impl Campfire {
                 );
             } else if let Some(contact) = contact_identity {
                 self.friend_avatars
-                    .show(interface, name, &contact.to_string());
+                    .show(interface, name, &contact.to_string(), 42.0, false);
             } else {
-                crate::ui::controls::avatar(interface, name, key, 42.0, false);
+                self.room.avatars.show(interface, name, key, 42.0, false);
             }
         })
     }
@@ -220,13 +327,21 @@ impl Campfire {
             return;
         }
         let previous = std::mem::replace(&mut self.settings.avatar, avatar);
-        if crate::storage::save_json(&self.paths.settings.join("settings.json"), &self.settings)
-            .is_err()
-        {
-            self.settings.avatar = previous;
-            self.avatar_editor.error = Some("Не удалось сохранить аватар".into());
-        } else {
-            self.contact_profile_dirty = true;
+        let settings_path = self.paths.settings.join("settings.json");
+        if crate::storage::save_json(&settings_path, &self.settings).is_err() {
+            // The primary file may already have committed before the backup failed.
+            let saved = std::fs::read(&settings_path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<super::Settings>(&bytes).ok())
+                .is_some_and(|settings| settings.avatar == self.settings.avatar);
+            if !saved {
+                self.settings.avatar = previous;
+                self.avatar_editor.error = Some("Не удалось сохранить аватар".into());
+                return;
+            }
+            self.avatar_editor.error =
+                Some("Аватар сохранён. Резервная копия настроек недоступна.".into());
         }
+        self.contact_profile_dirty = true;
     }
 }

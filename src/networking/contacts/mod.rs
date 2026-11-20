@@ -99,8 +99,7 @@ pub enum Event {
     },
     Avatar {
         id: String,
-        digest: AvatarDigest,
-        avatar: Option<ProfileAvatar>,
+        avatar: ProfileAvatar,
     },
     Call {
         channel: crate::voice_channels::VoiceChannel,

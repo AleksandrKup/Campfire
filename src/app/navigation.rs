@@ -351,6 +351,15 @@ impl Campfire {
                                 &self.room.members,
                                 selected_voice,
                                 self.call.in_voice,
+                                |interface, member| {
+                                    self.room.avatars.show(
+                                        interface,
+                                        &member.name,
+                                        &member.address.id.to_string(),
+                                        21.0,
+                                        member.presence.speaking,
+                                    );
+                                },
                             ) {
                                 self.actions.push(Action::SelectVoiceChannel(channel));
                             }

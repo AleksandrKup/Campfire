@@ -378,6 +378,7 @@ impl Campfire {
                                 message,
                                 can_reply && !message.is_deleted(),
                                 &mention_names,
+                                |interface| self.room.avatars.show(interface, &message.name, &message.author, 36.0, false),
                                 |interface| {
                                     if let Some(media) = &message.media {
                                         self.chat.media_picker.show_message(interface, &crate::chat::MessageKey::from(message), media);

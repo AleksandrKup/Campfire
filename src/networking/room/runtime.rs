@@ -7,6 +7,7 @@ use super::{
     Presence, RoomChannels, random_id, timestamp,
 };
 use crate::call_states::{CallOutcome, CallSignal};
+use crate::profile_avatar::ProfileAvatar;
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
@@ -302,6 +303,7 @@ pub(super) async fn run_room_service(
         let _ = events.send(Event::Status(status.into()));
     }
     let mut refresh = tokio::time::interval(Duration::from_secs(4));
+    let mut own_avatar: Option<ProfileAvatar> = None;
     let mut connection_status_tick = tokio::time::interval(Duration::from_secs(1));
     connection_status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -450,6 +452,7 @@ pub(super) async fn run_room_service(
                 Some(Command::Presence(mut presence)) => {
                     presence.set_voice_route(voice_route.current());
                     presence.profile = presence.profile.in_shared_room();
+                    presence.avatar_digest = own.presence.avatar_digest;
                     presence.display_name = presence.display_name.as_deref().and_then(super::normalized_display_name);
                     if let Some(name) = &presence.display_name {
                         own.name.clone_from(name);
@@ -462,6 +465,22 @@ pub(super) async fn run_room_service(
                     own.presence = presence;
                     presence_needs_retry = send_own_presence(&own, &peers);
                     let _ = events.send(Event::Members(room_members(&own, &peers)));
+                }
+                Some(Command::SetAvatar(avatar)) => {
+                    let digest = avatar.as_ref().map(ProfileAvatar::digest);
+                    if own.presence.avatar_digest != digest {
+                        own_avatar = avatar;
+                        own.presence.avatar_digest = digest;
+                        presence_needs_retry = send_own_presence(&own, &peers);
+                        let _ = events.send(Event::Members(room_members(&own, &peers)));
+                    }
+                }
+                Some(Command::FetchAvatar { peer, digest }) => {
+                    if let Some((member, _, sender)) = peers.get(&peer)
+                        && member.presence.avatar_digest == Some(digest)
+                    {
+                        let _ = sender.try_send(RoomMessage::RequestAvatar(digest));
+                    }
                 }
                 Some(Command::Contact(address)) => {
                     own.contact = Some(address.clone());
@@ -794,6 +813,20 @@ pub(super) async fn run_room_service(
                         member.presence = presence;
                     }
                     let _ = events.send(Event::Members(room_members(&own, &peers)));
+                }
+                InternalRoomEvent::Received(id, _, RoomMessage::RequestAvatar(digest)) => {
+                    if let Some((_, _, sender)) = peers.get(&id)
+                        && let Some(avatar) = own_avatar.as_ref().filter(|avatar| avatar.digest() == digest)
+                    {
+                        let _ = sender.try_send(RoomMessage::Avatar(avatar.clone()));
+                    }
+                }
+                InternalRoomEvent::Received(id, _, RoomMessage::Avatar(avatar)) => {
+                    if peers.get(&id).is_some_and(|(member, _, _)| {
+                        member.presence.avatar_digest == Some(avatar.digest())
+                    }) {
+                        let _ = events.send(Event::Avatar { peer: id, avatar });
+                    }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::Contact(address)) => {
                     if let Some((member, _, _)) = peers.get_mut(&id) {

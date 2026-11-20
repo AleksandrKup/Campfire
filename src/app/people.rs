@@ -135,7 +135,7 @@ impl Campfire {
                         let id = member.address.id.to_string();
                         let pending_friend = self.has_pending_friend(&id);
                         let member_row = interface.horizontal(|interface| {
-                            controls::avatar(
+                            self.room.avatars.show(
                                 interface,
                                 &member.name,
                                 &id,
@@ -303,7 +303,7 @@ impl Campfire {
                     let presence = self.friend_presences.get(&friend_id).cloned().unwrap_or_default();
                     egui::Frame::new().inner_margin(12).show(interface, |interface| {
                         interface.horizontal(|interface| {
-                            self.friend_avatars.show(interface, &friend.name, &friend_id);
+                            self.friend_avatars.show(interface, &friend.name, &friend_id, 42.0, false);
                             interface.vertical(|interface| {
                                 if crate::ui::profile_card::name_button(interface, &friend.name) {
                                     self.profile_card = Some(crate::ui::profile_card::ProfileCard::new(

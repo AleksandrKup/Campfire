@@ -430,7 +430,7 @@ pub struct Campfire {
     attachment_picker: attachment_picker::AttachmentPicker,
     profile_card: Option<crate::ui::profile_card::ProfileCard>,
     avatar_editor: profile_avatar::AvatarEditor,
-    friend_avatars: profile_avatar::FriendAvatars,
+    friend_avatars: profile_avatar::AvatarCache,
     room_dialog: bool,
     room_entry: RoomEntry,
     invalid_room_invite: bool,

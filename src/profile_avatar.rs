@@ -93,6 +93,16 @@ impl ProfileAvatar {
     pub(crate) fn rgba(&self) -> Option<RgbaImage> {
         decode_png(&self.png)
     }
+
+    #[cfg(test)]
+    pub(crate) fn solid_for_test(color: [u8; 4]) -> Self {
+        let pixels = RgbaImage::from_pixel(SIDE, SIDE, image::Rgba(color));
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(pixels.as_raw(), SIDE, SIDE, ExtendedColorType::Rgba8)
+            .unwrap();
+        Self::from_png(png).unwrap()
+    }
 }
 
 fn decode_png(bytes: &[u8]) -> Option<RgbaImage> {

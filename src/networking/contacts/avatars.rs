@@ -15,19 +15,17 @@ pub(super) fn fetch(
     events: mpsc::Sender<Event>,
 ) {
     tokio::spawn(async move {
-        let avatar = tokio::time::timeout(
+        if let Ok(Ok(Some(avatar))) = tokio::time::timeout(
             Duration::from_secs(4),
             fetch_on_connection(&endpoint, &friend, digest),
         )
         .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten();
-        let _ = events.send(Event::Avatar {
-            id: friend.address.id.to_string(),
-            digest,
-            avatar,
-        });
+        {
+            let _ = events.send(Event::Avatar {
+                id: friend.address.id.to_string(),
+                avatar,
+            });
+        }
     });
 }
 

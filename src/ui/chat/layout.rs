@@ -1,8 +1,5 @@
 use super::formatting;
-use crate::{
-    networking::room::ChatMessage,
-    ui::{controls, theme},
-};
+use crate::{networking::room::ChatMessage, ui::theme};
 use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +33,7 @@ pub fn show_message(
     message: &ChatMessage,
     can_reply: bool,
     mention_names: &std::collections::HashMap<String, String>,
+    draw_avatar: impl FnOnce(&mut egui::Ui),
     draw_attachments: impl FnOnce(&mut egui::Ui),
 ) -> bool {
     let mut time = crate::ui::message_time::format_message_time(
@@ -59,7 +57,7 @@ pub fn show_message(
     match density {
         ChatDensity::Comfortable => {
             interface.horizontal_top(|interface| {
-                controls::avatar(interface, &message.name, &message.author, 36.0, false);
+                draw_avatar(interface);
                 interface.vertical(|interface| {
                     interface.horizontal_wrapped(|interface| {
                         reply_requested = header(interface, &message.name, &time, can_reply);
