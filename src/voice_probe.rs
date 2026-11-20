@@ -13,6 +13,7 @@ use std::{
 
 mod host;
 mod link;
+mod metrics;
 
 struct OutputCapture {
     stop: Arc<AtomicBool>,
@@ -252,6 +253,7 @@ fn run_peer() -> Result<()> {
             _ => {}
         }
     };
+    let peer_connected_at = Instant::now();
     let packets = audio::probe_tone_packets();
     let mut session = if role == "initiator" {
         Some(
@@ -275,22 +277,30 @@ fn run_peer() -> Result<()> {
         let packets = packets.clone();
         let submitted = submitted.clone();
         Some(std::thread::spawn(move || {
+            let mut maximum_queue_wait = Duration::ZERO;
             for (sequence, packet) in packets.into_iter().enumerate() {
                 std::thread::sleep(
                     (started + crate::media::voice_codec::FRAME_DURATION * sequence as u32)
                         .saturating_duration_since(Instant::now()),
                 );
-                let _ = submitted[sequence].set(Instant::now());
-                if sender.blocking_send(packet).is_err() {
+                let queued_at = Instant::now();
+                let _ = submitted[sequence].set(queued_at);
+                let sent = sender.blocking_send(packet);
+                maximum_queue_wait = maximum_queue_wait.max(queued_at.elapsed());
+                if sent.is_err() {
                     break;
                 }
             }
+            maximum_queue_wait
         }))
     } else {
         None
     };
     let mut received = HashSet::new();
     let mut roundtrip_ms = Vec::new();
+    let mut arrivals = metrics::PacketArrivals::default();
+    let mut maximum_echo_queue_wait = Duration::ZERO;
+    let mut echo_processing_ms = Vec::new();
     let mut measuring = role == "initiator";
     let measurement_window = Duration::from_secs(10);
     let mut deadline = started
@@ -301,6 +311,7 @@ fn run_peer() -> Result<()> {
         };
     while Instant::now() < deadline && received.len() < packets.len() {
         if let Ok((from, bytes)) = handle.audio_events.recv_timeout(Duration::from_millis(100)) {
+            let received_at = Instant::now();
             if from != peer {
                 continue;
             }
@@ -329,6 +340,7 @@ fn run_peer() -> Result<()> {
                 ensure!(bytes == expected, "Echo header mismatch");
             }
             if received.insert(sequence) {
+                arrivals.observe(received_at);
                 if role == "initiator" {
                     let sent_at = submitted[sequence]
                         .get()
@@ -337,22 +349,33 @@ fn run_peer() -> Result<()> {
                 }
                 output.receive(peer.clone(), &bytes);
                 if role == "responder" {
+                    let queued_at = Instant::now();
                     handle.audio.blocking_send(bytes)?;
+                    maximum_echo_queue_wait = maximum_echo_queue_wait.max(queued_at.elapsed());
+                    echo_processing_ms.push(metrics::milliseconds(received_at.elapsed()));
                 }
             }
         }
     }
-    if let Some(thread) = send_thread {
-        thread
-            .join()
-            .map_err(|_| anyhow::anyhow!("Sender panicked"))?;
-    }
+    let maximum_queue_wait = if let Some(thread) = send_thread {
+        Some(
+            thread
+                .join()
+                .map_err(|_| anyhow::anyhow!("Sender panicked"))?,
+        )
+    } else {
+        (!received.is_empty()).then_some(maximum_echo_queue_wait)
+    };
     std::thread::sleep(Duration::from_millis(750));
     let samples = loopback.finish()?;
     let (score, rms) = tone_score(&samples);
     roundtrip_ms.sort_by(f64::total_cmp);
     let p50 = roundtrip_ms.get(roundtrip_ms.len() / 2).copied();
     let p95 = roundtrip_ms.get(roundtrip_ms.len() * 95 / 100).copied();
+    echo_processing_ms.sort_by(f64::total_cmp);
+    let echo_processing_p95 = echo_processing_ms
+        .get(echo_processing_ms.len() * 95 / 100)
+        .copied();
     let validation = (|| -> Result<()> {
         ensure!(received.len() >= 95, "Too many missing voice packets");
         ensure!(
@@ -379,6 +402,12 @@ fn run_peer() -> Result<()> {
         "tone_score": score,
         "rms": rms,
         "path_ready_ms": readiness.map(|elapsed| elapsed.as_secs_f64() * 1000.0),
+        "first_packet_since_peer_ms": arrivals.first_since(peer_connected_at),
+        "receive_span_ms": arrivals.span(),
+        "largest_receive_gap_ms": arrivals.largest_gap(),
+        "send_queue_wait_max_ms": maximum_queue_wait.map(metrics::milliseconds),
+        "responder_echo_processing_p95_ms": echo_processing_p95,
+        "quic_path_samples": metrics::quic_samples(&handle.events, &peer, peer_connected_at),
         "roundtrip_p50_ms": p50,
         "roundtrip_p95_ms": p95,
         "microphone_opened": false
