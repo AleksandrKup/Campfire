@@ -5,6 +5,7 @@ use std::{
     ffi::{CStr, c_char, c_void},
     mem::ManuallyDrop,
     num::NonZeroUsize,
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::Graphics::{Direct3D11::*, Dxgi::Common::*},
@@ -74,6 +75,7 @@ struct VideoProcessor {
     processor: ID3D11VideoProcessor,
     output: ID3D11Texture2D,
     output_view: ID3D11VideoProcessorOutputView,
+    completion: ID3D11Query,
 }
 
 impl VideoProcessor {
@@ -130,6 +132,16 @@ impl VideoProcessor {
                 DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
             );
         }
+        let mut completion = None;
+        unsafe {
+            device.CreateQuery(
+                &D3D11_QUERY_DESC {
+                    Query: D3D11_QUERY_EVENT,
+                    MiscFlags: 0,
+                },
+                Some(&mut completion),
+            )?;
+        }
         Ok(Self {
             size,
             device,
@@ -140,6 +152,7 @@ impl VideoProcessor {
             processor,
             output,
             output_view: output_view.context("D3D11 did not create the video output view")?,
+            completion: completion.context("D3D11 did not create a conversion completion query")?,
         })
     }
 
@@ -179,11 +192,35 @@ impl VideoProcessor {
             );
             ManuallyDrop::drop(&mut stream.pInputSurface);
             result.context("Converting the D3D11 video texture")?;
-            // Submit the shared-texture write before WGL takes ownership.
-            // The interop lock synchronizes completion, not an unsubmitted batch.
+            // Video processing can finish after WGL has accepted the resource.
+            // Publish the write and confirm completion without downloading pixels.
+            self.device_context.End(&self.completion);
             self.device_context.Flush();
         }
-        Ok(())
+        self.wait_for_conversion()
+    }
+
+    fn wait_for_conversion(&self) -> Result<()> {
+        let started = Instant::now();
+        loop {
+            let mut completed = 0u32;
+            unsafe {
+                self.device_context.GetData(
+                    &self.completion,
+                    Some((&mut completed as *mut u32).cast()),
+                    std::mem::size_of::<u32>() as u32,
+                    D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+                )?;
+            }
+            if completed != 0 {
+                return Ok(());
+            }
+            ensure!(
+                started.elapsed() < Duration::from_millis(100),
+                "GPU не завершил подготовку видеокадра за 100 мс"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
