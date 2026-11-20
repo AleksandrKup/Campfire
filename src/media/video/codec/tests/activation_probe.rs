@@ -58,6 +58,62 @@ fn bare_media_foundation_encoder_activation_handle_counts() -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires a hardware H.264 Media Foundation encoder"]
+fn release_media_foundation_between_encoder_activations() -> Result<()> {
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+    let _com = ComApartment;
+    measure_platform_cycles(media_foundation_cycle)
+}
+
+#[test]
+#[ignore = "requires a hardware H.264 Media Foundation encoder"]
+fn release_com_and_media_foundation_between_encoder_activations() -> Result<()> {
+    measure_platform_cycles(|activate_encoder| {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        let _com = ComApartment;
+        media_foundation_cycle(activate_encoder)
+    })
+}
+
+fn media_foundation_cycle(activate_encoder: bool) -> Result<()> {
+    unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL)? };
+    let activation_result = if activate_encoder {
+        activate_and_release_encoder(EncoderShutdown::Activation)
+    } else {
+        Ok(())
+    };
+    let shutdown_result = unsafe { MFShutdown() };
+    activation_result?;
+    shutdown_result.context("MFShutdown failed")
+}
+
+fn measure_platform_cycles(mut cycle: impl FnMut(bool) -> Result<()>) -> Result<()> {
+    let settle_time = Duration::from_millis(250);
+    for _ in 0..2 {
+        cycle(true)?;
+        thread::sleep(settle_time);
+    }
+    for activate_encoder in [false, true, false, true] {
+        let before = process_handles()?;
+        let mut samples = Vec::with_capacity(6);
+        let mut after = before;
+        for _ in 0..6 {
+            cycle(activate_encoder)?;
+            thread::sleep(settle_time);
+            after = process_handles()?;
+            samples.push(after);
+        }
+        thread::sleep(Duration::from_secs(1));
+        let settled = process_handles()?;
+        let difference = i64::from(after) - i64::from(before);
+        println!(
+            "MF_SCOPE_HANDLES encoder={activate_encoder} {before} -> {samples:?}, delta {difference:+}, settled {settled}"
+        );
+    }
+    Ok(())
+}
+
 fn activate_and_release_encoder(shutdown: EncoderShutdown) -> Result<()> {
     let input = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
