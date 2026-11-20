@@ -7,12 +7,15 @@ $fixtureRoot = Join-Path (Split-Path -Parent $commonGit) 'target/ui-fixtures/slo
 $fixtureRoot = Join-Path $fixtureRoot ([guid]::NewGuid().ToString('N'))
 $source = Get-CampfireBuildSource $projectRoot
 
-function Invoke-BuildGuardCase([string]$Name, [bool]$SameProject, [bool]$ValidManifest, [int]$ExpectedBuilds, [int]$ExpectedCleans, [int]$ExpectedCopies) {
+function Invoke-BuildGuardCase([string]$Name, [bool]$SameProject, [bool]$ValidManifest, [int]$ExpectedBuilds, [int]$ExpectedCleans, [int]$ExpectedCopies, [string]$RunnerState = 'same') {
     $caseRoot = Join-Path $fixtureRoot $Name
     New-Item -ItemType Directory -Path $caseRoot -Force | Out-Null
     [IO.File]::WriteAllText((Join-Path $caseRoot 'CACHEDIR.TAG'), 'mock Cargo target; no native Cargo is executed')
     $stamp = @{schema_version=1;project=$(if ($SameProject) {$projectRoot} else {'different-worktree'});source=$source}
     [IO.File]::WriteAllText((Join-Path $caseRoot 'campfire-release-source.json'), ($stamp | ConvertTo-Json -Depth 4))
+    $packageStamp = @{project=$(if ($RunnerState -eq 'other') {'different-test-worktree'} else {$projectRoot});head=$source.Revision;profile='release'}
+    $packageJson = if ($RunnerState -eq 'corrupt') {'interrupted cache metadata'} else {$packageStamp | ConvertTo-Json}
+    [IO.File]::WriteAllText((Join-Path $caseRoot 'campfire-test-source.json'), $packageJson)
     $manifest = @{
         schema_version=1;application='Campfire';profile='release'
         git_revision=$(if ($ValidManifest) {$source.Revision} else {'0' * 40})
@@ -56,6 +59,8 @@ function Invoke-BuildGuardCase([string]$Name, [bool]$SameProject, [bool]$ValidMa
 Invoke-BuildGuardCase 'unchanged-verified-source' $true $true 1 0 1
 Invoke-BuildGuardCase 'stale-cache-retries-once' $true $false 2 1 0
 Invoke-BuildGuardCase 'changed-worktree-cleans-first' $false $false 1 1 0
+Invoke-BuildGuardCase 'runner-switched-the-package' $true $true 1 1 1 'other'
+Invoke-BuildGuardCase 'interrupted-source-marker' $true $true 1 1 1 'corrupt'
 
 $changed = [pscustomobject]@{Revision=$source.Revision;Modified=$source.Modified;Changes='changed';LockHash=$source.LockHash}
 $rejected = $false

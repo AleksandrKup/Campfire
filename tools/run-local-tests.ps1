@@ -37,7 +37,10 @@ try {
     $env:CAMPFIRE_TEST_PROFILE = $FixtureName
     $head = (git rev-parse HEAD).Trim()
     $stampPath = Join-Path $buildTarget 'campfire-test-source.json'
-    $stamp = if (Test-Path -LiteralPath $stampPath) { Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json } else { $null }
+    $stamp = $null
+    if (Test-Path -LiteralPath $stampPath) {
+        try { $stamp = Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json } catch { $stamp = $null }
+    }
     if (-not $stamp -or $stamp.project -ne $projectRoot -or $stamp.head -ne $head -or $stamp.profile -ne $BuildProfile) {
         . (Join-Path $PSScriptRoot 'test-runner-build.ps1')
         Clear-CampfireTestPackage $buildTarget $BuildProfile
