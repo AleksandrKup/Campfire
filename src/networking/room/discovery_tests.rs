@@ -293,7 +293,8 @@ fn surviving_mesh_recovers_one_dropped_edge_without_restarting_members() {
         &participants[0],
         "Третий участник остался доступен",
     );
-    super::tests::join_fixture_voice(&participants.iter().collect::<Vec<_>>());
+    // Voice membership survives reconnection; selecting an unchanged channel
+    // emits no new roster, so retain the existing route and verify actual packets.
     let packet = crate::media::voice_codec::VoiceEncoder::new()
         .unwrap()
         .encode(
