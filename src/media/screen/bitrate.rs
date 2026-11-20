@@ -7,6 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+mod fixture;
+
 const SAMPLE_PERIOD: Duration = Duration::from_millis(250);
 const REDUCTION_INTERVAL: Duration = Duration::from_secs(1);
 const CLEAR_SAMPLES: u8 = 20;
