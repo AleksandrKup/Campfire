@@ -1,7 +1,9 @@
 pub(crate) mod avatar;
+pub(crate) mod campfire;
 pub(crate) mod chat;
 pub(crate) mod connection_status;
 pub(crate) mod controls;
+pub(crate) mod dialog;
 pub(crate) mod file_transfer;
 pub(crate) mod friend_views;
 pub(crate) mod fullscreen_controls;

@@ -471,7 +471,7 @@ impl Campfire {
             return;
         };
         let available = self.request_peer_available(&request) && self.contact_address.is_some();
-        let dialog = egui::Modal::new(egui::Id::new("saved_friend_request")).show(context, |interface| {
+        let dialog = crate::ui::dialog::modal(egui::Id::new("saved_friend_request")).show(context, |interface| {
                 interface.set_width(420.0);
                 interface.heading("Заявка в друзья");
                 interface.label(format!("{} хочет добавить тебя в друзья", request.profile.name));

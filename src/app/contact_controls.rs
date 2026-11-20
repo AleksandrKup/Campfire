@@ -112,7 +112,7 @@ impl Campfire {
             return;
         };
         let name = friend.name.clone();
-        let dialog = egui::Modal::new(egui::Id::new("contact_removal_confirmation"))
+        let dialog = crate::ui::dialog::modal(egui::Id::new("contact_removal_confirmation"))
             .show(context, |interface| {
                 interface.set_width(460.0);
                 interface.heading(if block { "Заблокировать контакт?" } else { "Удалить из друзей?" });

@@ -1,8 +1,5 @@
-use crate::ui::theme::{
-    accent_color, background_color, border_color, muted_text_color, rail_color, sidebar_color,
-    surface_color,
-};
-use eframe::egui::{self, Color32, RichText, Stroke};
+use crate::ui::theme::{accent_color, muted_text_color, rail_color, sidebar_color, surface_color};
+use eframe::egui::{self, Color32, RichText};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum SettingsPage {
@@ -35,14 +32,9 @@ pub fn show(
     let width = (available.x - 40.0).clamp(560.0, 856.0);
     let body_height = (available.y - 150.0).clamp(270.0, 502.0);
     let navigation_width = 166.0;
-    let modal = egui::Modal::new(egui::Id::new("campfire_settings"))
+    let modal = crate::ui::dialog::modal(egui::Id::new("campfire_settings"))
         .backdrop_color(Color32::from_black_alpha(156))
-        .frame(
-            egui::Frame::new()
-                .corner_radius(16)
-                .fill(background_color())
-                .stroke(Stroke::new(1.0, border_color())),
-        )
+        .frame(crate::ui::dialog::frame(0))
         .show(context, |interface| {
             interface.set_width(width);
             interface.spacing_mut().item_spacing.y = 0.0;

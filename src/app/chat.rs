@@ -318,6 +318,7 @@ impl Campfire {
         let had_scroll_target = self.chat.message_scroll_target.is_some();
         let scroll = egui::ScrollArea::vertical()
             .id_salt(("room_messages", self.chat.history_room.as_deref(), channel))
+            .min_scrolled_height(0.0)
             .stick_to_bottom(self.chat.message_scroll_target.is_none())
             .auto_shrink([false, false])
             .show(interface, |interface| {

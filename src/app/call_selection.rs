@@ -105,7 +105,7 @@ impl Campfire {
         let mut open = true;
         let mut submitted = false;
         let mut private_submission = None;
-        egui::Window::new("Кому позвонить")
+        crate::ui::dialog::window(context, "Кому позвонить")
             .id(egui::Id::new("call_recipient_selection"))
             .open(&mut open).collapsible(false).default_width(420.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])

@@ -139,7 +139,7 @@ impl FileDrop {
         let mut open = true;
         let mut send = false;
         let mut cancel = context.input(|input| input.key_pressed(egui::Key::Escape));
-        egui::Window::new("Отправка файлов")
+        crate::ui::dialog::window(context, "Отправка файлов")
             .open(&mut open)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(450.0)

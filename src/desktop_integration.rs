@@ -3,8 +3,7 @@ use std::{path::PathBuf, sync::mpsc};
 use windows::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT,
-            WPARAM,
+            CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
         },
         System::Threading::CreateMutexW,
         UI::{
@@ -23,6 +22,7 @@ use windows::{
 const SUBCLASS_ID: usize = 0x43414D50;
 #[cfg(test)]
 mod notification_tests;
+mod tray_menu;
 const TRAY_MESSAGE: u32 = WM_APP + 71;
 const STARTUP_LINK: &str = "Campfire.lnk";
 #[cfg(not(test))]
@@ -178,6 +178,13 @@ impl DesktopIntegration {
         self.receiver.try_iter().collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn show_fixture_menu(&self) {
+        unsafe {
+            show_menu(self.window, &self.state);
+        }
+    }
+
     pub(crate) fn is_focused(&self) -> bool {
         unsafe { GetForegroundWindow() == self.window }
     }
@@ -233,6 +240,9 @@ unsafe extern "system" fn window_callback(
 ) -> LRESULT {
     // The owning DesktopIntegration keeps this allocation alive until removal.
     let state = unsafe { &*(reference as *const CallbackState) };
+    if let Some(result) = unsafe { tray_menu::handle_message(message, parameter, &state.context) } {
+        return result;
+    }
     if message == state.activation {
         state.send(DesktopAction::Show);
         return LRESULT(0);
@@ -255,41 +265,11 @@ unsafe extern "system" fn window_callback(
     unsafe { DefSubclassProc(window, message, word, parameter) }
 }
 unsafe fn show_menu(window: HWND, state: &CallbackState) {
-    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-        return;
-    };
-    unsafe {
-        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Открыть Campfire"));
-        let checked = if startup_enabled() {
-            MF_CHECKED
-        } else {
-            MF_UNCHECKED
-        };
-        let _ = AppendMenuW(menu, MF_STRING | checked, 3, w!("Запускать с Windows"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, 2, w!("Выйти из Campfire"));
-        let mut point = POINT::default();
-        let _ = GetCursorPos(&mut point);
-        let _ = SetForegroundWindow(window);
-        let selected = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-            point.x,
-            point.y,
-            None,
-            window,
-            None,
-        );
-        let _ = DestroyMenu(menu);
-        let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
-        match selected.0 {
-            1 => state.send(DesktopAction::Show),
-            2 => state.send(DesktopAction::Exit),
-            3 => state.send(DesktopAction::ToggleStartup),
-            _ => {}
-        }
+    if let Some(action) = unsafe { tray_menu::show(window, &state.context) } {
+        state.send(action);
     }
 }
+
 fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     value.encode_wide().chain(Some(0)).collect()

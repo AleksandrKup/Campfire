@@ -240,19 +240,57 @@ pub fn avatar_at(
     );
 }
 pub fn badge(painter: &egui::Painter, rect: egui::Rect, text: &str, color: Color32) {
+    if !rect.is_positive() {
+        return;
+    }
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
     painter.rect_filled(rect, 4.0, color);
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        text,
+    let mut layout = egui::text::LayoutJob::simple(
+        text.to_owned(),
         egui::FontId::proportional(11.0),
         Color32::WHITE,
+        (rect.width() - 8.0).max(1.0),
     );
+    layout.wrap.max_rows = 1;
+    layout.wrap.break_anywhere = true;
+    let text = painter.layout_job(layout);
+    painter.galley(rect.center() - text.size() * 0.5, text, Color32::WHITE);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_tile_names_stay_inside_their_badges() {
+        let context = egui::Context::default();
+        for width in [24.0, 70.0, 160.0, 250.0] {
+            let rectangle =
+                egui::Rect::from_min_size(egui::pos2(40.0, 50.0), egui::vec2(width, 23.0));
+            let mut output = context.run_ui(egui::RawInput::default(), |interface| {
+                badge(
+                    interface.painter(),
+                    rectangle,
+                    &"ОченьДлинноеИмяУчастникаБезПробелов".repeat(4),
+                    Color32::BLACK,
+                );
+            });
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::epaint::Shape::Text(text) => Some((shape.clip_rect, text)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels.len(), 1);
+            let (clip_rectangle, text) = labels[0];
+            assert!(rectangle.contains_rect(clip_rectangle));
+            assert_eq!(text.galley.rows.len(), 1);
+            assert!(text.galley.size().x <= width);
+            output.textures_delta.clear();
+        }
+    }
 
     #[test]
     fn clicking_a_channel_name_activates_the_whole_row() {

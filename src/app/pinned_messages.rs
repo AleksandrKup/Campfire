@@ -74,13 +74,8 @@ impl Campfire {
         };
         let mut close = false;
         let mention_names = self.mention_names();
-        let modal = egui::Modal::new(egui::Id::new("pinned_messages"))
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::background_color())
-                    .corner_radius(14)
-                    .inner_margin(20),
-            )
+        let modal = crate::ui::dialog::modal(egui::Id::new("pinned_messages"))
+            .frame(crate::ui::dialog::frame(20))
             .show(context, |interface| {
                 interface.set_width((context.content_rect().width() - 70.0).clamp(250.0, 620.0));
                 interface.heading("Закреплённые сообщения");

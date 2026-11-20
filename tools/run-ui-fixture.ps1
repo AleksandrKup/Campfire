@@ -3,11 +3,12 @@ param(
     [ValidateSet(1, 2)][int]$Slot = 1,
     [string]$TargetDirectory,
     [ValidateSet('debug', 'release')][string]$BuildProfile = 'debug',
-    [ValidateSet('standard', 'attachments', 'gallery', 'admission', 'invitations', 'tiles', 'history', 'import', 'people', 'retention', 'unread', 'message-changes', 'reactions', 'global-keys', 'storage', 'stream-window', 'overlay')][string]$Scenario = 'standard',
+    [ValidateSet('standard', 'layout', 'attachments', 'gallery', 'admission', 'invitations', 'tiles', 'history', 'import', 'people', 'retention', 'unread', 'message-changes', 'reactions', 'global-keys', 'storage', 'stream-window', 'overlay')][string]$Scenario = 'standard',
     [switch]$Wait
 )
 $ErrorActionPreference = 'Stop'
 $testName = switch ($Scenario) {
+    'layout' { 'app::layout_fixture::responsive_interface_layout_ui_fixture' }
     'attachments' { 'attachment_fixture::attachment_controls_ui_fixture' }
     'gallery' { 'attachment_fixture::attachments_gallery_ui_fixture' }
     'admission' { 'app::tests::admission_controls_ui_fixture' }

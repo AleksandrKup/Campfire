@@ -1,7 +1,7 @@
 use super::{Action, Campfire, RoomEntry, SavedRoom};
 use crate::networking::room::{self, Invite, Member, Presence, RoomHandle};
 use crate::ui::controls;
-use crate::ui::theme::{self, accent_color, danger_color, muted_text_color, surface_color};
+use crate::ui::theme::{self, accent_color, danger_color, muted_text_color};
 use eframe::egui::{self, Color32, RichText};
 use std::{
     collections::{HashMap, HashSet},
@@ -118,7 +118,7 @@ impl Campfire {
         };
         let request_id = request_id.clone();
         let decision =
-            egui::Modal::new(egui::Id::new("room_admission")).show(context, |interface| {
+            crate::ui::dialog::modal(egui::Id::new("room_admission")).show(context, |interface| {
                 interface.set_width(430.0);
                 interface.heading("Запрос на вход в комнату");
                 interface.label(format!("{} хочет присоединиться", member.name));
@@ -208,14 +208,9 @@ impl Campfire {
     }
 
     pub(super) fn draw_room_entry(&mut self, context: &egui::Context) {
-        let modal = egui::Modal::new(egui::Id::new("room_entry"))
+        let modal = crate::ui::dialog::modal(egui::Id::new("room_entry"))
             .backdrop_color(Color32::from_black_alpha(156))
-            .frame(
-                egui::Frame::new()
-                    .fill(surface_color())
-                    .corner_radius(16)
-                    .inner_margin(24),
-            )
+            .frame(crate::ui::dialog::frame(20))
             .show(context, |interface| {
                 interface.set_width(424.0);
                 interface.spacing_mut().item_spacing.y = 12.0;

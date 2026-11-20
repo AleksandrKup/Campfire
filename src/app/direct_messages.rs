@@ -199,7 +199,7 @@ impl Campfire {
         let commands = &self.contacts.commands;
         let timezone = jiff::tz::TimeZone::system();
         let mut at_bottom = false;
-        let window = egui::Window::new(format!("Переписка с {}", friend.name))
+        let window = crate::ui::dialog::window(context, format!("Переписка с {}", friend.name))
             .id(egui::Id::new(("direct_chat", conversation.contact)))
             .open(&mut open)
             .default_width(480.0)
