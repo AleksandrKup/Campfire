@@ -1,5 +1,6 @@
 use super::{Action, Campfire, RoomEntry};
 use crate::ui::controls::{self, Icon};
+use crate::ui::keyboard::{self, Panel, menu};
 use crate::ui::theme::{
     accent_color, danger_color, muted_text_color, rail_color, sidebar_color, surface_color,
     text_color,
@@ -8,22 +9,27 @@ use eframe::egui::{self, RichText, Vec2};
 use std::time::Instant;
 
 impl Campfire {
-    pub(super) fn draw_room_rail(&mut self, interface: &mut egui::Ui) {
+    pub(super) fn draw_room_rail(&mut self, interface: &mut egui::Ui) -> egui::Rect {
+        let talk = self.active_talk_shortcut();
         egui::Panel::left("rail")
             .exact_size(64.0)
             .frame(egui::Frame::new().fill(rail_color()).inner_margin(8))
             .show(interface, |interface| {
                 interface.add_space(4.0);
-                if interface
+                let home = interface
                     .add(
                         egui::Button::image(
                             egui::Image::new(&self.brand).fit_to_exact_size(Vec2::splat(46.0)),
                         )
                         .frame(false),
                     )
-                    .on_hover_text("Campfire")
-                    .clicked()
-                {
+                    .on_hover_text("Campfire");
+                home.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, home.enabled(), "Campfire")
+                });
+                Panel::Rooms.anchor(&home);
+                keyboard::focus_outline(interface, &home, 12.0, accent_color());
+                if home.clicked() {
                     self.voice_page = false;
                     self.friends_page = true;
                 }
@@ -54,6 +60,20 @@ impl Campfire {
                             surface_color()
                         },
                     );
+                    keyboard::focus_outline(
+                        interface,
+                        &response,
+                        12.0,
+                        if active { rail_color() } else { accent_color() },
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::SelectableLabel,
+                            response.enabled(),
+                            active,
+                            room.name,
+                        )
+                    });
                     interface.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
@@ -98,7 +118,7 @@ impl Campfire {
                             text_color(),
                         );
                     }
-                    response.context_menu(|interface| {
+                    menu::on_widget(&response, talk, |interface| {
                         if unread > 0 && interface.button("Отметить прочитанным").clicked()
                         {
                             self.actions.push(Action::MarkRoomRead(room.id.into()));
@@ -137,7 +157,9 @@ impl Campfire {
                 {
                     self.room_dialog = true;
                 }
-            });
+            })
+            .response
+            .rect
     }
 
     pub(super) fn resize_sidebar(
@@ -167,8 +189,19 @@ impl Campfire {
                 egui::Sense::click_and_drag(),
             )
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-            .on_hover_text("Потяни для изменения ширины. Двойной щелчок — стандартная ширина.");
-        if response.hovered() || response.dragged() {
+            .on_hover_text("Потяни или нажми ← / →. Двойной щелчок или Enter сбрасывает ширину.");
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Slider,
+                response.enabled(),
+                if channels {
+                    "Ширина списка каналов"
+                } else {
+                    "Ширина списка участников"
+                },
+            )
+        });
+        if response.hovered() || response.dragged() || response.has_focus() {
             interface.painter().vline(
                 edge,
                 rectangle.y_range(),
@@ -192,13 +225,39 @@ impl Campfire {
         } else {
             &mut self.settings.panel_widths.members
         };
-        if response.double_clicked() {
+        let minimum = if channels { 190.0 } else { 160.0 };
+        let keyboard_step = if response.has_focus() {
+            interface.memory_mut(|memory| {
+                memory.set_focus_lock_filter(
+                    response.id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        ..Default::default()
+                    },
+                );
+            });
+            interface.input_mut(|input| {
+                let left = input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft);
+                let right = input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight);
+                (i8::from(right) - i8::from(left)) as f32 * if channels { 12.0 } else { -12.0 }
+            })
+        } else {
+            0.0
+        };
+        if response.double_clicked()
+            || (response.clicked() && !response.clicked_by(egui::PointerButton::Primary))
+        {
             *saved = if channels { 250.0 } else { 205.0 };
             self.settings_changed_at = Some(Instant::now());
+        } else if keyboard_step != 0.0 {
+            let width = (saved.min(maximum) + keyboard_step).clamp(minimum, maximum);
+            if *saved != width {
+                *saved = width;
+                self.settings_changed_at = Some(Instant::now());
+            }
         } else if (interface.ctx().is_being_dragged(response.id) || response.drag_stopped())
             && let Some(pointer) = interface.input(|input| input.pointer.interact_pos())
         {
-            let minimum = if channels { 190.0 } else { 160.0 };
             let width = if channels {
                 pointer.x - rectangle.left()
             } else {
@@ -318,10 +377,13 @@ impl Campfire {
                 controls::toolbar_icon(interface, Icon::More, false, false, "Комнаты")
             })
             .inner;
-        egui::Popup::menu(&menu)
-            .width(236.0)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|interface| {
+        Panel::Channels.anchor(&menu);
+        menu::button(
+            &menu,
+            egui::Popup::menu(&menu)
+                .width(236.0)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+            |interface| {
                 interface.label(RichText::new("Комнаты").strong());
                 interface.horizontal(|interface| {
                     for (filter, label) in [
@@ -404,7 +466,8 @@ impl Campfire {
                     self.actions.push(Action::LeaveRoom);
                     interface.close();
                 }
-            });
+            },
+        );
         interface.add_space(9.0);
     }
 }

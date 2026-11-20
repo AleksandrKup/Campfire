@@ -9,6 +9,9 @@ use std::{
 };
 
 pub(super) struct RoomSession {
+    pub(super) private_call: bool,
+    pub(super) pending_private_friends: Vec<String>,
+    pub(super) private_idle_since: Option<Instant>,
     pub(super) invitation_lifetime: room::InvitationLifetime,
     pub(super) admission_requests: Vec<(String, Member)>,
     pub(super) handle: Option<RoomHandle>,
@@ -28,6 +31,9 @@ pub(super) struct RoomSession {
 impl RoomSession {
     pub(super) fn new() -> Self {
         Self {
+            private_call: false,
+            pending_private_friends: Vec::new(),
+            private_idle_since: None,
             invitation_lifetime: room::InvitationLifetime::default(),
             admission_requests: vec![],
             handle: None,
@@ -45,6 +51,9 @@ impl RoomSession {
     }
 
     fn disconnect(&mut self) {
+        self.private_call = false;
+        self.pending_private_friends.clear();
+        self.private_idle_since = None;
         self.admission_requests.clear();
         self.handle.take();
         self.members.clear();
@@ -61,6 +70,9 @@ impl Campfire {
     pub(super) fn remember_invitation(&mut self, invite: &Invite) -> anyhow::Result<()> {
         let code = invite.encode()?;
         self.room.invite_output = code.clone();
+        if invite.private_call_members.is_some() {
+            return Ok(());
+        }
         self.settings.last_invite = code.clone();
         let room = SavedRoom {
             name: self.room.name.clone(),
@@ -141,6 +153,12 @@ impl Campfire {
     }
     pub(super) fn connect(&mut self, invite: Option<Invite>, name: Option<String>) {
         self.leave_room();
+        self.room.private_call = invite
+            .as_ref()
+            .is_some_and(|invite| invite.private_call_members.is_some());
+        if self.room.private_call {
+            self.room.private_idle_since = Some(Instant::now());
+        }
         self.room.pending_name = name;
         self.chat.clear_history();
         self.save_settings();

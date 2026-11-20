@@ -3,7 +3,8 @@ use super::people::voice_volume_controls;
 use super::{Action, Campfire, Tile};
 use crate::call_states::CallPhase;
 use crate::ui::controls::{self, Icon};
-use crate::ui::theme::{danger_color, muted_text_color, success_color, text_color};
+use crate::ui::keyboard::{self, menu};
+use crate::ui::theme::{accent_color, danger_color, muted_text_color, success_color, text_color};
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 
 impl Campfire {
@@ -223,7 +224,8 @@ impl Campfire {
             egui::Id::new(("calltile", &id, is_stream)),
             egui::Sense::click(),
         );
-        response.context_menu(|interface| {
+        let talk = self.active_talk_shortcut();
+        menu::on_widget(&response, talk, |interface| {
             self.call_tile_menu(interface, &tile_key, visible_tiles);
             if !is_stream && !own {
                 interface.separator();
@@ -296,6 +298,25 @@ impl Campfire {
         } else {
             member.name.clone()
         };
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                if is_stream {
+                    egui::WidgetType::Button
+                } else {
+                    egui::WidgetType::Other
+                },
+                response.enabled(),
+                format!(
+                    "{} · {name}",
+                    if is_stream {
+                        "Трансляция"
+                    } else {
+                        "Участник звонка"
+                    }
+                ),
+            )
+        });
+        keyboard::focus_outline(interface, &response, 7.0, accent_color());
         let label = egui::Rect::from_min_size(
             rect.left_bottom() + egui::vec2(8.0, -30.0),
             egui::vec2(
@@ -447,12 +468,12 @@ impl Campfire {
                             interface,
                             Icon::Sound,
                             muted,
-                            "Звук трансляции · правая кнопка для громкости",
+                            "Звук трансляции · громкость по Shift+F10 или правой кнопке",
                         );
                         if button.clicked() {
                             self.actions.push(Action::StreamMute(id.clone()));
                         }
-                        button.context_menu(|interface| {
+                        menu::on_widget(&button, talk, |interface| {
                             let volume =
                                 self.settings.stream_volumes.entry(id.clone()).or_default();
                             if interface.checkbox(&mut volume.muted, "Без звука").changed()
@@ -469,9 +490,13 @@ impl Campfire {
                     },
                 );
             }
-            if response.double_clicked() {
+            let keyboard_activate =
+                response.clicked() && !response.clicked_by(egui::PointerButton::Primary);
+            if response.double_clicked() || keyboard_activate {
                 self.actions.push(if in_window {
                     Action::OpenStreamWindow(id)
+                } else if keyboard_activate && !own && !self.players.contains_key(&id) {
+                    Action::Watch(id)
                 } else {
                     Action::Focus(id)
                 });
@@ -592,6 +617,9 @@ impl Campfire {
                         controls::avatar(interface, &name, &name, 72.0, false);
                         interface.heading(&name);
                         interface.label(format!("Зовёт в «{room}» · {channel}"));
+                        if self.call.in_voice {
+                            interface.label("Принятие завершит текущий голосовой сеанс.");
+                        }
                         interface.add_space(14.0);
                         interface.horizontal(|interface| {
                             if interface

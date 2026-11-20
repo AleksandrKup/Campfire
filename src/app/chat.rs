@@ -1,6 +1,7 @@
 use super::{Action, Campfire};
 use crate::networking::room::{self, ChatMessage, Command};
 use crate::ui::controls::{self, Icon};
+use crate::ui::keyboard::menu;
 use crate::ui::theme::{self, accent_color, background_color, muted_text_color, surface_color};
 use eframe::egui::{self, Color32, RichText};
 use std::time::{Duration, Instant};
@@ -202,6 +203,7 @@ impl Campfire {
     }
 
     pub(super) fn draw_chat(&mut self, interface: &mut egui::Ui) {
+        let talk = self.active_talk_shortcut();
         self.reveal_pending_message_channel();
         let channel = self.chat.channel;
         let mention_names = self.mention_names();
@@ -459,7 +461,8 @@ impl Campfire {
                         ));
                     }
                     if can_reply && !message.is_deleted() {
-                        crate::ui::chat::context_menu::show(interface, &row.response, |interface| {
+                        let menu_id = interface.make_persistent_id(("message_menu", &message.author, &message.id));
+                        menu::over_children(interface, &row.response, menu_id, &format!("Действия с сообщением от {}", message.name), talk, |interface| {
                             let key = crate::chat::MessageKey::from(message);
                             if self.chat.reactions.writable && let Some(room_id) = &self.room.id {
                                 interface.menu_button("Добавить реакцию", |interface| {

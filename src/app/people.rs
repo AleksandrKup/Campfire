@@ -1,5 +1,6 @@
 use super::{Action, Campfire, RoomEntry};
 use crate::ui::controls::{self, Icon};
+use crate::ui::keyboard::{Panel, menu};
 use crate::ui::theme::{muted_text_color, sidebar_color, success_color};
 use eframe::egui::{self, RichText};
 use std::collections::HashMap;
@@ -119,6 +120,7 @@ impl Campfire {
     }
 
     pub(super) fn member_list(&mut self, interface: &mut egui::Ui) -> (egui::Rect, f32) {
+        let talk = self.active_talk_shortcut();
         let maximum =
             crate::ui::panel_widths::PanelWidths::member_maximum(interface.available_width());
         let panel = egui::Panel::right("members")
@@ -127,7 +129,8 @@ impl Campfire {
             .frame(egui::Frame::new().fill(sidebar_color()).inner_margin(12))
             .show(interface, |interface| {
                 interface.add_space(15.0);
-                interface.label(
+                Panel::Members.heading(
+                    interface,
                     RichText::new(format!("Участники · {}", self.room.members.len()))
                         .size(13.0)
                         .color(muted_text_color()),
@@ -214,15 +217,23 @@ impl Campfire {
                             });
                         });
                         if id != self.room.own_id {
-                            member_row.response.context_menu(|interface| {
-                                if voice_volume_controls(
-                                    interface,
-                                    &mut self.settings.voice_volumes,
-                                    &id,
-                                ) {
-                                    self.actions.push(Action::VoiceVolume(id.clone()));
-                                }
-                            });
+                            let menu_id = interface.make_persistent_id(("voice_volume_menu", &id));
+                            menu::over_children(
+                                interface,
+                                &member_row.response,
+                                menu_id,
+                                &format!("Громкость голоса · {}", member.name),
+                                talk,
+                                |interface| {
+                                    if voice_volume_controls(
+                                        interface,
+                                        &mut self.settings.voice_volumes,
+                                        &id,
+                                    ) {
+                                        self.actions.push(Action::VoiceVolume(id.clone()));
+                                    }
+                                },
+                            );
                         }
                         interface.add_space(9.0);
                     }
@@ -311,6 +322,11 @@ impl Campfire {
                             });
                             interface.with_layout(egui::Layout::right_to_left(egui::Align::Center), |interface| {
                                 interface.menu_button("Ещё", |interface| {
+                                    if interface.add_enabled(is_online, egui::Button::new("Приватный звонок")).on_hover_text("Отдельный временный звонок только для приглашённых ключей").clicked() {
+                                        self.actions.push(Action::PrivateCall(vec![friend_id.clone()]));
+                                        interface.close();
+                                    }
+                                    interface.separator();
                                     for (label, block) in [("Удалить из друзей", false), ("Заблокировать", true)] {
                                         if interface.button(label).clicked() {
                                             self.actions.push(Action::ConfirmContactRemoval { id: friend_id.clone(), block });

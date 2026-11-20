@@ -12,6 +12,9 @@ pub(crate) enum Shortcut {
     Search,
     SearchAll,
     SaveEditedMessage,
+    NextPanel,
+    PreviousPanel,
+    ContextMenu,
     Mute,
     Deafen,
     Fullscreen,
@@ -21,11 +24,14 @@ pub(crate) enum Shortcut {
 }
 
 impl Shortcut {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 13] = [
         Self::Settings,
         Self::Search,
         Self::SearchAll,
         Self::SaveEditedMessage,
+        Self::NextPanel,
+        Self::PreviousPanel,
+        Self::ContextMenu,
         Self::Mute,
         Self::Deafen,
         Self::Fullscreen,
@@ -41,6 +47,9 @@ impl Shortcut {
             Self::Search => KeyboardShortcut::new(Modifiers::CTRL, Key::F),
             Self::SearchAll => KeyboardShortcut::new(Modifiers::CTRL | Modifiers::SHIFT, Key::F),
             Self::SaveEditedMessage => KeyboardShortcut::new(Modifiers::CTRL, Key::Enter),
+            Self::NextPanel => KeyboardShortcut::new(Modifiers::NONE, Key::F6),
+            Self::PreviousPanel => KeyboardShortcut::new(Modifiers::SHIFT, Key::F6),
+            Self::ContextMenu => KeyboardShortcut::new(Modifiers::SHIFT, Key::F10),
             Self::Mute => KeyboardShortcut::new(voice_modifiers, Key::M),
             Self::Deafen => KeyboardShortcut::new(voice_modifiers, Key::D),
             Self::Fullscreen => KeyboardShortcut::new(Modifiers::NONE, Key::F11),
@@ -56,6 +65,9 @@ impl Shortcut {
             Self::Search => "Поиск в истории комнаты",
             Self::SearchAll => "Поиск по всем комнатам",
             Self::SaveEditedMessage => "Сохранить изменённое сообщение",
+            Self::NextPanel => "Перейти к следующей панели",
+            Self::PreviousPanel => "Перейти к предыдущей панели",
+            Self::ContextMenu => "Открыть меню действий выбранного элемента",
             Self::Mute => "Включить или выключить микрофон",
             Self::Deafen => "Включить или выключить звук звонка",
             Self::Fullscreen => "Полноэкранный режим",
@@ -70,6 +82,8 @@ impl Shortcut {
             (RIGHT_CONTROL_VIRTUAL_KEY, _) => modifiers.ctrl,
             (key, Self::Search | Self::SearchAll) => key == u16::from(b'F'),
             (key, Self::SaveEditedMessage) => key == 0x0d,
+            (key, Self::NextPanel | Self::PreviousPanel) => key == 0x75,
+            (key, Self::ContextMenu) => key == 0x79,
             (key, Self::Mute) => key == u16::from(b'M'),
             (key, Self::Deafen) => key == u16::from(b'D'),
             (key, Self::ZoomReset) => key == u16::from(b'0'),
@@ -209,6 +223,25 @@ mod tests {
             .push(key_press(Key::F, None, Modifiers::CTRL, false));
         assert!(!Shortcut::SearchAll.take(&mut input, None));
         assert!(Shortcut::Search.take(&mut input, None));
+    }
+
+    #[test]
+    fn panel_navigation_and_menu_respect_push_to_talk_bindings() {
+        for (shortcut, key, modifiers, virtual_key) in [
+            (Shortcut::NextPanel, Key::F6, Modifiers::NONE, 0x75),
+            (Shortcut::PreviousPanel, Key::F6, Modifiers::SHIFT, 0x75),
+            (Shortcut::ContextMenu, Key::F10, Modifiers::SHIFT, 0x79),
+        ] {
+            let mut input = egui::InputState::default();
+            input.focused = true;
+            let talk = TalkShortcut {
+                virtual_key,
+                ..Default::default()
+            };
+            input.events.push(key_press(key, None, modifiers, false));
+            assert!(!shortcut.take(&mut input, Some(talk)));
+            assert!(shortcut.take(&mut input, None));
+        }
     }
 
     fn key_press(key: Key, physical_key: Option<Key>, modifiers: Modifiers, repeat: bool) -> Event {

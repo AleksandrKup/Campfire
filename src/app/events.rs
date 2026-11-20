@@ -128,6 +128,8 @@ impl Campfire {
                 }
                 Event::Ready { mut invite, own_id } => {
                     self.room.own_id = own_id;
+                    self.room.private_call = invite.private_call_members.is_some();
+                    self.room.private_idle_since = self.room.private_call.then(Instant::now);
                     if let Some(address) = &self.contact_address
                         && let Some(handle) = &self.room.handle
                     {
@@ -159,13 +161,20 @@ impl Campfire {
                         .selected_voice_channel(self.room.id.as_deref());
                     if let Some(channel) = self.call.pending_voice_channel.take() {
                         self.call.voice_channel = channel;
-                        if let Some(room_id) = &self.room.id {
+                        if let Some(room_id) = &self.room.id
+                            && !self.room.private_call
+                        {
                             self.settings
                                 .selected_voice_channels
                                 .insert(room_id.clone(), channel);
                             self.settings_changed_at = Some(Instant::now());
                         }
                         if let Err(error) = self.join_voice_channel() {
+                            self.status = error.to_string();
+                        }
+                    }
+                    for friend in std::mem::take(&mut self.room.pending_private_friends) {
+                        if let Err(error) = self.send_friend_invitation(&friend) {
                             self.status = error.to_string();
                         }
                     }
@@ -407,5 +416,6 @@ impl Campfire {
             }
             self.room.presence_tick = Instant::now();
         }
+        self.poll_private_call();
     }
 }
