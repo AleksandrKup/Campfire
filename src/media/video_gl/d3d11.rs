@@ -18,6 +18,11 @@ pub(super) struct NativePresenter {
 }
 
 impl NativePresenter {
+    #[cfg(test)]
+    pub(super) fn presents(&self, frame_id: u64) -> bool {
+        self.last_frame == frame_id
+    }
+
     pub(super) fn new(
         gl: &glow::Context,
         source: &Texture,

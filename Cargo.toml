@@ -20,7 +20,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs"] }
-moq-video = { version = "=0.1.23", default-features = false, features = ["capture"] }
+moq-video = { version = "=0.1.23", default-features = false, features = ["capture", "openh264"] }
 moq-net = "=0.3.23"
 moq-mux = "=0.10.24"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -31,7 +31,7 @@ zeroize = "1"
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 mslnk = "0.1.8"
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_Graphics_Gdi"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_Graphics_Gdi", "Win32_Graphics_Dxgi"] }
 wasapi = "0.27.0"
 windows-registry = "0.6.1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

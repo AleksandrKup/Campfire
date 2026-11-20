@@ -1,4 +1,5 @@
 pub mod progress;
+pub(crate) const DOWNLOAD_LOCK_FILE: &str = ".download.lock";
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tokio::sync::RwLock;

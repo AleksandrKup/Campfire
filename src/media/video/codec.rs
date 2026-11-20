@@ -6,6 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+use super::encoder_options::EncoderMode;
 use super::{EncodedVideoPacket, is_keyframe, validate_dimensions};
 pub struct VideoEncoder {
     inner: encode::Encoder,
@@ -21,6 +22,22 @@ impl VideoEncoder {
         frames_per_second: u32,
         bits_per_second: u64,
     ) -> Result<Self> {
+        Self::with_mode(
+            width,
+            height,
+            frames_per_second,
+            bits_per_second,
+            EncoderMode::Hardware,
+        )
+    }
+
+    pub(crate) fn with_mode(
+        width: u32,
+        height: u32,
+        frames_per_second: u32,
+        bits_per_second: u64,
+        mode: EncoderMode,
+    ) -> Result<Self> {
         validate_dimensions(width, height)?;
         ensure!(
             [30, 60].contains(&frames_per_second),
@@ -28,12 +45,15 @@ impl VideoEncoder {
         );
         let mut config =
             encode::Config::new(width, height, moq_video::Rate::new(frames_per_second, 1)?);
-        config.kind = encode::Kind::Hardware;
+        config.kind = mode.kind();
         config.bitrate = Some(moq_net::bandwidth::Rate::from_bps(bits_per_second));
         config.gop = encode::Gop::Keyframe {
             interval: frames_per_second / 2,
         };
-        let inner = encode::Encoder::new(&config).context("Аппаратный видеокодер недоступен")?;
+        let inner = encode::Encoder::new(&config).with_context(|| format!(
+            "Не удалось запустить {} ({}×{}, {} кадров/с). Выбери другой кодировщик в настройках трансляции; автоматическое переключение отключено",
+            mode.label(), width, height, frames_per_second
+        ))?;
         Ok(Self {
             inner,
             session: rand::random(),
@@ -42,8 +62,16 @@ impl VideoEncoder {
             height,
         })
     }
+    pub(crate) fn backend_name(&self) -> &str {
+        self.inner.name()
+    }
     pub fn encode(&mut self, frame: &Frame) -> Result<Vec<Bytes>> {
-        let output = self.inner.encode(frame)?;
+        let backend = self.inner.name().to_owned();
+        let output = self.inner.encode(frame).with_context(|| {
+            format!(
+                "Ошибка кодировщика {backend}. Можно выбрать другой режим в настройках трансляции"
+            )
+        })?;
         self.pack(output)
     }
     pub(crate) fn set_bitrate(&mut self, bits_per_second: u64) -> Result<()> {

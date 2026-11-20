@@ -85,6 +85,9 @@ impl Campfire {
     }
 
     fn remove_stream_player(&mut self, id: &str) -> bool {
+        if self.is_stream_in_window(id) {
+            self.stream_window = None;
+        }
         let was_playing = self.players.remove(id).is_some();
         self.frames.remove(id);
         if let Some(mut renderer) = self.renderers.remove(id)
@@ -202,6 +205,7 @@ impl Campfire {
             source.clone(),
             handle.screen.clone(),
             ShareQuality {
+                encoder: self.settings.screen_encoder,
                 resolution: self.settings.screen_resolution,
                 frames_per_second: self.settings.screen_frames_per_second,
                 megabits_per_second: self.settings.screen_megabits_per_second,
