@@ -65,6 +65,8 @@ pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
 pub enum Command {
     NetworkChanged,
     #[cfg(test)]
+    InspectFixtureConnections(std::sync::mpsc::Sender<String>),
+    #[cfg(test)]
     DisconnectFixturePeer {
         peer: String,
         completed: std::sync::mpsc::Sender<bool>,

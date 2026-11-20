@@ -7,6 +7,8 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 mod pending;
 mod transport;
+#[cfg(test)]
+use pending::SetupPhase;
 pub(super) use pending::{AttemptId, PendingConnections};
 #[derive(Clone)]
 pub(super) struct Handshake {
@@ -113,6 +115,16 @@ async fn establish_handshake(
     admission: Arc<super::admission::Admission>,
     attempt: Option<AttemptId>,
 ) -> Result<bool> {
+    #[cfg(test)]
+    let progress_attempt = attempt.clone();
+    #[cfg(test)]
+    let progress = |phase| {
+        if let Some(attempt) = &progress_attempt {
+            attempt.enter(phase);
+        }
+    };
+    #[cfg(test)]
+    progress(SetupPhase::ControlStream);
     let (mut send_stream, mut receive_stream) = if outgoing {
         connection.open_bi().await?
     } else {
@@ -138,8 +150,12 @@ async fn establish_handshake(
         }
     };
     if outgoing {
+        #[cfg(test)]
+        progress(SetupPhase::SendHello);
         write_wire(&mut send_stream, &secure_hello(None, None)).await?;
     }
+    #[cfg(test)]
+    progress(SetupPhase::ReceiveHello);
     let remote = read_wire(&mut receive_stream).await?;
     let (invitation, mut member, permit, grant, access_decisions, admission_delegations) =
         match remote {
@@ -251,6 +267,8 @@ async fn establish_handshake(
     }
     member.name = member.name.chars().take(40).collect();
     let granted = {
+        #[cfg(test)]
+        progress(SetupPhase::Admission);
         let decision = tokio::select! {
             decision = admission.authorize(&member, permit.as_ref(), &invitation, &internal) => decision,
             _ = connection.closed() => bail!("Соединение закрыто до подтверждения входа"),
@@ -319,6 +337,8 @@ async fn establish_handshake(
     let id = connection.remote_id().to_string();
     let (sender, mut receiver) = mpsc::channel(128);
     let (accepted, admission) = tokio::sync::oneshot::channel();
+    #[cfg(test)]
+    progress(SetupPhase::ActorQueue);
     internal
         .send(InternalRoomEvent::Connected {
             attempt,
@@ -329,6 +349,8 @@ async fn establish_handshake(
             accepted,
         })
         .await?;
+    #[cfg(test)]
+    progress(SetupPhase::ActorAcceptance);
     if admission.await.is_err() {
         return Ok(false);
     }
