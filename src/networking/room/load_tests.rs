@@ -186,8 +186,9 @@ pub(super) fn run_mesh_scenario(peer_count: usize) {
     std::fs::write(&original, &payload).unwrap();
     handles[0]
         .commands
-        .blocking_send(Command::Offer {
-            path: original.clone(),
+        .blocking_send(Command::OfferFiles {
+            paths: vec![original.clone()],
+            text: String::new(),
             channel: Default::default(),
         })
         .unwrap();
@@ -197,8 +198,11 @@ pub(super) fn run_mesh_scenario(peer_count: usize) {
             .recv_timeout(Duration::from_secs(10))
             .unwrap()
         {
-            Event::Message(message) if message.attachment.is_some() => {
-                break (message.author, message.attachment.unwrap());
+            Event::Message(message) if message.has_files() => {
+                break (
+                    message.author.clone(),
+                    message.files().next().unwrap().clone(),
+                );
             }
             Event::Status(status) => eprintln!("file: {status}"),
             _ => {}

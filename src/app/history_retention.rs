@@ -137,14 +137,16 @@ impl Campfire {
                     self.chat
                         .received_at
                         .insert(crate::chat::MessageKey::from(&message), received_at);
-                    if message.author != self.room.own_id
-                        && let Some(attachment) = &message.attachment
-                        && let Some(path) = crate::networking::files::existing_download(
+                    for attachment in message
+                        .files()
+                        .filter(|_| message.author != self.room.own_id)
+                    {
+                        if let Some(path) = crate::networking::files::existing_download(
                             &self.paths.files,
                             attachment,
-                        )
-                    {
-                        self.chat.downloaded.insert(attachment.id.clone(), path);
+                        ) {
+                            self.chat.downloaded.insert(attachment.id.clone(), path);
+                        }
                     }
                     self.chat.messages.push(message);
                 }

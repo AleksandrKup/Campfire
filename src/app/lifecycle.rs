@@ -318,11 +318,9 @@ impl eframe::App for Campfire {
             {
                 let (queued, unsent) = pending.enqueue(&handle.commands);
                 self.status = if unsent.is_some() {
-                    format!(
-                        "В очередь добавлено файлов: {queued}. Очередь недоступна; оставшиеся файлы можно отправить повторно"
-                    )
+                    "Очередь недоступна. Выбор файлов и подпись оставлены в окне отправки; повторите попытку".into()
                 } else {
-                    format!("В очередь добавлено файлов: {queued}")
+                    format!("Подготовка сообщения: файлов {queued}…")
                 };
                 self.file_drop.pending = unsent;
             } else {

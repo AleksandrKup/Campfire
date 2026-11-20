@@ -35,7 +35,7 @@ pub use invitations::InvitationLifetime;
 use protocol::RoomMessage;
 pub(crate) use protocol::normalized_display_name;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
-const ALPN: &[u8] = b"campfire/room/10";
+const ALPN: &[u8] = b"campfire/room/11";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -57,9 +57,10 @@ pub enum Command {
         media: Option<crate::chat::media::ChatMedia>,
         reply_to: Option<crate::chat::replies::ReplyReference>,
     },
-    Offer {
-        path: PathBuf,
+    OfferFiles {
+        paths: Vec<PathBuf>,
         channel: crate::chat::channels::TextChannel,
+        text: String,
     },
     ChangeMessage(crate::chat::revisions::MessageChange),
     Reaction(crate::chat::reactions::ReactionChange),
@@ -221,10 +222,11 @@ enum InternalRoomEvent {
     Received(String, usize, RoomMessage),
     Disconnected(String, usize),
     Failed(String, String),
-    Prepared(
-        crate::networking::files::Attachment,
-        crate::chat::channels::TextChannel,
-    ),
+    PreparedFiles {
+        attachments: Vec<crate::networking::files::Attachment>,
+        channel: crate::chat::channels::TextChannel,
+        text: String,
+    },
 }
 struct RoomChannels {
     commands: mpsc::Receiver<Command>,

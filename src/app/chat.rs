@@ -380,7 +380,7 @@ impl Campfire {
                                     if let Some(media) = &message.media {
                                         self.chat.media_picker.show_message(interface, &crate::chat::MessageKey::from(message), media);
                                     }
-                                    if let Some(file) = &message.attachment {
+                                    for file in message.files() {
                                         egui::Frame::new()
                                             .fill(surface_color())
                                             .corner_radius(10)

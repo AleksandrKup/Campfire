@@ -2,6 +2,72 @@ use super::*;
 use crate::chat::revisions::MessageOperation;
 use std::{fs, path::PathBuf};
 
+#[test]
+fn grouped_caption_edits_and_deletion_survive_a_history_rewrite() {
+    let root = crate::storage::DataPaths::initialize()
+        .unwrap()
+        .settings
+        .join("Diagnostics")
+        .join(format!(
+            "grouped-revisions-{}",
+            crate::networking::room::random_id()
+        ));
+    fs::create_dir_all(&root).unwrap();
+    let storage = HistoryStorage::new(root.clone());
+    let room = "d".repeat(64);
+    let path = root.join(format!("{room}.jsonl"));
+    let mut original = message("author", "group", "Подпись");
+    original.attachments = (0..2)
+        .map(|index| crate::networking::files::Attachment {
+            id: format!("file-{index}"),
+            name: format!("Файл-{index}.txt"),
+            size: 0,
+            sha256: "a".repeat(64),
+        })
+        .collect();
+    storage.append(&room, &original, 12).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["future_field"] = serde_json::json!({"preserve":true});
+    let mut bytes = serde_json::to_vec(&record).unwrap();
+    bytes.push(b'\n');
+    fs::write(&path, bytes).unwrap();
+    let edit = MessageChange::new(
+        &original,
+        "author",
+        MessageOperation::Edit {
+            text: String::new(),
+        },
+    )
+    .unwrap();
+    let cancelled = AtomicBool::new(false);
+    let edited = save_change(&storage, &room, "author", &edit, &cancelled, || {}, || {}).unwrap();
+    let loaded = storage.load(&room).unwrap();
+    assert_eq!(loaded[0].message.attachments, original.attachments);
+    assert!(loaded[0].message.text.is_empty());
+    let deletion = MessageChange::new(&edited, "author", MessageOperation::Delete).unwrap();
+    save_change(
+        &storage,
+        &room,
+        "author",
+        &deletion,
+        &cancelled,
+        || {},
+        || {},
+    )
+    .unwrap();
+    let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(
+        raw.get("attachments").is_none(),
+        "Deleted record kept grouped attachment metadata"
+    );
+    assert_eq!(raw["future_field"]["preserve"], true);
+    let loaded = storage.load(&room).unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert!(loaded[0].message.is_deleted() && !loaded[0].message.has_files());
+    assert!(loaded[0].message.validate_revision().is_ok());
+    assert_eq!(loaded[0].received_at(), 12);
+}
+
 struct Fixture {
     root: PathBuf,
     storage: HistoryStorage,

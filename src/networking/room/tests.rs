@@ -18,6 +18,108 @@ fn text_command(text: impl Into<String>) -> Command {
 }
 
 #[test]
+fn real_quic_delivers_one_message_with_all_files_and_downloads_each_snapshot() {
+    use crate::chat::channels::TextChannel;
+    let root = crate::storage::DataPaths::initialize()
+        .unwrap()
+        .settings
+        .join("Diagnostics")
+        .join(format!("batch-quic-{}", random_id()));
+    for directory in ["host", "guest", "first", "second"] {
+        std::fs::create_dir_all(root.join(directory)).unwrap();
+    }
+    let host = start(root.join("host"), "Host".into(), None, true);
+    let Event::Ready {
+        invite,
+        own_id: host_id,
+    } = event_matching(&host, |event| matches!(event, Event::Ready { .. }))
+    else {
+        unreachable!()
+    };
+    let guest = start(root.join("guest"), "Guest".into(), Some(invite), true);
+    event_matching(
+        &guest,
+        |event| matches!(event, Event::Members(members) if members.len() == 2),
+    );
+    event_matching(
+        &host,
+        |event| matches!(event, Event::Members(members) if members.len() == 2),
+    );
+    let paths = vec![
+        root.join("first/Одинаковое.txt"),
+        root.join("second/Одинаковое.txt"),
+        root.join("empty.bin"),
+    ];
+    let payloads = [vec![42_u8; 32768], b"other contents".to_vec(), Vec::new()];
+    for (path, bytes) in paths.iter().zip(&payloads) {
+        std::fs::write(path, bytes).unwrap();
+    }
+    host.commands
+        .blocking_send(Command::OfferFiles {
+            paths: paths.clone(),
+            channel: TextChannel::Media,
+            text: "Три файла вместе".into(),
+        })
+        .unwrap();
+    host.commands
+        .blocking_send(text_command("Another channel"))
+        .unwrap();
+    let Event::Message(message) = event_matching(
+        &guest,
+        |event| matches!(event, Event::Message(message) if message.has_files()),
+    ) else {
+        unreachable!()
+    };
+    assert_eq!(message.channel, TextChannel::Media);
+    assert_eq!(message.text, "Три файла вместе");
+    assert_eq!(message.author, host_id);
+    assert_eq!(message.files().count(), 3);
+    assert!(message.valid_files());
+    assert_eq!(message.attachments[0].name, message.attachments[1].name);
+    // Later source changes cannot alter an already offered snapshot.
+    std::fs::write(&paths[0], b"changed original").unwrap();
+    for (attachment, expected) in message.files().zip(&payloads) {
+        guest
+            .commands
+            .blocking_send(Command::Download {
+                peer: host_id.clone(),
+                attachment: attachment.clone(),
+            })
+            .unwrap();
+        let Event::FileSaved { path, .. } = event_matching(
+            &guest,
+            |event| matches!(event, Event::FileSaved { id, .. } if id == &attachment.id),
+        ) else {
+            unreachable!()
+        };
+        assert_eq!(std::fs::read(&path).unwrap(), *expected);
+        assert_eq!(
+            path.parent()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy(),
+            attachment.id
+        );
+    }
+    assert!(
+        !guest
+            .events
+            .try_iter()
+            .any(|event| matches!(event, Event::Message(other) if other.id == message.id))
+    );
+    std::fs::create_dir_all(root.join("Chats")).unwrap();
+    let history = crate::history::HistoryStorage::new(root.join("Chats"));
+    let room = "c".repeat(64);
+    history.append(&room, &message, 1).unwrap();
+    let records = history.load(&room).unwrap();
+    assert_eq!(records[0].message.attachments, message.attachments);
+    assert_eq!(records[0].message.channel, TextChannel::Media);
+    guest.stop_and_wait().unwrap();
+    host.stop_and_wait().unwrap();
+}
+
+#[test]
 fn real_quic_reactions_bind_actor_to_connection_and_remain_idempotent() {
     use crate::chat::{
         MessageKey,
@@ -154,8 +256,9 @@ fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected_channel() 
     let source = root.join("synthetic.bin");
     std::fs::write(&source, vec![42_u8; 32_768]).unwrap();
     host.commands
-        .blocking_send(Command::Offer {
-            path: source,
+        .blocking_send(Command::OfferFiles {
+            paths: vec![source],
+            text: String::new(),
             channel: TextChannel::Media,
         })
         .unwrap();
@@ -169,7 +272,7 @@ fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected_channel() 
         .unwrap();
     let Event::Message(file) = event_matching(
         &guest,
-        |event| matches!(event, Event::Message(message) if message.attachment.is_some()),
+        |event| matches!(event, Event::Message(message) if message.has_files()),
     ) else {
         unreachable!()
     };
@@ -178,7 +281,7 @@ fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected_channel() 
         .commands
         .blocking_send(Command::Download {
             peer: host_id,
-            attachment: file.attachment.unwrap(),
+            attachment: file.files().next().unwrap().clone(),
         })
         .unwrap();
     let Event::FileSaved { path, .. } =

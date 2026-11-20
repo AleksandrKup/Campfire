@@ -94,7 +94,7 @@ impl Campfire {
                                     if !preview.is_empty() {
                                         interface.label(preview);
                                     }
-                                    if let Some(file) = &message.attachment {
+                                    for file in message.files() {
                                         interface.label(format!("Файл: {}", file.name));
                                     }
                                     if message.media.is_some() {

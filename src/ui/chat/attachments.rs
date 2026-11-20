@@ -29,9 +29,9 @@ impl Filter {
     }
     fn accepts(self, message: &ChatMessage) -> bool {
         match self {
-            Self::All => message.attachment.is_some() || message.media.is_some(),
-            Self::Files => message.attachment.is_some(),
-            Self::Images => message.attachment.as_ref().is_some_and(is_image),
+            Self::All => message.has_files() || message.media.is_some(),
+            Self::Files => message.has_files(),
+            Self::Images => message.files().any(is_image),
             Self::Media => message.media.is_some(),
         }
     }
@@ -278,7 +278,8 @@ impl RoomAttachments {
                                         .color(theme::muted_text_color())
                                         .size(12.0),
                                 );
-                                if let Some(attachment) = &message.attachment {
+                                for attachment in message.files() {
+                                    if self.filter == Filter::Images && !is_image(attachment) { continue; }
                                     let name: String = attachment.name.chars().take(120).collect();
                                     interface.add(
                                         egui::Label::new(RichText::new(name).strong()).wrap(),
@@ -347,11 +348,7 @@ fn matching(messages: &[ChatMessage], filter: Filter, query: &str) -> Vec<usize>
             let searchable = format!(
                 "{} {} {}",
                 message.name,
-                message
-                    .attachment
-                    .as_ref()
-                    .map(|file| file.name.as_str())
-                    .unwrap_or_default(),
+                message.file_names(),
                 message
                     .media
                     .as_ref()

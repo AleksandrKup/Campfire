@@ -147,7 +147,14 @@ fn save_change(
             let object = value
                 .as_object_mut()
                 .expect("A message record is an object");
-            for field in ["text", "attachment", "media", "reply_to", "revision"] {
+            for field in [
+                "text",
+                "attachment",
+                "attachments",
+                "media",
+                "reply_to",
+                "revision",
+            ] {
                 if let Some(value) = updated.get(field) {
                     object.insert(field.into(), value.clone());
                 } else {

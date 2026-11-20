@@ -1,6 +1,6 @@
 use super::{Action, Campfire};
 use crate::call_states::{CallOutcome, CallTarget};
-use crate::networking::room::{Command, Invite};
+use crate::networking::room::Invite;
 use crate::ui::controls;
 use eframe::egui;
 use std::time::Instant;
@@ -231,16 +231,16 @@ impl Campfire {
                         self.save_settings();
                     }
                     Action::Attach => {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .set_title("Отправить файл в комнату")
-                            .pick_file()
-                            && let Some(handle) = &self.room.handle
+                        if let Some(paths) = rfd::FileDialog::new()
+                            .set_title("Выбрать файлы для сообщения")
+                            .pick_files()
+                            && let Some(room_id) = &self.room.id
+                            && self.room.handle.is_some()
+                            && let Err(error) = self
+                                .file_drop
+                                .select(paths, (room_id, &self.room.name, self.chat.channel))
                         {
-                            handle.commands.try_send(Command::Offer {
-                                path,
-                                channel: self.chat.channel,
-                            })?;
-                            self.status = "Подготовка файла…".into();
+                            self.status = error;
                         }
                     }
                     Action::Send => self.send_message(),

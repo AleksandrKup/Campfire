@@ -111,10 +111,7 @@ fn decode_message(bytes: &[u8]) -> Option<ChatMessage> {
         || message.author.len() > 128
         || message.name.chars().take(41).count() > 40
         || message.text.len() > crate::networking::room::MAX_CHAT_MESSAGE_BYTES
-        || message
-            .attachment
-            .as_ref()
-            .is_some_and(|attachment| attachment.name.len() > 1024)
+        || !message.valid_files()
         || message
             .media
             .as_ref()
@@ -319,6 +316,7 @@ mod tests {
             let mut file = File::create(directory.join(format!("{room_id}.jsonl"))).unwrap();
             for index in 0..65 {
                 let message = ChatMessage {
+                    attachments: Vec::new(),
                     channel: crate::chat::channels::TextChannel::General,
                     revision: None,
                     id: format!("message-{index}"),
