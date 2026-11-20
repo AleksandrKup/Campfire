@@ -1,6 +1,6 @@
 use super::Fixture;
 use anyhow::{Result, bail, ensure};
-use iroh::{Endpoint, EndpointAddr, SecretKey};
+use iroh::{Endpoint, EndpointAddr, SecretKey, TransportAddr};
 use std::{path::Path, time::Duration};
 
 #[derive(Clone, Copy, Debug)]
@@ -90,7 +90,7 @@ async fn bind(settings: &Path, identity: &SecretKey) -> Result<Endpoint> {
 #[ignore = "Isolated fresh native endpoint pairs with and without host network notification"]
 async fn fresh_pairs_compare_network_change_after_guest_rebind() -> Result<()> {
     let mut failures = [0; 2];
-    for pair in 0..12 {
+    for pair in 1..=12 {
         for notify in [pair % 2 == 0, pair % 2 != 0] {
             let fixture = Fixture::new();
             let host = bind(&fixture.settings("host"), &SecretKey::generate()).await?;
@@ -102,26 +102,40 @@ async fn fresh_pairs_compare_network_change_after_guest_rebind() -> Result<()> {
             let warmed = exchange(&guest, &host, host.addr()).await;
             guest.close().await;
             drop(guest);
-            if let Err(error) = warmed {
-                host.close().await;
-                bail!("Initial exchange failed at pair {pair} notify={notify}: {error}");
-            }
+            let observed = match warmed {
+                Ok(path) => path,
+                Err(error) => {
+                    host.close().await;
+                    bail!("Initial exchange failed at pair {pair} notify={notify}: {error}");
+                }
+            };
             let guest = bind(&guest_settings, &identity).await?;
             let current = guest.addr();
             let current_sockets = guest.bound_sockets();
+            let shared_sockets = sockets
+                .iter()
+                .filter(|socket| current_sockets.contains(socket))
+                .count();
             eprintln!(
-                "fresh pair {} notify={notify}: hints={}/{}/{}, sockets={}/{}/{}",
-                pair + 1,
+                "fresh pair {pair} notify={notify}: hints={}/{}/{}, sockets={}/{}/{}, observed_in_saved={:?}, observed_in_current={:?}",
                 saved.addrs.len(),
                 current.addrs.len(),
                 saved.addrs.intersection(&current.addrs).count(),
                 sockets.len(),
                 current_sockets.len(),
-                sockets
-                    .iter()
-                    .filter(|socket| current_sockets.contains(socket))
-                    .count()
+                shared_sockets,
+                observed.as_ref().map(|path| saved.addrs.contains(path)),
+                observed.as_ref().map(|path| current.addrs.contains(path)),
             );
+            if sockets.is_empty()
+                || shared_sockets != sockets.len()
+                || shared_sockets != current_sockets.len()
+                || saved.id != current.id
+            {
+                guest.close().await;
+                host.close().await;
+                bail!("Restart did not preserve the guest identity and bound sockets");
+            }
             if notify {
                 host.network_change().await;
             }
@@ -130,7 +144,7 @@ async fn fresh_pairs_compare_network_change_after_guest_rebind() -> Result<()> {
             host.close().await;
             if let Err(error) = recovered {
                 failures[usize::from(notify)] += 1;
-                eprintln!("fresh pair {} notify={notify}: {error}", pair + 1);
+                eprintln!("fresh pair {pair} notify={notify}: {error}");
             }
         }
     }
@@ -142,27 +156,37 @@ async fn fresh_pairs_compare_network_change_after_guest_rebind() -> Result<()> {
     Ok(())
 }
 
-async fn exchange(initiator: &Endpoint, listener: &Endpoint, target: EndpointAddr) -> Result<()> {
+async fn exchange(
+    initiator: &Endpoint,
+    listener: &Endpoint,
+    target: EndpointAddr,
+) -> Result<Option<TransportAddr>> {
     let mut phase = "transport";
+    let mut dial_phase = "connect";
+    let mut accept_phase = "await-incoming";
     let outcome = tokio::time::timeout(Duration::from_secs(15), async {
         let accept = async {
-            listener
+            let incoming = listener
                 .accept()
                 .await
-                .ok_or_else(|| anyhow::anyhow!("Listener closed"))?
-                .await
-                .map_err(anyhow::Error::from)
+                .ok_or_else(|| anyhow::anyhow!("Listener closed"))?;
+            accept_phase = "handshake";
+            let connection = incoming.await?;
+            accept_phase = "connected";
+            Ok::<_, anyhow::Error>(connection)
         };
         let connect = async {
-            initiator
-                .connect(target, super::super::ALPN)
-                .await
-                .map_err(anyhow::Error::from)
+            let connection = initiator.connect(target, super::super::ALPN).await?;
+            dial_phase = "connected";
+            Ok::<_, anyhow::Error>(connection)
         };
         let (outgoing, incoming) = tokio::try_join!(connect, accept)?;
-        phase = "bidirectional data";
         let result = async {
-            for (sender, receiver) in [(&outgoing, &incoming), (&incoming, &outgoing)] {
+            for (sender, receiver, direction) in [
+                (&outgoing, &incoming, "caller-to-listener"),
+                (&incoming, &outgoing, "listener-to-caller"),
+            ] {
+                phase = direction;
                 let send = async {
                     let mut stream = sender.open_uni().await?;
                     stream.write_all(b"direct rebind control").await?;
@@ -179,7 +203,12 @@ async fn exchange(initiator: &Endpoint, listener: &Endpoint, target: EndpointAdd
                 };
                 tokio::try_join!(send, receive)?;
             }
-            Ok::<_, anyhow::Error>(())
+            let paths = incoming.paths();
+            let observed = paths
+                .iter()
+                .find(|path| path.is_selected())
+                .map(|path| path.remote_addr().clone());
+            Ok::<_, anyhow::Error>(observed)
         }
         .await;
         outgoing.close(0u32.into(), b"control finished");
@@ -188,8 +217,12 @@ async fn exchange(initiator: &Endpoint, listener: &Endpoint, target: EndpointAdd
     })
     .await;
     match outcome {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(_)) => bail!("Direct rebind control failed during {phase}"),
-        Err(_) => bail!("Direct rebind control timed out during {phase}"),
+        Ok(Ok(observed)) => Ok(observed),
+        Ok(Err(_)) => bail!(
+            "Direct rebind control failed during {phase}, dial={dial_phase}, accept={accept_phase}"
+        ),
+        Err(_) => bail!(
+            "Direct rebind control timed out during {phase}, dial={dial_phase}, accept={accept_phase}"
+        ),
     }
 }
