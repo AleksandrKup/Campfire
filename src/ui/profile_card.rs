@@ -23,7 +23,19 @@ impl ProfileCard {
         }
     }
 
-    pub(crate) fn show(&self, context: &egui::Context) -> bool {
+    pub(crate) fn room_identity(&self) -> Option<EndpointId> {
+        self.room_identity
+    }
+
+    pub(crate) fn contact_identity(&self) -> Option<EndpointId> {
+        self.contact_identity
+    }
+
+    pub(crate) fn show(
+        &self,
+        context: &egui::Context,
+        draw_avatar: impl FnOnce(&mut egui::Ui, &str, &str),
+    ) -> bool {
         let width = (context.content_rect().width() - 82.0).clamp(270.0, 500.0);
         let modal = egui::Modal::new(egui::Id::new("profile_card"))
             .backdrop_color(Color32::from_black_alpha(148))
@@ -41,12 +53,10 @@ impl ProfileCard {
                     .or(self.contact_identity)
                     .map(|identity| identity.to_string());
                 interface.horizontal(|interface| {
-                    controls::avatar(
+                    draw_avatar(
                         interface,
                         &self.name,
                         avatar_key.as_deref().unwrap_or(&self.name),
-                        42.0,
-                        false,
                     );
                     interface.label(RichText::new(&self.name).strong().size(22.0));
                 });

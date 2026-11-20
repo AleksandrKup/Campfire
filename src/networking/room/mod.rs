@@ -1,5 +1,6 @@
 use crate::call_states::CallSignal;
 use crate::media::video_wire::VideoSendPressure;
+use crate::profile_avatar::{AvatarDigest, ProfileAvatar};
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
@@ -20,6 +21,8 @@ pub(crate) use access::{
 mod admission;
 #[cfg(test)]
 mod admission_tests;
+#[cfg(test)]
+mod avatar_tests;
 mod connections;
 mod discovery;
 #[cfg(test)]
@@ -80,6 +83,11 @@ pub enum Command {
         enabled: bool,
     },
     Presence(Presence),
+    SetAvatar(Option<ProfileAvatar>),
+    FetchAvatar {
+        peer: String,
+        digest: AvatarDigest,
+    },
     Contact(EndpointAddr),
     FriendRequest {
         peer: String,
@@ -136,6 +144,10 @@ pub enum Event {
         own_id: String,
     },
     Members(Vec<Member>),
+    Avatar {
+        peer: String,
+        avatar: ProfileAvatar,
+    },
     ConnectionStatus(HashMap<String, crate::networking::connection_status::ConnectionStatus>),
     Message(ChatMessage),
     MessageChanged {

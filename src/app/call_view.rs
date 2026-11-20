@@ -283,12 +283,12 @@ impl Campfire {
         {
             renderer.show_fitted(interface, frame.clone(), rect);
         } else {
-            controls::avatar_at(
+            let size = (rect.height() * 0.3).clamp(32.0, 90.0);
+            self.room.avatars.paint_at(
                 interface.painter(),
-                rect.center(),
+                egui::Rect::from_center_size(rect.center(), Vec2::splat(size)),
                 &member.name,
                 &id,
-                (rect.height() * 0.3).clamp(32.0, 90.0),
                 member.presence.speaking,
             );
         }

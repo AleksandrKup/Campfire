@@ -10,6 +10,7 @@ pub(crate) fn show(
     members: &[Member],
     selected: Option<VoiceChannel>,
     in_voice: bool,
+    mut draw_avatar: impl FnMut(&mut egui::Ui, &Member),
 ) -> Option<VoiceChannel> {
     let mut chosen = None;
     for channel in VoiceChannel::ALL {
@@ -44,13 +45,7 @@ pub(crate) fn show(
             {
                 interface.horizontal(|interface| {
                     interface.add_space(31.0);
-                    controls::avatar(
-                        interface,
-                        &member.name,
-                        &member.address.id.to_string(),
-                        21.0,
-                        member.presence.speaking,
-                    );
+                    draw_avatar(interface, member);
                     let color = if member.presence.muted {
                         theme::muted_text_color()
                     } else {
@@ -99,9 +94,21 @@ mod tests {
                     ..Default::default()
                 },
                 |interface| {
-                    if let Some(channel) =
-                        show(interface, &members, Some(VoiceChannel::General), true)
-                    {
+                    if let Some(channel) = show(
+                        interface,
+                        &members,
+                        Some(VoiceChannel::General),
+                        true,
+                        |interface, member| {
+                            controls::avatar(
+                                interface,
+                                &member.name,
+                                &member.address.id.to_string(),
+                                21.0,
+                                member.presence.speaking,
+                            );
+                        },
+                    ) {
                         selected = Some(channel);
                     }
                 },

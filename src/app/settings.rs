@@ -58,6 +58,7 @@ impl Campfire {
     }
 
     fn draw_profile_settings(&mut self, interface: &mut egui::Ui) {
+        self.draw_avatar_settings(interface);
         settings_ui::section(interface, "Имя в Campfire", |interface| {
             interface.add(
                 egui::TextEdit::singleline(&mut self.settings.name)

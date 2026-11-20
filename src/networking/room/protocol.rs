@@ -1,5 +1,6 @@
 use super::MAX_CONTROL_PACKET_BYTES;
 use crate::call_states::CallSignal;
+use crate::profile_avatar::{AvatarDigest, ProfileAvatar};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use iroh::{
@@ -89,6 +90,8 @@ pub struct Member {
 #[serde(default)]
 pub struct Presence {
     pub profile: crate::profile_presence::ProfilePresence,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) avatar_digest: Option<AvatarDigest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     pub voice: bool,
@@ -194,6 +197,8 @@ pub(super) enum RoomMessage {
     Reaction(crate::chat::reactions::ReactionChange),
     Watch(bool),
     Presence(Presence),
+    RequestAvatar(AvatarDigest),
+    Avatar(ProfileAvatar),
     Contact(EndpointAddr),
     FriendRequest(crate::networking::contacts::Friend),
     FriendAccepted {

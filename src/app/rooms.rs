@@ -18,6 +18,8 @@ pub(super) struct RoomSession {
     pub(super) admission_requests: Vec<(String, Member)>,
     pub(super) handle: Option<RoomHandle>,
     pub(super) members: Vec<Member>,
+    pub(super) avatars: super::profile_avatar::AvatarCache,
+    pub(super) published_avatar: Option<crate::profile_avatar::AvatarDigest>,
     pub(super) connection_status:
         HashMap<String, crate::networking::connection_status::ConnectionStatus>,
     pub(super) own_id: String,
@@ -42,6 +44,8 @@ impl RoomSession {
             admission_requests: vec![],
             handle: None,
             members: vec![],
+            avatars: Default::default(),
+            published_avatar: None,
             connection_status: HashMap::new(),
             own_id: String::new(),
             id: None,
@@ -63,6 +67,8 @@ impl RoomSession {
         self.admission_requests.clear();
         self.handle.take();
         self.members.clear();
+        self.avatars = Default::default();
+        self.published_avatar = None;
         self.connection_status.clear();
         self.id = None;
         self.name.clear();
