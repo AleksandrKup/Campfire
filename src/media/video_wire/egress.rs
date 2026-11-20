@@ -1,5 +1,8 @@
 use std::{
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -8,6 +11,8 @@ pub(crate) struct VideoEgressFeedback {
     pub(crate) viewers: usize,
     pub(crate) blocked_writes: u64,
     pub(crate) delay_samples: u64,
+    pub(crate) loss_samples: u64,
+    pub(crate) high_latency_path_active: bool,
 }
 
 #[derive(Default)]
@@ -15,6 +20,8 @@ pub(crate) struct VideoSendPressure {
     viewers: AtomicUsize,
     blocked_writes: AtomicU64,
     delay_samples: AtomicU64,
+    loss_samples: AtomicU64,
+    last_high_latency: Mutex<Option<Instant>>,
 }
 
 impl VideoSendPressure {
@@ -27,6 +34,8 @@ impl VideoSendPressure {
             viewers: self.viewers.load(Ordering::Relaxed),
             blocked_writes: self.blocked_writes.load(Ordering::Relaxed),
             delay_samples: self.delay_samples.load(Ordering::Relaxed),
+            loss_samples: self.loss_samples.load(Ordering::Relaxed),
+            high_latency_path_active: self.high_latency_path_active(Instant::now()),
         }
     }
 
@@ -37,8 +46,31 @@ impl VideoSendPressure {
     pub(super) fn record_delay(&self) {
         self.delay_samples.fetch_add(1, Ordering::Relaxed);
     }
+
+    pub(super) fn record_loss(&self) {
+        self.loss_samples.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn observe_path_rtt(&self, now: Instant, round_trip: Duration) {
+        if round_trip >= HIGH_LATENCY_RTT {
+            let mut last = self
+                .last_high_latency
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            *last = Some(last.map_or(now, |previous| previous.max(now)));
+        }
+    }
+
+    fn high_latency_path_active(&self, now: Instant) -> bool {
+        self.last_high_latency
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some_and(|sampled| now.saturating_duration_since(sampled) < PATH_ACTIVITY_WINDOW)
+    }
 }
 
+const HIGH_LATENCY_RTT: Duration = Duration::from_millis(400);
+const PATH_ACTIVITY_WINDOW: Duration = Duration::from_secs(1);
 const RTT_SAMPLE_PERIOD: Duration = Duration::from_millis(125);
 const RTT_BASELINE_IDLE: Duration = Duration::from_secs(2);
 const QUEUE_DELAY_THRESHOLD: Duration = Duration::from_millis(12);
@@ -65,6 +97,46 @@ impl VideoPathDelay {
     }
 }
 
+const LOSS_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+const LOSS_BASELINE_IDLE: Duration = Duration::from_secs(2);
+const MINIMUM_LOSS_SAMPLE_BYTES: u64 = 24_000;
+const CONGESTION_LOSS_PERCENT: u64 = 3;
+
+struct LossWindow {
+    sampled_at: Instant,
+    sent_bytes: u64,
+    lost_bytes: u64,
+}
+
+#[derive(Default)]
+pub(super) struct VideoPathLoss {
+    previous_window: Option<LossWindow>,
+}
+
+impl VideoPathLoss {
+    pub(super) fn observe(&mut self, now: Instant, sent_bytes: u64, lost_bytes: u64) -> bool {
+        let window = LossWindow {
+            sampled_at: now,
+            sent_bytes,
+            lost_bytes,
+        };
+        let Some(previous) = &self.previous_window else {
+            self.previous_window = Some(window);
+            return false;
+        };
+        let elapsed = now.saturating_duration_since(previous.sampled_at);
+        if elapsed < LOSS_SAMPLE_INTERVAL {
+            return false;
+        }
+        let sent = sent_bytes.saturating_sub(previous.sent_bytes);
+        let lost = lost_bytes.saturating_sub(previous.lost_bytes);
+        self.previous_window = Some(window);
+        elapsed < LOSS_BASELINE_IDLE
+            && sent >= MINIMUM_LOSS_SAMPLE_BYTES
+            && lost.saturating_mul(100) >= sent.saturating_mul(CONGESTION_LOSS_PERCENT)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +155,28 @@ mod tests {
         assert!(!delay.observe(now + ms(2700), ms(125)));
         assert!(!delay.observe(now + ms(3000), ms(149)));
         assert!(delay.observe(now + ms(3250), ms(150)));
+    }
+
+    #[test]
+    fn loss_pressure_uses_recent_bytes_and_ignores_sparse_traffic() {
+        let start = Instant::now();
+        let mut loss = VideoPathLoss::default();
+        assert!(!loss.observe(start, 100_000, 60_000));
+        assert!(!loss.observe(start + Duration::from_millis(500), 150_000, 63_000));
+        assert!(loss.observe(start + Duration::from_secs(1), 200_000, 63_000));
+        assert!(!loss.observe(start + Duration::from_secs(2), 300_000, 65_999));
+        assert!(!loss.observe(start + Duration::from_secs(3), 301_000, 66_900));
+        assert!(!loss.observe(start + Duration::from_secs(6), 401_000, 120_000));
+        assert!(!loss.observe(start + Duration::from_secs(7), 501_000, 120_000));
+    }
+
+    #[test]
+    fn an_inactive_high_latency_viewer_clears_after_the_observation_window() {
+        let now = Instant::now();
+        let pressure = VideoSendPressure::default();
+        pressure.observe_path_rtt(now, Duration::from_millis(900));
+        assert!(pressure.high_latency_path_active(now));
+        pressure.observe_path_rtt(now + Duration::from_millis(999), Duration::from_millis(20));
+        assert!(!pressure.high_latency_path_active(now + PATH_ACTIVITY_WINDOW));
     }
 }
