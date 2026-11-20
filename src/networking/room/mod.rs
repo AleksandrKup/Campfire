@@ -268,6 +268,7 @@ enum InternalRoomEvent {
     },
     AdmissionFinished(String),
     Connected {
+        attempt: Option<connections::AttemptId>,
         authorization: Option<admission::Permit>,
         member: Member,
         connection: Connection,
@@ -282,6 +283,11 @@ enum InternalRoomEvent {
         Option<AdmissionDelegation>,
     ),
     Failed(String, String),
+    DialFailed {
+        id: String,
+        attempt: connections::AttemptId,
+        error: String,
+    },
     PreparedFiles {
         attachments: Vec<crate::networking::files::Attachment>,
         channel: crate::chat::channels::TextChannel,
