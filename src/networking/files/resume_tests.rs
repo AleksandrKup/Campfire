@@ -112,12 +112,12 @@ async fn interrupted_transfer_resumes_a_saved_prefix_and_excludes_it_from_transf
     let state = resumed.snapshot();
     assert_eq!(state.phase, TransferPhase::Complete);
     assert_eq!(state.resumed, 32 * 1024);
-    assert_eq!(state.received, fixture.attachment.size);
+    assert_eq!(state.transferred, fixture.attachment.size);
     let progress = TransferProgress::new(100);
     progress.resume_from(80);
     assert_eq!(progress.snapshot().bytes_per_second, 0.0);
     progress.advance(20);
-    assert_eq!(progress.snapshot().received, 100);
+    assert_eq!(progress.snapshot().transferred, 100);
 }
 
 #[tokio::test]
@@ -340,7 +340,7 @@ async fn real_quic_sender_resumes_an_interruption_and_accepts_an_explicit_zero_o
             std::fs::read(fixture.partial())?,
             fixture.payload[..128 * 1024]
         );
-        serve(accepted, registry);
+        serve(accepted, registry, super::uploads::Uploads::default());
         let progress = Arc::new(fixture.progress());
         let path = download(
             connected.clone(),
@@ -385,6 +385,121 @@ async fn real_quic_sender_resumes_an_interruption_and_accepts_an_explicit_zero_o
     })
     .await;
     tokio::join!(host.close(), guest.close());
+    result??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_one_upload_does_not_interrupt_another_recipient() -> anyhow::Result<()> {
+    use crate::networking::room::loopback_endpoint_builder;
+    use iroh::endpoint::{Connection, QuicTransportConfig, RecvStream};
+    const PROTOCOL: &[u8] = b"campfire/upload-progress-test/1";
+
+    async fn connect(
+        host: &iroh::Endpoint,
+        guest: &iroh::Endpoint,
+        registry: &Registry,
+        uploads: &super::uploads::Uploads,
+    ) -> anyhow::Result<Connection> {
+        let accepting = async { host.accept().await.expect("Incoming connection").await };
+        let (accepted, connected) = tokio::join!(accepting, guest.connect(host.addr(), PROTOCOL));
+        serve(accepted?, registry.clone(), uploads.clone());
+        Ok(connected?)
+    }
+
+    async fn request(
+        connection: &Connection,
+        attachment: &Attachment,
+        offset: u64,
+    ) -> anyhow::Result<RecvStream> {
+        let (mut request, mut response) = connection.open_bi().await?;
+        request.write_u32(attachment.id.len() as u32).await?;
+        request.write_all(attachment.id.as_bytes()).await?;
+        request.write_u64(offset).await?;
+        request.finish()?;
+        let length = response.read_u32().await?;
+        assert!(length <= 4096);
+        let mut header = vec![0; length as usize];
+        response.read_exact(&mut header).await?;
+        let header: serde_json::Value = serde_json::from_slice(&header)?;
+        assert_eq!(header["resume_offset"], offset);
+        Ok(response)
+    }
+
+    let fixture = Fixture::new(512 * 1024);
+    std::fs::create_dir_all(&fixture.root)?;
+    let source = fixture.root.join("source.bin");
+    std::fs::write(&source, &fixture.payload)?;
+    let registry = Registry::default();
+    registry.write().await.insert(
+        fixture.attachment.id.clone(),
+        (fixture.attachment.clone(), source),
+    );
+    let uploads = super::uploads::Uploads::default();
+    let host = loopback_endpoint_builder()?
+        .alpns(vec![PROTOCOL.to_vec()])
+        .transport_config(
+            QuicTransportConfig::builder()
+                .send_window(64 * 1024)
+                .build(),
+        )
+        .bind()
+        .await?;
+    let first = loopback_endpoint_builder()?
+        .transport_config(
+            QuicTransportConfig::builder()
+                .stream_receive_window((64 * 1024_u32).into())
+                .build(),
+        )
+        .bind()
+        .await?;
+    let second = loopback_endpoint_builder()?.bind().await?;
+    let result = tokio::time::timeout(Duration::from_secs(12), async {
+        let first_connection = connect(&host, &first, &registry, &uploads).await?;
+        let second_connection = connect(&host, &second, &registry, &uploads).await?;
+        let mut stopped = request(&first_connection, &fixture.attachment, 0).await?;
+        let offset = fixture.attachment.size - 32 * 1024;
+        let mut continuing = request(&second_connection, &fixture.attachment, offset).await?;
+        let rows = uploads.for_attachment(&fixture.attachment.id);
+        assert_eq!(rows.len(), 2);
+        let first_id = first.id().to_string();
+        let second_id = second.id().to_string();
+        let first_progress = &rows
+            .iter()
+            .find(|upload| upload.peer_id == first_id)
+            .unwrap()
+            .progress;
+        let second_progress = &rows
+            .iter()
+            .find(|upload| upload.peer_id == second_id)
+            .unwrap()
+            .progress;
+        while first_progress.snapshot().transferred == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let in_flight = first_progress.snapshot();
+        assert_eq!(in_flight.phase, TransferPhase::Sending);
+        assert!(in_flight.transferred < in_flight.total);
+        first_progress.cancel();
+        assert!(stopped.read_to_end(fixture.payload.len()).await.is_err());
+        assert_eq!(
+            continuing.read_to_end(32 * 1024 + 1).await?,
+            fixture.payload[offset as usize..]
+        );
+        while first_progress.snapshot().phase.active() || second_progress.snapshot().phase.active()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(first_progress.snapshot().phase, TransferPhase::Cancelled);
+        let completed = second_progress.snapshot();
+        assert_eq!(completed.phase, TransferPhase::Complete);
+        assert_eq!(completed.resumed, offset);
+        assert_eq!(completed.transferred, fixture.attachment.size);
+        assert!(completed.bytes_per_second > 0.0);
+        Ok::<(), anyhow::Error>(())
+    })
+    .await;
+    tokio::join!(host.close(), first.close(), second.close());
     result??;
     Ok(())
 }

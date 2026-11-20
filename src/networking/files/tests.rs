@@ -165,7 +165,7 @@ async fn cancellation_interrupts_a_stalled_partial_file_and_removes_it() {
     let progress = crate::networking::files::progress::TransferProgress::new(attachment.size);
     let cancel = async {
         tokio::time::timeout(Duration::from_secs(3), async {
-            while progress.snapshot().received == 0 {
+            while progress.snapshot().transferred == 0 {
                 tokio::task::yield_now().await;
             }
         })
@@ -208,7 +208,7 @@ async fn verified_download_reports_actual_bytes_and_keeps_an_existing_copy() {
         progress.snapshot().phase,
         crate::networking::files::progress::TransferPhase::Complete
     );
-    assert_eq!(progress.snapshot().received, attachment.size);
+    assert_eq!(progress.snapshot().transferred, attachment.size);
     assert!(path.starts_with(&root));
     let (reader, mut writer) = tokio::io::duplex(1024);
     let offered = attachment.clone();

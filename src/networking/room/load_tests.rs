@@ -228,7 +228,7 @@ pub(super) fn run_mesh_scenario(peer_count: usize) {
                     snapshot.phase,
                     crate::networking::files::progress::TransferPhase::Complete
                 );
-                assert_eq!(snapshot.received, payload.len() as u64);
+                assert_eq!(snapshot.transferred, payload.len() as u64);
                 break;
             }
             Event::DownloadStarted { progress, .. } => transfer = Some(progress),
