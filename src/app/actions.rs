@@ -65,6 +65,11 @@ impl Campfire {
                                 local_microphone_check_active: self.microphone_check.is_some(),
                             },
                             crate::diagnostics::ScreenSnapshot {
+                                configured_encoder: self.settings.screen_encoder,
+                                active_encoder: self
+                                    .sharing
+                                    .as_ref()
+                                    .and_then(|sharing| sharing.stats.encoder_name()),
                                 sharing: self.sharing.is_some(),
                                 system_audio_active: self.desktop_audio.is_some(),
                                 configured_frames_per_second: self

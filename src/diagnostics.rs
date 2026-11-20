@@ -36,6 +36,8 @@ pub struct AudioSnapshot {
 
 #[derive(Default, Serialize)]
 pub struct ScreenSnapshot {
+    pub configured_encoder: crate::media::video::encoder_options::EncoderMode,
+    pub active_encoder: Option<String>,
     pub sharing: bool,
     pub system_audio_active: bool,
     pub configured_frames_per_second: u32,
@@ -127,6 +129,10 @@ mod tests {
                         env!("CARGO_PKG_VERSION"),
                         std::env::consts::OS,
                         std::env::consts::ARCH,
+                        "hardware",
+                        "software",
+                        "mediafoundation",
+                        "openh264",
                     ]
                     .contains(&text.as_str()),
                     "Unexpected free-form string in diagnostic report"
