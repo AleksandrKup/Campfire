@@ -39,10 +39,8 @@ try {
     $stampPath = Join-Path $buildTarget 'campfire-test-source.json'
     $stamp = if (Test-Path -LiteralPath $stampPath) { Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json } else { $null }
     if (-not $stamp -or $stamp.project -ne $projectRoot -or $stamp.head -ne $head -or $stamp.profile -ne $BuildProfile) {
-        $cleanup = @('clean', '--package', 'campfire', '--target-dir', $buildTarget)
-        if ($BuildProfile -eq 'release') { $cleanup += '--release' }
-        cargo @cleanup
-        if ($LASTEXITCODE) { throw 'Package cleanup failed' }
+        . (Join-Path $PSScriptRoot 'test-runner-build.ps1')
+        Clear-CampfireTestPackage $buildTarget $BuildProfile
     }
     $build = @('test', '--locked', '--no-run', '--message-format=json', '--target-dir', $buildTarget)
     if ($BuildProfile -eq 'release') { $build += '--release' }
