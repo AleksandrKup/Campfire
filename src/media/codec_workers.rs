@@ -221,4 +221,96 @@ mod tests {
         drop(waiting);
         assert_eq!(dropped_on.unwrap(), original_thread.recv().unwrap());
     }
+
+    #[test]
+    fn parked_codec_expires_without_starting_another_view() {
+        let workers = Arc::new(CodecWorkers {
+            idle: Mutex::new(None),
+            timeout: Duration::from_millis(40),
+        });
+        let (dropped, discarded) = mpsc::channel();
+        let (started, original_thread) = mpsc::channel();
+        drop(workers.start(move |idle| {
+            idle.store(ThreadBoundCodec {
+                marker: Rc::new(()),
+                dropped,
+            });
+            started.send(thread::current().id()).unwrap();
+        }));
+        assert_eq!(
+            discarded.recv_timeout(Duration::from_secs(2)).unwrap(),
+            original_thread.recv().unwrap()
+        );
+        workers.release_idle();
+    }
+
+    #[test]
+    fn simultaneous_views_keep_only_one_idle_worker_and_release_each_codec() {
+        let workers = Arc::new(CodecWorkers::default());
+        let (dropped, discarded) = mpsc::channel();
+        let (started, arrivals) = mpsc::channel();
+        let mut tasks = Vec::new();
+        let mut stops = Vec::new();
+        for _ in 0..6 {
+            let (stop, stopping) = mpsc::channel();
+            let started = started.clone();
+            let dropped = dropped.clone();
+            tasks.push(workers.start(move |idle| {
+                let codec = ThreadBoundCodec {
+                    marker: Rc::new(()),
+                    dropped,
+                };
+                started.send(thread::current().id()).unwrap();
+                let _ = stopping.recv_timeout(Duration::from_secs(5));
+                idle.store(codec);
+            }));
+            stops.push(stop);
+        }
+        let threads: std::collections::HashSet<_> = (0..6)
+            .map(|_| arrivals.recv_timeout(Duration::from_secs(2)).unwrap())
+            .collect();
+        assert_eq!(threads.len(), 6);
+        // Closing cached workers must not cancel active streams.
+        workers.release_idle();
+        assert!(discarded.try_recv().is_err());
+        for stop in stops {
+            stop.send(()).unwrap();
+        }
+        drop(tasks);
+        let mut closed: std::collections::HashSet<_> = (0..5)
+            .map(|_| discarded.recv_timeout(Duration::from_secs(2)).unwrap())
+            .collect();
+        assert_eq!(closed.len(), 5);
+        assert!(discarded.try_recv().is_err());
+        workers.release_idle();
+        assert!(closed.insert(discarded.recv_timeout(Duration::from_secs(2)).unwrap()));
+        assert_eq!(closed, threads);
+        assert!(discarded.try_recv().is_err());
+    }
+
+    #[test]
+    fn panicking_job_releases_its_codec_and_does_not_poison_the_next_view() {
+        let workers = Arc::new(CodecWorkers::default());
+        let (dropped, discarded) = mpsc::channel();
+        let (started, original_thread) = mpsc::channel();
+        drop(workers.start(move |idle| {
+            idle.store(ThreadBoundCodec {
+                marker: Rc::new(()),
+                dropped,
+            });
+            started.send(thread::current().id()).unwrap();
+            panic!("Synthetic codec worker failure");
+        }));
+        assert_eq!(
+            discarded.recv_timeout(Duration::from_secs(2)).unwrap(),
+            original_thread.recv().unwrap()
+        );
+        let (recovered, verification) = mpsc::channel();
+        drop(workers.start(move |idle| {
+            assert!(idle.take().is_none());
+            recovered.send(()).unwrap();
+        }));
+        verification.recv_timeout(Duration::from_secs(2)).unwrap();
+        workers.release_idle();
+    }
 }

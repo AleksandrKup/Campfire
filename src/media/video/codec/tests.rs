@@ -163,3 +163,48 @@ fn process_handles() -> Result<u32> {
     unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut handles)? };
     Ok(handles)
 }
+
+#[test]
+#[ignore = "Explicit five-minute Media Foundation expiry resource probe; synthetic 4K, no capture"]
+fn expired_media_foundation_codecs_do_not_accumulate_process_handles() -> Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    let encoders = Arc::new(CodecWorkers::default());
+    let decoders = Arc::new(CodecWorkers::default());
+    let mut samples = Vec::new();
+    let started = std::time::Instant::now();
+    for round in 0..10 {
+        check_stream(
+            &encoders,
+            &decoders,
+            Size::new(3840, 2160),
+            if round % 2 == 0 { 84 } else { 170 },
+        )?;
+        // Exercise the real production timeout, rather than retaining open MFTs
+        // or changing the pool timeout just to make the probe pass sooner.
+        std::thread::sleep(std::time::Duration::from_secs(31));
+        let handles = process_handles()?;
+        println!(
+            "CAMPFIRE_CODEC_EXPIRY_SAMPLE {}",
+            serde_json::json!({
+                "round": round,
+                "elapsed_milliseconds": started.elapsed().as_millis(),
+                "handles": handles,
+                "idle_seconds": 31,
+                "scope": "synthetic_codec_only_no_capture_or_presentation"
+            })
+        );
+        if round >= 1 {
+            samples.push(handles);
+        }
+    }
+    encoders.release_idle();
+    decoders.release_idle();
+    let baseline = samples[0];
+    let peak = samples.iter().copied().max().unwrap();
+    println!("Codec expiry post-close handles: {samples:?}");
+    ensure!(
+        peak <= baseline + 32,
+        "Expired codecs accumulated handles: baseline {baseline}, peak {peak}"
+    );
+    Ok(())
+}
