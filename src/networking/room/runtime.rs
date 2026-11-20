@@ -789,6 +789,13 @@ pub(super) async fn run_room_service(
                     };
                     let _ = completed.send(disconnected);
                 }
+                #[cfg(test)]
+                Some(Command::InspectFixtureConnections(reply)) => {
+                    let _ = reply.send(format!(
+                        "members={}, approvals={}, outgoing={:?}",
+                        peers.len() + 1, pending_admissions.len(), connecting.fixture_phases()
+                    ));
+                }
                 Some(Command::NetworkChanged) => {
                     connecting.cancel_all();
                     endpoint.network_change().await;

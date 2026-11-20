@@ -99,53 +99,74 @@ impl Renderer {
 }
 impl Resources {
     fn new(graphics_context: &glow::Context) -> Result<Self, String> {
+        Self::with_texture_allocator(graphics_context, || unsafe {
+            graphics_context.create_texture()
+        })
+    }
+
+    fn with_texture_allocator(
+        graphics_context: &glow::Context,
+        mut create_texture: impl FnMut() -> Result<glow::Texture, String>,
+    ) -> Result<Self, String> {
         unsafe {
             let program = graphics_context.create_program()?;
-            let sources = [
-                (
-                    glow::VERTEX_SHADER,
-                    include_str!("../../assets/shaders/video.vert"),
-                ),
-                (
-                    glow::FRAGMENT_SHADER,
-                    include_str!("../../assets/shaders/video.frag"),
-                ),
-            ];
-            for (kind, source) in sources {
-                let shader = graphics_context.create_shader(kind)?;
-                graphics_context.shader_source(shader, source);
-                graphics_context.compile_shader(shader);
-                if !graphics_context.get_shader_compile_status(shader) {
-                    let error = graphics_context.get_shader_info_log(shader);
+            let mut vertex_array = None;
+            let mut textures = [None; 3];
+            let result = (|| {
+                let sources = [
+                    (
+                        glow::VERTEX_SHADER,
+                        include_str!("../../assets/shaders/video.vert"),
+                    ),
+                    (
+                        glow::FRAGMENT_SHADER,
+                        include_str!("../../assets/shaders/video.frag"),
+                    ),
+                ];
+                for (kind, source) in sources {
+                    let shader = graphics_context.create_shader(kind)?;
+                    graphics_context.shader_source(shader, source);
+                    graphics_context.compile_shader(shader);
+                    if !graphics_context.get_shader_compile_status(shader) {
+                        let error = graphics_context.get_shader_info_log(shader);
+                        graphics_context.delete_shader(shader);
+                        return Err(error);
+                    }
+                    graphics_context.attach_shader(program, shader);
                     graphics_context.delete_shader(shader);
-                    graphics_context.delete_program(program);
+                }
+                graphics_context.link_program(program);
+                if !graphics_context.get_program_link_status(program) {
+                    let error = graphics_context.get_program_info_log(program);
                     return Err(error);
                 }
-                graphics_context.attach_shader(program, shader);
-                graphics_context.delete_shader(shader);
-            }
-            graphics_context.link_program(program);
-            if !graphics_context.get_program_link_status(program) {
-                let error = graphics_context.get_program_info_log(program);
+                let array = graphics_context.create_vertex_array()?;
+                vertex_array = Some(array);
+                for plane in &mut textures {
+                    *plane = Some(create_texture()?);
+                }
+                Ok(Self {
+                    program,
+                    vertex_array: array,
+                    textures: textures
+                        .map(|plane| plane.expect("All plane textures were allocated")),
+                    size: [0, 0],
+                    last: 0,
+                    native: None,
+                    use_native: true,
+                    downloaded: None,
+                })
+            })();
+            if result.is_err() {
+                for texture in textures.into_iter().flatten() {
+                    graphics_context.delete_texture(texture);
+                }
+                if let Some(array) = vertex_array {
+                    graphics_context.delete_vertex_array(array);
+                }
                 graphics_context.delete_program(program);
-                return Err(error);
             }
-            let vertex_array = graphics_context.create_vertex_array()?;
-            let textures = [
-                graphics_context.create_texture()?,
-                graphics_context.create_texture()?,
-                graphics_context.create_texture()?,
-            ];
-            Ok(Self {
-                program,
-                vertex_array,
-                textures,
-                size: [0, 0],
-                last: 0,
-                native: None,
-                use_native: true,
-                downloaded: None,
-            })
+            result
         }
     }
     fn paint(&mut self, graphics_context: &glow::Context, frame: &DecodedVideoFrame) {
