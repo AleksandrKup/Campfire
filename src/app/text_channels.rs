@@ -25,7 +25,9 @@ impl Campfire {
         self.chat.message_highlight = None;
         self.chat.read_suspended_until =
             Some(Instant::now() + std::time::Duration::from_millis(300));
-        self.settings.selected_text_channels.insert(room_id, channel);
+        self.settings
+            .selected_text_channels
+            .insert(room_id, channel);
         self.settings_changed_at = Some(Instant::now());
     }
 

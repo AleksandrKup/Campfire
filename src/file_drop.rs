@@ -215,4 +215,29 @@ mod tests {
         );
         assert!(receiver.try_recv().is_err());
     }
+
+    #[test]
+    fn changing_channel_cancels_unconfirmed_files_in_the_same_room() {
+        let context = egui::Context::default();
+        let mut files = FileDrop {
+            pending: Some(PendingFiles {
+                channel: crate::chat::channels::TextChannel::Games,
+                room_id: "room".into(),
+                room_name: "Room / Games".into(),
+                paths: vec!["synthetic.txt".into()],
+            }),
+        };
+        let mut output = context.run_ui(egui::RawInput::default(), |interface| {
+            assert!(
+                files
+                    .receive(
+                        interface.ctx(),
+                        Some(("room", "Room", crate::chat::channels::TextChannel::Media))
+                    )
+                    .is_some()
+            );
+        });
+        output.textures_delta.clear();
+        assert!(files.pending.is_none());
+    }
 }
