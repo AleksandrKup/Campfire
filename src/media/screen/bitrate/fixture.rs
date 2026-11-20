@@ -24,6 +24,7 @@ use tokio::{
 
 const PROTOCOL: &[u8] = b"campfire/udp-impairment/1";
 const VIDEO_FPS: u64 = 60;
+const CONNECT_AND_CLOSE_ROUND_TRIPS: u64 = 8;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -71,7 +72,7 @@ impl FixtureConfig {
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Scenario {
     VoiceOnly,
@@ -86,6 +87,18 @@ struct PeerReport {
     voice_p50_ms: Option<f64>,
     voice_p95_ms: Option<f64>,
     video_packets_received: usize,
+    quic_before_load: QuicReport,
+    quic_after_drain: QuicReport,
+}
+
+#[derive(Serialize)]
+struct QuicReport {
+    sent_bytes: u64,
+    lost_bytes: u64,
+    receiver_stop_frames: u64,
+    selected_rtt_ms: Option<f64>,
+    congestion_window_bytes: Option<u64>,
+    bandwidth_estimate_bps: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -151,7 +164,26 @@ impl Viewer {
         })
     }
 
-    async fn finish(self, sent_at: &[Instant]) -> Result<PeerReport> {
+    fn quic_report(&self) -> QuicReport {
+        let statistics = self.sending.stats();
+        let selected = self
+            .sending
+            .paths()
+            .iter()
+            .find(|path| path.is_selected())
+            .map(|path| path.stats());
+        QuicReport {
+            sent_bytes: statistics.sent_bytes,
+            lost_bytes: statistics.lost_bytes,
+            receiver_stop_frames: statistics.frame_rx.stop_sending,
+            selected_rtt_ms: selected.map(|path| path.rtt.as_secs_f64() * 1000.0),
+            congestion_window_bytes: selected.map(|path| path.cwnd),
+            bandwidth_estimate_bps: selected.and_then(|path| path.bandwidth_estimate),
+        }
+    }
+
+    async fn finish(self, sent_at: &[Instant], quic_before_load: QuicReport) -> Result<PeerReport> {
+        let quic_after_drain = self.quic_report();
         self.receiving.close(0u32.into(), b"fixture complete");
         self.endpoint.close().await;
         let mut seen = vec![false; sent_at.len()];
@@ -178,6 +210,8 @@ impl Viewer {
             voice_p50_ms: percentile(0.5),
             voice_p95_ms: percentile(0.95),
             video_packets_received: self.video.await?,
+            quic_before_load,
+            quic_after_drain,
         })
     }
 }
@@ -261,6 +295,7 @@ async fn run_scenario(config: FixtureConfig, scenario: Scenario) -> Result<Scena
         viewers.push(Viewer::connect(&publisher, &video, pressure.clone()).await?);
     }
     pressure.set_viewers(viewers.len());
+    let before_load: Vec<_> = viewers.iter().map(Viewer::quic_report).collect();
     let (sent_at, final_video_bps_per_viewer) = tokio::try_join!(
         send_voice(&viewers, config.duration_seconds),
         send_video(config, scenario, &video, &pressure),
@@ -278,10 +313,11 @@ async fn run_scenario(config: FixtureConfig, scenario: Scenario) -> Result<Scena
     let feedback = pressure.feedback();
     let sent_at = Arc::new(sent_at);
     let mut finishing = JoinSet::new();
-    for (index, viewer) in viewers.into_iter().enumerate() {
+    for (index, (viewer, quic_before_load)) in viewers.into_iter().zip(before_load).enumerate() {
         let sent_at = sent_at.clone();
-        finishing
-            .spawn(async move { Ok::<_, anyhow::Error>((index, viewer.finish(&sent_at).await?)) });
+        finishing.spawn(async move {
+            Ok::<_, anyhow::Error>((index, viewer.finish(&sent_at, quic_before_load).await?))
+        });
     }
     let (_, peers) = tokio::join!(publisher.close(), async {
         let mut peers = Vec::with_capacity(config.viewers);
@@ -320,17 +356,19 @@ async fn run_scenario(config: FixtureConfig, scenario: Scenario) -> Result<Scena
 #[ignore = "Explicit local UDP impairment fixture with synthetic voice and video"]
 async fn impaired_voice_video() -> Result<()> {
     let config = FixtureConfig::from_environment()?;
+    let connection_budget = Duration::from_millis(
+        config.link.delay_ms * CONNECT_AND_CLOSE_ROUND_TRIPS * config.viewers as u64,
+    );
+    let scenario_budget = Duration::from_secs(config.duration_seconds + 20) + connection_budget;
     let mut scenarios = Vec::new();
     for scenario in [
         Scenario::VoiceOnly,
         Scenario::FixedVideo,
         Scenario::AdaptiveVideo,
     ] {
-        let report = timeout(
-            Duration::from_secs(config.duration_seconds + 20),
-            run_scenario(config, scenario),
-        )
-        .await??;
+        let report = timeout(scenario_budget, run_scenario(config, scenario))
+            .await
+            .with_context(|| format!("{scenario:?} exceeded the fixture deadline"))??;
         scenarios.push(report);
     }
     println!(
