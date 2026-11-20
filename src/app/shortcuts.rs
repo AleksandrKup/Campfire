@@ -1,4 +1,5 @@
 use super::{Action, Campfire};
+use crate::ui::keyboard::Direction;
 use eframe::egui;
 
 #[cfg(test)]
@@ -37,7 +38,10 @@ impl Campfire {
             .then_some(self.settings.talk_shortcut)
     }
 
-    pub(super) fn handle_application_shortcuts(&mut self, interface: &mut egui::Ui) {
+    pub(super) fn handle_application_shortcuts(
+        &mut self,
+        interface: &mut egui::Ui,
+    ) -> Option<Direction> {
         use crate::application_shortcuts::{self, Shortcut};
 
         let talk_shortcut = self.active_talk_shortcut();
@@ -69,14 +73,14 @@ impl Campfire {
             || self.contact_removal.is_some()
             || egui::Popup::is_any_open(interface.ctx())
         {
-            return;
+            return None;
         }
         if self.all_history.is_open() {
-            return;
+            return None;
         }
         if interface.input_mut(|input| Shortcut::SearchAll.take(input, talk_shortcut)) {
             self.open_all_history();
-            return;
+            return None;
         }
         if self.room.id.is_some()
             && interface.input_mut(|input| Shortcut::Search.take(input, talk_shortcut))
@@ -85,7 +89,7 @@ impl Campfire {
             self.chat.history_search.open();
         }
         if self.chat.history_search.is_open() {
-            return;
+            return None;
         }
         if interface.input_mut(|input| Shortcut::Settings.take(input, talk_shortcut)) {
             self.settings_dialog = true;
@@ -98,5 +102,17 @@ impl Campfire {
                 self.actions.push(action);
             }
         }
+        if self.fullscreen || self.settings_dialog {
+            return None;
+        }
+        interface.input_mut(|input| {
+            if Shortcut::NextPanel.take(input, talk_shortcut) {
+                Some(Direction::Next)
+            } else if Shortcut::PreviousPanel.take(input, talk_shortcut) {
+                Some(Direction::Previous)
+            } else {
+                None
+            }
+        })
     }
 }

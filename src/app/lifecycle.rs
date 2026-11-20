@@ -1,5 +1,6 @@
 use super::{Action, Campfire};
 use crate::ui::controls::{self, Icon};
+use crate::ui::keyboard::{self, Panel};
 use eframe::egui::{self, Color32, Vec2};
 use std::time::{Duration, Instant};
 
@@ -113,7 +114,7 @@ impl eframe::App for Campfire {
         {
             self.main_ui_frames += 1;
         }
-        self.handle_application_shortcuts(interface);
+        let panel_direction = self.handle_application_shortcuts(interface);
         let room = self
             .room
             .id
@@ -135,6 +136,7 @@ impl eframe::App for Campfire {
             && !self.chat.attachments.is_open()
             && !self.chat.pinned_messages_open
             && self.room.admission_requests.is_empty()
+            && !egui::Popup::is_any_open(interface.ctx())
             && interface.input(|input_state| input_state.key_pressed(egui::Key::Escape))
             && !self.chat.media_picker.close_panel()
             && self.chat.reply_to.take().is_none()
@@ -227,16 +229,27 @@ impl eframe::App for Campfire {
                 interface.ctx().set_cursor_icon(egui::CursorIcon::None);
             }
         } else {
-            self.draw_room_rail(interface);
+            let rail_rectangle = self.draw_room_rail(interface);
             let show_members =
                 self.settings.show_members && self.room.id.is_some() && !self.friends_page;
             let (channel_rectangle, channel_maximum) =
                 self.draw_channel_sidebar(interface, show_members);
             let members = show_members.then(|| self.member_list(interface));
-            self.main_content(interface);
+            let content_rectangle = self.main_content(interface);
             self.resize_sidebar(interface, channel_rectangle, channel_maximum, true);
             if let Some((rectangle, maximum)) = members {
                 self.resize_sidebar(interface, rectangle, maximum, false);
+            }
+            if let Some(direction) = panel_direction {
+                let mut panels = vec![
+                    (Panel::Rooms, rail_rectangle),
+                    (Panel::Channels, channel_rectangle),
+                    (Panel::Content, content_rectangle),
+                ];
+                if let Some((rectangle, _)) = members {
+                    panels.push((Panel::Members, rectangle));
+                }
+                keyboard::cycle_panels(interface.ctx(), direction, &panels);
             }
         }
         self.dialogs(interface.ctx());
