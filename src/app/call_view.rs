@@ -228,6 +228,14 @@ impl Campfire {
         let can_manage_access = self.is_room_creator();
         menu::on_widget(&response, talk, |interface| {
             self.call_tile_menu(interface, &tile_key, visible_tiles);
+            if let Some(action) = super::room_delegations::member_management_button(
+                interface,
+                &self.room,
+                &member,
+                can_manage_access,
+            ) {
+                self.actions.push(action);
+            }
             if !own && super::room_access::revoke_button(interface, &member, can_manage_access) {
                 self.actions.push(Action::SetMemberAccess {
                     member: member.address.id,

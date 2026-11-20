@@ -9,6 +9,8 @@ use std::{
 };
 
 pub(super) struct RoomSession {
+    pub(super) admission_delegations: Vec<room::AdmissionDelegation>,
+    pub(super) delegation_key_input: String,
     pub(super) shared_pins: Vec<room::SharedPin>,
     pub(super) access_decisions: Vec<room::AccessDecision>,
     pub(super) access_key_input: String,
@@ -36,6 +38,8 @@ pub(super) struct RoomSession {
 impl RoomSession {
     pub(super) fn new() -> Self {
         Self {
+            admission_delegations: Vec::new(),
+            delegation_key_input: String::new(),
             shared_pins: Vec::new(),
             access_decisions: Vec::new(),
             access_key_input: String::new(),
@@ -61,6 +65,8 @@ impl RoomSession {
     }
 
     fn disconnect(&mut self) {
+        self.admission_delegations.clear();
+        self.delegation_key_input.clear();
         self.shared_pins.clear();
         self.access_decisions.clear();
         self.access_key_input.clear();
@@ -251,7 +257,7 @@ impl Campfire {
                                 .margin(egui::Margin::symmetric(12, 10))
                                 .hint_text("Например, Вечер у костра"),
                         );
-                        interface.label("Вход новых участников подтверждает создатель. Одобренные ключи запоминаются.");
+                        interface.label("Вход новых участников подтверждает создатель или назначенный организатор. Одобренные ключи запоминаются.");
                         (
                             field,
                             "Создать комнату",
@@ -267,7 +273,7 @@ impl Campfire {
                                 .margin(egui::Margin::symmetric(12, 10))
                                 .hint_text("Вставьте приглашение из Campfire"),
                         );
-                        interface.label("Первый вход требует подтверждения создателя комнаты.");
+                        interface.label("Первый вход подтверждает создатель или назначенный организатор.");
                         if Invite::parse(&self.invite_input).is_ok_and(|invite| invite.is_expired()) {
                             interface.colored_label(danger_color(), "Приглашение истекло. Вернуться смогут только ранее одобренные участники.");
                         }
