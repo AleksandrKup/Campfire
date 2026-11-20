@@ -78,8 +78,9 @@ impl Campfire {
                                     );
                                     interface.label(
                                         egui::RichText::new(format!(
-                                            "{} · {timestamp}",
-                                            message.name
+                                            "{} · #{} · {timestamp}",
+                                            message.name,
+                                            message.channel.label()
                                         ))
                                         .strong(),
                                     );

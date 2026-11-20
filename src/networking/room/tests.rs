@@ -10,10 +10,39 @@ use super::*;
 
 fn text_command(text: impl Into<String>) -> Command {
     Command::Text {
+        channel: crate::chat::channels::TextChannel::General,
         text: text.into(),
         media: None,
         reply_to: None,
     }
+}
+
+#[test]
+fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected_channel() {
+    use crate::chat::channels::TextChannel;
+    let root = crate::storage::DataPaths::initialize().unwrap().settings.join("Diagnostics").join(format!("channels-{}", random_id()));
+    let settings = |name: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let host = start(settings("host"), "Host".into(), None, true);
+    let Event::Ready { invite, own_id: host_id } = event_matching(&host, |event| matches!(event, Event::Ready { .. })) else { unreachable!() };
+    let guest = start(settings("guest"), "Guest".into(), Some(invite), true);
+    event_matching(&guest, |event| matches!(event, Event::Members(members) if members.len() == 2));
+    event_matching(&host, |event| matches!(event, Event::Members(members) if members.len() == 2));
+    host.commands.blocking_send(Command::Text { channel: TextChannel::Games, text: "Game channel".into(), media: None, reply_to: None }).unwrap();
+    let Event::Message(game) = event_matching(&guest, |event| matches!(event, Event::Message(message) if message.text == "Game channel")) else { unreachable!() };
+    assert_eq!(game.channel, TextChannel::Games);
+    let source = root.join("synthetic.bin");
+    std::fs::write(&source, vec![42_u8; 32_768]).unwrap();
+    host.commands.blocking_send(Command::Offer { path: source, channel: TextChannel::Media }).unwrap();
+    host.commands.blocking_send(Command::Text { channel: TextChannel::General, text: "Switched back".into(), media: None, reply_to: None }).unwrap();
+    let Event::Message(file) = event_matching(&guest, |event| matches!(event, Event::Message(message) if message.attachment.is_some())) else { unreachable!() };
+    assert_eq!(file.channel, TextChannel::Media);
+    guest.commands.blocking_send(Command::Download { peer: host_id, attachment: file.attachment.unwrap() }).unwrap();
+    let Event::FileSaved { path, .. } = event_matching(&guest, |event| matches!(event, Event::FileSaved { .. })) else { unreachable!() };
+    assert_eq!(std::fs::read(path).unwrap(), vec![42_u8; 32_768]);
 }
 
 #[test]
@@ -516,6 +545,7 @@ fn sticker_reaches_a_second_peer_without_installing_the_pack() {
     let fallback = sticker.fallback();
     host.commands
         .blocking_send(Command::Text {
+            channel: crate::chat::channels::TextChannel::General,
             text: String::new(),
             media: Some(sticker.clone()),
             reply_to: None,
@@ -633,6 +663,7 @@ fn a_reply_keeps_the_original_author_and_message_id_across_local_peers() {
     guest
         .commands
         .blocking_send(Command::Text {
+            channel: crate::chat::channels::TextChannel::General,
             text: "Ответ".into(),
             media: None,
             reply_to: Some(reference.clone()),

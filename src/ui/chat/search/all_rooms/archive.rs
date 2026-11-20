@@ -319,6 +319,7 @@ mod tests {
             let mut file = File::create(directory.join(format!("{room_id}.jsonl"))).unwrap();
             for index in 0..65 {
                 let message = ChatMessage {
+                    channel: crate::chat::channels::TextChannel::General,
                     revision: None,
                     id: format!("message-{index}"),
                     author: "author".into(),

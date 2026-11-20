@@ -232,12 +232,19 @@ impl Campfire {
                             .pick_file()
                             && let Some(handle) = &self.room.handle
                         {
-                            handle.commands.try_send(Command::Offer(path))?;
+                            handle.commands.try_send(Command::Offer {
+                                path,
+                                channel: self.chat.channel,
+                            })?;
                             self.status = "Подготовка файла…".into();
                         }
                     }
                     Action::Send => self.send_message(),
                     Action::MarkRoomRead(room_id) => self.mark_room_read(&room_id),
+                    Action::MarkChannelRead { room_id, channel } => {
+                        self.mark_channel_read(&room_id, channel)
+                    }
+                    Action::SelectTextChannel(channel) => self.select_text_channel(channel),
                     Action::ReplyTo(reference) => {
                         if self.room.id.is_some() && self.room.handle.is_some() {
                             if reference.is_valid() {

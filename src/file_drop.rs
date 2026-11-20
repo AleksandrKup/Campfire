@@ -2,6 +2,7 @@ use eframe::egui::{self, Align2, Color32, RichText};
 use std::{collections::HashSet, path::PathBuf};
 
 pub struct PendingFiles {
+    pub channel: crate::chat::channels::TextChannel,
     pub room_id: String,
     room_name: String,
     paths: Vec<PathBuf>,
@@ -17,7 +18,10 @@ impl PendingFiles {
         let mut queued = 0;
         for path in &self.paths {
             if commands
-                .try_send(crate::networking::room::Command::Offer(path.clone()))
+                .try_send(crate::networking::room::Command::Offer {
+                    path: path.clone(),
+                    channel: self.channel,
+                })
                 .is_err()
             {
                 break;
@@ -38,22 +42,23 @@ impl FileDrop {
     pub fn receive(
         &mut self,
         context: &egui::Context,
-        room: Option<(&str, &str)>,
+        room: Option<(&str, &str, crate::chat::channels::TextChannel)>,
     ) -> Option<String> {
         let mut status = None;
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| room.is_none_or(|(room_id, _)| pending.room_id != room_id))
-        {
+        if self.pending.as_ref().is_some_and(|pending| {
+            room.is_none_or(|(room_id, _, channel)| {
+                pending.room_id != room_id || pending.channel != channel
+            })
+        }) {
             self.pending = None;
-            status = Some("Комната сменилась. Отправка выбранных файлов отменена".into());
+            status =
+                Some("Комната или канал изменились. Отправка выбранных файлов отменена".into());
         }
         let dropped = context.input(|input| input.raw.dropped_files.clone());
         if dropped.is_empty() {
             return status;
         }
-        let Some((room_id, room_name)) = room else {
+        let Some((room_id, room_name, channel)) = room else {
             return Some("Сначала откройте комнату для отправки файлов".into());
         };
         let paths: Vec<_> = dropped
@@ -66,8 +71,9 @@ impl FileDrop {
             return Some("Перетащите обычные файлы из Проводника".into());
         }
         let pending = self.pending.get_or_insert_with(|| PendingFiles {
+            channel,
             room_id: room_id.into(),
-            room_name: room_name.into(),
+            room_name: format!("{room_name} / #{}", channel.label()),
             paths: Vec::new(),
         });
         pending.paths.extend(paths);
@@ -165,7 +171,10 @@ mod tests {
                 ..Default::default()
             },
             |interface| {
-                files.receive(interface.ctx(), Some(("first-room", "First")));
+                files.receive(
+                    interface.ctx(),
+                    Some(("first-room", "First", Default::default())),
+                );
             },
         );
         output.textures_delta.clear();
@@ -173,7 +182,10 @@ mod tests {
         let mut cancelled = false;
         let mut output = context.run_ui(egui::RawInput::default(), |interface| {
             cancelled |= files
-                .receive(interface.ctx(), Some(("second-room", "Second")))
+                .receive(
+                    interface.ctx(),
+                    Some(("second-room", "Second", Default::default())),
+                )
                 .is_some();
         });
         output.textures_delta.clear();
@@ -185,6 +197,7 @@ mod tests {
     fn a_full_queue_retains_only_unsent_files_for_retry() {
         let (commands, mut receiver) = tokio::sync::mpsc::channel(1);
         let pending = PendingFiles {
+            channel: crate::chat::channels::TextChannel::General,
             room_id: "room".into(),
             room_name: "Room".into(),
             paths: vec!["first.txt".into(), "second.txt".into()],
@@ -192,13 +205,13 @@ mod tests {
         let (queued, pending) = pending.enqueue(&commands);
         assert_eq!(queued, 1);
         assert!(
-            matches!(receiver.try_recv().unwrap(), crate::networking::room::Command::Offer(path) if path == std::path::Path::new("first.txt"))
+            matches!(receiver.try_recv().unwrap(), crate::networking::room::Command::Offer { path, .. } if path == std::path::Path::new("first.txt"))
         );
         let (queued, pending) = pending.unwrap().enqueue(&commands);
         assert_eq!(queued, 1);
         assert!(pending.is_none());
         assert!(
-            matches!(receiver.try_recv().unwrap(), crate::networking::room::Command::Offer(path) if path == std::path::Path::new("second.txt"))
+            matches!(receiver.try_recv().unwrap(), crate::networking::room::Command::Offer { path, .. } if path == std::path::Path::new("second.txt"))
         );
         assert!(receiver.try_recv().is_err());
     }

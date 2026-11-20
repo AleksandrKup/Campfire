@@ -3,7 +3,13 @@ use crate::desktop_notifications::{Delivery, Kind};
 use std::time::Instant;
 
 impl Campfire {
-    fn notify_desktop(&mut self, kind: Kind, preview: &str, own_message: bool) {
+    fn notify_desktop(
+        &mut self,
+        kind: Kind,
+        preview: &str,
+        own_message: bool,
+        conversation_visible: bool,
+    ) {
         let Some(desktop) = &self.desktop else {
             return;
         };
@@ -11,7 +17,7 @@ impl Campfire {
             self.settings.desktop_notifications,
             kind,
             Delivery {
-                focused: desktop.is_focused(),
+                focused: desktop.is_focused() && conversation_visible,
                 do_not_disturb: !self.settings.profile_presence.mode.allows_ringtone(),
                 own_message,
             },
@@ -50,12 +56,19 @@ impl Campfire {
             },
             &format!("{name}: {content}"),
             message.author == self.room.own_id,
+            message.channel == self.chat.channel
+                && !self.friends_page
+                && !self.fullscreen
+                && self.call_chat_is_visible()
+                && !self.settings_dialog
+                && !self.room_dialog
+                && !self.share_dialog,
         );
     }
 
     pub(super) fn notify_incoming_call(&mut self, name: &str) {
         let name: String = name.chars().take(40).collect();
-        self.notify_desktop(Kind::Call, &format!("Входящий звонок: {name}"), false);
+        self.notify_desktop(Kind::Call, &format!("Входящий звонок: {name}"), false, true);
     }
 
     pub(super) fn dismiss_suppressed_notification(&mut self) {

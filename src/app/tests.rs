@@ -276,6 +276,7 @@ fn run_admission_fixture(require_new_invitation: bool) -> anyhow::Result<()> {
             }
             anyhow::ensure!(joined, "Approve the first fixture identity before closing");
             first.commands.blocking_send(Command::Text {
+                channel: crate::chat::channels::TextChannel::General,
                 text: "Одобрение работает: сообщение от принятого участника".into(),
                 media: None,
                 reply_to: None,
@@ -391,7 +392,7 @@ fn future_profile_with_changed_field_type_is_never_replaced() {
         ));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("settings.json");
-    let original = br#"{"schema_version":2,"name":{"changed":"type"}}"#;
+    let original = br#"{"schema_version":3,"name":{"changed":"type"}}"#;
     std::fs::write(&path, original).unwrap();
     assert!(load_settings(&directory).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), original);
@@ -411,7 +412,7 @@ fn legacy_profile_keeps_unknown_fields_when_saved() {
     let path = directory.join("settings.json");
     std::fs::write(&path, br#"{"name":"Legacy","extension":{"enabled":true}}"#).unwrap();
     let loaded = load_settings(&directory).unwrap();
-    assert_eq!(loaded.value.schema_version, 1);
+    assert_eq!(loaded.value.schema_version, super::SETTINGS_SCHEMA_VERSION);
     assert_eq!(loaded.value.name, "Legacy");
     assert_eq!(loaded.value.microphone_gain_percent, 100);
     crate::storage::save_json(&path, &loaded.value).unwrap();

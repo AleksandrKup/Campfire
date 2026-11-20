@@ -71,7 +71,7 @@ impl Campfire {
                         },
                     );
                     let favorite = self.settings.favorite_rooms.contains(room.id);
-                    let unread = self.settings.read_markers.count(room.id);
+                    let unread = self.room_unread_count(room.id);
                     if unread > 0 {
                         let center = rect.right_top() + egui::vec2(-5.0, 6.0);
                         interface
@@ -268,12 +268,22 @@ impl Campfire {
                                     .size(12.0)
                                     .strong(),
                             );
-                            let chat_selected = !self.voice_page && !self.friends_page;
-                            if controls::navigation_row(interface, "#   Общий", None, chat_selected)
-                                .clicked()
-                            {
-                                self.voice_page = false;
-                                self.friends_page = false;
+                            for channel in crate::chat::channels::TextChannel::ALL {
+                                let unread = self.room.id.as_ref().map_or(0, |room_id| {
+                                    self.settings.read_markers.count(&channel.scope(room_id))
+                                });
+                                let mut label = format!("#   {}", channel.label());
+                                if unread > 0 {
+                                    label.push_str(&format!("  ({unread})"));
+                                }
+                                let selected = !self.voice_page
+                                    && !self.friends_page
+                                    && self.chat.channel == channel;
+                                if controls::navigation_row(interface, &label, None, selected)
+                                    .clicked()
+                                {
+                                    self.actions.push(Action::SelectTextChannel(channel));
+                                }
                             }
                             if controls::navigation_row(
                                 interface,

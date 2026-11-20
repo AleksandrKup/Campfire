@@ -9,6 +9,7 @@ use std::{
 
 fn text_command(text: impl Into<String>) -> Command {
     Command::Text {
+        channel: crate::chat::channels::TextChannel::General,
         text: text.into(),
         media: None,
         reply_to: None,
@@ -185,7 +186,10 @@ pub(super) fn run_mesh_scenario(peer_count: usize) {
     std::fs::write(&original, &payload).unwrap();
     handles[0]
         .commands
-        .blocking_send(Command::Offer(original.clone()))
+        .blocking_send(Command::Offer {
+            path: original.clone(),
+            channel: Default::default(),
+        })
         .unwrap();
     let (author, attachment) = loop {
         match handles[1]

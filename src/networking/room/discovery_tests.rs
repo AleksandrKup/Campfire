@@ -49,6 +49,7 @@ fn message(sender: &RoomHandle, receiver: &RoomHandle, text: &str) {
     sender
         .commands
         .blocking_send(Command::Text {
+            channel: crate::chat::channels::TextChannel::General,
             text: text.into(),
             media: None,
             reply_to: None,

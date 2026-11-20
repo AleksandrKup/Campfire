@@ -29,6 +29,7 @@ mod shortcuts;
 mod storage_settings;
 mod stream_viewers;
 mod stream_window;
+mod text_channels;
 mod unread_messages;
 mod voice_settings;
 
@@ -48,6 +49,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
+
+pub(crate) const SETTINGS_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedRoom {
@@ -118,6 +121,7 @@ pub(crate) struct Settings {
     stream_volumes: HashMap<String, StreamVolume>,
     voice_volumes: HashMap<String, u16>,
     drafts: crate::chat_drafts::ChatDrafts,
+    selected_text_channels: HashMap<String, crate::chat::channels::TextChannel>,
     favorite_friends: HashSet<String>,
     friend_filter: crate::ui::friend_views::FriendFilter,
     friends: Vec<crate::networking::contacts::Friend>,
@@ -131,7 +135,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             network_mode: crate::networking::mode::NetworkMode::default(),
-            schema_version: 1,
+            schema_version: SETTINGS_SCHEMA_VERSION,
             extra: HashMap::new(),
             close_to_tray: false,
             reduced_motion: false,
@@ -173,6 +177,7 @@ impl Default for Settings {
             stream_volumes: HashMap::new(),
             voice_volumes: HashMap::new(),
             drafts: crate::chat_drafts::ChatDrafts::default(),
+            selected_text_channels: HashMap::new(),
             favorite_friends: HashSet::new(),
             friend_filter: crate::ui::friend_views::FriendFilter::All,
             friends: vec![],
@@ -215,7 +220,7 @@ pub(crate) fn load_settings(
                 .and_then(|value| value.as_u64())
         {
             anyhow::ensure!(
-                version <= 1,
+                version <= u64::from(SETTINGS_SCHEMA_VERSION),
                 "Профиль создан более новой версией Campfire. Обновите приложение; настройки сохранены без изменений."
             );
         }
@@ -224,13 +229,13 @@ pub(crate) fn load_settings(
         &directory.join("settings.json"),
         |settings| {
             anyhow::ensure!(
-                settings.schema_version <= 1,
+                settings.schema_version <= SETTINGS_SCHEMA_VERSION,
                 "Профиль создан более новой версией Campfire. Обновите приложение; настройки сохранены без изменений."
             );
             Ok(())
         },
     )?;
-    loaded.value.schema_version = 1;
+    loaded.value.schema_version = SETTINGS_SCHEMA_VERSION;
     loaded.value.missed_calls.truncate();
     loaded.value.friends.retain(|friend| {
         !loaded
@@ -244,7 +249,7 @@ pub(crate) fn load_settings(
 pub(crate) fn validate_import_settings(json: &str) -> anyhow::Result<String> {
     let settings: Settings = serde_json::from_str(json)?;
     anyhow::ensure!(
-        settings.schema_version <= 1,
+        settings.schema_version <= SETTINGS_SCHEMA_VERSION,
         "Профиль создан более новой версией Campfire. Обновите приложение"
     );
     Ok(settings.name)
@@ -281,6 +286,11 @@ enum Action {
     Attach,
     Send,
     MarkRoomRead(String),
+    MarkChannelRead {
+        room_id: String,
+        channel: crate::chat::channels::TextChannel,
+    },
+    SelectTextChannel(crate::chat::channels::TextChannel),
     ReplyTo(crate::chat::replies::ReplyReference),
     Reveal(std::path::PathBuf),
     SteamName,

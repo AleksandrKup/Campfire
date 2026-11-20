@@ -58,12 +58,14 @@ impl Campfire {
                                 egui::Layout::top_down(egui::Align::Min),
                                 |interface| {
                                     interface.spacing_mut().item_spacing.y = 1.0;
+                                    let channel_title =
+                                        format!("# {}", self.chat.channel.label().to_lowercase());
                                     let title = if self.friends_page {
                                         "Друзья"
                                     } else if self.room.id.is_none() {
                                         "Главная"
                                     } else {
-                                        "# общий"
+                                        &channel_title
                                     };
                                     interface.add(
                                         egui::Label::new(RichText::new(title).strong().size(18.0))

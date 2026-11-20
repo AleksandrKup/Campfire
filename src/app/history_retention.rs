@@ -148,12 +148,15 @@ impl Campfire {
                     }
                     self.chat.messages.push(message);
                 }
-                let previously_tracked = self.settings.read_markers.contains_room(room_id);
-                if self.settings.read_markers.reconcile(
-                    room_id,
-                    &self.chat.messages,
-                    &self.chat.history_own_id,
-                ) {
+                let previously_tracked =
+                    crate::chat::channels::TextChannel::ALL
+                        .iter()
+                        .all(|channel| {
+                            self.settings
+                                .read_markers
+                                .contains_room(&channel.scope(room_id))
+                        });
+                if self.reconcile_room_unread(room_id) {
                     if previously_tracked {
                         self.settings_changed_at.get_or_insert_with(Instant::now);
                     } else {
@@ -162,7 +165,12 @@ impl Campfire {
                         self.save_settings();
                     }
                 }
-                if let Some(key) = self.settings.read_markers.first(room_id) {
+                if self.chat.message_scroll_target.is_none()
+                    && let Some(key) = self
+                        .settings
+                        .read_markers
+                        .first(&self.chat.channel.scope(room_id))
+                {
                     self.chat.message_scroll_target = Some(key.clone());
                 }
             }

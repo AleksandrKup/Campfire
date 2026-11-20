@@ -304,7 +304,7 @@ mod tests {
             .join("target")
             .join(format!("profile-journal-{}", rand::random::<u64>()));
         fs::create_dir_all(&directory)?;
-        let payload = serde_json::json!({"format":"campfire-profile","version":1,"settings":{"schema_version":2},"room_key":vec![7;32],"contacts_key":vec![9;32]});
+        let payload = serde_json::json!({"format":"campfire-profile","version":1,"settings":{"schema_version":crate::app::SETTINGS_SCHEMA_VERSION + 1},"room_key":vec![7;32],"contacts_key":vec![9;32]});
         fs::write(
             directory.join(PENDING_PROFILE),
             serde_json::to_vec(&payload)?,

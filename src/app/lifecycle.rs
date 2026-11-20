@@ -99,7 +99,7 @@ impl eframe::App for Campfire {
             .id
             .as_deref()
             .filter(|_| self.room.handle.is_some())
-            .map(|room_id| (room_id, self.room.name.as_str()));
+            .map(|room_id| (room_id, self.room.name.as_str(), self.chat.channel));
         let room_open = room.is_some();
         if let Some(status) = self.file_drop.receive(interface.ctx(), room) {
             self.status = status;
@@ -293,6 +293,7 @@ impl eframe::App for Campfire {
         }
         if let Some(pending) = self.file_drop.show(interface.ctx(), room_open) {
             if self.room.id.as_ref() == Some(&pending.room_id)
+                && self.chat.channel == pending.channel
                 && let Some(handle) = &self.room.handle
             {
                 let (queued, unsent) = pending.enqueue(&handle.commands);

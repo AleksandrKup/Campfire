@@ -339,7 +339,7 @@ pub(super) async fn run_room_service(
                 Some(Command::AdmissionDecision { id, allow }) => {
                     if let Some((_, decision)) = pending_admissions.remove(&id) { let _ = decision.send(allow); }
                 }
-                Some(Command::Text { mut text, media, reply_to }) => {
+                Some(Command::Text { channel, mut text, media, reply_to }) => {
                     if text.len() > MAX_CHAT_MESSAGE_BYTES {
                         let _ = events.send(Event::Status("Сообщение слишком длинное".into()));
                         continue;
@@ -349,6 +349,7 @@ pub(super) async fn run_room_service(
                         text = media.fallback();
                     }
                     let message = ChatMessage {
+                        channel,
                         revision: None,
                         id: random_id(),
                         author: own_id.clone(),
@@ -382,7 +383,7 @@ pub(super) async fn run_room_service(
                     }
                     let _ = events.send(Event::MessageChanged { author: own_id.clone(), change });
                 }
-                Some(Command::Offer(path)) => {
+                Some(Command::Offer { path, channel }) => {
                     let registry = registry.clone();
                     let root = files_root.clone();
                     let sender = internal.clone();
@@ -390,7 +391,7 @@ pub(super) async fn run_room_service(
                     tokio::spawn(async move {
                         match crate::networking::files::prepare(path, root, registry).await {
                             Ok(attachment) => {
-                                let _ = sender.send(InternalRoomEvent::Prepared(attachment)).await;
+                                let _ = sender.send(InternalRoomEvent::Prepared(attachment, channel)).await;
                             }
                             Err(error) => {
                                 let _ = events
@@ -696,8 +697,9 @@ pub(super) async fn run_room_service(
                         let _ = events.send(Event::Message(message));
                     }
                 }
-                InternalRoomEvent::Prepared(attachment) => {
+                InternalRoomEvent::Prepared(attachment, channel) => {
                     let message = ChatMessage {
+                        channel,
                         revision: None,
                         id: random_id(),
                         author: own_id.clone(),

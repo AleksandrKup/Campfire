@@ -466,6 +466,7 @@ mod tests {
     #[test]
     fn unicode_text_author_dates_and_attachments_are_filtered_together() {
         let messages = vec![ChatMessage {
+            channel: crate::chat::channels::TextChannel::General,
             revision: None,
             id: "one".into(),
             author: "peer-key".into(),
