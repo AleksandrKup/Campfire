@@ -1,4 +1,4 @@
-use crate::media::audio::{Audio, CaptureEffects};
+use crate::media::audio::{Audio, CaptureEffects, MAX_MICROPHONE_GAIN_PERCENT};
 use crate::media::voice_activation::VoiceActivation;
 use anyhow::Result;
 use std::{
@@ -82,7 +82,7 @@ impl MicrophoneCheck {
         let (stop, stopping) = mpsc::channel();
         let (events, receiving) = mpsc::channel();
         let levels = Arc::new(CheckLevels {
-            gain_percent: AtomicU32::new(gain_percent.min(200) as u32),
+            gain_percent: AtomicU32::new(u32::from(gain_percent.min(MAX_MICROPHONE_GAIN_PERCENT))),
             voice_activation: AtomicU32::new(activation.encode()),
             capture_effects: AtomicU8::new(effects.encode()),
             ..Default::default()
@@ -161,9 +161,10 @@ impl MicrophoneCheck {
         f32::from_bits(self.levels.peak.load(Ordering::Relaxed)).clamp(0.0, 1.0)
     }
     pub fn set_gain(&self, percent: u16) {
-        self.levels
-            .gain_percent
-            .store(percent.min(200) as u32, Ordering::Relaxed);
+        self.levels.gain_percent.store(
+            u32::from(percent.min(MAX_MICROPHONE_GAIN_PERCENT)),
+            Ordering::Relaxed,
+        );
     }
     pub fn set_voice_activation(&self, activation: VoiceActivation) {
         self.levels

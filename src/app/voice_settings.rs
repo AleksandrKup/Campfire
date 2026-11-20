@@ -1,5 +1,5 @@
 use super::Campfire;
-use crate::media::audio::{CaptureEffects, NoiseSuppression};
+use crate::media::audio::{CaptureEffects, MAX_MICROPHONE_GAIN_PERCENT, NoiseSuppression};
 use crate::ui::settings as settings_ui;
 use crate::ui::theme::danger_color;
 use eframe::egui;
@@ -26,8 +26,11 @@ impl Campfire {
             interface.spacing_mut().slider_width = (width - 52.0).max(45.0);
             interface
                 .add(
-                    egui::Slider::new(&mut self.settings.microphone_gain_percent, 0..=200)
-                        .suffix("%"),
+                    egui::Slider::new(
+                        &mut self.settings.microphone_gain_percent,
+                        0..=MAX_MICROPHONE_GAIN_PERCENT,
+                    )
+                    .suffix("%"),
                 )
                 .changed()
         }) {
