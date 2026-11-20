@@ -39,12 +39,10 @@ impl Campfire {
             Event::Scanned(usage) => self.storage_state.usage = Some(usage),
             Event::Removed {
                 attachment_id,
+                path,
                 bytes,
             } => {
-                self.chat.downloaded.remove(&attachment_id);
-                self.chat.downloads.remove(&attachment_id);
-                self.chat.file_verifications.remove(&attachment_id);
-                self.chat.attachments.reset_room();
+                self.chat.forget_local_copy(&attachment_id, &path);
                 self.storage_state.result =
                     Some(format!("Локальная копия удалена: {}", format_bytes(bytes)));
                 self.refresh_storage_usage();

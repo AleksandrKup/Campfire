@@ -273,7 +273,7 @@ fn remove_copy(root: &Path, copy: &LocalCopy) -> Result<()> {
 
 pub(crate) enum Event {
     Scanned(Box<Usage>),
-    Removed { attachment_id: String, bytes: u64 },
+    Removed { attachment_id: String, path: PathBuf, bytes: u64 },
     Failed(String),
 }
 enum Operation {
@@ -304,6 +304,7 @@ impl Job {
                         scan(&root, &stopping).map(|usage| Event::Scanned(Box::new(usage)))
                     }
                     Operation::Remove(copy) => remove_copy(&root, &copy).map(|()| Event::Removed {
+                        path: root.join(&copy.relative),
                         attachment_id: copy.attachment_id,
                         bytes: copy.identity.size,
                     }),
