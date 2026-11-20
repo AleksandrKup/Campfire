@@ -440,18 +440,22 @@ fn profile_access_restore_keeps_newer_local_decisions_and_rejects_modified_recor
 }
 #[test]
 fn encrypted_profile_backup_keeps_signed_access_decisions_when_imported() {
+    use crate::profile_keys::{self, Identity};
+
     let (directory, authority, invitation, source) = fixture();
     let member = SecretKey::generate().public();
-    source.set(&authority, member, "Friend", true).unwrap();
+    let decision = source.set(&authority, member, "Friend", true).unwrap();
     std::fs::write(directory.join("identity.key"), authority.to_bytes()).unwrap();
     std::fs::write(directory.join("contacts.key"), [7; 32]).unwrap();
+    profile_keys::set_enabled(&directory, true).unwrap();
     let paths = crate::storage::DataPaths {
         root: directory.clone(),
         settings: directory.clone(),
         chats: directory.join("Chats"),
         files: directory.join("Files"),
     };
-    let settings = serde_json::json!({"schema_version":crate::app::SETTINGS_SCHEMA_VERSION,"name":"Synthetic access backup"}).to_string();
+    let settings =
+        serde_json::json!({"schema_version":1,"name":"Synthetic access backup"}).to_string();
     let password =
         || age::secrecy::SecretString::from("synthetic-access-backup-passphrase".to_owned());
     let backup = crate::profile_backup::export(&paths, &settings, password()).unwrap();
@@ -468,6 +472,61 @@ fn encrypted_profile_backup_keeps_signed_access_decisions_when_imported() {
     assert_eq!(
         std::fs::read(target.join("identity.key")).unwrap(),
         authority.to_bytes()
+    );
+
+    let protected_target = directory.join("restored-protected-profile");
+    std::fs::create_dir_all(&protected_target).unwrap();
+    let previous_identity = [19; 32];
+    std::fs::write(protected_target.join("identity.key"), previous_identity).unwrap();
+    profile_keys::set_enabled(&protected_target, true).unwrap();
+    let recovery = crate::profile_import::schedule(&protected_target, &prepared).unwrap();
+    let journal = protected_target.join(crate::profile_import::PENDING_PROFILE);
+    assert!(
+        std::fs::read(&journal)
+            .unwrap()
+            .starts_with(b"CampfireDPAPI\0")
+    );
+    assert_eq!(
+        *profile_keys::read_key(&recovery, Identity::Room)
+            .unwrap()
+            .unwrap(),
+        previous_identity
+    );
+    assert_ne!(
+        std::fs::read(recovery.join("identity.key")).unwrap(),
+        previous_identity
+    );
+
+    assert!(crate::profile_import::apply_pending(&protected_target).unwrap());
+    assert!(!journal.exists());
+    assert!(profile_keys::enabled(&protected_target).unwrap());
+    for (identity, expected) in [
+        (Identity::Room, authority.to_bytes()),
+        (Identity::Contacts, [7; 32]),
+    ] {
+        assert_eq!(
+            *profile_keys::read_key(&protected_target, identity)
+                .unwrap()
+                .unwrap(),
+            expected
+        );
+        assert_ne!(
+            std::fs::read(protected_target.join(identity.filename())).unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        AccessStore::load(&protected_target, &invitation)
+            .unwrap()
+            .decision(member),
+        Some(decision)
+    );
+    let restored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(protected_target.join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        restored["schema_version"],
+        crate::app::SETTINGS_SCHEMA_VERSION
     );
 }
 

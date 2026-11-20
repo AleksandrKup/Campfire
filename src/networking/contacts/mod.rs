@@ -1,8 +1,11 @@
 use crate::call_states::{CallOutcome, CallSignal};
 use crate::profile_avatar::{AvatarDigest, ProfileAvatar};
+use crate::profile_keys::{self, Identity};
 use crate::profile_presence::ProfilePresence;
 use anyhow::{Context, Result, ensure};
-use iroh::{EndpointAddr, EndpointId, SecretKey};
+#[cfg(test)]
+use iroh::SecretKey;
+use iroh::{EndpointAddr, EndpointId};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -206,26 +209,7 @@ async fn run_contact_service(
     mut commands: channel::Receiver<Command>,
     events: mpsc::Sender<Event>,
 ) -> Result<()> {
-    let path = directory.join("contacts.key");
-    let key = match std::fs::read(&path) {
-        Ok(bytes) => SecretKey::from_bytes(
-            &bytes
-                .try_into()
-                .map_err(|_| anyhow::anyhow!("Повреждён ключ списка друзей"))?,
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            use std::io::Write;
-            let key = SecretKey::generate();
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)?;
-            file.write_all(&key.to_bytes())?;
-            file.sync_all()?;
-            key
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let key = profile_keys::load_or_create(&directory, Identity::Contacts)?;
     let endpoint = super::binding::bind_profile_endpoint(
         &directory,
         key,
