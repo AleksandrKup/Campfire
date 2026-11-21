@@ -14,6 +14,7 @@ pub struct VoiceBuffer {
     next_sequence: Option<u64>,
     exhausted: bool,
     started: bool,
+    contiguous_preroll_ready: bool,
     has_played: bool,
     buffering_since: Option<Instant>,
     last_arrival: Option<(u64, Instant)>,
@@ -88,7 +89,8 @@ impl VoiceBuffer {
         self.next_sequence.get_or_insert(sequence);
         self.buffering_since.get_or_insert(arrival);
         self.packets.insert(sequence, payload);
-        let maximum_packets = self.target_packets() + 2;
+        let target_packets = self.target_packets();
+        let maximum_packets = target_packets + 2;
         // Bound sequence distance too: a single future packet after a long
         // loss burst must not cause seconds of synthesized silence.
         if let Some((&newest, _)) = self.packets.last_key_value() {
@@ -106,10 +108,15 @@ impl VoiceBuffer {
                 .first_key_value()
                 .map(|(&sequence, _)| sequence);
         }
+        // The callback may ask for a frame once per output sample while it is
+        // buffering. Recompute only when insertion changes this bounded queue.
+        self.contiguous_preroll_ready =
+            !self.started && self.has_contiguous_preroll(target_packets);
     }
     pub fn pop_packet(&mut self, now: Instant) -> Option<Playout> {
         if self.packets.is_empty() {
             self.started = false;
+            self.contiguous_preroll_ready = false;
             self.buffering_since = None;
             return None;
         }
@@ -120,11 +127,12 @@ impl VoiceBuffer {
             // A delivered burst may already contain the entire preroll. Waiting
             // again would lengthen the dropout and discard more queued speech.
             if now.saturating_duration_since(buffering_since) < delay
-                && !self.has_contiguous_preroll(target_packets)
+                && !self.contiguous_preroll_ready
             {
                 return None;
             }
             self.started = true;
+            self.contiguous_preroll_ready = false;
         }
         let expected = self.next_sequence?;
         self.has_played = true;
@@ -187,6 +195,18 @@ mod tests {
         let reordered = start + PACKET_DURATION;
         buffer.insert(1, packet(0.1), reordered);
         assert_eq!(play(&mut buffer, reordered), Some(0.1));
+    }
+    #[test]
+    fn ready_preroll_is_rechecked_when_trimming_replaces_the_queued_frames() {
+        let start = Instant::now();
+        let mut buffer = VoiceBuffer::default();
+        for sequence in 0..3 {
+            buffer.insert(sequence, packet(0.1), start);
+        }
+        // The new future frame replaces that ready prefix with a sparse queue.
+        buffer.insert(10, packet(0.2), start);
+        assert!(play(&mut buffer, start).is_none());
+        assert!(play(&mut buffer, start + PACKET_DURATION * MAX_BUFFER_PACKETS).is_some());
     }
     #[test]
     fn an_old_packet_cannot_replay_after_an_empty_queue() {
