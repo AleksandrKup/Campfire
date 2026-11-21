@@ -451,8 +451,7 @@ pub struct Campfire {
     selected_source: usize,
     selected_audio_window: Option<String>,
     source_loading: Option<std::sync::mpsc::Receiver<SourceListResult>>,
-    decoder_workers:
-        Arc<crate::media::codec_workers::CodecWorkers<crate::media::video::ReusableDecoder>>,
+    decoder_workers: Arc<crate::media::codec_workers::CodecWorkers<()>>,
     players: HashMap<String, crate::media::video::Player>,
     frames: HashMap<String, Arc<crate::media::video::DecodedVideoFrame>>,
     renderers: HashMap<String, crate::media::video_gl::Renderer>,

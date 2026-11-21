@@ -244,7 +244,9 @@ fn run_codec(id: u128, expect_idle: bool) -> Result<()> {
             ensure!(packets_seen > 0 || packet.keyframe);
             packets_seen += 1;
             for decoded in decoder.decode(bytes)? {
-                let Surface::Texture(output) = &decoded.surface else {
+                let crate::media::video::Picture::Local(Surface::Texture(output)) =
+                    &decoded.surface
+                else {
                     anyhow::bail!("Native output required")
                 };
                 let shared = match &shared_output {

@@ -1,0 +1,301 @@
+use super::{
+    screen::{CaptureServer, ShareQuality},
+    video::{DecodedVideoFrame, Picture, VideoDecoder},
+    video_wire::VideoEgressFeedback,
+};
+use anyhow::{Context, Result, ensure};
+use bytes::Bytes;
+use moq_video::{Color, I420, Size, Surface};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    io::Read,
+    os::windows::io::FromRawHandle,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+mod channel;
+mod process;
+mod texture;
+mod watchdog;
+pub(crate) use process::{Client, Control};
+pub(crate) use texture::{NativePicture, OwnedPicture};
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum CaptureSource {
+    Display(Option<String>),
+    Window(String),
+}
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Command {
+    Capture {
+        source: CaptureSource,
+        quality: ShareQuality,
+        feedback: VideoEgressFeedback,
+    },
+    Next(VideoEgressFeedback),
+    Decode {
+        wait_for_keyframe: bool,
+        cpu: bool,
+    },
+    Readback,
+}
+#[derive(Serialize, Deserialize)]
+pub(crate) struct CaptureStatus {
+    pub width: u64,
+    pub height: u64,
+    pub bitrate: u64,
+    pub fixed_rate: bool,
+    pub backend: Option<String>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TextureInfo {
+    id: u128,
+    width: u32,
+    height: u32,
+    adapter_low: u32,
+    adapter_high: i32,
+}
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Image {
+    Native(TextureInfo),
+    Planes { width: u32, height: u32 },
+}
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Reply {
+    Ready,
+    Video(CaptureStatus),
+    Picture {
+        image: Option<Image>,
+        color: Option<u8>,
+        frames: usize,
+        skipped: u64,
+    },
+    Error(String),
+}
+
+fn wire_color(color: Option<Color>) -> Option<u8> {
+    Some(match color? {
+        Color::Bt601Limited => 0,
+        Color::Bt601Full => 1,
+        Color::Bt709Limited => 2,
+        Color::Bt709Full => 3,
+        _ => return None,
+    })
+}
+fn picture_color(color: Option<u8>) -> Option<Color> {
+    match color {
+        Some(0) => Some(Color::Bt601Limited),
+        Some(1) => Some(Color::Bt601Full),
+        Some(2) => Some(Color::Bt709Limited),
+        Some(3) => Some(Color::Bt709Full),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_worker() -> bool {
+    std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--campfire-codec-worker")
+}
+#[test]
+#[ignore = "Entry point for the private media worker of a slot fixture"]
+fn worker_entry() -> Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    if std::env::var_os("CAMPFIRE_TEST_CODEC_PIPE").is_none() {
+        return Ok(());
+    }
+    serve()
+}
+
+pub(crate) fn serve() -> Result<()> {
+    let mut input = std::io::stdin().lock();
+    let mut raw = [0; size_of::<usize>()];
+    input.read_exact(&mut raw)?;
+    let handle = windows::Win32::Foundation::HANDLE(usize::from_le_bytes(raw) as _);
+    use windows::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+    ensure!(
+        !handle.is_invalid() && unsafe { GetFileType(handle) } == FILE_TYPE_PIPE,
+        "Нет выходного канала"
+    );
+    let mut output = unsafe { File::from_raw_handle(handle.0) };
+    let mut capture = None;
+    let mut decoder = VideoDecoder::new();
+    let mut export = None;
+    let mut last_frame = None;
+    loop {
+        let Some((request, data)) = channel::receive_next(&mut input)? else {
+            return Ok(());
+        };
+        let result = (|| -> Result<(Reply, Bytes)> {
+            match request {
+                Command::Capture {
+                    source,
+                    quality,
+                    feedback,
+                } => {
+                    ensure!(capture.is_none() && data.is_empty());
+                    capture = Some(CaptureServer::new(source, quality, feedback)?);
+                    Ok((Reply::Ready, Bytes::new()))
+                }
+                Command::Next(feedback) => capture
+                    .as_mut()
+                    .context("Захват не запущен")?
+                    .next(feedback),
+                Command::Decode {
+                    wait_for_keyframe,
+                    cpu,
+                } => {
+                    if wait_for_keyframe {
+                        decoder.wait_for_keyframe();
+                    }
+                    let before = decoder.skipped_packet_count();
+                    let frames = decoder.decode_packet(data.into(), None)?;
+                    let count = frames.len();
+                    let skipped = decoder.skipped_packet_count().saturating_sub(before);
+                    last_frame = frames.into_iter().last();
+                    let mut bytes = Bytes::new();
+                    let mut image = None;
+                    let color = last_frame
+                        .as_ref()
+                        .and_then(|f| wire_color(f.surface.color()));
+                    if let Some(frame) = &last_frame {
+                        if !cpu
+                            && let Picture::Local(Surface::Texture(surface)) = &frame.surface
+                            && let Ok(info) = texture::Export::publish(&mut export, surface)
+                        {
+                            image = Some(Image::Native(info));
+                        } else {
+                            export = None;
+                            let pixels = frame.surface.to_i420()?;
+                            image = Some(Image::Planes {
+                                width: pixels.width(),
+                                height: pixels.height(),
+                            });
+                            bytes = Bytes::copy_from_slice(pixels.data());
+                        }
+                    }
+                    Ok((
+                        Reply::Picture {
+                            image,
+                            color,
+                            frames: count,
+                            skipped,
+                        },
+                        bytes,
+                    ))
+                }
+                Command::Readback => {
+                    export = None;
+                    let frame = last_frame.as_ref().context("Нет готового кадра")?;
+                    let pixels = frame.surface.to_i420()?;
+                    Ok((
+                        Reply::Picture {
+                            image: Some(Image::Planes {
+                                width: pixels.width(),
+                                height: pixels.height(),
+                            }),
+                            color: wire_color(frame.surface.color()),
+                            frames: 1,
+                            skipped: 0,
+                        },
+                        Bytes::copy_from_slice(pixels.data()),
+                    ))
+                }
+            }
+        })();
+        match result {
+            Ok((reply, data)) => channel::send(&mut output, &reply, &data)?,
+            Err(error) => {
+                channel::send(
+                    &mut output,
+                    &Reply::Error(format!("{error:#}").chars().take(900).collect()),
+                    &[],
+                )?;
+                return Err(error);
+            }
+        }
+    }
+}
+pub(crate) struct RemoteDecoder {
+    client: Client,
+    import: Option<texture::Import>,
+    cpu: Arc<AtomicBool>,
+}
+pub(crate) struct Output {
+    pub frame: Option<Arc<DecodedVideoFrame>>,
+    pub frames: usize,
+    pub skipped: u64,
+}
+impl RemoteDecoder {
+    pub(crate) fn start(control: &Control) -> Result<Self> {
+        Ok(Self {
+            client: Client::start(control)?,
+            import: None,
+            cpu: Arc::default(),
+        })
+    }
+    pub(crate) fn decode(&mut self, packet: &[u8], wait_for_keyframe: bool) -> Result<Output> {
+        let (reply, data) = self.client.call(
+            &Command::Decode {
+                wait_for_keyframe,
+                cpu: self.cpu.load(Ordering::Relaxed),
+            },
+            packet,
+        )?;
+        let Reply::Picture {
+            image,
+            color,
+            frames,
+            skipped,
+        } = reply
+        else {
+            anyhow::bail!("Неверный ответ декодера")
+        };
+        let color = picture_color(color);
+        let frame = match image {
+            None => {
+                ensure!(frames == 0 && data.is_empty());
+                None
+            }
+            Some(image) => {
+                let picture = match image {
+                    Image::Planes { width, height } => planes(width, height, data, color)?,
+                    Image::Native(info) => match texture::Import::frame(&mut self.import, info) {
+                        Ok(picture) => Picture::Imported(picture, color),
+                        Err(_) => {
+                            self.cpu.store(true, Ordering::Relaxed);
+                            let (reply, data) = self.client.call(&Command::Readback, &[])?;
+                            let Reply::Picture {
+                                image: Some(Image::Planes { width, height }),
+                                ..
+                            } = reply
+                            else {
+                                anyhow::bail!("Нет резервного видеокадра")
+                            };
+                            planes(width, height, data, color)?
+                        }
+                    },
+                };
+                Some(DecodedVideoFrame::picture(picture, self.cpu.clone()))
+            }
+        };
+        Ok(Output {
+            frame,
+            frames,
+            skipped,
+        })
+    }
+}
+fn planes(width: u32, height: u32, bytes: Vec<u8>, color: Option<Color>) -> Result<Picture> {
+    super::video::validate_dimensions(width, height)?;
+    let pixels = I420::new(Size::new(width, height), bytes)?;
+    Ok(Picture::Local(Surface::I420(if let Some(c) = color {
+        pixels.with_color(c)
+    } else {
+        pixels
+    })))
+}

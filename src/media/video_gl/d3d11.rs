@@ -1,6 +1,7 @@
+use crate::media::codec_process::NativePicture;
 use anyhow::{Context, Result, ensure};
 use eframe::glow::{self, HasContext};
-use moq_video::{Color, Size, frame::d3d11::Texture};
+use moq_video::{Color, Size};
 use std::{
     ffi::{CStr, c_char, c_void},
     mem::ManuallyDrop,
@@ -26,12 +27,12 @@ impl NativePresenter {
 
     pub(super) fn new(
         gl: &glow::Context,
-        source: &Texture,
+        source: &dyn NativePicture,
         color: Color,
         frame_id: u64,
     ) -> Result<Self> {
         let functions = InteropFunctions::load()?;
-        let processor = VideoProcessor::new(source)?;
+        let processor = VideoProcessor::new(source).context("Preparing D3D11 video processor")?;
         processor.convert(source, color)?;
         let image = SharedImage::new(gl, functions, &processor.device, &processor.output)?;
         Ok(Self {
@@ -41,14 +42,14 @@ impl NativePresenter {
         })
     }
 
-    pub(super) fn matches(&self, source: &Texture) -> bool {
+    pub(super) fn matches(&self, source: &dyn NativePicture) -> bool {
         self.processor.size == Size::new(source.width(), source.height())
             && self.processor.device == *source.device()
     }
 
     pub(super) fn draw(
         &mut self,
-        source: &Texture,
+        source: &dyn NativePicture,
         color: Color,
         frame_id: u64,
         paint: impl FnOnce(glow::Texture),
@@ -79,7 +80,7 @@ struct VideoProcessor {
 }
 
 impl VideoProcessor {
-    fn new(source: &Texture) -> Result<Self> {
+    fn new(source: &dyn NativePicture) -> Result<Self> {
         let size = Size::new(source.width(), source.height());
         let device = source.device().clone();
         let video_device = device.cast::<ID3D11VideoDevice>()?;
@@ -156,7 +157,7 @@ impl VideoProcessor {
         })
     }
 
-    fn convert(&self, source: &Texture, color: Color) -> Result<()> {
+    fn convert(&self, source: &dyn NativePicture, color: Color) -> Result<()> {
         let input_color = match color {
             Color::Bt601Full => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601,
             Color::Bt601Limited => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
@@ -169,12 +170,14 @@ impl VideoProcessor {
             ..Default::default()
         };
         unsafe {
-            self.video_device.CreateVideoProcessorInputView(
-                source.texture(),
-                &self.formats,
-                &description,
-                Some(&mut input_view),
-            )?;
+            self.video_device
+                .CreateVideoProcessorInputView(
+                    source.texture(),
+                    &self.formats,
+                    &description,
+                    Some(&mut input_view),
+                )
+                .context("Opening decoded NV12 as a video processor input")?;
             self.video_context
                 .VideoProcessorSetStreamColorSpace1(&self.processor, 0, input_color);
             let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {

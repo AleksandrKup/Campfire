@@ -1,0 +1,325 @@
+use super::*;
+use crate::media::{
+    screen::{ShareQuality, ShareResolution, Sharing, Source},
+    video::{Picture, Player, encoder_options::EncoderMode},
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use windows::{
+    Win32::{
+        Graphics::Gdi::{BLACKNESS, GetDC, PatBlt, ReleaseDC, WHITENESS},
+        UI::WindowsAndMessaging::*,
+    },
+    core::w,
+};
+
+const WIDTH: i32 = 3840;
+const HEIGHT: i32 = 2160;
+struct SourceWindow {
+    id: usize,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<Result<()>>>,
+}
+impl SourceWindow {
+    fn start() -> Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let (created, window) = mpsc::sync_channel(1);
+        let thread = thread::spawn(move || -> Result<()> {
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    w!("STATIC"),
+                    w!("Campfire · тестовый источник 4K"),
+                    WS_POPUP,
+                    0,
+                    0,
+                    WIDTH,
+                    HEIGHT,
+                    None,
+                    None,
+                    None,
+                    None,
+                )?
+            };
+            let result = (|| -> Result<()> {
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        Some(HWND_BOTTOM),
+                        0,
+                        0,
+                        WIDTH,
+                        HEIGHT,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    )?;
+                }
+                created.send(hwnd.0 as usize)?;
+                let mut tick = 0u32;
+                while !stopping.load(Ordering::Acquire) {
+                    let mut msg = MSG::default();
+                    unsafe {
+                        while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                        let dc = GetDC(Some(hwnd));
+                        ensure!(!dc.is_invalid());
+                        let white = (tick / 12).is_multiple_of(2);
+                        let painted = PatBlt(
+                            dc,
+                            0,
+                            0,
+                            WIDTH,
+                            HEIGHT,
+                            if white { WHITENESS } else { BLACKNESS },
+                        );
+                        // A moving stripe generates fresh frames even on static-content capture.
+                        let stripe = PatBlt(
+                            dc,
+                            ((tick % 90) * 32) as i32,
+                            0,
+                            32,
+                            HEIGHT,
+                            if white { BLACKNESS } else { WHITENESS },
+                        );
+                        ReleaseDC(Some(hwnd), dc);
+                        painted.ok()?;
+                        stripe.ok()?;
+                    }
+                    tick = tick.wrapping_add(1);
+                    thread::sleep(Duration::from_millis(6));
+                }
+                Ok(())
+            })();
+            unsafe { DestroyWindow(hwnd)? };
+            result
+        });
+        let id = window.recv_timeout(Duration::from_secs(5))?;
+        Ok(Self {
+            id,
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+impl Drop for SourceWindow {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[test]
+#[ignore = "Live WGC of a fixture-owned window, hardware H.264 processes and D3D11/OpenGL presentation"]
+fn capture_decode_and_present_a_private_4k_window() -> Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    let result = Arc::new(Mutex::new(None));
+    let report = result.clone();
+    let options = eframe::NativeOptions {
+        persist_window: false,
+        viewport: egui::ViewportBuilder::default()
+            .with_visible(false)
+            .with_inner_size([96., 96.]),
+        event_loop_builder: Some(Box::new(|builder| {
+            builder.with_any_thread(true);
+        })),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Campfire · проверка видеопроцессов",
+        options,
+        Box::new(move |creation| {
+            let checked = creation
+                .gl
+                .as_ref()
+                .context("No OpenGL context")
+                .and_then(|gl| sessions(gl));
+            *report.lock().unwrap() = Some(checked);
+            Ok(Box::new(super::HiddenFixture))
+        }),
+    )
+    .map_err(|err| anyhow::anyhow!("{err}"))?;
+    result
+        .lock()
+        .unwrap()
+        .take()
+        .context("The presentation test did not start")?
+}
+fn sessions(gl: &glow::Context) -> Result<()> {
+    let root = crate::storage::DataPaths::initialize()?
+        .settings
+        .join("Diagnostics")
+        .join(format!(
+            "live-capture-{}",
+            crate::networking::room::random_id()
+        ));
+    let (host, viewer) = crate::media::video::joined_video_room(
+        root.join("Host/DataCampfire/Settings"),
+        root.join("Viewer/DataCampfire/Settings"),
+    )?;
+    let tested = play_sessions(gl, &host, &viewer);
+    let viewer_stopped = viewer.stop_and_wait();
+    let host_stopped = host.stop_and_wait();
+    drop((viewer, host));
+    let parent = crate::storage::DataPaths::initialize()?
+        .settings
+        .join("Diagnostics")
+        .canonicalize()?;
+    let fixture = root.canonicalize()?;
+    ensure!(
+        fixture.parent() == Some(parent.as_path()),
+        "Unexpected fixture directory"
+    );
+    std::fs::remove_dir_all(fixture)?;
+    viewer_stopped?;
+    host_stopped?;
+    tested
+}
+fn play_sessions(
+    gl: &glow::Context,
+    host: &crate::networking::room::RoomHandle,
+    viewer: &crate::networking::room::RoomHandle,
+) -> Result<()> {
+    let window = SourceWindow::start()?;
+    let encoders = Arc::default();
+    let decoders = Arc::default();
+    let mut handles = Vec::new();
+    for round in 0..8 {
+        while viewer.screen_events.try_recv().is_ok() {}
+        let mut pending = Sharing::prepare(
+            Source::Window(format!("window:{}", window.id)),
+            host.screen.clone(),
+            ShareQuality {
+                encoder: EncoderMode::Hardware,
+                resolution: ShareResolution::Original,
+                frames_per_second: 60,
+                megabits_per_second: 24,
+            },
+            host.video_send_pressure.clone(),
+            &encoders,
+        );
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !pending.ready()? {
+            ensure!(Instant::now() < deadline, "Capture did not become ready");
+            thread::sleep(Duration::from_millis(5));
+        }
+        if round == 0 {
+            ensure!(
+                viewer.screen_events.try_recv().is_err(),
+                "Capture escaped activation gate"
+            );
+        }
+        if round == 2 {
+            drop(pending);
+            continue;
+        }
+        let sharing = pending.activate();
+        let player = Player::with_workers(&decoders);
+        let mut renderer = Resources::new(gl).map_err(anyhow::Error::msg)?;
+        let read = (|| -> Result<_> {
+            let mut presented = 0;
+            let mut light = false;
+            let mut dark = false;
+            let mut first = None;
+            let mut first_counts = (0, 0);
+            let mut saw_cpu = false;
+            let mut worker_errors = 0;
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while presented < 150 && Instant::now() < deadline {
+                if let Ok(err) = sharing.errors.try_recv() {
+                    anyhow::bail!("capture: {err}")
+                }
+                if let Ok(err) = player.errors.try_recv() {
+                    worker_errors += 1;
+                    ensure!(round == 4 && worker_errors == 1, "player: {err}");
+                }
+                while let Ok((_, bytes)) = viewer.screen_events.try_recv() {
+                    player.submit(bytes)
+                }
+                if let Some(frame) = player.take_latest() {
+                    ensure!(
+                        frame.size() == Size::new(WIDTH as u32, HEIGHT as u32),
+                        "Actual capture size {:?}",
+                        frame.size()
+                    );
+                    let native = matches!(frame.surface, Picture::Imported(..));
+                    if !native {
+                        ensure!(
+                            round == 6
+                                && presented > 95
+                                && matches!(frame.surface, Picture::Local(Surface::I420(_))),
+                            "Expected imported NV12"
+                        );
+                        saw_cpu = true;
+                    }
+                    unsafe {
+                        gl.disable(glow::SCISSOR_TEST);
+                        gl.viewport(0, 0, 32, 32);
+                    }
+                    renderer.paint(gl, &frame);
+                    ensure!(
+                        !native
+                            || renderer
+                                .native
+                                .as_ref()
+                                .is_some_and(|native| native.presents(frame.id)),
+                        "No GPU presentation"
+                    );
+                    let pixel = super::read_pixel(gl, 16, 16);
+                    light |= pixel[0] > 190;
+                    dark |= pixel[0] < 60;
+                    presented += 1;
+                    if round == 4 && presented == 60 {
+                        player.interrupt_decoder_fixture();
+                    }
+                    if round == 6 && presented == 96 {
+                        frame.request_cpu_presentation();
+                    }
+                    if presented == 30 {
+                        first = Some(Instant::now());
+                        first_counts = (
+                            sharing.stats.frames.load(Ordering::Relaxed),
+                            player.stats.frames.load(Ordering::Relaxed),
+                        );
+                    }
+                } else {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+            ensure!(
+                presented == 150 && light && dark,
+                "Rendered {presented} frames light={light} dark={dark}"
+            );
+            ensure!(round != 4 || worker_errors == 1, "Missing worker failure");
+            ensure!(round != 6 || saw_cpu, "Missing CPU presentation fallback");
+            let seconds = first.context("No first frame")?.elapsed().as_secs_f64();
+            let sent =
+                (sharing.stats.frames.load(Ordering::Relaxed) - first_counts.0) as f64 / seconds;
+            let decoded =
+                (player.stats.frames.load(Ordering::Relaxed) - first_counts.1) as f64 / seconds;
+            Ok(((presented - 30) as f64 / seconds, sent, decoded))
+        })();
+        renderer.destroy(gl);
+        drop(player);
+        drop(sharing);
+        let (fps, sent, decoded) = read?;
+        let mut count = 0;
+        unsafe {
+            windows::Win32::System::Threading::GetProcessHandleCount(
+                windows::Win32::System::Threading::GetCurrentProcess(),
+                &mut count,
+            )?;
+        }
+        handles.push(count);
+        eprintln!(
+            "CLIENT_CODEC round={round} rendered=150 sent_fps={sent:.2} decoded_fps={decoded:.2} displayed_fps={fps:.2} handles={count}"
+        );
+    }
+    ensure!(
+        handles[2..].iter().copied().max().unwrap() <= handles[1] + 32,
+        "Parent handle series {handles:?}"
+    );
+    Ok(())
+}

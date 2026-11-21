@@ -1,3 +1,4 @@
+mod client_stream;
 use super::{HasContext, I420, Resources, Surface, egui, glow};
 use crate::media::video::{DecodedVideoFrame, VideoDecoder, VideoEncoder};
 use anyhow::{Context, Result, ensure};
@@ -186,7 +187,7 @@ fn present_test_frames(
     let mut last_frame = None;
     for decoded in frames {
         ensure!(
-            decoded.size() == size && matches!(decoded.surface, Surface::Texture(_)),
+            decoded.size() == size && decoded.surface.native().is_some(),
             "Expected a 4K D3D11 surface from the decoder"
         );
         let started = Instant::now();

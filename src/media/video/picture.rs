@@ -1,0 +1,49 @@
+use crate::media::codec_process::{NativePicture, OwnedPicture};
+use anyhow::Result;
+use moq_video::{Color, I420, Surface};
+use std::borrow::Cow;
+
+pub enum Picture {
+    Local(Surface),
+    Imported(OwnedPicture, Option<Color>),
+}
+impl Picture {
+    pub fn width(&self) -> u32 {
+        match self {
+            Self::Local(s) => s.width(),
+            Self::Imported(s, _) => s.width(),
+        }
+    }
+    pub fn height(&self) -> u32 {
+        match self {
+            Self::Local(s) => s.height(),
+            Self::Imported(s, _) => s.height(),
+        }
+    }
+    pub fn color(&self) -> Option<Color> {
+        match self {
+            Self::Local(s) => s.color(),
+            Self::Imported(_, c) => *c,
+        }
+    }
+    pub(crate) fn native(&self) -> Option<&dyn NativePicture> {
+        match self {
+            Self::Local(Surface::Texture(s)) => Some(s),
+            Self::Imported(s, _) => Some(s),
+            _ => None,
+        }
+    }
+    pub(crate) fn to_i420(&self) -> Result<Cow<'_, I420>> {
+        Ok(match self {
+            Self::Local(s) => s.to_i420()?,
+            Self::Imported(s, color) => {
+                let p = s.download()?;
+                Cow::Owned(if let Some(c) = color {
+                    p.with_color(*c)
+                } else {
+                    p
+                })
+            }
+        })
+    }
+}

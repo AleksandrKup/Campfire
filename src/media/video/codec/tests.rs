@@ -189,11 +189,11 @@ fn decode_native_frame(packets: &[Bytes]) -> Result<Frame> {
     for packet in packets {
         if let Some(frame) = decoder.decode(packet.clone())?.pop() {
             let frame = Arc::into_inner(frame).context("Synthetic frame is still shared")?;
-            ensure!(
-                matches!(frame.surface, Surface::Texture(_)),
-                "Expected native NV12"
-            );
-            return Ok(Frame::new(frame.surface, Timestamp::ZERO));
+            ensure!(frame.surface.native().is_some(), "Expected native NV12");
+            let crate::media::video::Picture::Local(surface) = frame.surface else {
+                anyhow::bail!("Expected local decoder surface")
+            };
+            return Ok(Frame::new(surface, Timestamp::ZERO));
         }
     }
     anyhow::bail!("No synthetic texture was decoded")
@@ -209,7 +209,7 @@ fn decode_stream(
     let mut checked = 0;
     for packet in packets {
         for frame in decoder.decode_packet(packet, Some(idle))? {
-            ensure!(frame.size() == size && matches!(frame.surface, Surface::Texture(_)));
+            ensure!(frame.size() == size && frame.surface.native().is_some());
             if checked == 0 {
                 let pixels = frame.surface.to_i420()?;
                 ensure!(
