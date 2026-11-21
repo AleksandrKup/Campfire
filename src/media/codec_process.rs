@@ -22,7 +22,7 @@ mod process;
 mod texture;
 mod watchdog;
 pub(crate) use process::{Client, Control};
-pub(crate) use texture::{NativePicture, OwnedPicture};
+pub(crate) use texture::{NativePicture, OwnedPicture, PresentationDevices};
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum CaptureSource {
@@ -223,6 +223,7 @@ pub(crate) fn serve() -> Result<()> {
 pub(crate) struct RemoteDecoder {
     client: Client,
     import: Option<texture::Import>,
+    presentation_devices: Arc<PresentationDevices>,
     cpu: Arc<AtomicBool>,
 }
 pub(crate) struct Output {
@@ -231,10 +232,14 @@ pub(crate) struct Output {
     pub skipped: u64,
 }
 impl RemoteDecoder {
-    pub(crate) fn start(control: &Control) -> Result<Self> {
+    pub(crate) fn start(
+        control: &Control,
+        presentation_devices: Arc<PresentationDevices>,
+    ) -> Result<Self> {
         Ok(Self {
             client: Client::start(control)?,
             import: None,
+            presentation_devices,
             cpu: Arc::default(),
         })
     }
@@ -264,7 +269,11 @@ impl RemoteDecoder {
             Some(image) => {
                 let picture = match image {
                     Image::Planes { width, height } => planes(width, height, data, color)?,
-                    Image::Native(info) => match texture::Import::frame(&mut self.import, info) {
+                    Image::Native(info) => match texture::Import::frame(
+                        &mut self.import,
+                        info,
+                        &self.presentation_devices,
+                    ) {
                         Ok(picture) => Picture::Imported(picture, color),
                         Err(_) => {
                             self.cpu.store(true, Ordering::Relaxed);

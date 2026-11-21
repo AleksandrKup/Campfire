@@ -182,11 +182,13 @@ fn play_sessions(
     host: &crate::networking::room::RoomHandle,
     viewer: &crate::networking::room::RoomHandle,
 ) -> Result<()> {
+    use crate::process_resources::handle_types::HandleTypes;
+
     let window = SourceWindow::start()?;
     let encoders = Arc::default();
-    let decoders = Arc::default();
+    let decoders = crate::media::video::PlayerWorkers::default();
     let mut handles = Vec::new();
-    for round in 0..8 {
+    for round in 0..26 {
         while viewer.screen_events.try_recv().is_ok() {}
         let mut pending = Sharing::prepare(
             Source::Window(format!("window:{}", window.id)),
@@ -313,8 +315,9 @@ fn play_sessions(
             )?;
         }
         handles.push(count);
+        let handle_types = HandleTypes::read()?;
         eprintln!(
-            "CLIENT_CODEC round={round} rendered=150 sent_fps={sent:.2} decoded_fps={decoded:.2} displayed_fps={fps:.2} handles={count}"
+            "CLIENT_CODEC round={round} rendered=150 sent_fps={sent:.2} decoded_fps={decoded:.2} displayed_fps={fps:.2} handles={count} {handle_types:?}"
         );
     }
     ensure!(

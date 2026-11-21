@@ -11,7 +11,20 @@ use std::{
 };
 
 use super::DecodedVideoFrame;
-use crate::media::codec_process::{Control, RemoteDecoder};
+use crate::media::codec_process::{Control, PresentationDevices, RemoteDecoder};
+
+#[derive(Default)]
+pub(crate) struct PlayerWorkers {
+    threads: Arc<CodecWorkers<()>>,
+    presentation_devices: Arc<PresentationDevices>,
+}
+
+impl PlayerWorkers {
+    pub(crate) fn release_idle(&self) {
+        self.threads.release_idle();
+    }
+}
+
 pub struct Player {
     sender: Option<mpsc::SyncSender<(Bytes, Instant)>>,
     latest: Arc<Mutex<Option<Arc<DecodedVideoFrame>>>>,
@@ -24,10 +37,10 @@ pub struct Player {
 impl Player {
     #[cfg(test)]
     pub fn new() -> Self {
-        Self::with_workers(&Arc::new(CodecWorkers::default()))
+        Self::with_workers(&PlayerWorkers::default())
     }
 
-    pub(crate) fn with_workers(workers: &Arc<CodecWorkers<()>>) -> Self {
+    pub(crate) fn with_workers(workers: &PlayerWorkers) -> Self {
         let (sender, receiver) = mpsc::sync_channel::<(Bytes, Instant)>(16);
         let latest = Arc::new(Mutex::new(None));
         let output = latest.clone();
@@ -38,7 +51,8 @@ impl Player {
         let stop_requested = stopped.clone();
         let process = Control::default();
         let control = process.clone();
-        let task = workers.start(move |_| {
+        let presentation_devices = workers.presentation_devices.clone();
+        let task = workers.threads.start(move |_| {
             let mut decoder = None;
             let mut wait_for_keyframe = false;
             loop {
@@ -71,7 +85,10 @@ impl Player {
                             counters.keyframe_skipped.fetch_add(1, Ordering::Relaxed);
                             return Ok(None);
                         }
-                        decoder = Some(RemoteDecoder::start(&control)?);
+                        decoder = Some(RemoteDecoder::start(
+                            &control,
+                            presentation_devices.clone(),
+                        )?);
                     }
                     Ok(Some(
                         decoder

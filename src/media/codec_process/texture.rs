@@ -1,7 +1,11 @@
 use super::TextureInfo;
 use anyhow::{Context, Result, ensure};
 use moq_video::{I420, Size, frame::d3d11::Texture};
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::{
+    collections::HashMap,
+    os::windows::io::{FromRawHandle, OwnedHandle},
+    sync::Mutex,
+};
 use windows::{
     Win32::{
         Foundation::LUID,
@@ -133,37 +137,61 @@ pub(super) struct Import {
     device: ID3D11Device,
     shared: ID3D11Texture2D,
 }
+
+#[derive(Default)]
+pub(crate) struct PresentationDevices {
+    devices: Mutex<HashMap<(u32, i32), ID3D11Device>>,
+}
+
+impl PresentationDevices {
+    fn device(&self, adapter_luid: LUID) -> Result<ID3D11Device> {
+        let mut devices = self.devices.lock().unwrap();
+        let adapter_key = (adapter_luid.LowPart, adapter_luid.HighPart);
+        if let Some(device) = devices.get(&adapter_key)
+            && unsafe { device.GetDeviceRemovedReason() }.is_ok()
+        {
+            return Ok(device.clone());
+        }
+
+        let factory: Dxgi::IDXGIFactory4 = unsafe { Dxgi::CreateDXGIFactory1()? };
+        let adapter: Dxgi::IDXGIAdapter = unsafe { factory.EnumAdapterByLuid(adapter_luid)? };
+        let mut device = None;
+        unsafe {
+            D3D11CreateDevice(
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                Default::default(),
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )?;
+        }
+        let device = device.context("Нет устройства D3D11")?;
+        let context = unsafe { device.GetImmediateContext()? };
+        let multithread: ID3D11Multithread = context.cast()?;
+        unsafe {
+            let _ = multithread.SetMultithreadProtected(true);
+        }
+        devices.insert(adapter_key, device.clone());
+        Ok(device)
+    }
+}
+
 impl Import {
-    pub(super) fn frame(slot: &mut Option<Self>, info: TextureInfo) -> Result<OwnedPicture> {
+    pub(super) fn frame(
+        slot: &mut Option<Self>,
+        info: TextureInfo,
+        devices: &PresentationDevices,
+    ) -> Result<OwnedPicture> {
         crate::media::video::validate_dimensions(info.width, info.height)?;
         if slot.as_ref().is_none_or(|s| s.info != info) {
-            let factory: Dxgi::IDXGIFactory4 = unsafe { Dxgi::CreateDXGIFactory1()? };
-            let adapter: Dxgi::IDXGIAdapter = unsafe {
-                factory.EnumAdapterByLuid(LUID {
-                    LowPart: info.adapter_low,
-                    HighPart: info.adapter_high,
-                })?
-            };
-            let mut device = None;
-            unsafe {
-                D3D11CreateDevice(
-                    &adapter,
-                    D3D_DRIVER_TYPE_UNKNOWN,
-                    Default::default(),
-                    D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&mut device),
-                    None,
-                    None,
-                )?;
-            }
-            let device = device.context("Нет устройства D3D11")?;
-            let context = unsafe { device.GetImmediateContext()? };
-            let multithread: ID3D11Multithread = context.cast()?;
-            unsafe {
-                let _ = multithread.SetMultithreadProtected(true);
-            }
+            let device = devices.device(LUID {
+                LowPart: info.adapter_low,
+                HighPart: info.adapter_high,
+            })?;
             let device1: ID3D11Device1 = device.cast()?;
             let shared: ID3D11Texture2D = unsafe {
                 device1
