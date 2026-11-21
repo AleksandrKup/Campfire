@@ -534,9 +534,10 @@ fn run_guest_recovery(
                 .map(|snapshot| snapshot.socket)
         })
     });
-    if let RecoveryObservation::IncomingTuple(trace) = observation {
-        trace.begin(&guest);
-    }
+    let handshakes = match observation {
+        RecoveryObservation::IncomingTuple(trace) => trace.begin(&host, &guest),
+        _ => None,
+    };
     host.commands
         .blocking_send(Command::NetworkChanged)
         .unwrap();
@@ -553,6 +554,7 @@ fn run_guest_recovery(
                 guest,
                 &invitation.host,
                 inspect_tuple,
+                handshakes.as_deref(),
                 Err(reason),
             );
         }
@@ -583,7 +585,14 @@ fn run_guest_recovery(
         assert_eq!(author, expected);
         assert_eq!(received, packet);
     }
-    reverse_tuple::finish(host, guest, &invitation.host, inspect_tuple, Ok(()))?;
+    reverse_tuple::finish(
+        host,
+        guest,
+        &invitation.host,
+        inspect_tuple,
+        handshakes.as_deref(),
+        Ok(()),
+    )?;
     transmit_measurement.map_err(str::to_owned)
 }
 

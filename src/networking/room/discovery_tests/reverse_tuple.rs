@@ -95,9 +95,13 @@ pub(super) fn finish(
     guest: RoomHandle,
     advertised: &EndpointAddr,
     inspect_tuple: bool,
+    handshakes: Option<&crate::networking::room::fixture_activity::handshakes::Pair>,
     room_result: Result<(), String>,
 ) -> Result<(), String> {
     let route = inspect_tuple.then(|| observed(&host, &guest, advertised));
+    if let Some(pair) = handshakes {
+        pair.finish(room_result.is_err());
+    }
     stop(host);
     stop(guest);
     if let Some(route) = route {

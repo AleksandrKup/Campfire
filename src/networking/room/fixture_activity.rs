@@ -1,3 +1,4 @@
+pub(super) mod handshakes;
 use iroh::Endpoint;
 
 pub struct FixtureSnapshot {

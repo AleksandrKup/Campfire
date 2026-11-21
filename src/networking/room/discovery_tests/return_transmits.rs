@@ -1,5 +1,5 @@
 use super::{RoomHandle, fixture_snapshot};
-use crate::networking::room::fixture_activity::SocketActivity;
+use crate::networking::room::fixture_activity::{SocketActivity, handshakes::Pair};
 use iroh::EndpointAddr;
 use std::{
     collections::BTreeMap,
@@ -134,15 +134,18 @@ impl TransmitTrace {
         )?;
         Ok(trace)
     }
-    pub(super) fn begin(&self, guest: &RoomHandle) {
-        let snapshot = fixture_snapshot(guest, Duration::from_millis(500));
-        *self.0.lock().unwrap() = snapshot.ok().map(|guest| Round {
+    pub(super) fn begin(&self, host: &RoomHandle, guest: &RoomHandle) -> Option<Arc<Pair>> {
+        let host = fixture_snapshot(host, Duration::from_millis(500)).ok()?;
+        let guest = fixture_snapshot(guest, Duration::from_millis(500)).ok()?;
+        let pair = Pair::begin(host.runtime_id, guest.runtime_id);
+        *self.0.lock().unwrap() = Some(Round {
             runtime: guest.runtime_id,
             baseline: guest.socket,
             paths: BTreeMap::new(),
             unclassified_bytes: 0,
             send_errors: SendErrors::default(),
         });
+        Some(pair)
     }
     pub(super) fn report(
         &self,

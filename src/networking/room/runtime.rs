@@ -852,7 +852,13 @@ pub(super) async fn run_room_service(
                 tokio::spawn(async move {
                     let lifetime = Duration::from_secs(140);
                     match tokio::time::timeout(lifetime, async {
+                        #[cfg(test)]
+                        let observation = super::fixture_activity::handshakes::Attempt::start(false);
                         let handshake = incoming_connection.await;
+                        #[cfg(test)]
+                        if let Some(observation) = observation {
+                            observation.finish(handshake.as_ref().err().map(super::fixture_activity::handshakes::incoming));
+                        }
                         #[cfg(test)]
                         fixture_sample.handshake(handshake.is_ok());
                         let connection = handshake?;
