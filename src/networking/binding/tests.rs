@@ -4,22 +4,17 @@ use std::path::PathBuf;
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!(
-                "direct-ports-{}",
-                crate::networking::room::random_id()
-            ));
+        let root = crate::storage::test_fixture_root().join(format!(
+            "direct-ports-{}",
+            crate::networking::room::random_id()
+        ));
         std::fs::create_dir_all(&root).unwrap();
         Self(root)
     }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        assert!(
-            self.0
-                .starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"))
-        );
+        assert!(self.0.starts_with(crate::storage::test_fixture_root()));
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }

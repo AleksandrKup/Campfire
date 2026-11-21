@@ -31,12 +31,10 @@ fn event_from(job: &Job) -> Event {
 #[test]
 fn removing_a_partial_keeps_the_completed_copy_and_its_cached_actions() {
     use crate::networking::files::progress::TransferProgress;
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "storage-cache-{}",
-            crate::networking::room::random_id()
-        ));
+    let root = crate::storage::test_fixture_root().join(format!(
+        "storage-cache-{}",
+        crate::networking::room::random_id()
+    ));
     let data = root.join("DataCampfire");
     let directory = data.join("Files/Received/attachment");
     std::fs::create_dir_all(&directory).unwrap();

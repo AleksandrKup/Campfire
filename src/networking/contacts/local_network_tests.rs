@@ -4,12 +4,10 @@ use crate::networking::mode::{EndpointMode, NetworkMode};
 #[test]
 fn direct_contact_service_authenticates_presence_and_calls_without_external_services() -> Result<()>
 {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "direct-contacts-{}",
-            crate::networking::room::random_id()
-        ));
+    let root = crate::storage::test_fixture_root().join(format!(
+        "direct-contacts-{}",
+        crate::networking::room::random_id()
+    ));
     std::fs::create_dir_all(&root)?;
     let presence = ProfilePresence {
         mode: crate::profile_presence::PresenceMode::Away,
@@ -131,19 +129,17 @@ fn direct_contact_service_authenticates_presence_and_calls_without_external_serv
     })?;
     service.stop_and_wait()?;
     drop(service);
-    assert!(root.starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")));
+    assert!(root.starts_with(crate::storage::test_fixture_root()));
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
 
 #[test]
 fn saved_friend_address_authenticates_after_contact_service_restart() -> Result<()> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "direct-contact-restart-{}",
-            crate::networking::room::random_id()
-        ));
+    let root = crate::storage::test_fixture_root().join(format!(
+        "direct-contact-restart-{}",
+        crate::networking::room::random_id()
+    ));
     std::fs::create_dir_all(&root)?;
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
@@ -186,7 +182,7 @@ fn saved_friend_address_authenticates_after_contact_service_restart() -> Result<
         client.close().await;
         Ok::<_, anyhow::Error>(())
     })?;
-    assert!(root.starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")));
+    assert!(root.starts_with(crate::storage::test_fixture_root()));
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

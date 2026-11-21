@@ -48,8 +48,7 @@ mod tests {
 
     #[test]
     fn verifies_snapshot_before_decoding_and_limits_preview_dimensions() {
-        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        let directory = crate::storage::test_fixture_root()
             .join(format!("preview-{}", crate::networking::room::random_id()));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("image.png");

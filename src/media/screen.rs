@@ -11,6 +11,8 @@ use std::time::Instant;
 use tokio::sync::{oneshot, watch};
 
 mod bitrate;
+mod process;
+pub(crate) use process::CaptureServer;
 mod preview;
 mod quality;
 use bitrate::AdaptiveBitrate;
@@ -43,6 +45,7 @@ pub fn sources() -> Result<Vec<(String, Source)>> {
     })
 }
 pub struct Sharing {
+    process: Option<crate::media::codec_process::Control>,
     stop: watch::Sender<bool>,
     task: Option<CodecTask<VideoEncoder>>,
     pub errors: mpsc::Receiver<String>,
@@ -94,7 +97,7 @@ impl AwaitingActivation {
 }
 
 impl Sharing {
-    pub(crate) fn prepare(
+    fn prepare_local(
         source: Source,
         sender: tokio::sync::mpsc::Sender<Bytes>,
         quality: ShareQuality,
@@ -233,6 +236,7 @@ impl Sharing {
         });
         PendingSharing {
             sharing: Self {
+                process: None,
                 stop,
                 task: Some(task),
                 errors,
@@ -246,6 +250,9 @@ impl Sharing {
 impl Drop for Sharing {
     fn drop(&mut self) {
         let _ = self.stop.send(true);
+        if let Some(process) = &self.process {
+            process.stop();
+        }
         self.task.take();
     }
 }

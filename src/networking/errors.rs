@@ -233,8 +233,7 @@ mod tests {
         use crate::networking::room::{self, Event, Invite};
         let (address, identity, stop, serving) = incompatible_peer().await;
         let invite = Invite::create(address, "a".repeat(43), &identity).unwrap();
-        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        let directory = crate::storage::test_fixture_root()
             .join(format!("room-version-error-{}", room::random_id()));
         std::fs::create_dir_all(&directory).unwrap();
         let room = room::start(directory, "Synthetic guest".into(), Some(invite), true);
@@ -262,8 +261,7 @@ mod tests {
         use crate::networking::{contacts, room};
         let (address, identity, stop, serving) = incompatible_peer().await;
         let invite = room::Invite::create(address.clone(), "a".repeat(43), &identity).unwrap();
-        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        let directory = crate::storage::test_fixture_root()
             .join(format!("call-version-error-{}", room::random_id()));
         std::fs::create_dir_all(&directory).unwrap();
         let friend_id = address.id.to_string();

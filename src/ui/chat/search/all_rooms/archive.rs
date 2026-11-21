@@ -305,8 +305,7 @@ mod tests {
 
     #[test]
     fn searches_all_files_with_stable_pagination_context_and_bounded_corrupt_records() {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        let directory = crate::storage::test_fixture_root()
             .join(format!("all-history-{}", rand::random::<u64>()));
         fs::create_dir_all(&directory).unwrap();
         let rooms = ["a".repeat(64), "b".repeat(64)];

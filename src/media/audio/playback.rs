@@ -20,7 +20,7 @@ pub(super) struct PlaybackChannel {
     pub(super) current: [f32; 2],
     pub(super) sequence: Option<u64>,
     pub(super) session: Option<u64>,
-    pub(super) retired_voice_sessions: VecDeque<u64>,
+    pub(super) retired_sessions: VecDeque<u64>,
     pub(super) phase: f64,
     pub(super) rate: u32,
     pub(super) gain: f32,
@@ -33,7 +33,7 @@ impl Default for PlaybackChannel {
             current: [0.0; 2],
             sequence: None,
             session: None,
-            retired_voice_sessions: VecDeque::new(),
+            retired_sessions: VecDeque::new(),
             phase: 0.0,
             rate: VOICE_SAMPLE_RATE,
             gain: 1.0,
@@ -55,32 +55,53 @@ impl PlaybackChannel {
         }
     }
 
-    fn reset_session(&mut self, session: u64) {
-        if self.session != Some(session) {
-            self.samples.clear();
-            self.current = [0.0; 2];
-            self.voice_playback = None;
-            self.sequence = None;
-            self.phase = 0.0;
-            self.session = Some(session);
+    pub(super) fn enqueue_screen_audio(&mut self, session: u64, sequence: u64, pcm: &[u8]) {
+        let samples = pcm.as_chunks::<4>().0.iter().map(|sample_bytes| {
+            [
+                i16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as f32 / 32768.0,
+                i16::from_le_bytes([sample_bytes[2], sample_bytes[3]]) as f32 / 32768.0,
+            ]
+        });
+        self.rate = 48_000;
+        if !self.accepts_session(session) || self.gain == 0.0 {
+            return;
         }
+        if let Some(last) = self.sequence {
+            if sequence <= last {
+                return;
+            }
+            self.samples.extend(std::iter::repeat_n(
+                [0.0; 2],
+                sequence.saturating_sub(last + 1).min(3) as usize * 240,
+            ));
+        }
+        self.sequence = Some(sequence);
+        if self.samples.len() > self.rate as usize / 10 {
+            self.samples.clear();
+        }
+        self.samples.extend(samples);
     }
 
-    pub(super) fn accepts_voice_session(&mut self, session: u64) -> bool {
+    pub(super) fn accepts_session(&mut self, session: u64) -> bool {
         if self.session == Some(session) {
             return true;
         }
-        if self.retired_voice_sessions.contains(&session) {
+        if self.retired_sessions.contains(&session) {
             return false;
         }
         if let Some(previous) = self.session {
             const RETIRED_SESSION_LIMIT: usize = 8;
-            if self.retired_voice_sessions.len() == RETIRED_SESSION_LIMIT {
-                self.retired_voice_sessions.pop_front();
+            if self.retired_sessions.len() == RETIRED_SESSION_LIMIT {
+                self.retired_sessions.pop_front();
             }
-            self.retired_voice_sessions.push_back(previous);
+            self.retired_sessions.push_back(previous);
         }
-        self.reset_session(session);
+        self.samples.clear();
+        self.current = [0.0; 2];
+        self.voice_playback = None;
+        self.sequence = None;
+        self.phase = 0.0;
+        self.session = Some(session);
         true
     }
 }
@@ -200,7 +221,7 @@ impl Audio {
         };
         let voice = mixer.entry(peer).or_default();
         voice.set_gain(f32::from(volume_percent.min(200)) / 100.0);
-        if voice.gain == 0.0 || !voice.accepts_voice_session(header.session) {
+        if voice.gain == 0.0 || !voice.accepts_session(header.session) {
             return;
         }
         if voice.voice_playback.is_none() {
@@ -222,38 +243,15 @@ impl Audio {
         if bytes.len() != 980 || &bytes[..4] != b"CFA2" || self.deafened.load(Ordering::Relaxed) {
             return;
         }
-        let samples = bytes[20..].as_chunks::<4>().0.iter().map(|sample_bytes| {
-            [
-                i16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as f32 / 32768.0,
-                i16::from_le_bytes([sample_bytes[2], sample_bytes[3]]) as f32 / 32768.0,
-            ]
-        });
         let session = u64::from_be_bytes(bytes[4..12].try_into().unwrap());
         let sequence = u64::from_be_bytes(bytes[12..20].try_into().unwrap());
         let Ok(mut mixer) = self.mixer.try_lock() else {
             return;
         };
-        let voice = mixer.entry(format!("screen:{peer}")).or_default();
-        voice.rate = 48_000;
-        if voice.gain == 0.0 {
-            voice.samples.clear();
-            return;
-        }
-        voice.reset_session(session);
-        if let Some(last) = voice.sequence {
-            if sequence <= last {
-                return;
-            }
-            voice.samples.extend(std::iter::repeat_n(
-                [0.0; 2],
-                sequence.saturating_sub(last + 1).min(3) as usize * 240,
-            ));
-        }
-        voice.sequence = Some(sequence);
-        if voice.samples.len() > voice.rate as usize / 10 {
-            voice.samples.clear();
-        }
-        voice.samples.extend(samples);
+        mixer
+            .entry(format!("screen:{peer}"))
+            .or_default()
+            .enqueue_screen_audio(session, sequence, &bytes[20..]);
     }
     pub fn stream_volume(&self, peer: &str, volume: f32) {
         self.set_channel_volume(&format!("screen:{peer}"), volume);

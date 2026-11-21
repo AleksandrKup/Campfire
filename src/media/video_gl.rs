@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 
 mod d3d11;
 #[cfg(test)]
+mod resource_soak;
+#[cfg(test)]
 mod tests;
 
 #[derive(Clone, Default)]
@@ -168,7 +170,7 @@ impl Resources {
         }
     }
     fn paint(&mut self, graphics_context: &glow::Context, frame: &DecodedVideoFrame) {
-        if let Surface::Texture(surface) = &frame.surface
+        if let Some(surface) = frame.surface.native()
             && self.use_native
         {
             let color = frame
@@ -186,7 +188,7 @@ impl Resources {
                 }
             }
         }
-        if let Surface::I420(pixels) = &frame.surface {
+        if let crate::media::video::Picture::Local(Surface::I420(pixels)) = &frame.surface {
             self.downloaded = None;
             self.paint_planes(graphics_context, pixels, frame.id);
             return;
@@ -227,7 +229,7 @@ impl Resources {
     fn paint_native(
         &mut self,
         graphics_context: &glow::Context,
-        surface: &moq_video::frame::d3d11::Texture,
+        surface: &dyn crate::media::codec_process::NativePicture,
         color: Color,
         frame_id: u64,
     ) -> anyhow::Result<()> {

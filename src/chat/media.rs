@@ -52,9 +52,13 @@ impl ChatMedia {
     }
 
     #[cfg(test)]
-    pub(crate) fn from_path(path: &Path, kind: MediaKind) -> Option<Self> {
-        let name = path.file_stem()?.to_str()?.trim();
-        Self::from_png(kind, name, &read_png(path)?)
+    pub(crate) fn sample_sticker() -> Self {
+        Self::from_png(
+            MediaKind::Sticker,
+            "Огонёк с маршмеллоу",
+            include_bytes!("../../assets/media/Stickers/Костёр/Огонёк с маршмеллоу.png"),
+        )
+        .expect("valid bundled sticker")
     }
 
     pub(crate) fn from_png(kind: MediaKind, name: &str, bytes: &[u8]) -> Option<Self> {

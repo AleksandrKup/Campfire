@@ -410,12 +410,10 @@ fn profiles_without_interface_scale_keep_windows_scaling() {
 
 #[test]
 fn future_profile_with_changed_field_type_is_never_replaced() {
-    let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "future-profile-{}",
-            crate::networking::room::random_id()
-        ));
+    let directory = crate::storage::test_fixture_root().join(format!(
+        "future-profile-{}",
+        crate::networking::room::random_id()
+    ));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("settings.json");
     let original = br#"{"schema_version":999,"name":{"changed":"type"}}"#;
@@ -428,12 +426,10 @@ fn future_profile_with_changed_field_type_is_never_replaced() {
 
 #[test]
 fn legacy_profile_keeps_unknown_fields_when_saved() {
-    let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "legacy-profile-{}",
-            crate::networking::room::random_id()
-        ));
+    let directory = crate::storage::test_fixture_root().join(format!(
+        "legacy-profile-{}",
+        crate::networking::room::random_id()
+    ));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("settings.json");
     std::fs::write(&path, br#"{"name":"Legacy","extension":{"enabled":true}}"#).unwrap();
@@ -537,12 +533,10 @@ fn network_mode_survives_reload_and_unknown_modes_do_not_enable_external_service
 
 #[test]
 fn a_new_profile_publishes_its_schema_before_network_startup() -> anyhow::Result<()> {
-    let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "new-profile-{}",
-            crate::networking::room::random_id()
-        ));
+    let directory = crate::storage::test_fixture_root().join(format!(
+        "new-profile-{}",
+        crate::networking::room::random_id()
+    ));
     std::fs::create_dir_all(&directory)?;
     let loaded = load_settings(&directory)?;
     assert_eq!(loaded.value.schema_version, super::SETTINGS_SCHEMA_VERSION);

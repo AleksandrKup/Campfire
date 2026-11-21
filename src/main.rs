@@ -43,6 +43,13 @@ mod voice_channels;
 mod voice_probe;
 
 fn main() {
+    if media::codec_process::is_worker() {
+        std::process::exit(if media::codec_process::serve().is_ok() {
+            0
+        } else {
+            1
+        });
+    }
     if let Err(error) = launch() {
         eprintln!("Campfire: {error:#}");
         let _ = rfd::MessageDialog::new()
@@ -66,8 +73,10 @@ fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
     profile_keys::resume(&paths.settings)?;
     let restored_profile = profile_import::apply_pending(&paths.settings)?;
     let mut loaded_settings = app::load_settings(&paths.settings)?;
-    if restored_profile {
-        loaded_settings.notice = Some("Профиль восстановлен из резервной копии. Прежние настройки и ключи сохранены в Settings/Recovery.".into());
+    match restored_profile {
+        profile_import::ImportOutcome::Restored => loaded_settings.notice = Some("Профиль восстановлен из резервной копии. Прежние настройки и ключи сохранены в Settings/Recovery.".into()),
+        profile_import::ImportOutcome::KeptCurrent(notice) => loaded_settings.notice = Some(notice),
+        profile_import::ImportOutcome::Idle => {}
     }
     let window_preferences = ui::window_preferences::WindowPreferences::load(&paths.settings)?;
     let options = eframe::NativeOptions {

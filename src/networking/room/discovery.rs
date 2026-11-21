@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use iroh::{EndpointAddr, PublicKey};
+use iroh::{EndpointAddr, PublicKey, TransportAddr, endpoint::Connection};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -119,8 +119,32 @@ impl PeerDirectory {
         self.attempts.clear();
     }
 
-    pub(super) fn remember_authenticated(&mut self, address: EndpointAddr) {
+    fn remember_authenticated(&mut self, address: EndpointAddr) {
         self.remember_at(address, super::timestamp());
+    }
+
+    pub(super) fn remember_connection(
+        &mut self,
+        advertised: &EndpointAddr,
+        connection: &Connection,
+    ) {
+        if advertised.id != connection.remote_id() {
+            return;
+        }
+        let paths = connection.paths();
+        let direct_socket =
+            paths
+                .iter()
+                .find(|path| path.is_selected())
+                .and_then(|path| match path.remote_addr() {
+                    TransportAddr::Ip(socket) => Some(*socket),
+                    _ => None,
+                });
+        let address = direct_socket.map_or_else(
+            || advertised.clone(),
+            |socket| with_observed_direct_path(advertised, socket),
+        );
+        self.remember_authenticated(address);
     }
     fn remember_at(&mut self, address: EndpointAddr, now: u64) {
         if address.id == self.own_id || !valid_address(&address) {
@@ -271,6 +295,27 @@ fn valid_address(address: &EndpointAddr) -> bool {
     !address.addrs.is_empty()
         && address.addrs.len() <= 32
         && serde_json::to_vec(address).is_ok_and(|bytes| bytes.len() <= 4096)
+}
+
+fn with_observed_direct_path(
+    advertised: &EndpointAddr,
+    socket: std::net::SocketAddr,
+) -> EndpointAddr {
+    // Keep the proven return path local to this directory. Roster and hello
+    // packets continue to carry the addresses the peer chose to advertise.
+    if !valid_address(advertised) {
+        return EndpointAddr::new(advertised.id).with_ip_addr(socket);
+    }
+    let mut address = advertised.clone();
+    if address.addrs.insert(TransportAddr::Ip(socket)) {
+        for hint in advertised.addrs.iter().rev() {
+            if valid_address(&address) {
+                break;
+            }
+            address.addrs.remove(hint);
+        }
+    }
+    address
 }
 
 #[cfg(test)]

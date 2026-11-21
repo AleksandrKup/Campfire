@@ -1,10 +1,7 @@
 use crate::call_states::{CallOutcome, CallSignal};
 use iroh::{EndpointAddr, SecretKey};
 use serde::Deserialize;
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use super::*;
 #[test]
@@ -96,12 +93,10 @@ pub(super) fn ready(service: &Service) -> EndpointAddr {
 }
 #[test]
 fn removing_a_friend_revokes_the_saved_token_and_stops_presence_updates() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "contact-removal-test-{}",
-            crate::networking::room::random_id()
-        ));
+    let root = crate::storage::test_fixture_root().join(format!(
+        "contact-removal-test-{}",
+        crate::networking::room::random_id()
+    ));
     std::fs::create_dir_all(&root).unwrap();
     let service = start(root, "Receiver".into(), vec![], true);
     let address = ready(&service);
@@ -182,12 +177,10 @@ fn removing_a_friend_revokes_the_saved_token_and_stops_presence_updates() {
 }
 #[test]
 fn friends_presence_is_authenticated_and_survives_outside_rooms() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "contact-test-{}",
-            crate::networking::room::random_id()
-        ));
+    let root = crate::storage::test_fixture_root().join(format!(
+        "contact-test-{}",
+        crate::networking::room::random_id()
+    ));
     let alice_directory = root.join("a");
     let bob_directory = root.join("b");
     std::fs::create_dir_all(&alice_directory).unwrap();

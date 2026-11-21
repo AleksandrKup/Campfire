@@ -18,7 +18,7 @@ mod avatars;
 mod direct_messages;
 mod presence;
 mod protocol;
-use presence::{ObservationSource, ObservedPresence};
+use presence::{ObservedPresence, PresenceChange};
 use protocol::{read_contact_message, write_contact_message};
 #[cfg(test)]
 mod local_network_tests;
@@ -91,15 +91,18 @@ pub enum Command {
     },
     Stop,
 }
+pub struct AdvertisedContact {
+    pub name: String,
+    pub address: EndpointAddr,
+    pub avatar_digest: Option<AvatarDigest>,
+}
 pub enum Event {
     Ready(EndpointAddr),
     Online {
         id: String,
         online: bool,
-        name: String,
-        address: Option<EndpointAddr>,
+        advertised: Option<AdvertisedContact>,
         presence: ProfilePresence,
-        avatar_digest: Option<AvatarDigest>,
     },
     Avatar {
         id: String,
@@ -149,15 +152,14 @@ impl Service {
             .context("Contact service did not stop")
     }
 }
-enum Update {
-    Seen {
-        id: String,
-        name: String,
-        address: Option<EndpointAddr>,
-        presence: ProfilePresence,
-        source: ObservationSource,
-        avatar_digest: Option<AvatarDigest>,
-    },
+struct ProbeReply {
+    started_at: Instant,
+    advertised: AdvertisedContact,
+}
+struct SeenContact {
+    id: String,
+    presence: ProfilePresence,
+    probe: Option<ProbeReply>,
 }
 pub fn start(
     directory: PathBuf,
@@ -424,13 +426,10 @@ async fn run_contact_service(
                         .await?;
                         send_stream.finish()?;
                         let _ = update
-                            .send(Update::Seen {
+                            .send(SeenContact {
                                 id: remote.clone(),
-                                name: friend.name.clone(),
-                                address: None,
                                 presence: request.presence.for_contacts(),
-                                source: ObservationSource::IncomingRequest,
-                                avatar_digest: None,
+                                probe: None,
                             })
                             .await;
                         match request.body {
@@ -462,21 +461,19 @@ async fn run_contact_service(
                     .await;
                 });
             }
-            Some(Update::Seen{ id,name,address,presence,source,avatar_digest } )=updates.recv() => {
+            Some(SeenContact { id, presence, probe }) = updates.recv() => {
                 if !friends.read().await.iter().any(|friend| friend.address.id.to_string() == id) { continue; }
-                last_seen.insert(id.clone(), Instant::now());
-                let changed = online.insert(id.clone(), true) != Some(true);
                 let observation = presences.entry(id.clone()).or_default();
-                let changed_presence = observation.observe(presence, source);
-                let presence = observation.profile.clone();
-                if changed || changed_presence || address.is_some() {
+                let change = observation.observe(presence, probe.as_ref().map(|reply| reply.started_at));
+                if change == PresenceChange::StaleProbe { continue; }
+                last_seen.insert(id.clone(), Instant::now());
+                let became_online = online.insert(id.clone(), true) != Some(true);
+                if became_online || change == PresenceChange::Changed || probe.is_some() {
                     let _ = events.send(Event::Online {
                         id,
                         online: true,
-                        name,
-                        address,
-                        presence,
-                        avatar_digest,
+                        advertised: probe.map(|reply| reply.advertised),
+                        presence: observation.profile.clone(),
                     });
                 }
             }
@@ -493,25 +490,28 @@ async fn run_contact_service(
                         let _ = events.send(Event::Online {
                             id: id.clone(),
                             online: false,
-                            name: friend.name.clone(),
-                            address: None,
+                            advertised: None,
                             presence: ProfilePresence::default(),
-                            avatar_digest: None,
                         });
                     }
                     let endpoint = endpoint.clone();
                     let sender = update.clone();
                     let presence = profile.read().await.presence.for_contacts();
+                    let started_at = Instant::now();
                     tokio::spawn(async move {
                         if let Ok(reply) = exchange_contact_message_with_profile(&endpoint, &friend, ContactMessage::Ping, None, presence).await {
                             let _ = sender
-                                .send(Update::Seen {
+                                .send(SeenContact {
                                     id,
-                                    name: reply.name,
-                                    address: Some(reply.address),
                                     presence: reply.presence,
-                                    source: ObservationSource::ProbeReply,
-                                    avatar_digest: reply.avatar_digest,
+                                    probe: Some(ProbeReply {
+                                        started_at,
+                                        advertised: AdvertisedContact {
+                                            name: reply.name,
+                                            address: reply.address,
+                                            avatar_digest: reply.avatar_digest,
+                                        },
+                                    }),
                                 })
                                 .await;
                         }

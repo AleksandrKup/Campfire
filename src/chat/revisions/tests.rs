@@ -53,14 +53,7 @@ fn deletion_wins_over_out_of_order_edits_and_old_replay_snapshots() {
         &"a".repeat(64),
         "original",
     ));
-    original.media = Some(
-        crate::chat::media::ChatMedia::from_path(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("assets/media/Stickers/Костёр/Огонёк с маршмеллоу.png"),
-            crate::chat::media::MediaKind::Sticker,
-        )
-        .unwrap(),
-    );
+    original.media = Some(crate::chat::media::ChatMedia::sample_sticker());
     let author = original.author.clone();
     let delete = MessageChange::new(&original, &author, MessageOperation::Delete).unwrap();
     let mut later_edit = MessageChange::new(

@@ -142,12 +142,10 @@ mod tests {
                 _ => {}
             }
         }
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!(
-                "diagnostic-test-{}",
-                crate::networking::room::random_id()
-            ));
+        let root = crate::storage::test_fixture_root().join(format!(
+            "diagnostic-test-{}",
+            crate::networking::room::random_id()
+        ));
         let settings = root.join("DataCampfire/Settings");
         let report = DiagnosticReport::new(
             SessionSnapshot {

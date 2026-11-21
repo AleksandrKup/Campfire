@@ -1,30 +1,41 @@
 use crate::profile_presence::ProfilePresence;
+use std::time::Instant;
 
-#[derive(Clone, Copy)]
-pub(super) enum ObservationSource {
-    IncomingRequest,
-    ProbeReply,
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PresenceChange {
+    StaleProbe,
+    Unchanged,
+    Changed,
 }
 
 #[derive(Default)]
 pub(super) struct ObservedPresence {
     pub(super) profile: ProfilePresence,
-    confirmed_by_probe: bool,
+    last_probe: Option<Instant>,
 }
 
 impl ObservedPresence {
-    pub(super) fn observe(&mut self, profile: ProfilePresence, source: ObservationSource) -> bool {
-        // Incoming requests can have been delayed before the sender changed status.
-        // Once a direct probe confirmed a status, only subsequent probe replies update it.
-        let confirmed = matches!(source, ObservationSource::ProbeReply);
-        if self.confirmed_by_probe && !confirmed {
-            return false;
+    pub(super) fn observe(
+        &mut self,
+        profile: ProfilePresence,
+        probe_started_at: Option<Instant>,
+    ) -> PresenceChange {
+        if let Some(previous) = self.last_probe {
+            match probe_started_at {
+                None => return PresenceChange::Unchanged,
+                Some(started) if started <= previous => return PresenceChange::StaleProbe,
+                _ => {}
+            }
         }
         let profile = profile.for_contacts();
         let changed = self.profile != profile;
         self.profile = profile;
-        self.confirmed_by_probe |= confirmed;
-        changed
+        self.last_probe = probe_started_at;
+        if changed {
+            PresenceChange::Changed
+        } else {
+            PresenceChange::Unchanged
+        }
     }
 }
 
@@ -35,21 +46,33 @@ mod tests {
     #[test]
     fn a_delayed_incoming_ping_cannot_restore_online_after_a_confirmed_invisible_status() {
         let mut observed = ObservedPresence::default();
+        let first = Instant::now();
+        let second = first + std::time::Duration::from_millis(1);
         let hidden = ProfilePresence {
             mode: PresenceMode::Invisible,
             status: "Не передавать".into(),
             activity: Some("Synthetic game".into()),
         };
-        observed.observe(hidden.clone(), ObservationSource::IncomingRequest);
+        observed.observe(hidden.clone(), None);
         assert!(!observed.profile.visible_to_friends(true));
-        observed.observe(hidden, ObservationSource::ProbeReply);
-        observed.observe(
-            ProfilePresence::default(),
-            ObservationSource::IncomingRequest,
+        assert_eq!(
+            observed.observe(hidden, Some(second)),
+            PresenceChange::Unchanged
         );
+        assert_eq!(
+            observed.observe(ProfilePresence::default(), Some(first)),
+            PresenceChange::StaleProbe
+        );
+        observed.observe(ProfilePresence::default(), None);
         assert!(!observed.profile.visible_to_friends(true));
         assert!(observed.profile.status.is_empty());
-        assert!(observed.observe(ProfilePresence::default(), ObservationSource::ProbeReply));
+        assert_eq!(
+            observed.observe(
+                ProfilePresence::default(),
+                Some(second + std::time::Duration::from_millis(1))
+            ),
+            PresenceChange::Changed
+        );
         assert!(observed.profile.visible_to_friends(true));
     }
 }

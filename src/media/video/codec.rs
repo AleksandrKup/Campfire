@@ -197,11 +197,19 @@ impl VideoEncoder {
 
 pub struct DecodedVideoFrame {
     pub id: u64,
-    pub surface: Surface,
+    pub surface: super::Picture,
     cpu_presentation: Arc<AtomicBool>,
 }
 
 impl DecodedVideoFrame {
+    pub(crate) fn picture(surface: super::Picture, cpu_presentation: Arc<AtomicBool>) -> Arc<Self> {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Arc::new(Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            surface,
+            cpu_presentation,
+        })
+    }
     pub fn size(&self) -> moq_video::Size {
         moq_video::Size::new(self.surface.width(), self.surface.height())
     }
@@ -281,12 +289,13 @@ impl VideoDecoder {
             cpu_presentation: Arc::new(AtomicBool::new(false)),
         }
     }
-    pub(super) fn wait_for_keyframe(&mut self) {
+    pub(crate) fn wait_for_keyframe(&mut self) {
         self.waiting_key = true;
     }
-    pub(super) fn skipped_packet_count(&self) -> u64 {
+    pub(crate) fn skipped_packet_count(&self) -> u64 {
         self.skipped_packets
     }
+    #[cfg(test)]
     pub(super) fn park(&mut self, idle: &mut IdleCodec<ReusableDecoder>) {
         if let Some(mut codec) = self.inner.take()
             && codec.can_reuse()
@@ -302,7 +311,7 @@ impl VideoDecoder {
         self.decode_packet(bytes, None)
     }
 
-    pub(super) fn decode_packet(
+    pub(crate) fn decode_packet(
         &mut self,
         bytes: Bytes,
         idle: Option<&mut IdleCodec<ReusableDecoder>>,
@@ -373,18 +382,16 @@ impl VideoDecoder {
                     (size.width, size.height) == (packet.width, packet.height),
                     "Декодер изменил разрешение"
                 );
-                static NEXT_ID: AtomicU64 = AtomicU64::new(1);
                 self.id += 1;
                 let surface = if self.cpu_presentation.load(Ordering::Relaxed) {
                     Surface::I420(frame.surface.into_i420()?)
                 } else {
                     frame.surface
                 };
-                Ok(Arc::new(DecodedVideoFrame {
-                    id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-                    surface,
-                    cpu_presentation: self.cpu_presentation.clone(),
-                }))
+                Ok(DecodedVideoFrame::picture(
+                    super::Picture::Local(surface),
+                    self.cpu_presentation.clone(),
+                ))
             })
             .collect()
     }

@@ -19,7 +19,7 @@
 
 Настольный клиент на Rust: eframe/egui (OpenGL) для интерфейса, CPAL/WASAPI
 для микрофона и вывода, WASAPI для звука трансляций. Windows Graphics Capture
-и аппаратный H.264 через Media Foundation/DXVA предоставляются moq-video.
+и аппаратный H.264 через Media Foundation/DXVA предоставляются moq-video. Захват и кодирование выполняет дочерний процесс того же EXE. Каждый проигрыватель передаёт CFV2 в отдельный процесс декодирования и получает D3D11-текстуру для вывода. [Жизненный цикл и проверка](codec-worker-lifecycle.md).
 Ресурсы и шрифты встроены. Дистрибутив — один `Campfire.exe` со статическим CRT.
 Код разделён на network, contacts, audio, desktop_audio, files, screen,
 video, video_gl, video_wire, steam, storage, ui_bits и app.
