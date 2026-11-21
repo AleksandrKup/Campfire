@@ -25,7 +25,7 @@
 ## Сначала локальный аппаратный прогон
 
 ```powershell
-cargo test --release --locked local_two_process_voice_probe -- --ignored --nocapture --test-threads=1
+./tools/run-local-tests.ps1 -Slot 2 -FixtureName voice-local -BuildProfile release -TestArguments @('--exact','voice_probe::local_two_process_voice_probe','--ignored','--nocapture','--test-threads=1')
 ```
 
 Создаёт отдельную локальную комнату и два дочерних процесса с отдельными
@@ -39,7 +39,8 @@ cargo test --release --locked local_two_process_voice_probe -- --ignored --nocap
 одной тестовой комнате. SettingsPath у каждого указывает на его собственный
 settings.json, в котором уже сохранено приглашение этой комнаты. Тест читает
 только last_invite, не изменяет профиль и создаёт отдельный ключ тестового
-участника под target/voice-probe/<RunId>/<роль>/Settings.
+участника внутри DataCampfire/Profiles/voice-<RunId>-<роль>/DataCampfire
+рядом с одним из двух постоянных тестовых EXE.
 
 На втором ПК:
 
