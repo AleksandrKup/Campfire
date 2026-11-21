@@ -11,6 +11,8 @@ use std::{
     time::Instant,
 };
 
+pub(crate) mod transport;
+
 const MAX_EVENTS: usize = 200_000;
 static TRACE: OnceLock<Trace> = OnceLock::new();
 
@@ -20,6 +22,7 @@ struct Trace {
     events: Mutex<Vec<Event>>,
     dropped: AtomicU64,
     next_route: AtomicU64,
+    transport: Option<transport::TransportTrace>,
 }
 
 #[derive(Clone, Copy)]
@@ -49,6 +52,8 @@ pub(crate) fn start(paths: &DataPaths) -> io::Result<Option<Recording>> {
             events: Mutex::new(Vec::with_capacity(MAX_EVENTS)),
             dropped: AtomicU64::new(0),
             next_route: AtomicU64::new(1),
+            transport: (std::env::var("CAMPFIRE_TEST_VOICE_TRANSPORT").as_deref() == Ok("1"))
+                .then(transport::TransportTrace::default),
         })
         .map_err(|_| io::Error::other("Voice timing was already initialized"))?;
     Ok(Some(Recording(directory.join("voice-packet-timing.csv"))))
@@ -124,9 +129,13 @@ impl Recording {
             .events
             .lock()
             .map_err(|_| io::Error::other("Voice trace lock poisoned"))?;
-        let mut output = io::BufWriter::new(std::fs::File::create(self.0)?);
+        let mut output = io::BufWriter::new(std::fs::File::create(&self.0)?);
         write_events(&mut output, &events, trace.dropped.load(Ordering::Relaxed))?;
-        output.flush()
+        output.flush()?;
+        if let Some(transport) = &trace.transport {
+            transport.finish(&self.0.with_file_name("voice-transport-timing.csv"))?;
+        }
+        Ok(())
     }
 }
 
@@ -192,6 +201,7 @@ fn busy_or_full_trace_does_not_block_audio_and_reports_its_own_losses() {
         events: Mutex::new(Vec::with_capacity(MAX_EVENTS)),
         dropped: AtomicU64::new(0),
         next_route: AtomicU64::new(1),
+        transport: None,
     };
     let header = VoiceHeader {
         session: 42,

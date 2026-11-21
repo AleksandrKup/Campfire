@@ -286,6 +286,9 @@ pub(super) async fn run_room_service(
     .await?;
     #[cfg(test)]
     crate::load_profile::register_endpoint(&endpoint);
+    #[cfg(test)]
+    let _transport_endpoint_sampler =
+        crate::voice_timing_fixture::transport::watch_endpoint(endpoint.clone());
     if mode.uses_external_services() {
         let _ = events.send(Event::Status("Поиск маршрута подключения…".into()));
         let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
@@ -508,7 +511,7 @@ pub(super) async fn run_room_service(
                     if let Some(encoded) = voice::encode(&packet, member.presence.voice_route()) {
                         let _send_result = connection.send_datagram(encoded);
                         #[cfg(test)]
-                        if let (Some(header), Some(route)) = (header, voice_trace_routes.get(&connection.stable_id())) {
+                        if let (Some(header), Some((route, _))) = (header, voice_trace_routes.get(&connection.stable_id())) {
                             let stage = if _send_result.is_ok() { "send_ok" } else { "send_error" };
                             crate::voice_timing_fixture::record_route(header, stage, *route);
                         }
@@ -1050,7 +1053,10 @@ pub(super) async fn run_room_service(
                         if let Some((_, previous, _)) = peers.get(&id) {
                             voice_trace_routes.remove(&previous.stable_id());
                         }
-                        voice_trace_routes.insert(connection.stable_id(), route);
+                        let sampler = crate::voice_timing_fixture::transport::watch_connection(
+                            connection.clone(), route,
+                        );
+                        voice_trace_routes.insert(connection.stable_id(), (route, sampler));
                     }
                     peers.insert(id, (member, connection, sender));
                     if !is_host {
