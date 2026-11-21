@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargo_lock_sha256": "e3dae7ed9187b0963df9fff729bb4094a4b96d4d1f6e2234c5bd51017974011f",
-  "scope": "Resolved Windows default-feature dependencies including build and dev tools; registry package license declarations and packaged notice files",
+  "cargo_lock_sha256": "fea15365c51417f7feb9d3e6d1ae470738813f18dbea4b162982561654ed93bf",
+  "scope": "Resolved Windows default-feature dependencies including build and dev tools; packaged notices for registry packages and the local noq-udp 1.4.1 patch",
   "packages": [
     {
       "name": "accesskit",
