@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 mod loss;
+#[cfg(test)]
+mod relay_cadence;
 use loss::LossWindow;
 pub use loss::TransportLoss;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
