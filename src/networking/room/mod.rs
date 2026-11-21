@@ -33,6 +33,8 @@ mod discovery;
 #[cfg(test)]
 mod discovery_tests;
 #[cfg(test)]
+mod fixture_activity;
+#[cfg(test)]
 mod invitation_tests;
 mod invitations;
 #[cfg(test)]
@@ -65,7 +67,7 @@ pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
 pub enum Command {
     NetworkChanged,
     #[cfg(test)]
-    InspectFixtureConnections(std::sync::mpsc::Sender<String>),
+    InspectFixtureConnections(std::sync::mpsc::Sender<fixture_activity::FixtureSnapshot>),
     #[cfg(test)]
     DisconnectFixturePeer {
         peer: String,

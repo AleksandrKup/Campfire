@@ -1,5 +1,6 @@
 use super::admission_tests::{approve, members, ready};
 mod rebind_control;
+use super::fixture_activity::{FixtureSnapshot, SocketActivity};
 use super::tests::event_matching;
 use super::{Command, Event, Invite, RoomHandle};
 use crate::networking::mode::NetworkMode;
@@ -392,11 +393,18 @@ fn recover_returning_member(inspect_progress: bool) {
     let guest = connect(&guest_settings, "Guest returned", Some(obsolete));
     assert_eq!(ready(&guest).1, guest_id);
     members(&guest, 1);
+    let baseline = inspect_progress.then(|| {
+        [&host, &guest].map(|handle| {
+            fixture_snapshot(handle, Duration::from_millis(500))
+                .ok()
+                .map(|snapshot| snapshot.socket)
+        })
+    });
     host.commands
         .blocking_send(Command::NetworkChanged)
         .unwrap();
-    if inspect_progress {
-        observe_recovery(&host, &guest);
+    if let Some(baseline) = baseline {
+        observe_recovery(&host, &guest, baseline);
     } else {
         members(&host, 2);
         members(&guest, 2);
@@ -428,25 +436,30 @@ fn recover_returning_member(inspect_progress: bool) {
     stop(guest);
 }
 
-fn fixture_snapshot(handle: &RoomHandle, timeout: Duration) -> String {
+fn fixture_snapshot(
+    handle: &RoomHandle,
+    timeout: Duration,
+) -> Result<FixtureSnapshot, &'static str> {
     let (reply, snapshot) = std::sync::mpsc::channel();
     if handle
         .commands
         .try_send(Command::InspectFixtureConnections(reply))
         .is_err()
     {
-        return "snapshot command unavailable".into();
+        return Err("snapshot command unavailable");
     }
     snapshot
         .recv_timeout(timeout)
-        .unwrap_or_else(|_| "actor snapshot timed out".into())
+        .map_err(|_| "actor snapshot timed out")
 }
 
 async fn await_guest_reply_phase(guest: &RoomHandle) -> anyhow::Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let snapshot = fixture_snapshot(guest, remaining.min(Duration::from_millis(500)));
+        let snapshot = fixture_snapshot(guest, remaining.min(Duration::from_millis(500)))
+            .map(|snapshot| snapshot.phase)
+            .unwrap_or_else(str::to_owned);
         if snapshot == "members=1, approvals=0, outgoing=[ReceiveHello]" {
             return Ok(());
         }
@@ -459,10 +472,11 @@ async fn await_guest_reply_phase(guest: &RoomHandle) -> anyhow::Result<()> {
     }
 }
 
-fn observe_recovery(host: &RoomHandle, guest: &RoomHandle) {
+fn observe_recovery(host: &RoomHandle, guest: &RoomHandle, baseline: [Option<SocketActivity>; 2]) {
     let started = std::time::Instant::now();
     let mut connected = [false; 2];
     let mut previous = [String::new(), String::new()];
+    let mut traffic = [None; 2];
     while started.elapsed() < Duration::from_secs(15) {
         for (index, (role, handle)) in [("host", host), ("guest", guest)].into_iter().enumerate() {
             for event in handle.events.try_iter() {
@@ -474,22 +488,33 @@ fn observe_recovery(host: &RoomHandle, guest: &RoomHandle) {
                     _ => {}
                 }
             }
-            let snapshot = fixture_snapshot(handle, Duration::from_millis(500));
+            let snapshot = match fixture_snapshot(handle, Duration::from_millis(500)) {
+                Ok(snapshot) => {
+                    traffic[index] = baseline[index].map(|start| snapshot.socket.since(start));
+                    snapshot.phase
+                }
+                Err(error) => error.into(),
+            };
             if snapshot != previous[index] {
                 eprintln!(
-                    "recovery {}ms {role}: {snapshot}",
-                    started.elapsed().as_millis()
+                    "recovery {}ms {role}: {snapshot}, traffic={:?}",
+                    started.elapsed().as_millis(),
+                    traffic[index]
                 );
                 previous[index] = snapshot;
             }
         }
         if connected == [true, true] {
+            eprintln!(
+                "recovered socket counters host={:?}, guest={:?}",
+                traffic[0], traffic[1]
+            );
             return;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     panic!(
-        "Recovery deadline: host [{}], guest [{}]",
+        "Recovery deadline: host [{}], guest [{}], socket counters={traffic:?}",
         previous[0], previous[1]
     );
 }

@@ -1,3 +1,4 @@
+use super::super::fixture_activity::SocketActivity;
 use super::Fixture;
 use anyhow::{Result, bail, ensure};
 use iroh::{Endpoint, EndpointAddr, SecretKey, TransportAddr};
@@ -250,44 +251,11 @@ async fn exchange(
         Ok(Err(_)) => "failed",
         Err(_) => "timed out",
     };
-    let caller = before_dial.delta(initiator);
-    let receiver = before_accept.delta(listener);
+    let caller = SocketActivity::read(initiator).since(before_dial);
+    let receiver = SocketActivity::read(listener).since(before_accept);
     bail!(
         "Direct rebind control {failure} during {phase}, dial={dial_phase}, accept={accept_phase}, caller={caller:?}, listener={receiver:?}"
     )
-}
-
-#[derive(Debug)]
-struct SocketActivity {
-    sent_v4: u64,
-    sent_v6: u64,
-    received_v4: u64,
-    received_v6: u64,
-    link_changes: u64,
-}
-
-impl SocketActivity {
-    fn read(endpoint: &Endpoint) -> Self {
-        let socket = &endpoint.metrics().socket;
-        Self {
-            sent_v4: socket.send_ipv4.get(),
-            sent_v6: socket.send_ipv6.get(),
-            received_v4: socket.recv_data_ipv4.get(),
-            received_v6: socket.recv_data_ipv6.get(),
-            link_changes: socket.actor_link_change.get(),
-        }
-    }
-
-    fn delta(&self, endpoint: &Endpoint) -> Self {
-        let end = Self::read(endpoint);
-        Self {
-            sent_v4: end.sent_v4.saturating_sub(self.sent_v4),
-            sent_v6: end.sent_v6.saturating_sub(self.sent_v6),
-            received_v4: end.received_v4.saturating_sub(self.received_v4),
-            received_v6: end.received_v6.saturating_sub(self.received_v6),
-            link_changes: end.link_changes.saturating_sub(self.link_changes),
-        }
-    }
 }
 
 #[tokio::test]
@@ -307,12 +275,12 @@ async fn silent_route_distinguishes_outgoing_bytes_from_listener_activity() -> R
     let before_listener = SocketActivity::read(&listener);
     let error = exchange(&caller, &listener, target).await.unwrap_err();
     eprintln!("silent route control: {error}");
-    let sent = before_caller.delta(&caller);
-    let received = before_listener.delta(&listener);
+    let sent = SocketActivity::read(&caller).since(before_caller);
+    let received = SocketActivity::read(&listener).since(before_listener);
     ensure!(sent.sent_v4 > 0 && received.received_v4 == 0 && received.received_v6 == 0);
     let before_listener = SocketActivity::read(&listener);
     let recovered = exchange(&caller, &listener, listener.addr()).await;
-    let received = before_listener.delta(&listener);
+    let received = SocketActivity::read(&listener).since(before_listener);
     listener.close().await;
     caller.close().await;
     recovered?;
