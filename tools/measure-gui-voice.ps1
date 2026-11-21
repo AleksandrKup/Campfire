@@ -20,8 +20,10 @@ $testClient = $matchingProcesses[0]
 try {
     $null = $testClient.Handle
     if ($testClient.HasExited) { throw 'The test GUI has already exited' }
-    Add-Type -Path (Join-Path $PSScriptRoot 'measure-gui-voice.cs')
-    [CampfireGuiVoice]::Measure([uint32]$testClient.Id, $Seconds) | ConvertTo-Json -Compress -Depth 4
+    . (Join-Path $PSScriptRoot 'load-gui-voice-meter.ps1')
+    $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'measure-gui-voice.cs'))
+    $meterType = Import-CampfireVoiceMeterType -Source $source
+    $meterType::Measure([uint32]$testClient.Id, $Seconds) | ConvertTo-Json -Compress -Depth 4
 } finally {
     $testClient.Dispose()
 }
