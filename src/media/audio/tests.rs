@@ -164,12 +164,29 @@ fn output_mixer_drains_voice_buffer_in_order_and_mute_clears_it() {
 }
 
 #[test]
+fn late_screen_audio_preserves_the_new_sessions_buffer_and_sequence() {
+    let mut channel = PlaybackChannel::default();
+    channel.set_gain(0.4);
+    let old_frame = [0, 32, 0, 32].repeat(240);
+    let new_frame = [0, 64, 0, 64].repeat(240);
+    channel.enqueue_screen_audio(9, 50, &old_frame);
+    channel.enqueue_screen_audio(3, 0, &new_frame);
+    channel.enqueue_screen_audio(9, 51, &old_frame);
+    channel.enqueue_screen_audio(3, 1, &new_frame);
+    assert_eq!(channel.session, Some(3));
+    assert_eq!(channel.sequence, Some(1));
+    assert_eq!(channel.gain, 0.4);
+    assert_eq!(channel.samples.len(), 480);
+    assert!(channel.samples.iter().all(|sample| *sample == [0.5; 2]));
+}
+
+#[test]
 fn a_device_switch_rejects_late_packets_from_retired_voice_sessions() {
     let mut playback = PlaybackChannel::default();
-    assert!(playback.accepts_voice_session(9));
-    assert!(playback.accepts_voice_session(3));
-    assert!(!playback.accepts_voice_session(9));
-    assert!(playback.accepts_voice_session(3));
+    assert!(playback.accepts_session(9));
+    assert!(playback.accepts_session(3));
+    assert!(!playback.accepts_session(9));
+    assert!(playback.accepts_session(3));
     assert_eq!(playback.session, Some(3));
 }
 #[test]
