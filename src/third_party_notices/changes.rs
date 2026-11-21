@@ -1,4 +1,5 @@
 use super::Catalog;
+use crate::platform_files::publish_new_file;
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -18,15 +19,6 @@ fn publish_initial_baseline(
     bytes: &[u8],
     before_publish: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::{
-        Win32::{
-            Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS},
-            Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
-        },
-        core::{HRESULT, PCWSTR},
-    };
-
     let settings = fs::canonicalize(settings).context("Не удалось открыть каталог настроек")?;
     let path = settings.join(BASELINE_FILE);
     let temporary = settings.join(format!(
@@ -42,31 +34,9 @@ fn publish_initial_baseline(
         file.sync_all()?;
         drop(file);
         before_publish()?;
-        let wide = |path: &Path| {
-            path.as_os_str()
-                .encode_wide()
-                .chain(Some(0))
-                .collect::<Vec<u16>>()
-        };
-        let source = wide(&temporary);
-        let destination = wide(&path);
-        // Without REPLACE_EXISTING, another writer's complete baseline wins.
-        // Both buffers are NUL-terminated and remain alive during this call.
-        match unsafe {
-            MoveFileExW(
-                PCWSTR(source.as_ptr()),
-                PCWSTR(destination.as_ptr()),
-                MOVEFILE_WRITE_THROUGH,
-            )
-        } {
+        match publish_new_file(&temporary, &path) {
             Ok(()) => Ok(()),
-            Err(error)
-                if [ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS]
-                    .iter()
-                    .any(|code| error.code() == HRESULT::from_win32(code.0)) =>
-            {
-                Ok(())
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
             Err(error) => Err(error.into()),
         }
     })();

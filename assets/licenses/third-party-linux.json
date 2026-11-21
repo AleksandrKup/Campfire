@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "target": "x86_64-unknown-linux-gnu",
-  "cargo_lock_sha256": "2a8f0e41de876b6c8bce2cffa3ae7c47f42a01e9511c33e9265bc1cf043a52bc",
+  "cargo_lock_sha256": "7f6301865ac1328f2be11db8c402479decc561ca8754ae6df3a467299706d231",
   "scope": "Resolved Linux default-feature dependencies including build and dev tools; packaged notices for registry packages and the local noq-udp 1.4.1 patch",
   "packages": [
     {

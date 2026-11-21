@@ -1,5 +1,6 @@
 use super::progress::{TransferProgress, cancellation_error};
 use super::{Attachment, safe_name, valid_id};
+use crate::platform_files::{is_redirected, publish_new_file};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -31,12 +32,9 @@ pub(super) fn partial_path(root: &Path, expected: &Attachment) -> Result<PathBuf
 }
 
 async fn ordinary_path(path: &Path, directory: bool) -> Result<()> {
-    use std::os::windows::fs::MetadataExt;
     match tokio::fs::symlink_metadata(path).await {
         Ok(metadata) => ensure!(
-            metadata.file_attributes()
-                & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0
-                == 0
+            !is_redirected(&metadata)
                 && if directory {
                     metadata.is_dir()
                 } else {
@@ -171,11 +169,6 @@ impl PartialDownload {
     }
 
     pub async fn publish(self) -> Result<PathBuf> {
-        use std::os::windows::ffi::OsStrExt;
-        use windows::{
-            Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
-            core::PCWSTR,
-        };
         self.file.sync_all().await?;
         let Self {
             file,
@@ -195,20 +188,7 @@ impl PartialDownload {
             let path = directory.join(path.file_name().context("Нет имени частичной копии")?);
             let destination =
                 directory.join(destination.file_name().context("Нет имени готовой копии")?);
-            let source: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            let target: Vec<_> = destination
-                .as_os_str()
-                .encode_wide()
-                .chain(Some(0))
-                .collect();
-            // Same directory, no REPLACE_EXISTING: a concurrent final file wins.
-            unsafe {
-                MoveFileExW(
-                    PCWSTR(source.as_ptr()),
-                    PCWSTR(target.as_ptr()),
-                    MOVEFILE_WRITE_THROUGH,
-                )
-            }?;
+            publish_new_file(&path, &destination)?;
             Ok(())
         })
         .await??;
