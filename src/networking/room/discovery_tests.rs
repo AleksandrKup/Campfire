@@ -366,6 +366,110 @@ fn a_resumed_creator_recovers_a_returning_member_without_changing_its_own_addres
     recover_returning_member(false);
 }
 
+#[test]
+fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale_address() -> anyhow::Result<()>
+{
+    use super::{
+        Member, RoomMessage,
+        protocol::{read_wire, write_wire},
+    };
+    use anyhow::{Context, ensure};
+    let fixture = Fixture::new();
+    let settings = fixture.settings("creator");
+    let start_host = |invitation| {
+        super::start(
+            settings.clone(),
+            "Host".into(),
+            invitation,
+            crate::networking::mode::EndpointMode::Loopback,
+        )
+    };
+    let host = start_host(None);
+    let (invitation, _) = ready(&host);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let guest = runtime.block_on(
+        super::loopback_endpoint_builder()?
+            .alpns(vec![super::ALPN.to_vec()])
+            .bind(),
+    )?;
+    let unused = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    let advertised = iroh::EndpointAddr::new(guest.id()).with_ip_addr(unused.local_addr()?);
+    let hello = |permit| RoomMessage::SecureHello {
+        admission_delegations: vec![],
+        access_decisions: vec![],
+        invitation: Box::new(invitation.clone()),
+        permit,
+        grant: None,
+        member: Member {
+            name: "Guest".into(),
+            structured_calls: true,
+            address: advertised.clone(),
+            presence: Default::default(),
+            contact: None,
+        },
+    };
+    let (connection, send, mut receive) = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let connection = guest.connect(invitation.host.clone(), super::ALPN).await?;
+            let (mut send, receive) = connection.open_bi().await?;
+            write_wire(&mut send, &hello(None)).await?;
+            Ok::<_, anyhow::Error>((connection, send, receive))
+        })
+        .await
+        .context("Guest did not send the initial hello")?
+    })?;
+    approve(&host, &guest.id().to_string());
+    let RoomMessage::SecureHello {
+        grant: Some(permit),
+        ..
+    } = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), read_wire(&mut receive))
+            .await
+            .context("Guest did not receive the admission grant")?
+    })?
+    else {
+        anyhow::bail!("Expected creator's admission grant");
+    };
+    members(&host, 2);
+    stop(host);
+    drop((send, receive, connection));
+
+    // The new creator endpoint has no volatile iroh routes. The guest only listens.
+    let host = start_host(Some(invitation.clone()));
+    let (current, _) = ready(&host);
+    if current.host == invitation.host {
+        host.commands.blocking_send(Command::NetworkChanged)?;
+    }
+    let recovered = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let connection = guest.accept().await.context("Guest closed")?.await?;
+            ensure!(
+                connection.remote_id() == invitation.host.id,
+                "Unexpected creator identity"
+            );
+            let (mut send, mut receive) = connection.accept_bi().await?;
+            ensure!(matches!(
+                read_wire(&mut receive).await?,
+                RoomMessage::SecureHello { .. }
+            ));
+            write_wire(&mut send, &hello(Some(*permit))).await?;
+            Ok::<_, anyhow::Error>((connection, send, receive))
+        })
+        .await
+        .context("Creator did not recover using the authenticated direct path")?
+    });
+    if recovered.is_ok() {
+        members(&host, 2);
+    }
+    stop(host);
+    runtime.block_on(guest.close());
+    recovered?;
+    Ok(())
+}
+
 fn recover_returning_member(inspect_progress: bool) {
     let fixture = Fixture::new();
     let host = connect(&fixture.settings("unchanged-host"), "Host", None);

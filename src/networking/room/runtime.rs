@@ -977,7 +977,7 @@ pub(super) async fn run_room_service(
                     if let Some(address) = &own.contact {
                         let _ = sender.try_send(RoomMessage::Contact(address.clone()));
                     }
-                    directory.remember_authenticated(member.address.clone());
+                    directory.remember_connection(&member.address, &connection);
                     recent_messages.replay(&id, &sender);
                     peers.insert(id, (member, connection, sender));
                     if !is_host {
@@ -1240,7 +1240,9 @@ pub(super) async fn run_room_service(
                 if coordinates_discovery(&own_id, &invite.host.id.to_string(), &peers) {
                     broadcast_roster(&peers, &members);
                 }
-                for (member, _, _) in peers.values() { directory.remember_authenticated(member.address.clone()); }
+                for (member, connection, _) in peers.values() {
+                    directory.remember_connection(&member.address, connection);
+                }
                 if let Err(error) = directory.flush() { eprintln!("room discovery cache: {error}"); }
                 if is_host {
                     for (_, _, sender) in peers.values() {
