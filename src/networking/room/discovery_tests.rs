@@ -365,10 +365,14 @@ fn resume_notifications_keep_the_live_room_and_voice_route() -> anyhow::Result<(
 
 #[test]
 fn a_resumed_creator_recovers_a_returning_member_without_changing_its_own_address() {
-    recover_returning_member(false, false).unwrap();
+    recover_returning_member(false);
 }
 
-fn recover_returning_member(inspect_progress: bool, listen_only: bool) -> Result<(), String> {
+fn recover_returning_member(inspect_progress: bool) {
+    run_guest_recovery(inspect_progress, false).unwrap();
+}
+
+fn run_guest_recovery(inspect_progress: bool, listen_only: bool) -> Result<(), String> {
     let fixture = Fixture::new();
     let host = connect(&fixture.settings("unchanged-host"), "Host", None);
     let (invitation, host_id) = ready(&host);
@@ -560,7 +564,7 @@ fn observe_recovery(
 fn repeated_creator_resume_reports_setup_phases() {
     for round in 1..=24 {
         eprintln!("recovery phase round {round}/24");
-        recover_returning_member(true, false).unwrap();
+        recover_returning_member(true);
     }
 }
 
@@ -571,7 +575,7 @@ fn reverse_recovery_with_and_without_guest_dial() {
     for pair in 0..12 {
         for listen_only in [pair % 2 == 1, pair % 2 == 0] {
             eprintln!("recovery pair {} listen_only={listen_only}", pair + 1);
-            if let Err(reason) = recover_returning_member(true, listen_only) {
+            if let Err(reason) = run_guest_recovery(true, listen_only) {
                 failures[usize::from(listen_only)] += 1;
                 eprintln!("pair {} listen_only={listen_only}: {reason}", pair + 1);
             }
