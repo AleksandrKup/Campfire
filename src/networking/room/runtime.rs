@@ -251,6 +251,8 @@ pub(super) async fn run_room_service(
     channels: RoomChannels,
 ) -> Result<()> {
     let RoomChannels {
+        #[cfg(test)]
+        fixture_listen_only,
         private_call_members,
         mut commands,
         events,
@@ -340,6 +342,12 @@ pub(super) async fn run_room_service(
     let mut connection_samplers =
         BTreeMap::<String, crate::networking::connection_status::ConnectionSampler>::new();
     let mut connecting = PendingConnections::default();
+    #[cfg(test)]
+    {
+        connecting.fixture_listen_only = fixture_listen_only;
+    }
+    #[cfg(test)]
+    let mut fixture_incoming = 0u64;
     let mut rejected = HashSet::new();
     let mut recent_messages = super::recent_messages::RecentMessages::default();
     let registry = crate::networking::files::Registry::default();
@@ -795,6 +803,7 @@ pub(super) async fn run_room_service(
                         phase: format!("members={}, approvals={}, outgoing={:?}",
                             peers.len() + 1, pending_admissions.len(), connecting.fixture_phases()),
                         socket: super::fixture_activity::SocketActivity::read(&endpoint),
+                        incoming: fixture_incoming,
                         bound_sockets: endpoint.bound_sockets(),
                     });
                 }
@@ -808,6 +817,7 @@ pub(super) async fn run_room_service(
                 Some(Command::Stop) | None => break,
             },
             Some(incoming_connection) = endpoint.accept() => {
+                #[cfg(test)] { fixture_incoming += 1; }
                 let hello = super::connections::Handshake { member: own.clone() };
                 let sender = internal.clone();
                 let admission = admission.clone();

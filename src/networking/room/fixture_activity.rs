@@ -1,6 +1,7 @@
 use iroh::Endpoint;
 
 pub struct FixtureSnapshot {
+    pub(super) incoming: u64,
     pub(super) phase: String,
     pub(super) socket: SocketActivity,
     pub(super) bound_sockets: Vec<std::net::SocketAddr>,

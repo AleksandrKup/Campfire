@@ -39,6 +39,8 @@ struct Pending {
 #[derive(Default)]
 pub(in crate::networking::room) struct PendingConnections {
     active: HashMap<String, Pending>,
+    #[cfg(test)]
+    pub(in crate::networking::room) fixture_listen_only: bool,
 }
 
 impl PendingConnections {
@@ -58,6 +60,10 @@ impl PendingConnections {
         internal: mpsc::Sender<InternalRoomEvent>,
         admission: Arc<super::super::admission::Admission>,
     ) {
+        #[cfg(test)]
+        if self.fixture_listen_only {
+            return;
+        }
         let peer = address.id.to_string();
         if self.contains(&peer) {
             return;

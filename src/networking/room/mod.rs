@@ -299,6 +299,8 @@ enum InternalRoomEvent {
     },
 }
 struct RoomChannels {
+    #[cfg(test)]
+    fixture_listen_only: bool,
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
     commands: mpsc::Receiver<Command>,
     events: standard_channel::Sender<Event>,
@@ -318,7 +320,15 @@ pub fn start(
     invite: Option<Invite>,
     mode: impl Into<crate::networking::mode::EndpointMode>,
 ) -> RoomHandle {
-    start_with_private_members(settings, name, invite, mode.into(), None)
+    start_with_private_members(
+        settings,
+        name,
+        invite,
+        mode.into(),
+        None,
+        #[cfg(test)]
+        false,
+    )
 }
 
 pub(crate) fn start_private_call(
@@ -327,7 +337,15 @@ pub(crate) fn start_private_call(
     members: std::collections::BTreeSet<iroh::PublicKey>,
     mode: impl Into<crate::networking::mode::EndpointMode>,
 ) -> RoomHandle {
-    start_with_private_members(settings, name, None, mode.into(), Some(members))
+    start_with_private_members(
+        settings,
+        name,
+        None,
+        mode.into(),
+        Some(members),
+        #[cfg(test)]
+        false,
+    )
 }
 
 fn start_with_private_members(
@@ -336,6 +354,7 @@ fn start_with_private_members(
     invite: Option<Invite>,
     mode: crate::networking::mode::EndpointMode,
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
+    #[cfg(test)] fixture_listen_only: bool,
 ) -> RoomHandle {
     #[cfg(test)]
     let (stop_confirmation, stopped) = standard_channel::channel();
@@ -365,6 +384,8 @@ fn start_with_private_members(
                 invite,
                 mode,
                 RoomChannels {
+                    #[cfg(test)]
+                    fixture_listen_only,
                     private_call_members,
                     commands: receiver,
                     events: events.clone(),

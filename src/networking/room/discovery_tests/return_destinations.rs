@@ -70,6 +70,10 @@ impl<'a> ObsoleteDestination<'a> {
         }
     }
 
+    pub(super) fn silent_guest_verified(&self) -> bool {
+        self.guest_sent_v4.is_some() && self.guest_datagrams == 0 && self.other_datagrams == 0
+    }
+
     pub(super) fn missing_snapshot(&mut self, index: usize) {
         if index == 0 {
             self.host_matches_advertised = None;

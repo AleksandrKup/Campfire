@@ -365,10 +365,10 @@ fn resume_notifications_keep_the_live_room_and_voice_route() -> anyhow::Result<(
 
 #[test]
 fn a_resumed_creator_recovers_a_returning_member_without_changing_its_own_address() {
-    recover_returning_member(false);
+    recover_returning_member(false, false).unwrap();
 }
 
-fn recover_returning_member(inspect_progress: bool) {
+fn recover_returning_member(inspect_progress: bool, listen_only: bool) -> Result<(), String> {
     let fixture = Fixture::new();
     let host = connect(&fixture.settings("unchanged-host"), "Host", None);
     let (invitation, host_id) = ready(&host);
@@ -391,7 +391,14 @@ fn recover_returning_member(inspect_progress: bool) {
     let mut obsolete = invitation.clone();
     obsolete.host =
         iroh::EndpointAddr::new(invitation.host.id).with_ip_addr(blackhole.local_addr().unwrap());
-    let guest = connect(&guest_settings, "Guest returned", Some(obsolete));
+    let guest = super::start_with_private_members(
+        guest_settings,
+        "Guest returned".into(),
+        Some(obsolete),
+        NetworkMode::LocalNetwork.into(),
+        None,
+        listen_only,
+    );
     assert_eq!(ready(&guest).1, guest_id);
     members(&guest, 1);
     let baseline = inspect_progress.then(|| {
@@ -406,7 +413,11 @@ fn recover_returning_member(inspect_progress: bool) {
         .unwrap();
     if let Some(baseline) = baseline {
         let probe = return_destinations::ObsoleteDestination::new(&blackhole, &invitation.host);
-        observe_recovery(&host, &guest, baseline, probe);
+        if let Err(reason) = observe_recovery(&host, &guest, baseline, probe, listen_only) {
+            stop(guest);
+            stop(host);
+            return Err(reason);
+        }
     } else {
         members(&host, 2);
         members(&guest, 2);
@@ -436,6 +447,7 @@ fn recover_returning_member(inspect_progress: bool) {
     }
     stop(host);
     stop(guest);
+    Ok(())
 }
 
 fn fixture_snapshot(
@@ -479,7 +491,9 @@ fn observe_recovery(
     guest: &RoomHandle,
     baseline: [Option<SocketActivity>; 2],
     mut probe: return_destinations::ObsoleteDestination<'_>,
-) {
+    listen_only: bool,
+) -> Result<(), String> {
+    let mut incoming = [None; 2];
     let started = std::time::Instant::now();
     let mut connected = [false; 2];
     let mut previous = [String::new(), String::new()];
@@ -497,6 +511,7 @@ fn observe_recovery(
             }
             let snapshot = match fixture_snapshot(handle, Duration::from_millis(500)) {
                 Ok(snapshot) => {
+                    incoming[index] = Some(snapshot.incoming);
                     if index == 0 {
                         probe.observe_host(&snapshot.bound_sockets);
                     } else {
@@ -506,6 +521,7 @@ fn observe_recovery(
                     snapshot.phase
                 }
                 Err(error) => {
+                    incoming[index] = None;
                     probe.missing_snapshot(index);
                     traffic[index] = None;
                     error.into()
@@ -525,15 +541,18 @@ fn observe_recovery(
                 "recovered socket counters host={:?}, guest={:?}",
                 traffic[0], traffic[1]
             );
-            eprintln!("return destinations {probe}");
-            return;
+            eprintln!("return destinations {probe}, incoming_total={incoming:?}");
+            if listen_only && !probe.silent_guest_verified() {
+                return Err("Listening guest sent to obsolete destination or lacked a valid socket snapshot".into());
+            }
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    panic!(
-        "Recovery deadline: host [{}], guest [{}], socket counters={traffic:?}, return destinations {probe}",
+    Err(format!(
+        "Recovery deadline: host [{}], guest [{}], socket counters={traffic:?}, return destinations {probe}, incoming_total={incoming:?}",
         previous[0], previous[1]
-    );
+    ))
 }
 
 #[test]
@@ -541,8 +560,28 @@ fn observe_recovery(
 fn repeated_creator_resume_reports_setup_phases() {
     for round in 1..=24 {
         eprintln!("recovery phase round {round}/24");
-        recover_returning_member(true);
+        recover_returning_member(true, false).unwrap();
     }
+}
+
+#[test]
+#[ignore = "Compare the production guest dial with a listener-only guest during reverse recovery"]
+fn reverse_recovery_with_and_without_guest_dial() {
+    let mut failures = [0; 2];
+    for pair in 0..12 {
+        for listen_only in [pair % 2 == 1, pair % 2 == 0] {
+            eprintln!("recovery pair {} listen_only={listen_only}", pair + 1);
+            if let Err(reason) = recover_returning_member(true, listen_only) {
+                failures[usize::from(listen_only)] += 1;
+                eprintln!("pair {} listen_only={listen_only}: {reason}", pair + 1);
+            }
+        }
+    }
+    eprintln!(
+        "recovery failures normal={}/12 listen_only={}/12",
+        failures[0], failures[1]
+    );
+    assert_eq!(failures, [0, 0]);
 }
 
 #[test]
