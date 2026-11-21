@@ -47,6 +47,8 @@ mod ui;
 mod voice_channels;
 #[cfg(all(test, windows))]
 mod voice_probe;
+#[cfg(test)]
+mod voice_timing_fixture;
 
 fn main() {
     if std::env::args_os()
@@ -159,7 +161,13 @@ fn configure_test_event_loop(builder: &mut winit::event_loop::EventLoopBuilder<e
 #[ignore = "Explicit isolated GUI fixture; opens a native test window"]
 fn isolated_portable_ui_fixture() -> anyhow::Result<()> {
     validate_ui_fixture_directory()?;
-    run_interface(storage::DataPaths::initialize()?)
+    let paths = storage::DataPaths::initialize()?;
+    let timing = voice_timing_fixture::start(&paths)?;
+    let result = run_interface(paths);
+    if let Some(timing) = timing {
+        timing.finish()?;
+    }
+    result
 }
 #[cfg(test)]
 fn validate_ui_fixture_directory() -> anyhow::Result<()> {
