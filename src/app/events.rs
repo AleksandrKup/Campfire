@@ -133,7 +133,7 @@ impl Campfire {
                     if let Some(address) = &self.contact_address
                         && let Some(handle) = &self.room.handle
                     {
-                        let _ = handle.commands.try_send(Command::Contact(address.clone()));
+                        handle.publish_contact(address.clone());
                     }
                     if let Some(name) = self.room.pending_name.take() {
                         invite.name = name;

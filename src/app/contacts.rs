@@ -1,6 +1,5 @@
 use super::Campfire;
 use crate::call_states::{CallOutcome, CallTarget};
-use crate::networking::room::Command;
 use std::time::{Duration, Instant};
 
 impl Campfire {
@@ -73,7 +72,7 @@ impl Campfire {
                 crate::networking::contacts::Event::Ready(address) => {
                     self.contact_address = Some(address.clone());
                     if let Some(handle) = &self.room.handle {
-                        let _ = handle.commands.try_send(Command::Contact(address));
+                        handle.publish_contact(address);
                     }
                 }
                 crate::networking::contacts::Event::Online {

@@ -1157,13 +1157,8 @@ fn room_friend_requests_presence_and_ringing() {
     );
     let alice_contact = EndpointAddr::new(alice_id.parse().unwrap());
     let bob_contact = EndpointAddr::new(bob_id.parse().unwrap());
-    alice
-        .commands
-        .blocking_send(Command::Contact(alice_contact.clone()))
-        .unwrap();
-    bob.commands
-        .blocking_send(Command::Contact(bob_contact.clone()))
-        .unwrap();
+    alice.publish_contact(alice_contact.clone());
+    bob.publish_contact(bob_contact.clone());
     event_matching(
         &alice,
         |event| matches!(event,Event::Members(members)if members.iter().any(|member|member.address.id.to_string()==bob_id&&member.contact.is_some())),
