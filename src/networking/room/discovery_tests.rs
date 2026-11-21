@@ -1,6 +1,7 @@
 use super::admission_tests::{approve, members, ready};
 mod rebind_control;
 mod return_destinations;
+mod reverse_tuple;
 use super::fixture_activity::{FixtureSnapshot, SocketActivity};
 use super::tests::event_matching;
 use super::{Command, Event, Invite, RoomHandle};
@@ -369,10 +370,23 @@ fn a_resumed_creator_recovers_a_returning_member_without_changing_its_own_addres
 }
 
 fn recover_returning_member(inspect_progress: bool) {
-    run_guest_recovery(inspect_progress, false).unwrap();
+    let observation = if inspect_progress {
+        RecoveryObservation::Progress
+    } else {
+        RecoveryObservation::Membership
+    };
+    run_guest_recovery(false, observation).unwrap();
 }
 
-fn run_guest_recovery(inspect_progress: bool, listen_only: bool) -> Result<(), String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecoveryObservation {
+    Membership,
+    Progress,
+    IncomingTuple,
+}
+
+fn run_guest_recovery(listen_only: bool, observation: RecoveryObservation) -> Result<(), String> {
+    let inspect_tuple = observation == RecoveryObservation::IncomingTuple;
     let fixture = Fixture::new();
     let host = connect(&fixture.settings("unchanged-host"), "Host", None);
     let (invitation, host_id) = ready(&host);
@@ -405,7 +419,7 @@ fn run_guest_recovery(inspect_progress: bool, listen_only: bool) -> Result<(), S
     );
     assert_eq!(ready(&guest).1, guest_id);
     members(&guest, 1);
-    let baseline = inspect_progress.then(|| {
+    let baseline = (observation != RecoveryObservation::Membership).then(|| {
         [&host, &guest].map(|handle| {
             fixture_snapshot(handle, Duration::from_millis(500))
                 .ok()
@@ -418,9 +432,13 @@ fn run_guest_recovery(inspect_progress: bool, listen_only: bool) -> Result<(), S
     if let Some(baseline) = baseline {
         let probe = return_destinations::ObsoleteDestination::new(&blackhole, &invitation.host);
         if let Err(reason) = observe_recovery(&host, &guest, baseline, probe, listen_only) {
-            stop(guest);
-            stop(host);
-            return Err(reason);
+            return reverse_tuple::finish(
+                host,
+                guest,
+                &invitation.host,
+                inspect_tuple,
+                Err(reason),
+            );
         }
     } else {
         members(&host, 2);
@@ -449,9 +467,7 @@ fn run_guest_recovery(inspect_progress: bool, listen_only: bool) -> Result<(), S
         assert_eq!(author, expected);
         assert_eq!(received, packet);
     }
-    stop(host);
-    stop(guest);
-    Ok(())
+    reverse_tuple::finish(host, guest, &invitation.host, inspect_tuple, Ok(()))
 }
 
 fn fixture_snapshot(
@@ -575,7 +591,7 @@ fn reverse_recovery_with_and_without_guest_dial() {
     for pair in 0..12 {
         for listen_only in [pair % 2 == 1, pair % 2 == 0] {
             eprintln!("recovery pair {} listen_only={listen_only}", pair + 1);
-            if let Err(reason) = run_guest_recovery(true, listen_only) {
+            if let Err(reason) = run_guest_recovery(listen_only, RecoveryObservation::Progress) {
                 failures[usize::from(listen_only)] += 1;
                 eprintln!("pair {} listen_only={listen_only}: {reason}", pair + 1);
             }

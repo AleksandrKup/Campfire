@@ -348,6 +348,8 @@ pub(super) async fn run_room_service(
     }
     #[cfg(test)]
     let mut fixture_incoming = 0u64;
+    #[cfg(test)]
+    let mut fixture_last_incoming = None;
     let mut rejected = HashSet::new();
     let mut recent_messages = super::recent_messages::RecentMessages::default();
     let registry = crate::networking::files::Registry::default();
@@ -804,6 +806,7 @@ pub(super) async fn run_room_service(
                             peers.len() + 1, pending_admissions.len(), connecting.fixture_phases()),
                         socket: super::fixture_activity::SocketActivity::read(&endpoint),
                         incoming: fixture_incoming,
+                        last_incoming:fixture_last_incoming.clone(),
                         bound_sockets: endpoint.bound_sockets(),
                     });
                 }
@@ -817,14 +820,23 @@ pub(super) async fn run_room_service(
                 Some(Command::Stop) | None => break,
             },
             Some(incoming_connection) = endpoint.accept() => {
-                #[cfg(test)] { fixture_incoming += 1; }
+                #[cfg(test)]
+                let fixture_sample = {
+                    fixture_incoming += 1;
+                    let sample = super::fixture_activity::IncomingSample::new(&incoming_connection);
+                    fixture_last_incoming = Some(sample.clone());
+                    sample
+                };
                 let hello = super::connections::Handshake { member: own.clone() };
                 let sender = internal.clone();
                 let admission = admission.clone();
                 tokio::spawn(async move {
                     let lifetime = Duration::from_secs(140);
                     match tokio::time::timeout(lifetime, async {
-                        let connection = incoming_connection.await?;
+                        let handshake = incoming_connection.await;
+                        #[cfg(test)]
+                        fixture_sample.handshake(handshake.is_ok());
+                        let connection = handshake?;
                         establish_connection(connection, false, hello, sender.clone(), admission).await
                     })
                     .await
