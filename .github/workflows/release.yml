@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-tag:
+    runs-on: ubuntu-24.04
+    outputs:
+      revision: ${{ steps.tag.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the tag matches Campfire's version on main
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Expected release tag v$version, got $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          revision=$(git rev-parse "${GITHUB_REF}^{commit}")
+          git merge-base --is-ancestor "$revision" refs/remotes/origin/main
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: validate-tag
+    uses: ./.github/workflows/windows.yml
+
+  stage-release:
+    needs: [validate-tag, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Campfire-windows-x64-${{ github.sha }}
+          path: windows
+      - name: Verify and package the Windows build
+        shell: bash
+        env:
+          RELEASE_REVISION: ${{ needs.validate-tag.outputs.revision }}
+        run: |
+          set -euo pipefail
+          exe=windows/Campfire.exe
+          manifest=windows/Campfire.manifest.json
+          digest=$(sha256sum "$exe" | cut -d ' ' -f 1)
+          size=$(stat -c '%s' "$exe")
+          jq -e --arg digest "$digest" --argjson size "$size" \
+            --arg revision "$RELEASE_REVISION" --arg version "${GITHUB_REF_NAME#v}" '
+              .schema_version == 1 and .executable_sha256 == $digest and .executable_bytes == $size and
+              .build.git_revision == $revision and .build.modified_checkout == false and
+              .build.version == $version and .build.target == "x86_64-pc-windows-msvc" and .build.profile == "release"
+            ' "$manifest" >/dev/null
+          archive="Campfire-${GITHUB_REF_NAME}-windows-x64.zip"
+          zip -j -q "$archive" "$exe" "$manifest"
+          sha256sum "$archive" > SHA256SUMS
+      - name: Stage the release on GitHub
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --generate-notes \
+            "Campfire-${GITHUB_REF_NAME}-windows-x64.zip" SHA256SUMS
