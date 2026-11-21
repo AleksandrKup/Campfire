@@ -21,7 +21,7 @@ fn pattern_luma(phase: usize, x: u32, y: u32) -> u8 {
 fn pattern_texture(device: &ID3D11Device, phase: usize) -> Result<ID3D11Texture2D> {
     let plane = (WIDTH * HEIGHT) as usize;
     let mut pixels = vec![128; plane + plane / 2];
-    for (y, row) in pixels[..plane].chunks_exact_mut(WIDTH as usize).enumerate() {
+    for (y, row) in pixels[..plane].chunks_mut(WIDTH as usize).enumerate() {
         for (column, tile) in row.chunks_mut(128).enumerate() {
             tile.fill(pattern_luma(phase, (column * 128) as u32, y as u32));
         }
