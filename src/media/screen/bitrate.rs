@@ -168,10 +168,11 @@ impl AdaptiveBitrate {
         let mut per_viewer_limit = self.codec_limit_bps.unwrap_or(i32::MAX as u64);
         // A delivery estimate on an idle/clean path can reflect only what the app
         // offered. Hold a margin after pressure, then resume small demand-driven probes.
-        if self.manual_limit_bps.is_none()
-            && self
-                .last_reduction
-                .is_some_and(|last| now.saturating_duration_since(last) <= HEADROOM_HOLD)
+        // A configured maximum is still a ceiling: after actual pressure the
+        // measured path needs the same voice headroom in either bitrate mode.
+        if self
+            .last_reduction
+            .is_some_and(|last| now.saturating_duration_since(last) <= HEADROOM_HOLD)
             && let Some(estimate) = feedback.bandwidth_estimate_bps
         {
             per_viewer_limit =
@@ -208,7 +209,7 @@ impl AdaptiveBitrate {
                 self.last_reduction = Some(now);
                 // A static scene may use only a fraction of the target. Back off
                 // from the traffic actually competing with voice if it is lower.
-                let loaded = if self.manual_limit_bps.is_none() && offered_bps > 0 {
+                let loaded = if offered_bps > 0 {
                     self.total_bits_per_second.min(offered_bps)
                 } else {
                     self.total_bits_per_second
@@ -276,6 +277,146 @@ fn startup_bitrate(manual_limit_bps: Option<u64>, feedback: VideoEgressFeedback)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Requires Windows hardware H.264 encoder and decoder; synthetic frames only"]
+    fn manual_headroom_is_applied_to_a_running_hardware_4k_encoder() -> anyhow::Result<()> {
+        use crate::media::video::{EncodedVideoPacket, VideoDecoder};
+        use moq_video::{Frame, I420, Size, Surface};
+
+        let feedback = VideoEgressFeedback {
+            viewers: 1,
+            ..Default::default()
+        };
+        let statistics = StreamStatistics::default();
+        let mut adaptive = AdaptiveBitrate::new(Some(40), Instant::now() - SAMPLE_PERIOD, feedback);
+        let mut encoder = VideoEncoder::new(3840, 2160, 60, STARTUP_BITS_PER_SECOND)?;
+        adaptive.record_encoder_bitrate(&statistics, STARTUP_BITS_PER_SECOND);
+        let size = Size::new(3840, 2160);
+        let mut pixels = vec![128; I420::len(size)?];
+        for (position, pixel) in pixels[..3840 * 2160].iter_mut().enumerate() {
+            *pixel = ((position / 3840 + position % 3840) % 200 + 16) as u8;
+        }
+        let mut frame = Frame::new(
+            Surface::I420(I420::new(size, pixels)?),
+            moq_net::Timestamp::from_micros(0)?,
+        );
+        let mut packets = Vec::new();
+        for index in 0..24 {
+            if index == 12 {
+                adaptive.adjust_encoder(
+                    &mut encoder,
+                    &statistics,
+                    VideoEgressFeedback {
+                        delay_samples: 1,
+                        bandwidth_estimate_bps: Some(2_000_000),
+                        ..feedback
+                    },
+                    |_| {
+                        anyhow::bail!("manual hardware reduction must apply to the running session")
+                    },
+                )?;
+                assert_eq!(
+                    statistics.target_bits_per_second.load(Ordering::Relaxed),
+                    1_600_000
+                );
+                assert!(adaptive.can_adjust);
+                assert!(
+                    !statistics
+                        .bitrate_adjustment_unavailable
+                        .load(Ordering::Relaxed)
+                );
+            }
+            frame.timestamp = moq_net::Timestamp::from_micros(index * 1_000_000 / 60)?;
+            packets.extend(encoder.encode(&frame)?);
+        }
+        packets.extend(encoder.flush()?);
+        let mut decoder = VideoDecoder::new();
+        let mut session = None;
+        let mut decoded = 0;
+        for bytes in packets {
+            let packet = EncodedVideoPacket::parse(bytes.clone())?;
+            assert_eq!((packet.width, packet.height), (3840, 2160));
+            assert_eq!(*session.get_or_insert(packet.session), packet.session);
+            for frame in decoder.decode(bytes)? {
+                assert_eq!(frame.size(), size);
+                decoded += 1;
+            }
+        }
+        assert!(decoded >= 22, "only {decoded}/24 synthetic frames decoded");
+        println!(
+            "hardware manual headroom: 2500000 -> 1600000 bps accepted live; {decoded}/24 decoded at 3840x2160 in one session; no realtime throughput guarantee"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn manual_limit_reduces_from_the_actual_load_when_a_static_scene_is_congested() {
+        let start = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 1,
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(Some(40), start, feedback);
+        for sample in 1..=80 {
+            adaptive.update_target(start + SAMPLE_PERIOD * sample, feedback, 0);
+        }
+        assert_eq!(adaptive.total_bits_per_second, 40_000_000);
+
+        feedback.delay_samples += 1;
+        let reduced = adaptive.update_target(start + SAMPLE_PERIOD * 81, feedback, 4_000_000);
+        assert_eq!(
+            reduced, 2_666_666,
+            "a 40 Mbps ceiling must not keep congested 4 Mbps traffic above its actual load"
+        );
+    }
+
+    #[test]
+    fn manual_limit_reserves_measured_headroom_after_pressure_then_resumes_probing() {
+        let start = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 1,
+            bandwidth_estimate_bps: Some(2_000_000),
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(Some(40), start, feedback);
+        for sample in 1..=80 {
+            adaptive.update_target(start + SAMPLE_PERIOD * sample, feedback, 0);
+        }
+        // An estimate on a clean path may only describe the offered load.
+        assert_eq!(adaptive.total_bits_per_second, 40_000_000);
+
+        feedback.delay_samples += 1;
+        assert_eq!(
+            adaptive.update_target(start + SAMPLE_PERIOD * 81, feedback, 0),
+            1_600_000,
+            "pressure must leave the same measured headroom with or without a manual ceiling"
+        );
+        for sample in 82..=125 {
+            adaptive.update_target(start + SAMPLE_PERIOD * sample, feedback, 0);
+        }
+        assert!(adaptive.total_bits_per_second > 1_600_000);
+        assert!(adaptive.total_bits_per_second <= 40_000_000);
+    }
+
+    #[test]
+    fn manual_limit_headroom_can_fit_a_path_below_the_reduction_floor() {
+        let start = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 1,
+            bandwidth_estimate_bps: Some(500_000),
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(Some(40), start, feedback);
+        assert_eq!(adaptive.update_target(start, feedback, 0), 2_500_000);
+        feedback.delay_samples += 1;
+        assert_eq!(
+            adaptive.update_target(start + SAMPLE_PERIOD, feedback, 0),
+            400_000,
+            "the reduction floor must not override the slower measured path after pressure"
+        );
+    }
 
     #[test]
     fn viewer_changes_apply_immediately_even_below_one_megabit_per_viewer() {
