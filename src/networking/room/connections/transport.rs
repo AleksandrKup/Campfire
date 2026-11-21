@@ -17,6 +17,9 @@ async fn connect_with_budget(
 }
 
 #[cfg(test)]
+mod one_way_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use anyhow::Context;
@@ -37,7 +40,12 @@ mod tests {
         )
         .await
         .expect("The silent transport held the room attempt beyond its transport budget");
-        assert!(first.unwrap_err().is::<tokio::time::error::Elapsed>());
+        let error = first.unwrap_err();
+        assert!(error.is::<tokio::time::error::Elapsed>());
+        assert_eq!(
+            crate::networking::room::fixture_activity::handshakes::outgoing(&error),
+            ("campfire-connect-deadline", None)
+        );
 
         // Discard the unaccepted first Initial; the retry uses the same keys
         // and endpoints rather than changing identity or rebinding a port.
