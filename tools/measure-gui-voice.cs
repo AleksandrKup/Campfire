@@ -107,6 +107,17 @@ public static class CampfireGuiVoice
         public int LargestMarkerIntervalMs { get; set; }
         public int LongestBreakInsideMarkerMs { get; set; }
         public int WasapiDiscontinuities { get; set; }
+        public MarkerMeasurement[] MarkerDetails { get; set; }
+    }
+
+    public sealed class MarkerMeasurement
+    {
+        public int ObservedIndex { get; set; }
+        public int FrequencyHz { get; set; }
+        public int StartMs { get; set; }
+        public int DurationMs { get; set; }
+        public int MatchedMs { get; set; }
+        public int MaxGapMs { get; set; }
     }
 
     private sealed class Marker
@@ -174,7 +185,15 @@ public static class CampfireGuiVoice
                 Markers = recognized.Count,
                 ShortMarkers = recognized.Count(marker => marker.MatchedWindows < 25),
                 LongestBreakInsideMarkerMs = recognized.Count == 0 ? 0 : recognized.Max(marker => marker.LongestBreak) * WindowMilliseconds,
-                WasapiDiscontinuities = discontinuities
+                WasapiDiscontinuities = discontinuities,
+                MarkerDetails = recognized.Select((marker, index) => new MarkerMeasurement {
+                    ObservedIndex = index + 1,
+                    FrequencyHz = marker.Frequency,
+                    StartMs = marker.Start * WindowMilliseconds,
+                    DurationMs = (marker.End - marker.Start + 1) * WindowMilliseconds,
+                    MatchedMs = marker.MatchedWindows * WindowMilliseconds,
+                    MaxGapMs = marker.LongestBreak * WindowMilliseconds
+                }).ToArray()
             };
             for (int index = 1; index < recognized.Count; index++)
             {

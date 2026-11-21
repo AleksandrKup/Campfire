@@ -21,7 +21,7 @@ try {
     $null = $testClient.Handle
     if ($testClient.HasExited) { throw 'The test GUI has already exited' }
     Add-Type -Path (Join-Path $PSScriptRoot 'measure-gui-voice.cs')
-    [CampfireGuiVoice]::Measure([uint32]$testClient.Id, $Seconds) | ConvertTo-Json -Compress
+    [CampfireGuiVoice]::Measure([uint32]$testClient.Id, $Seconds) | ConvertTo-Json -Compress -Depth 4
 } finally {
     $testClient.Dispose()
 }
