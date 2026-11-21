@@ -1,5 +1,6 @@
 use super::admission_tests::{approve, members, ready};
 mod rebind_control;
+mod return_destinations;
 use super::fixture_activity::{FixtureSnapshot, SocketActivity};
 use super::tests::event_matching;
 use super::{Command, Event, Invite, RoomHandle};
@@ -404,7 +405,8 @@ fn recover_returning_member(inspect_progress: bool) {
         .blocking_send(Command::NetworkChanged)
         .unwrap();
     if let Some(baseline) = baseline {
-        observe_recovery(&host, &guest, baseline);
+        let probe = return_destinations::ObsoleteDestination::new(&blackhole, &invitation.host);
+        observe_recovery(&host, &guest, baseline, probe);
     } else {
         members(&host, 2);
         members(&guest, 2);
@@ -472,7 +474,12 @@ async fn await_guest_reply_phase(guest: &RoomHandle) -> anyhow::Result<()> {
     }
 }
 
-fn observe_recovery(host: &RoomHandle, guest: &RoomHandle, baseline: [Option<SocketActivity>; 2]) {
+fn observe_recovery(
+    host: &RoomHandle,
+    guest: &RoomHandle,
+    baseline: [Option<SocketActivity>; 2],
+    mut probe: return_destinations::ObsoleteDestination<'_>,
+) {
     let started = std::time::Instant::now();
     let mut connected = [false; 2];
     let mut previous = [String::new(), String::new()];
@@ -490,10 +497,16 @@ fn observe_recovery(host: &RoomHandle, guest: &RoomHandle, baseline: [Option<Soc
             }
             let snapshot = match fixture_snapshot(handle, Duration::from_millis(500)) {
                 Ok(snapshot) => {
+                    if index == 0 {
+                        probe.observe_host(&snapshot.bound_sockets);
+                    } else {
+                        probe.observe_guest(&snapshot.bound_sockets, snapshot.socket.sent_v4);
+                    }
                     traffic[index] = baseline[index].map(|start| snapshot.socket.since(start));
                     snapshot.phase
                 }
                 Err(error) => {
+                    probe.missing_snapshot(index);
                     traffic[index] = None;
                     error.into()
                 }
@@ -512,12 +525,13 @@ fn observe_recovery(host: &RoomHandle, guest: &RoomHandle, baseline: [Option<Soc
                 "recovered socket counters host={:?}, guest={:?}",
                 traffic[0], traffic[1]
             );
+            eprintln!("return destinations {probe}");
             return;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     panic!(
-        "Recovery deadline: host [{}], guest [{}], socket counters={traffic:?}",
+        "Recovery deadline: host [{}], guest [{}], socket counters={traffic:?}, return destinations {probe}",
         previous[0], previous[1]
     );
 }

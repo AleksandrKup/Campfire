@@ -795,6 +795,7 @@ pub(super) async fn run_room_service(
                         phase: format!("members={}, approvals={}, outgoing={:?}",
                             peers.len() + 1, pending_admissions.len(), connecting.fixture_phases()),
                         socket: super::fixture_activity::SocketActivity::read(&endpoint),
+                        bound_sockets: endpoint.bound_sockets(),
                     });
                 }
                 Some(Command::NetworkChanged) => {
