@@ -345,6 +345,8 @@ pub(super) async fn run_room_service(
     }
     let (internal, mut incoming) = mpsc::channel(256);
     let mut peers = ConnectedPeers::new();
+    #[cfg(test)]
+    let mut voice_trace_routes = BTreeMap::new();
     let mut active_authorizations = BTreeMap::<String, super::admission::Permit>::new();
     let mut voice_gates = voice::PeerVoiceGates::default();
     let mut connection_samplers =
@@ -495,10 +497,21 @@ pub(super) async fn run_room_service(
                 let _ = screen_events.try_send((own_id.clone(), frame));
             }
             Some(packet) = audio.recv() => {
+                #[cfg(test)]
+                let header = crate::media::voice_codec::VoiceHeader::parse(&packet.packet);
+                #[cfg(test)]
+                if let Some(header) = header {
+                    crate::voice_timing_fixture::record(header, "dequeued");
+                }
                 if packet.route != voice_route.current() || packet.route.channel.is_none() { continue; }
                 for (member, connection, _) in peers.values() {
                     if let Some(encoded) = voice::encode(&packet, member.presence.voice_route()) {
-                        let _ = connection.send_datagram(encoded);
+                        let _send_result = connection.send_datagram(encoded);
+                        #[cfg(test)]
+                        if let (Some(header), Some(route)) = (header, voice_trace_routes.get(&connection.stable_id())) {
+                            let stage = if _send_result.is_ok() { "send_ok" } else { "send_error" };
+                            crate::voice_timing_fixture::record_route(header, stage, *route);
+                        }
                     }
                 }
             }
@@ -1032,6 +1045,13 @@ pub(super) async fn run_room_service(
                     }
                     directory.remember_connection(&member.address, &connection);
                     recent_messages.replay(&id, &sender);
+                    #[cfg(test)]
+                    if let Some(route) = crate::voice_timing_fixture::allocate_route() {
+                        if let Some((_, previous, _)) = peers.get(&id) {
+                            voice_trace_routes.remove(&previous.stable_id());
+                        }
+                        voice_trace_routes.insert(connection.stable_id(), route);
+                    }
                     peers.insert(id, (member, connection, sender));
                     if !is_host {
                         let _ = events.send(Event::Status(String::new()));
@@ -1241,6 +1261,8 @@ pub(super) async fn run_room_service(
                     pending_watch_updates.remove(&id);
                     video_links.remove(&id);
                     if peers.remove(&id).is_some() {
+                        #[cfg(test)]
+                        voice_trace_routes.remove(&connection_id);
                         active_authorizations.remove(&id);
                         voice_gates.remove(&id);
                         if own.presence.update_stream_viewers(viewers.values().copied()) {
