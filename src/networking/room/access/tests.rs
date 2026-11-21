@@ -424,18 +424,24 @@ fn profile_access_restore_keeps_newer_local_decisions_and_rejects_modified_recor
     let exported = export_profile_access(&directory).unwrap();
     assert_eq!(exported, vec![denied]);
     let target = directory.join("imported");
-    restore_profile_access(&target, &exported).unwrap();
+    crate::networking::room::ProfilePolicies::prepare(&target, &exported, &[])
+        .and_then(|policies| policies.write())
+        .unwrap();
     let current = AccessStore::load(&target, &invitation).unwrap();
     assert!(current.is_revoked(member));
     current.set(&authority, member, "Friend", false).unwrap();
-    restore_profile_access(&target, &exported).unwrap();
+    crate::networking::room::ProfilePolicies::prepare(&target, &exported, &[])
+        .and_then(|policies| policies.write())
+        .unwrap();
     let reopened = AccessStore::load(&target, &invitation).unwrap();
     assert!(!reopened.is_revoked(member));
     assert_eq!(reopened.decision(member).unwrap().generation, 2);
     let mut modified = exported;
     modified[0].revoked = false;
     let invalid_target = directory.join("invalid");
-    assert!(restore_profile_access(&invalid_target, &modified).is_err());
+    assert!(
+        crate::networking::room::ProfilePolicies::prepare(&invalid_target, &modified, &[]).is_err()
+    );
     assert!(!invalid_target.exists());
 }
 #[test]

@@ -136,7 +136,13 @@ fn read_bounded(reader: impl Read, maximum_bytes: u64) -> Result<Zeroizing<Vec<u
 /// The running session keeps its old identity until it exits. A complete journal
 /// is committed only after the previous profile has been preserved.
 pub(crate) fn schedule(directory: &Path, prepared: &PreparedProfile) -> Result<std::path::PathBuf> {
-    PreparedProfile::validate(Zeroizing::new(prepared.payload.to_string()))?;
+    let payload = decode(&prepared.payload)?;
+    crate::app::validate_import_settings(payload.settings.get())?;
+    crate::networking::room::ProfilePolicies::prepare(
+        directory,
+        &payload.access_decisions,
+        &payload.admission_delegations,
+    )?;
     let journal = directory.join(PENDING_PROFILE);
     ensure!(
         !journal.try_exists()?,
@@ -188,11 +194,12 @@ pub(crate) fn apply_pending(directory: &Path) -> Result<bool> {
     let mut settings: serde_json::Value = serde_json::from_str(payload.settings.get())?;
     settings["schema_version"] = crate::app::SETTINGS_SCHEMA_VERSION.into();
     let settings = Zeroizing::new(serde_json::to_vec(&settings)?);
-    crate::networking::room::restore_profile_access(directory, &payload.access_decisions)?;
-    crate::networking::room::restore_profile_delegations(
+    crate::networking::room::ProfilePolicies::prepare(
         directory,
+        &payload.access_decisions,
         &payload.admission_delegations,
-    )?;
+    )?
+    .write()?;
     for (identity, key) in [
         (Identity::Room, &payload.room_key),
         (Identity::Contacts, &payload.contacts_key),
