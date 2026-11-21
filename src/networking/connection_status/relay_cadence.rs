@@ -2,7 +2,11 @@
 use super::{ConnectionStatus, Route};
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use iroh::{Endpoint, endpoint::presets};
+use iroh::{
+    Endpoint, RelayMode, RelayUrl, TransportAddr,
+    defaults::prod,
+    endpoint::{Connection, default_relay_mode, presets},
+};
 use std::time::{Duration, Instant};
 
 const PROTOCOL: &[u8] = b"campfire/relay-cadence/1";
@@ -17,23 +21,109 @@ struct TransportSample {
     delivered_relay_bytes: u64,
 }
 
-fn home_relay_region(endpoint: &Endpoint) -> &'static str {
-    use iroh::defaults::prod;
-    let address = endpoint.addr();
-    for relay in address.relay_urls() {
-        let relay = relay.to_string();
-        for (hostname, region) in [
-            (prod::EU_RELAY_HOSTNAME, "eu"),
-            (prod::NA_EAST_RELAY_HOSTNAME, "na_east"),
-            (prod::NA_WEST_RELAY_HOSTNAME, "na_west"),
-            (prod::AP_RELAY_HOSTNAME, "asia_pacific"),
-        ] {
-            if relay.contains(hostname.trim_end_matches('.')) {
-                return region;
-            }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RelaySelection {
+    Auto,
+    Europe,
+    NorthAmericaEast,
+}
+
+impl RelaySelection {
+    fn from_environment() -> Result<Self> {
+        match std::env::var("CAMPFIRE_TEST_RELAY_REGION") {
+            Ok(value) => Self::parse(&value),
+            Err(std::env::VarError::NotPresent) => Ok(Self::Auto),
+            Err(error) => Err(error).context("Invalid CAMPFIRE_TEST_RELAY_REGION"),
         }
     }
-    "none_or_other"
+
+    fn parse(value: &str) -> Result<Self> {
+        match value {
+            "auto" => Ok(Self::Auto),
+            "eu" => Ok(Self::Europe),
+            "na_east" => Ok(Self::NorthAmericaEast),
+            _ => anyhow::bail!("CAMPFIRE_TEST_RELAY_REGION must be auto, eu or na_east"),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Europe => "eu",
+            Self::NorthAmericaEast => "na_east",
+        }
+    }
+
+    fn mode(self) -> RelayMode {
+        match self {
+            Self::Auto => default_relay_mode(),
+            Self::Europe => RelayMode::Custom(prod::default_eu_relay().into()),
+            Self::NorthAmericaEast => RelayMode::Custom(prod::default_na_east_relay().into()),
+        }
+    }
+
+    fn check_paths(
+        self,
+        source: &Connection,
+        destination: &Connection,
+    ) -> Result<[&'static str; 2]> {
+        let source_region = selected_relay_region(source);
+        let destination_region = selected_relay_region(destination);
+        let requested_region = self.label();
+        ensure!(
+            self == Self::Auto
+                || (source_region == requested_region && destination_region == requested_region),
+            "Expected relay {requested_region}, selected source={source_region} destination={destination_region}"
+        );
+        Ok([source_region, destination_region])
+    }
+}
+
+fn relay_region(relay: &RelayUrl) -> &'static str {
+    let host = relay.host_str().map(|host| host.trim_end_matches('.'));
+    [
+        (prod::EU_RELAY_HOSTNAME, "eu"),
+        (prod::NA_EAST_RELAY_HOSTNAME, "na_east"),
+        (prod::NA_WEST_RELAY_HOSTNAME, "na_west"),
+        (prod::AP_RELAY_HOSTNAME, "asia_pacific"),
+    ]
+    .into_iter()
+    .find_map(|(hostname, region)| (host == Some(hostname.trim_end_matches('.'))).then_some(region))
+    .unwrap_or("none_or_other")
+}
+
+fn home_relay_region(endpoint: &Endpoint) -> &'static str {
+    endpoint
+        .addr()
+        .relay_urls()
+        .map(relay_region)
+        .find(|region| *region != "none_or_other")
+        .unwrap_or("none_or_other")
+}
+
+fn selected_relay_region(connection: &Connection) -> &'static str {
+    connection
+        .paths()
+        .iter()
+        .find(|path| path.is_selected())
+        .map_or("none_or_other", |path| match path.remote_addr() {
+            TransportAddr::Relay(relay) => relay_region(relay),
+            _ => "none_or_other",
+        })
+}
+
+#[test]
+fn relay_selection_uses_only_the_requested_official_region() -> Result<()> {
+    assert_eq!(RelaySelection::parse("auto")?, RelaySelection::Auto);
+    for region in ["eu", "na_east"] {
+        let selection = RelaySelection::parse(region)?;
+        let relays: Vec<_> = selection.mode().relay_map().urls();
+        assert_eq!(relays.len(), 1);
+        assert_eq!(relay_region(&relays[0]), region);
+    }
+    assert!(RelaySelection::parse("").is_err());
+    assert!(RelaySelection::parse("https://example.com").is_err());
+    Ok(())
 }
 
 fn progress_gap(samples: &[TransportSample], counter: impl Fn(&TransportSample) -> u64) -> f64 {
@@ -97,29 +187,31 @@ fn percentile(values: &mut [Duration], percentile: usize) -> f64 {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Uses public relays; reports cadence without a latency pass threshold"]
 async fn paced_relay_datagrams_report_same_pc_delivery_gaps() -> Result<()> {
-    measure_cadence(Route::Relay).await
+    measure_cadence(Route::Relay, RelaySelection::from_environment()?).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "20-second direct loopback control for the external relay cadence probe"]
 async fn paced_direct_datagrams_report_same_pc_delivery_gaps() -> Result<()> {
-    measure_cadence(Route::Direct).await
+    measure_cadence(Route::Direct, RelaySelection::Auto).await
 }
 
-fn builder(route: Route) -> Result<iroh::endpoint::Builder> {
+fn builder(route: Route, relay_selection: RelaySelection) -> Result<iroh::endpoint::Builder> {
     match route {
-        Route::Relay => Ok(Endpoint::builder(presets::N0).clear_ip_transports()),
+        Route::Relay => Ok(Endpoint::builder(presets::N0)
+            .clear_ip_transports()
+            .relay_mode(relay_selection.mode())),
         Route::Direct => crate::networking::room::loopback_endpoint_builder(),
         Route::Unknown => anyhow::bail!("A control route must be explicit"),
     }
 }
 
-async fn measure_cadence(route: Route) -> Result<()> {
-    let host = builder(route)?
+async fn measure_cadence(route: Route, relay_selection: RelaySelection) -> Result<()> {
+    let host = builder(route, relay_selection)?
         .alpns(vec![PROTOCOL.to_vec()])
         .bind()
         .await?;
-    let guest = match builder(route)?.bind().await {
+    let guest = match builder(route, relay_selection)?.bind().await {
         Ok(guest) => guest,
         Err(error) => {
             host.close().await;
@@ -146,6 +238,9 @@ async fn measure_cadence(route: Route) -> Result<()> {
                 "Unexpected control route"
             );
         }
+        let [source_relay_start, destination_relay_start] = relay_selection
+            .check_paths(&connected, &accepted)
+            .context("Relay path before the control run")?;
         let sending = async {
             let mut sent = Vec::with_capacity(PACKETS);
             let mut timer = tokio::time::interval(Duration::from_millis(20));
@@ -230,6 +325,9 @@ async fn measure_cadence(route: Route) -> Result<()> {
             source.route == route && destination.route == route,
             "Control changed route"
         );
+        let [source_relay_end, destination_relay_end] = relay_selection
+            .check_paths(&connected, &accepted)
+            .context("Relay path after the control run")?;
         println!(
             "SAME_PC_CADENCE_CONTROL route={route:?} sent={} received={} consecutive_pairs={} send_p95_ms={:.3} send_max_ms={:.3} consecutive_gap_p95_ms={:.3} consecutive_gap_max_ms={:.3} gaps_over_160ms={} submit_to_receive_p95_ms={:.3} submit_to_receive_max_ms={:.3} source_rtt_ms={:?} destination_rtt_ms={:?}; not a two-PC voice PASS",
             sent.len(),
@@ -281,6 +379,10 @@ async fn measure_cadence(route: Route) -> Result<()> {
                 .saturating_sub(flow_samples.first().map_or(0, |sample| sample.submitted_relay_bytes)),
             flow_samples.last().map_or(0, |sample| sample.delivered_relay_bytes)
                 .saturating_sub(flow_samples.first().map_or(0, |sample| sample.delivered_relay_bytes)),
+        );
+        println!(
+            "SAME_PC_RELAY_PATH route={route:?} requested_region={} source_selected_start={source_relay_start} destination_selected_start={destination_relay_start} source_selected_end={source_relay_end} destination_selected_end={destination_relay_end}",
+            relay_selection.label(),
         );
         Ok::<_, anyhow::Error>(())
     })
