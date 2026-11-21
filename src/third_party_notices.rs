@@ -8,7 +8,10 @@ use std::{
     sync::LazyLock,
 };
 
+#[cfg(windows)]
 const EMBEDDED: &str = include_str!("../assets/licenses/third-party.json");
+#[cfg(target_os = "linux")]
+const EMBEDDED: &str = include_str!("../assets/licenses/third-party-linux.json");
 mod changes;
 static CATALOG: LazyLock<Catalog> =
     LazyLock::new(|| serde_json::from_str(EMBEDDED).expect("Invalid bundled third-party notices"));

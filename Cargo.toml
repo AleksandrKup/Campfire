@@ -13,6 +13,7 @@ bytes = "1"
 cpal = "0.18.2"
 jiff = "0.2"
 eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 iroh = "1.4.1"
 rand = "0.9"
 rfd = "0.17"
@@ -34,7 +35,9 @@ mslnk = "0.1.8"
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Diagnostics_ToolHelp", "Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_Graphics_Gdi", "Win32_Graphics_Dxgi"] }
 wasapi = "0.27.0"
 windows-registry = "0.6.1"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.36.2", default-features = false, features = ["wayland", "x11"] }
 
 [profile.release]
 lto = "thin"

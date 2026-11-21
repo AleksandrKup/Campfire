@@ -2,9 +2,8 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent $PSScriptRoot
-Push-Location -LiteralPath $repository
-try {
-    $metadataText = (cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc-windows-msvc) -join "`n"
+function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [string]$CatalogName) {
+    $metadataText = (cargo metadata --locked --offline --format-version 1 --filter-platform $Target) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw 'Locked offline dependency metadata unavailable; run cargo fetch --locked first' }
     $metadata = $metadataText | ConvertFrom-Json
     $resolved = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -81,9 +80,9 @@ try {
     )
     $catalog = [ordered]@{
         schema_version = 1
-        target = 'x86_64-pc-windows-msvc'
+        target = $Target
         cargo_lock_sha256 = (Get-FileHash -LiteralPath Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
-        scope = 'Resolved Windows default-feature dependencies including build and dev tools; packaged notices for registry packages and the local noq-udp 1.4.1 patch'
+        scope = "Resolved $PlatformName default-feature dependencies including build and dev tools; packaged notices for registry packages and the local noq-udp 1.4.1 patch"
         packages = $packages
         texts = @($texts.Keys | Sort-Object | ForEach-Object { [ordered]@{sha256=$_;text=$texts[$_]} })
         reference_licenses = @($references.documents)
@@ -91,12 +90,18 @@ try {
     }
     $directory = Join-Path $repository 'assets/licenses'
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
-    $path = Join-Path $directory 'third-party.json'
+    $path = Join-Path $directory $CatalogName
     $json = $catalog | ConvertTo-Json -Depth 12
     if ([Text.Encoding]::UTF8.GetByteCount($json) -gt 32MB) { throw 'Notices catalog exceeds 32 MiB' }
     [IO.File]::WriteAllText($path, $json.Replace("`r`n","`n") + "`n", [Text.UTF8Encoding]::new($false))
     [pscustomobject]@{Packages=$packages.Count;UniqueTexts=$texts.Count;Missing=$missing.Count;Output=$path}
     if ($missing.Count) { $missing | Write-Output }
+}
+
+Push-Location -LiteralPath $repository
+try {
+    Export-ThirdPartyNotices 'x86_64-pc-windows-msvc' 'Windows' 'third-party.json'
+    Export-ThirdPartyNotices 'x86_64-unknown-linux-gnu' 'Linux' 'third-party-linux.json'
 } finally {
     Pop-Location
 }
