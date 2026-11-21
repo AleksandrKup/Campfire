@@ -39,7 +39,7 @@ pub(crate) struct Recording(PathBuf);
 #[derive(Clone, Copy)]
 pub(crate) struct TraceRoute(u64);
 
-pub(crate) fn start(paths: &DataPaths) -> io::Result<Option<Recording>> {
+pub(crate) fn start(paths: &DataPaths, started: Instant) -> io::Result<Option<Recording>> {
     if std::env::var("CAMPFIRE_TEST_VOICE_TIMING").as_deref() != Ok("1") {
         return Ok(None);
     }
@@ -47,7 +47,7 @@ pub(crate) fn start(paths: &DataPaths) -> io::Result<Option<Recording>> {
     std::fs::create_dir_all(&directory)?;
     TRACE
         .set(Trace {
-            started: Instant::now(),
+            started,
             active: AtomicBool::new(true),
             events: Mutex::new(Vec::with_capacity(MAX_EVENTS)),
             dropped: AtomicU64::new(0),

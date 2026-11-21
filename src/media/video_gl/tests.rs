@@ -14,6 +14,8 @@ use winit::platform::windows::EventLoopBuilderExtWindows;
 #[ignore = "Requires a GPU with Windows hardware H.264 and Direct3D/OpenGL texture sharing"]
 fn native_4k_video_presentation() -> Result<()> {
     crate::validate_ui_fixture_directory()?;
+    let timing =
+        super::timing_fixture::start(&crate::storage::DataPaths::initialize()?, Instant::now())?;
     let result = Arc::new(Mutex::new(None));
     let report = result.clone();
     let options = eframe::NativeOptions {
@@ -43,11 +45,15 @@ fn native_4k_video_presentation() -> Result<()> {
         }),
     )
     .map_err(|error| anyhow::anyhow!("Native fixture: {error}"))?;
-    result
+    let presentation_check = result
         .lock()
         .unwrap()
         .take()
-        .context("Native presentation check did not run")?
+        .context("Native presentation check did not run")?;
+    if let Some(timing) = timing {
+        timing.finish()?;
+    }
+    presentation_check
 }
 
 struct HiddenFixture;

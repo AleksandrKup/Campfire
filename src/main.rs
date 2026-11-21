@@ -162,11 +162,15 @@ fn configure_test_event_loop(builder: &mut winit::event_loop::EventLoopBuilder<e
 fn isolated_portable_ui_fixture() -> anyhow::Result<()> {
     validate_ui_fixture_directory()?;
     let paths = storage::DataPaths::initialize()?;
-    let timing = voice_timing_fixture::start(&paths)?;
+    let timing_origin = std::time::Instant::now();
+    let voice_timing = voice_timing_fixture::start(&paths, timing_origin)?;
+    let render_timing = media::video_gl::timing_fixture::start(&paths, timing_origin)?;
     let result = run_interface(paths);
-    if let Some(timing) = timing {
-        timing.finish()?;
-    }
+    let voice_export = voice_timing.map_or(Ok(()), voice_timing_fixture::Recording::finish);
+    let render_export =
+        render_timing.map_or(Ok(()), media::video_gl::timing_fixture::Recording::finish);
+    voice_export?;
+    render_export?;
     result
 }
 #[cfg(test)]
