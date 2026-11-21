@@ -138,6 +138,13 @@ fn send_own_presence(own: &Member, peers: &ConnectedPeers) -> bool {
     retry
 }
 
+fn contact_needs_retry(sender: &mpsc::Sender<RoomMessage>, address: &iroh::EndpointAddr) -> bool {
+    matches!(
+        sender.try_send(RoomMessage::Contact(address.clone())),
+        Err(mpsc::error::TrySendError::Full(_))
+    )
+}
+
 fn watch_update_needs_retry(peers: &ConnectedPeers, peer: &str, enabled: bool) -> bool {
     peers.get(peer).is_some_and(|(_, _, sender)| {
         matches!(
@@ -253,6 +260,7 @@ pub(super) async fn run_room_service(
     let RoomChannels {
         private_call_members,
         mut commands,
+        mut contact_address,
         events,
         mut audio,
         audio_events,
@@ -346,6 +354,7 @@ pub(super) async fn run_room_service(
     let mut viewers = BTreeMap::new();
     let mut pending_watch_updates = BTreeMap::<String, bool>::new();
     let mut presence_needs_retry = false;
+    let mut pending_contacts = HashSet::new();
     let mut video_links = std::collections::HashMap::new();
     let mut downloads: std::collections::HashMap<String, ActiveDownload> =
         std::collections::HashMap::new();
@@ -415,6 +424,18 @@ pub(super) async fn run_room_service(
     connection_status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            changed = contact_address.changed() => {
+                if changed.is_err() { break; }
+                own.contact = contact_address.borrow_and_update().clone();
+                if let Some(address) = &own.contact {
+                    pending_contacts.clear();
+                    for (id, (_, _, sender)) in &peers {
+                        if contact_needs_retry(sender, address) {
+                            pending_contacts.insert(id.clone());
+                        }
+                    }
+                }
+            }
             changed = voice_changes.changed() => {
                 if changed.is_err() { break; }
                 own.presence.set_voice_route(*voice_changes.borrow_and_update());
@@ -434,6 +455,9 @@ pub(super) async fn run_room_service(
                 pending_watch_updates.retain(|peer, enabled| {
                     watch_update_needs_retry(&peers, peer, *enabled)
                 });
+                if let Some(address) = &own.contact {
+                    pending_contacts.retain(|id| peers.get(id).is_some_and(|(_, _, sender)| contact_needs_retry(sender, address)));
+                }
                 if presence_needs_retry {
                     presence_needs_retry = send_own_presence(&own, &peers);
                 }
@@ -597,12 +621,6 @@ pub(super) async fn run_room_service(
                         && member.presence.avatar_digest == Some(digest)
                     {
                         let _ = sender.try_send(RoomMessage::RequestAvatar(digest));
-                    }
-                }
-                Some(Command::Contact(address)) => {
-                    own.contact = Some(address.clone());
-                    for (_, _, sender) in peers.values() {
-                        let _ = sender.try_send(RoomMessage::Contact(address.clone()));
                     }
                 }
                 Some(Command::FriendRequest { peer, profile }) => {
@@ -975,7 +993,11 @@ pub(super) async fn run_room_service(
                     });
                     let _ = sender.try_send(RoomMessage::Presence(own.presence.clone()));
                     if let Some(address) = &own.contact {
-                        let _ = sender.try_send(RoomMessage::Contact(address.clone()));
+                        if contact_needs_retry(&sender, address) {
+                            pending_contacts.insert(id.clone());
+                        } else {
+                            pending_contacts.remove(&id);
+                        }
                     }
                     directory.remember_authenticated(member.address.clone());
                     recent_messages.replay(&id, &sender);
@@ -1286,6 +1308,27 @@ pub(super) async fn run_room_service(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_peer_queue_retries_the_current_contact_and_stops_after_disconnect() {
+        let id = iroh::SecretKey::generate().public();
+        let previous = iroh::EndpointAddr::new(id);
+        let current = previous
+            .clone()
+            .with_ip_addr(([127, 0, 0, 1], 41002).into());
+        let (sender, mut receiver) = mpsc::channel(1);
+        assert!(!contact_needs_retry(&sender, &previous));
+        assert!(contact_needs_retry(&sender, &current));
+        assert!(
+            matches!(receiver.try_recv(), Ok(RoomMessage::Contact(address)) if address == previous)
+        );
+        assert!(!contact_needs_retry(&sender, &current));
+        assert!(
+            matches!(receiver.try_recv(), Ok(RoomMessage::Contact(address)) if address == current)
+        );
+        drop(receiver);
+        assert!(!contact_needs_retry(&sender, &current));
+    }
 
     #[tokio::test]
     async fn cancelled_candidate_preserves_live_link_and_old_events_are_rejected() -> Result<()> {
