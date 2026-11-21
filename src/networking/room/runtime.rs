@@ -802,6 +802,7 @@ pub(super) async fn run_room_service(
                 #[cfg(test)]
                 Some(Command::InspectFixtureConnections(reply)) => {
                     let _ = reply.send(super::fixture_activity::FixtureSnapshot {
+                        runtime_id: tokio::runtime::Handle::current().id(),
                         phase: format!("members={}, approvals={}, outgoing={:?}",
                             peers.len() + 1, pending_admissions.len(), connecting.fixture_phases()),
                         socket: super::fixture_activity::SocketActivity::read(&endpoint),

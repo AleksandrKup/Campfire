@@ -527,6 +527,8 @@ dependencies = [
  "sonora",
  "tokio",
  "toml 1.2.1+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
  "wasapi",
  "windows",
  "windows-registry",

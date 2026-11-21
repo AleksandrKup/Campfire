@@ -117,10 +117,13 @@ pub(super) fn finish(
 #[test]
 #[ignore = "Inspect the incoming QUIC tuple and compare ordinary UDP on its exact ports after room closure"]
 fn listener_handshake_and_post_close_udp() {
+    let trace = super::return_transmits::TransmitTrace::install().unwrap();
     let mut failed = 0;
     for round in 1..=12 {
         eprintln!("observed-tuple round={round}/12");
-        if let Err(reason) = super::run_guest_recovery(true, RecoveryObservation::IncomingTuple) {
+        if let Err(reason) =
+            super::run_guest_recovery(true, RecoveryObservation::IncomingTuple(&trace))
+        {
             failed += 1;
             eprintln!("observed-tuple round failed: {reason}");
         }

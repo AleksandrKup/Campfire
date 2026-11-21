@@ -1,6 +1,7 @@
 use iroh::Endpoint;
 
 pub struct FixtureSnapshot {
+    pub(super) runtime_id: tokio::runtime::Id,
     pub(super) incoming: u64,
     pub(super) last_incoming: Option<IncomingSample>,
     pub(super) phase: String,
@@ -11,7 +12,7 @@ pub struct FixtureSnapshot {
 #[derive(Clone, Copy, Debug)]
 pub struct SocketActivity {
     pub(super) sent_v4: u64,
-    sent_v6: u64,
+    pub(super) sent_v6: u64,
     pub(super) received_v4: u64,
     pub(super) received_v6: u64,
     link_changes: u64,

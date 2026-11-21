@@ -1,6 +1,7 @@
 use super::admission_tests::{approve, members, ready};
 mod rebind_control;
 mod return_destinations;
+mod return_transmits;
 mod reverse_tuple;
 use super::fixture_activity::{FixtureSnapshot, SocketActivity};
 use super::tests::event_matching;
@@ -378,15 +379,18 @@ fn recover_returning_member(inspect_progress: bool) {
     run_guest_recovery(false, observation).unwrap();
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RecoveryObservation {
+#[derive(Clone, Copy)]
+enum RecoveryObservation<'a> {
     Membership,
     Progress,
-    IncomingTuple,
+    IncomingTuple(&'a return_transmits::TransmitTrace),
 }
 
-fn run_guest_recovery(listen_only: bool, observation: RecoveryObservation) -> Result<(), String> {
-    let inspect_tuple = observation == RecoveryObservation::IncomingTuple;
+fn run_guest_recovery(
+    listen_only: bool,
+    observation: RecoveryObservation<'_>,
+) -> Result<(), String> {
+    let inspect_tuple = matches!(observation, RecoveryObservation::IncomingTuple(_));
     let fixture = Fixture::new();
     let host = connect(&fixture.settings("unchanged-host"), "Host", None);
     let (invitation, host_id) = ready(&host);
@@ -419,19 +423,27 @@ fn run_guest_recovery(listen_only: bool, observation: RecoveryObservation) -> Re
     );
     assert_eq!(ready(&guest).1, guest_id);
     members(&guest, 1);
-    let baseline = (observation != RecoveryObservation::Membership).then(|| {
+    let baseline = (!matches!(observation, RecoveryObservation::Membership)).then(|| {
         [&host, &guest].map(|handle| {
             fixture_snapshot(handle, Duration::from_millis(500))
                 .ok()
                 .map(|snapshot| snapshot.socket)
         })
     });
+    if let RecoveryObservation::IncomingTuple(trace) = observation {
+        trace.begin(&guest);
+    }
     host.commands
         .blocking_send(Command::NetworkChanged)
         .unwrap();
+    let mut transmit_measurement = Ok(());
     if let Some(baseline) = baseline {
         let probe = return_destinations::ObsoleteDestination::new(&blackhole, &invitation.host);
-        if let Err(reason) = observe_recovery(&host, &guest, baseline, probe, listen_only) {
+        let outcome = observe_recovery(&host, &guest, baseline, probe, listen_only);
+        if let RecoveryObservation::IncomingTuple(trace) = observation {
+            transmit_measurement = trace.report(&guest, &invitation.host);
+        }
+        if let Err(reason) = outcome {
             return reverse_tuple::finish(
                 host,
                 guest,
@@ -467,7 +479,8 @@ fn run_guest_recovery(listen_only: bool, observation: RecoveryObservation) -> Re
         assert_eq!(author, expected);
         assert_eq!(received, packet);
     }
-    reverse_tuple::finish(host, guest, &invitation.host, inspect_tuple, Ok(()))
+    reverse_tuple::finish(host, guest, &invitation.host, inspect_tuple, Ok(()))?;
+    transmit_measurement.map_err(str::to_owned)
 }
 
 fn fixture_snapshot(
