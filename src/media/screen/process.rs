@@ -145,6 +145,43 @@ impl Drop for CaptureClock {
     }
 }
 
+#[cfg(windows)]
+struct CaptureWindow {
+    handle: usize,
+    owner: (u32, u32),
+}
+
+#[cfg(windows)]
+impl CaptureWindow {
+    fn new(selector: &str) -> Result<Self> {
+        let handle = selector
+            .strip_prefix("window:")
+            .unwrap_or(selector)
+            .parse()
+            .context("Не удалось определить окно источника трансляции")?;
+        let owner = Self::owner(handle);
+        anyhow::ensure!(owner.0 != 0, "Окно источника трансляции закрыто");
+        Ok(Self { handle, owner })
+    }
+
+    fn owner(handle: usize) -> (u32, u32) {
+        use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetWindowThreadProcessId};
+
+        let mut process_id = 0;
+        let thread_id =
+            unsafe { GetWindowThreadProcessId(HWND(handle as *mut _), Some(&mut process_id)) };
+        (thread_id, process_id)
+    }
+
+    fn check_open(&self) -> Result<()> {
+        anyhow::ensure!(
+            Self::owner(self.handle) == self.owner,
+            "Окно источника трансляции закрыто"
+        );
+        Ok(())
+    }
+}
+
 pub(crate) struct CaptureServer {
     pending: Option<PendingSharing>,
     active: Option<Sharing>,
@@ -153,6 +190,8 @@ pub(crate) struct CaptureServer {
     runtime: tokio::runtime::Runtime,
     #[cfg(windows)]
     _clock: CaptureClock,
+    #[cfg(windows)]
+    window: Option<CaptureWindow>,
 }
 impl CaptureServer {
     pub(crate) fn new(
@@ -167,6 +206,11 @@ impl CaptureServer {
                     .is_none_or(|limit| (5..=100).contains(&limit)),
             "Неверное качество трансляции"
         );
+        #[cfg(windows)]
+        let window = match &source {
+            CaptureSource::Display(_) => None,
+            CaptureSource::Window(selector) => Some(CaptureWindow::new(selector)?),
+        };
         let source = match source {
             CaptureSource::Display(id) => Source::Display(id),
             CaptureSource::Window(id) => Source::Window(id),
@@ -181,6 +225,8 @@ impl CaptureServer {
         Ok(Self {
             #[cfg(windows)]
             _clock: clock,
+            #[cfg(windows)]
+            window,
             pending: Some(pending),
             active: None,
             packets,
@@ -219,6 +265,10 @@ impl CaptureServer {
             .map(|packet| packet.context("Захват завершён"))
             .transpose()?
             .unwrap_or_default();
+        #[cfg(windows)]
+        if let Some(window) = &self.window {
+            window.check_open()?;
+        }
         Ok((
             Reply::Video(CaptureStatus {
                 width: stats.width.load(Ordering::Relaxed),

@@ -112,8 +112,80 @@ impl Drop for SourceWindow {
 }
 
 #[test]
+#[ignore = "Requires Windows Graphics Capture and hardware encoding for a fixture-owned window"]
+fn closing_a_shared_window_reports_the_source_end() -> Result<()> {
+    run_capture_fixture(|_| verify_source_window_closure())
+}
+
+fn verify_source_window_closure() -> Result<()> {
+    let window = SourceWindow::start()?;
+    let handle = windows::Win32::Foundation::HWND(window.id as *mut _);
+    let (packet_sender, mut packets) = tokio::sync::mpsc::channel(8);
+    let mut pending = Sharing::prepare(
+        Source::Window(format!("window:{}", window.id)),
+        packet_sender,
+        ShareQuality {
+            encoder: EncoderMode::Hardware,
+            resolution: ShareResolution::Original,
+            frames_per_second: 60,
+            bitrate_limit_mbps: Some(40),
+        },
+        Arc::default(),
+        &Arc::default(),
+    );
+    let ready_by = Instant::now() + Duration::from_secs(15);
+    while !pending.ready()? {
+        ensure!(Instant::now() < ready_by, "Capture did not start");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let sharing = pending.activate();
+    let packet_by = Instant::now() + Duration::from_secs(5);
+    let first_packet = loop {
+        if let Ok(packet) = packets.try_recv() {
+            break packet;
+        }
+        ensure!(Instant::now() < packet_by, "No packet from the open window");
+        thread::sleep(Duration::from_millis(5));
+    };
+    let first_packet = crate::media::video::EncodedVideoPacket::parse(first_packet)?;
+    ensure!(
+        (first_packet.width, first_packet.height) == (WIDTH as u32, HEIGHT as u32),
+        "Expected a 4K packet from the open window"
+    );
+    drop(window);
+    ensure!(
+        !unsafe { IsWindow(Some(handle)) }.as_bool(),
+        "The owned source window is still open"
+    );
+    let closed_at = Instant::now();
+    let mut packets_after_close = 0;
+    let cause = loop {
+        if let Ok(error) = sharing.errors.try_recv() {
+            break error;
+        }
+        while packets.try_recv().is_ok() {
+            packets_after_close += 1;
+        }
+        ensure!(
+            closed_at.elapsed() < Duration::from_secs(4),
+            "Capture stayed active after closing the source, {packets_after_close} packets after close"
+        );
+        thread::sleep(Duration::from_millis(5));
+    };
+    println!(
+        "Closed fixture window ended capture after {:.3} ms, packets after close: {packets_after_close}, worker: {cause}",
+        closed_at.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "Live WGC of a fixture-owned window, hardware H.264 processes and D3D11/OpenGL presentation"]
 fn capture_decode_and_present_a_private_4k_window() -> Result<()> {
+    run_capture_fixture(sessions)
+}
+
+fn run_capture_fixture(check: fn(&glow::Context) -> Result<()>) -> Result<()> {
     crate::validate_ui_fixture_directory()?;
     let result = Arc::new(Mutex::new(None));
     let report = result.clone();
@@ -135,7 +207,7 @@ fn capture_decode_and_present_a_private_4k_window() -> Result<()> {
                 .gl
                 .as_ref()
                 .context("No OpenGL context")
-                .and_then(|gl| sessions(gl));
+                .and_then(|gl| check(gl));
             *report.lock().unwrap() = Some(checked);
             Ok(Box::new(super::HiddenFixture))
         }),
