@@ -1,4 +1,5 @@
 use super::admission_tests::{approve, members, ready};
+mod background_failures;
 mod rebind_control;
 mod return_destinations;
 mod return_transmits;
