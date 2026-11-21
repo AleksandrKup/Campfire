@@ -41,7 +41,7 @@ pub struct ScreenSnapshot {
     pub sharing: bool,
     pub system_audio_active: bool,
     pub configured_frames_per_second: u32,
-    pub configured_megabits_per_second: u32,
+    pub configured_megabits_per_second: Option<u32>,
 }
 
 #[derive(Serialize)]

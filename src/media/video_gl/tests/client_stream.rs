@@ -197,7 +197,7 @@ fn play_sessions(
                 encoder: EncoderMode::Hardware,
                 resolution: ShareResolution::Original,
                 frames_per_second: 60,
-                megabits_per_second: 24,
+                bitrate_limit_mbps: (round % 2 == 0).then_some(24),
             },
             host.video_send_pressure.clone(),
             &encoders,

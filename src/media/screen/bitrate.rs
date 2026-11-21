@@ -12,6 +12,7 @@ mod fixture;
 
 const SAMPLE_PERIOD: Duration = Duration::from_millis(250);
 const REDUCTION_INTERVAL: Duration = Duration::from_secs(1);
+const HEADROOM_HOLD: Duration = Duration::from_secs(5);
 const CLEAR_SAMPLES: u8 = 20;
 const STARTUP_CLEAR_SAMPLES: u8 = 4;
 const HIGH_LATENCY_STARTUP_CLEAR_SAMPLES: u8 = 12;
@@ -20,9 +21,10 @@ const STARTUP_BITS_PER_SECOND: u64 = 2_500_000;
 const HIGH_LATENCY_STARTUP_BITS_PER_SECOND: u64 = 1_500_000;
 
 pub(super) struct AdaptiveBitrate {
-    maximum_bits_per_second: u64,
+    manual_limit_bps: Option<u64>,
     total_bits_per_second: u64,
     encoder_bits_per_second: u64,
+    codec_limit_bps: Option<u64>,
     last_sample: Instant,
     last_reduction: Option<Instant>,
     last_feedback: VideoEgressFeedback,
@@ -33,12 +35,17 @@ pub(super) struct AdaptiveBitrate {
 }
 
 impl AdaptiveBitrate {
-    pub(super) fn new(maximum_megabits: u32, now: Instant, feedback: VideoEgressFeedback) -> Self {
-        let maximum_bits_per_second = u64::from(maximum_megabits.max(1)) * 1_000_000;
+    pub(super) fn new(
+        limit_mbps: Option<u32>,
+        now: Instant,
+        feedback: VideoEgressFeedback,
+    ) -> Self {
+        let manual_limit_bps = limit_mbps.map(|limit| u64::from(limit) * 1_000_000);
         Self {
-            maximum_bits_per_second,
-            total_bits_per_second: startup_bitrate(maximum_bits_per_second, feedback),
+            manual_limit_bps,
+            total_bits_per_second: startup_bitrate(manual_limit_bps, feedback),
             encoder_bits_per_second: 0,
+            codec_limit_bps: None,
             last_sample: now,
             last_reduction: None,
             last_feedback: feedback,
@@ -62,7 +69,12 @@ impl AdaptiveBitrate {
         statistics: &StreamStatistics,
         feedback: VideoEgressFeedback,
     ) -> u64 {
-        let target = self.update_target(Instant::now(), feedback);
+        self.codec_limit_bps = None;
+        let target = self.update_target(
+            Instant::now(),
+            feedback,
+            statistics.measured_bits_per_second(),
+        );
         self.can_adjust = true;
         statistics
             .bitrate_adjustment_unavailable
@@ -76,23 +88,44 @@ impl AdaptiveBitrate {
         encoder: &mut VideoEncoder,
         statistics: &StreamStatistics,
         feedback: VideoEgressFeedback,
-    ) {
+        reopen: impl FnOnce(u64) -> anyhow::Result<VideoEncoder>,
+    ) -> anyhow::Result<()> {
         if !self.can_adjust {
-            return;
+            return Ok(());
         }
-        let target = self.update_target(Instant::now(), feedback);
+        let target = self.update_target(
+            Instant::now(),
+            feedback,
+            statistics.measured_bits_per_second(),
+        );
         if target == self.encoder_bits_per_second {
-            return;
+            return Ok(());
         }
         if let Err(error) = encoder.set_bitrate(target) {
             eprintln!("live video bitrate: {error:#}");
-            self.can_adjust = false;
-            statistics
-                .bitrate_adjustment_unavailable
-                .store(true, Ordering::Relaxed);
-            return;
+            if self.manual_limit_bps.is_some() {
+                self.can_adjust = false;
+                statistics
+                    .bitrate_adjustment_unavailable
+                    .store(true, Ordering::Relaxed);
+                return Ok(());
+            }
+            // Some encoders only accept increases up to their opening bitrate.
+            // The replacement begins a new decodable session with a keyframe.
+            match reopen(target) {
+                Ok(replacement) => *encoder = replacement,
+                Err(error) if target > self.encoder_bits_per_second => {
+                    eprintln!("video encoder declined higher bitrate: {error:#}");
+                    self.codec_limit_bps = Some(self.encoder_bits_per_second);
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
+            self.probing_capacity = false;
+            self.clear_samples = 0;
         }
         self.record_encoder_bitrate(statistics, target);
+        Ok(())
     }
 
     fn record_encoder_bitrate(&mut self, statistics: &StreamStatistics, target: u64) {
@@ -102,21 +135,55 @@ impl AdaptiveBitrate {
             .store(target, Ordering::Relaxed);
     }
 
-    fn update_target(&mut self, now: Instant, feedback: VideoEgressFeedback) -> u64 {
+    fn update_target(
+        &mut self,
+        now: Instant,
+        feedback: VideoEgressFeedback,
+        encoded_bps: u64,
+    ) -> u64 {
         if feedback.viewers == 0 {
-            self.total_bits_per_second = startup_bitrate(self.maximum_bits_per_second, feedback);
+            self.total_bits_per_second = startup_bitrate(self.manual_limit_bps, feedback);
             self.probing_capacity = true;
             self.last_reduction = None;
             self.reset_samples(now, feedback);
-            return self.maximum_bits_per_second;
+            return self
+                .manual_limit_bps
+                .unwrap_or(self.total_bits_per_second)
+                .min(self.codec_limit_bps.unwrap_or(u64::MAX));
         }
+        let viewers = feedback.viewers as u64;
+        if self.manual_limit_bps.is_none() && self.last_feedback.viewers > feedback.viewers {
+            // Leaving viewers free upload capacity; probe it before raising a remaining stream.
+            self.total_bits_per_second = (self.total_bits_per_second
+                / self.last_feedback.viewers as u64)
+                .saturating_mul(viewers);
+            self.clear_samples = 0;
+        }
+        self.last_feedback.viewers = feedback.viewers;
         if now.saturating_duration_since(self.last_sample) >= SAMPLE_PERIOD {
-            self.update_budget(now, feedback);
+            self.update_budget(now, feedback, encoded_bps.saturating_mul(viewers));
         }
-        (self.total_bits_per_second / feedback.viewers as u64).max(1)
+        // Both supported encoders accept a 32-bit bitrate. This bounds the codec's
+        // input per viewer, while the total budget remains shared across the uplink.
+        let mut per_viewer_limit = self.codec_limit_bps.unwrap_or(i32::MAX as u64);
+        // A delivery estimate on an idle/clean path can reflect only what the app
+        // offered. Hold a margin after pressure, then resume small demand-driven probes.
+        if self.manual_limit_bps.is_none()
+            && self
+                .last_reduction
+                .is_some_and(|last| now.saturating_duration_since(last) <= HEADROOM_HOLD)
+            && let Some(estimate) = feedback.bandwidth_estimate_bps
+        {
+            per_viewer_limit =
+                per_viewer_limit.min(estimate.saturating_sub(estimate.div_ceil(5)).max(1));
+        }
+        self.total_bits_per_second = self
+            .total_bits_per_second
+            .min(per_viewer_limit.saturating_mul(viewers));
+        (self.total_bits_per_second / viewers).max(1)
     }
 
-    fn update_budget(&mut self, now: Instant, feedback: VideoEgressFeedback) {
+    fn update_budget(&mut self, now: Instant, feedback: VideoEgressFeedback, offered_bps: u64) {
         if now.saturating_duration_since(self.last_sample) >= Duration::from_secs(2) {
             self.blocked_samples = 0;
             self.clear_samples = 0;
@@ -139,15 +206,27 @@ impl AdaptiveBitrate {
                 self.blocked_samples = 0;
                 self.probing_capacity = false;
                 self.last_reduction = Some(now);
-                let reduced = if congested {
-                    self.total_bits_per_second * 2 / 3
+                // A static scene may use only a fraction of the target. Back off
+                // from the traffic actually competing with voice if it is lower.
+                let loaded = if self.manual_limit_bps.is_none() && offered_bps > 0 {
+                    self.total_bits_per_second.min(offered_bps)
                 } else {
-                    self.total_bits_per_second * 3 / 4
+                    self.total_bits_per_second
                 };
-                self.total_bits_per_second = reduced.max(MINIMUM_BITS_PER_SECOND);
+                let reduced = loaded - loaded.div_ceil(if congested { 3 } else { 4 });
+                let minimum = if self.manual_limit_bps.is_some() {
+                    MINIMUM_BITS_PER_SECOND
+                } else {
+                    1
+                };
+                self.total_bits_per_second = reduced.max(minimum).min(self.total_bits_per_second);
             }
         } else {
             self.blocked_samples = 0;
+            if self.manual_limit_bps.is_none() && offered_bps < self.total_bits_per_second / 2 {
+                self.clear_samples = 0;
+                return;
+            }
             self.clear_samples += 1;
             let clear_samples_needed =
                 match (self.probing_capacity, feedback.high_latency_path_active) {
@@ -162,8 +241,10 @@ impl AdaptiveBitrate {
                 } else {
                     self.total_bits_per_second.div_ceil(10).min(1_000_000)
                 };
-                self.total_bits_per_second =
-                    (self.total_bits_per_second + recovery).min(self.maximum_bits_per_second);
+                self.total_bits_per_second = self.total_bits_per_second.saturating_add(recovery);
+                if let Some(limit) = self.manual_limit_bps {
+                    self.total_bits_per_second = self.total_bits_per_second.min(limit);
+                }
             }
         }
     }
@@ -181,13 +262,15 @@ impl AdaptiveBitrate {
     }
 }
 
-fn startup_bitrate(maximum_bits_per_second: u64, feedback: VideoEgressFeedback) -> u64 {
+fn startup_bitrate(manual_limit_bps: Option<u64>, feedback: VideoEgressFeedback) -> u64 {
     let startup_bits_per_second = if feedback.high_latency_path_active {
         HIGH_LATENCY_STARTUP_BITS_PER_SECOND
     } else {
         STARTUP_BITS_PER_SECOND
     };
-    maximum_bits_per_second.min(startup_bits_per_second)
+    manual_limit_bps.map_or(startup_bits_per_second, |limit| {
+        limit.min(startup_bits_per_second)
+    })
 }
 
 #[cfg(test)]
@@ -198,16 +281,124 @@ mod tests {
     fn viewer_changes_apply_immediately_even_below_one_megabit_per_viewer() {
         let now = Instant::now();
         let mut feedback = VideoEgressFeedback::default();
-        let mut adaptive = AdaptiveBitrate::new(4, now, feedback);
-        assert_eq!(adaptive.update_target(now, feedback), 4_000_000);
+        let mut adaptive = AdaptiveBitrate::new(Some(4), now, feedback);
+        assert_eq!(adaptive.update_target(now, feedback, 0), 4_000_000);
         feedback.viewers = 1;
-        assert_eq!(adaptive.update_target(now, feedback), 2_500_000);
+        assert_eq!(adaptive.update_target(now, feedback, 0), 2_500_000);
         feedback.viewers = 2;
-        assert_eq!(adaptive.update_target(now, feedback), 1_250_000);
+        assert_eq!(adaptive.update_target(now, feedback, 0), 1_250_000);
         feedback.viewers = 5;
-        assert_eq!(adaptive.update_target(now, feedback), 500_000);
+        assert_eq!(adaptive.update_target(now, feedback, 0), 500_000);
         feedback.viewers = 1;
-        assert_eq!(adaptive.update_target(now, feedback), 2_500_000);
+        assert_eq!(adaptive.update_target(now, feedback, 0), 2_500_000);
+    }
+
+    #[test]
+    fn automatic_rate_uses_demand_and_shares_the_budget_above_100_mbps() {
+        let start = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 3,
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(None, start, feedback);
+        let mut target = adaptive.update_target(start, feedback, 0);
+        for tick in 1..=100 {
+            assert_eq!(
+                adaptive.update_target(start + SAMPLE_PERIOD * tick, feedback, 1000),
+                target
+            );
+        }
+        for tick in 101..=200 {
+            target = adaptive.update_target(start + SAMPLE_PERIOD * tick, feedback, target);
+        }
+        assert!(
+            target > 100_000_000,
+            "expected over 100 Mbps even per viewer, got {target}"
+        );
+        feedback.viewers = 1;
+        assert_eq!(
+            adaptive.update_target(start + SAMPLE_PERIOD * 201, feedback, target),
+            target
+        );
+        feedback.delay_samples += 1;
+        assert!(
+            adaptive.update_target(start + SAMPLE_PERIOD * 202, feedback, 36_000_000) <= 24_000_000
+        );
+        feedback.viewers = 0;
+        assert_eq!(
+            adaptive.update_target(start + SAMPLE_PERIOD * 203, feedback, target),
+            STARTUP_BITS_PER_SECOND
+        );
+    }
+
+    #[test]
+    fn automatic_rate_leaves_space_on_the_slowest_measured_path() {
+        let start = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 2,
+            bandwidth_estimate_bps: Some(30_000_000),
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(None, start, feedback);
+        let mut target = adaptive.update_target(start, feedback, 0);
+        for tick in 1..=100 {
+            target = adaptive.update_target(start + SAMPLE_PERIOD * tick, feedback, target);
+        }
+        // No queue, delay or loss: the estimate may be limited by our own offered load.
+        assert!(target > 100_000_000);
+        feedback.blocked_writes += 1;
+        feedback.delay_samples += 1;
+        assert_eq!(
+            adaptive.update_target(start + SAMPLE_PERIOD * 101, feedback, target),
+            24_000_000
+        );
+        feedback.bandwidth_estimate_bps = Some(2_000_000);
+        assert_eq!(
+            adaptive.update_target(start + SAMPLE_PERIOD * 101, feedback, target),
+            1_600_000
+        );
+    }
+
+    #[test]
+    fn automatic_encoder_keeps_adapting_when_software_requires_a_new_session() -> anyhow::Result<()>
+    {
+        use crate::media::video::{EncodedVideoPacket, encoder_options::EncoderMode};
+        use moq_video::{Frame, I420, Size, Surface};
+
+        let feedback = VideoEgressFeedback {
+            viewers: 1,
+            ..Default::default()
+        };
+        let stats = StreamStatistics::default();
+        let mut adaptive = AdaptiveBitrate::new(None, Instant::now(), feedback);
+        let open = |rate| VideoEncoder::with_mode(640, 360, 60, rate, EncoderMode::Software);
+        let mut encoder = open(1_000_000)?;
+        let size = Size::new(640, 360);
+        let surface = Surface::I420(I420::new(size, vec![128; I420::len(size)?])?);
+        let mut frame = Frame::new(surface, moq_net::Timestamp::from_micros(0)?);
+        let first = EncodedVideoPacket::parse(encoder.encode(&frame)?.remove(0))?;
+        adaptive.record_encoder_bitrate(&stats, 1_000_000);
+        adaptive.adjust_encoder(&mut encoder, &stats, feedback, open)?;
+        frame.timestamp = moq_net::Timestamp::from_micros(16_667)?;
+        let next = EncodedVideoPacket::parse(encoder.encode(&frame)?.remove(0))?;
+        assert_ne!(first.session, next.session);
+        assert!(next.keyframe);
+        assert_eq!(
+            stats.target_bits_per_second.load(Ordering::Relaxed),
+            STARTUP_BITS_PER_SECOND
+        );
+        let limited = VideoEgressFeedback {
+            viewers: 2,
+            ..feedback
+        };
+        adaptive.adjust_encoder(&mut encoder, &stats, limited, |_| {
+            anyhow::bail!("lower bitrate should apply live")
+        })?;
+        assert_eq!(
+            stats.target_bits_per_second.load(Ordering::Relaxed),
+            STARTUP_BITS_PER_SECOND / 2
+        );
+        Ok(())
     }
 
     #[test]
@@ -217,24 +408,30 @@ mod tests {
             viewers: 2,
             ..Default::default()
         };
-        let mut adaptive = AdaptiveBitrate::new(5, start, feedback);
+        let mut adaptive = AdaptiveBitrate::new(Some(5), start, feedback);
         let sample_at = |sample| start + SAMPLE_PERIOD * sample;
         for sample in 1..4 {
             assert_eq!(
-                adaptive.update_target(sample_at(sample), feedback),
+                adaptive.update_target(sample_at(sample), feedback, 0),
                 1_250_000
             );
         }
-        assert_eq!(adaptive.update_target(sample_at(4), feedback), 1_562_500);
+        assert_eq!(adaptive.update_target(sample_at(4), feedback, 0), 1_562_500);
         for sample in 5..16 {
-            adaptive.update_target(sample_at(sample), feedback);
+            adaptive.update_target(sample_at(sample), feedback, 0);
         }
-        assert_eq!(adaptive.update_target(sample_at(16), feedback), 2_500_000);
         assert_eq!(
-            adaptive.update_target(sample_at(16), VideoEgressFeedback::default()),
+            adaptive.update_target(sample_at(16), feedback, 0),
+            2_500_000
+        );
+        assert_eq!(
+            adaptive.update_target(sample_at(16), VideoEgressFeedback::default(), 0),
             5_000_000
         );
-        assert_eq!(adaptive.update_target(sample_at(17), feedback), 1_250_000);
+        assert_eq!(
+            adaptive.update_target(sample_at(17), feedback, 0),
+            1_250_000
+        );
     }
 
     #[test]
@@ -244,21 +441,24 @@ mod tests {
             viewers: 2,
             ..Default::default()
         };
-        let mut adaptive = AdaptiveBitrate::new(5, start, feedback);
+        let mut adaptive = AdaptiveBitrate::new(Some(5), start, feedback);
         let sample_at = |sample| start + SAMPLE_PERIOD * sample;
         feedback.delay_samples = 1;
-        assert_eq!(adaptive.update_target(sample_at(1), feedback), 833_333);
+        assert_eq!(adaptive.update_target(sample_at(1), feedback, 0), 833_333);
         feedback.delay_samples += 1;
-        assert_eq!(adaptive.update_target(sample_at(2), feedback), 833_333);
+        assert_eq!(adaptive.update_target(sample_at(2), feedback, 0), 833_333);
         for sample in 3..22 {
-            assert_eq!(adaptive.update_target(sample_at(sample), feedback), 833_333);
+            assert_eq!(
+                adaptive.update_target(sample_at(sample), feedback, 0),
+                833_333
+            );
         }
-        assert_eq!(adaptive.update_target(sample_at(22), feedback), 916_666);
+        assert_eq!(adaptive.update_target(sample_at(22), feedback, 0), 916_666);
         for sample in 23..36 {
             feedback.delay_samples += 1;
-            adaptive.update_target(sample_at(sample), feedback);
+            adaptive.update_target(sample_at(sample), feedback, 0);
         }
-        assert_eq!(adaptive.update_target(sample_at(36), feedback), 500_000);
+        assert_eq!(adaptive.update_target(sample_at(36), feedback, 0), 500_000);
     }
 
     #[test]
@@ -268,20 +468,20 @@ mod tests {
             viewers: 2,
             ..Default::default()
         };
-        let mut adaptive = AdaptiveBitrate::new(5, start, feedback);
+        let mut adaptive = AdaptiveBitrate::new(Some(5), start, feedback);
         feedback.loss_samples += 1;
         assert_eq!(
-            adaptive.update_target(start + SAMPLE_PERIOD, feedback),
+            adaptive.update_target(start + SAMPLE_PERIOD, feedback, 0),
             833_333
         );
         for sample in 2..21 {
             assert_eq!(
-                adaptive.update_target(start + SAMPLE_PERIOD * sample, feedback),
+                adaptive.update_target(start + SAMPLE_PERIOD * sample, feedback, 0),
                 833_333
             );
         }
         assert_eq!(
-            adaptive.update_target(start + SAMPLE_PERIOD * 21, feedback),
+            adaptive.update_target(start + SAMPLE_PERIOD * 21, feedback, 0),
             916_666
         );
     }
@@ -293,18 +493,27 @@ mod tests {
             viewers: 2,
             ..Default::default()
         };
-        let mut adaptive = AdaptiveBitrate::new(5, start, feedback);
+        let mut adaptive = AdaptiveBitrate::new(Some(5), start, feedback);
         feedback.high_latency_path_active = true;
         let sample_at = |sample| start + SAMPLE_PERIOD * sample;
         for sample in 1..12 {
-            assert_eq!(adaptive.update_target(sample_at(sample), feedback), 750_000);
+            assert_eq!(
+                adaptive.update_target(sample_at(sample), feedback, 0),
+                750_000
+            );
         }
-        assert_eq!(adaptive.update_target(sample_at(12), feedback), 937_500);
+        assert_eq!(adaptive.update_target(sample_at(12), feedback, 0), 937_500);
         feedback.high_latency_path_active = false;
         for sample in 13..16 {
-            assert_eq!(adaptive.update_target(sample_at(sample), feedback), 937_500);
+            assert_eq!(
+                adaptive.update_target(sample_at(sample), feedback, 0),
+                937_500
+            );
         }
-        assert_eq!(adaptive.update_target(sample_at(16), feedback), 1_171_875);
+        assert_eq!(
+            adaptive.update_target(sample_at(16), feedback, 0),
+            1_171_875
+        );
     }
 
     #[test]
@@ -315,16 +524,16 @@ mod tests {
             high_latency_path_active: true,
             ..Default::default()
         };
-        let mut adaptive = AdaptiveBitrate::new(5, now, feedback);
-        assert_eq!(adaptive.update_target(now, feedback), 750_000);
+        let mut adaptive = AdaptiveBitrate::new(Some(5), now, feedback);
+        assert_eq!(adaptive.update_target(now, feedback, 0), 750_000);
         feedback.viewers = 0;
         assert_eq!(
-            adaptive.update_target(now + SAMPLE_PERIOD, feedback),
+            adaptive.update_target(now + SAMPLE_PERIOD, feedback, 0),
             5_000_000
         );
         feedback.viewers = 2;
         assert_eq!(
-            adaptive.update_target(now + SAMPLE_PERIOD, feedback),
+            adaptive.update_target(now + SAMPLE_PERIOD, feedback, 0),
             750_000
         );
     }
@@ -336,18 +545,18 @@ mod tests {
             viewers: 2,
             ..Default::default()
         };
-        let mut adaptive = AdaptiveBitrate::new(5, start, feedback);
-        assert_eq!(adaptive.update_target(start, feedback), 1_250_000);
+        let mut adaptive = AdaptiveBitrate::new(Some(5), start, feedback);
+        assert_eq!(adaptive.update_target(start, feedback, 0), 1_250_000);
         feedback.high_latency_path_active = true;
         let reset = start + SAMPLE_PERIOD;
         adaptive.reset_samples(reset, feedback);
-        assert_eq!(adaptive.update_target(reset, feedback), 750_000);
+        assert_eq!(adaptive.update_target(reset, feedback, 0), 750_000);
         for sample in 1..=u32::from(HIGH_LATENCY_STARTUP_CLEAR_SAMPLES) {
-            adaptive.update_target(reset + SAMPLE_PERIOD * sample, feedback);
+            adaptive.update_target(reset + SAMPLE_PERIOD * sample, feedback, 0);
         }
         let later = reset + SAMPLE_PERIOD * u32::from(HIGH_LATENCY_STARTUP_CLEAR_SAMPLES);
         adaptive.reset_samples(later, feedback);
-        assert_eq!(adaptive.update_target(later, feedback), 937_500);
+        assert_eq!(adaptive.update_target(later, feedback, 0), 937_500);
     }
 
     #[test]
@@ -357,13 +566,19 @@ mod tests {
             viewers: 1,
             ..Default::default()
         };
-        let mut adaptive = AdaptiveBitrate::new(8, start, feedback);
+        let mut adaptive = AdaptiveBitrate::new(Some(8), start, feedback);
         let sample_at = |sample| start + SAMPLE_PERIOD * sample;
         feedback.blocked_writes = 1;
-        assert_eq!(adaptive.update_target(sample_at(1), feedback), 2_500_000);
+        assert_eq!(adaptive.update_target(sample_at(1), feedback, 0), 2_500_000);
         feedback.blocked_writes = 5;
-        assert_eq!(adaptive.update_target(sample_at(10), feedback), 2_500_000);
+        assert_eq!(
+            adaptive.update_target(sample_at(10), feedback, 0),
+            2_500_000
+        );
         feedback.blocked_writes = 6;
-        assert_eq!(adaptive.update_target(sample_at(11), feedback), 1_875_000);
+        assert_eq!(
+            adaptive.update_target(sample_at(11), feedback, 0),
+            1_875_000
+        );
     }
 }

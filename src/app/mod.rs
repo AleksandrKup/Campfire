@@ -126,6 +126,8 @@ pub(crate) struct Settings {
     screen_frames_per_second: u32,
     #[serde(rename = "screen_mbps")]
     screen_megabits_per_second: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    screen_automatic_bitrate: Option<bool>,
     share_audio: bool,
     share_audio_source: crate::media::desktop_audio::SourceSelection,
     rooms: Vec<SavedRoom>,
@@ -149,6 +151,7 @@ pub(crate) struct Settings {
     read_markers: crate::read_markers::ReadMarkers,
     pinned_messages: crate::chat::pins::PinnedMessages,
 }
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -185,6 +188,7 @@ impl Default for Settings {
             screen_encoder: crate::media::video::encoder_options::EncoderMode::default(),
             screen_frames_per_second: 60,
             screen_megabits_per_second: 40,
+            screen_automatic_bitrate: None,
             share_audio: true,
             share_audio_source: Default::default(),
             rooms: vec![],
@@ -211,6 +215,10 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    fn screen_bitrate_limit(&self) -> Option<u32> {
+        (self.screen_automatic_bitrate == Some(false)).then_some(self.screen_megabits_per_second)
+    }
+
     fn contact_profile(&self) -> crate::networking::contacts::Profile {
         let mut presence = self.profile_presence.normalized();
         presence.activity = None;
