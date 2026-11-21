@@ -6,6 +6,9 @@ const MIN_BUFFER_PACKETS: u32 = 2;
 const MAX_BUFFER_PACKETS: u32 = 8;
 const MAX_SEQUENCE_GAP: u64 = 128;
 
+#[cfg(test)]
+mod replay;
+
 /// Bounded playout queue for 20 ms Opus voice packets. Arrival jitter
 /// changes the next buffering period; packets already due are never replayed.
 #[derive(Default)]
