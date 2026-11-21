@@ -34,7 +34,7 @@ impl DataPaths {
         Self::in_directory(directory)
     }
 
-    fn in_directory(directory: &std::path::Path) -> io::Result<Self> {
+    pub(crate) fn in_directory(directory: &std::path::Path) -> io::Result<Self> {
         let root = directory.join("DataCampfire");
         let paths = Self {
             chats: root.join("Chats"),

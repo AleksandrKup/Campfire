@@ -1,6 +1,16 @@
-param([switch]$SkipInstall)
+param(
+    [switch]$SkipInstall,
+    [string]$SigningKeyFile,
+    [UInt64]$UpdateSequence
+)
 
 $ErrorActionPreference = 'Stop'
+if ([bool]$SigningKeyFile -ne ($UpdateSequence -gt 0)) {
+    throw 'Pass -SigningKeyFile and a positive -UpdateSequence together'
+}
+if ($SigningKeyFile) {
+    $SigningKeyFile = (Resolve-Path -LiteralPath $SigningKeyFile).Path
+}
 Push-Location -LiteralPath $PSScriptRoot
 $buildLock = $null
 try {
@@ -14,6 +24,9 @@ try {
     $buildLock = [IO.File]::Open((Join-Path $buildTarget 'campfire-test-build.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     . (Join-Path $PSScriptRoot 'tools/test-runner-build.ps1')
     $expectedSource = Get-CampfireBuildSource $PSScriptRoot
+    if ($SigningKeyFile -and (-not $expectedSource.Revision -or $expectedSource.Modified)) {
+        throw 'Sign only builds from a clean Git revision'
+    }
     $stampPath = Join-Path $buildTarget 'campfire-release-source.json'
     $stamp = $null
     if (Test-Path -LiteralPath $stampPath) {
@@ -90,6 +103,18 @@ try {
     # test checkout after a release build replaced the shared package output.
     $packageStamp = @{project=$PSScriptRoot;head=$expectedSource.Revision;profile='release'}
     [IO.File]::WriteAllText($packageStampPath, ($packageStamp | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    $updateManifest = Join-Path $distribution 'Campfire.update.json'
+    if (Test-Path -LiteralPath $updateManifest) {
+        Remove-Item -LiteralPath $updateManifest -Force
+    }
+    if ($SigningKeyFile) {
+        $arguments = '--sign-portable-update "{0}" {1} "{2}"' -f $distribution, $UpdateSequence, $SigningKeyFile
+        $signer = Start-Process -FilePath (Join-Path $distribution 'Campfire.exe')  -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+        if ($signer.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $updateManifest -PathType Leaf)) {
+            throw 'Could not sign the portable update'
+        }
+        Write-Output $updateManifest
+    }
     Write-Output (Join-Path $distribution 'Campfire.exe')
     Write-Output $manifestPath
     if (-not $SkipInstall) {

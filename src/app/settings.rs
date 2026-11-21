@@ -190,6 +190,7 @@ impl Campfire {
                 self.actions.push(Action::Reveal(path.clone()));
             }
         });
+        self.draw_portable_updates(interface);
         self.draw_history_retention_settings(interface);
         settings_ui::section(
             interface,

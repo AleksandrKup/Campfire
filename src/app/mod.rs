@@ -23,6 +23,7 @@ mod message_changes;
 mod navigation;
 mod people;
 mod pinned_messages;
+mod portable_updates;
 mod private_calls;
 mod profile_avatar;
 mod profile_backup;
@@ -437,6 +438,7 @@ pub struct Campfire {
     notice_browser: crate::third_party_notices::NoticeBrowser,
     message_changes: message_changes::MessageChangesState,
     profile_backup: profile_backup::ProfileBackup,
+    portable_update_job: portable_updates::PortableUpdateJob,
     all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch,
     profile_import: profile_import::ProfileImport,
     key_protection: key_protection::KeyProtection,
@@ -621,6 +623,7 @@ impl Campfire {
             notice_browser,
             message_changes: Default::default(),
             profile_backup: profile_backup::ProfileBackup::default(),
+            portable_update_job: portable_updates::PortableUpdateJob::default(),
             all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch::default(),
             profile_import: profile_import::ProfileImport::default(),
             key_protection: Default::default(),
