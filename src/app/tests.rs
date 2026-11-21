@@ -173,7 +173,7 @@ fn call_tile_layout_ui_fixture() -> anyhow::Result<()> {
     impl eframe::App for GridFixture {
         fn ui(&mut self, interface: &mut egui::Ui, _: &mut eframe::Frame) {
             egui::CentralPanel::default().show(interface, |interface| {
-                interface.label("Проверка плиток: правая кнопка — закрепить и переместить. Двойной щелчок по трансляции — увеличить.");
+                interface.label("Проверка плиток: правая кнопка — закрепить и переместить. Двойной щелчок по трансляции — увеличить. Нажмите статистику: синтетические счётчики должны показывать 120 кадров, 8 замен и 2 ошибки.");
                 interface.checkbox(&mut self.0.settings.only_streams, "Только трансляции");
                 if interface.button("Показать все").clicked() { self.0.focus = None; }
                 let size = interface.available_size();
@@ -214,6 +214,18 @@ fn call_tile_layout_ui_fixture() -> anyhow::Result<()> {
                     contact: None,
                 })
                 .collect();
+            for member in &app.room.members {
+                if member.presence.sharing {
+                    let player = crate::media::video::Player::new();
+                    let statistics = &player.stats;
+                    use std::sync::atomic::Ordering;
+                    statistics.record_frame(3840, 2160);
+                    statistics.frames.store(120, Ordering::Relaxed);
+                    statistics.presentation_skipped.store(8, Ordering::Relaxed);
+                    statistics.decode_errors.store(2, Ordering::Relaxed);
+                    app.players.insert(member.address.id.to_string(), player);
+                }
+            }
             Ok(Box::new(GridFixture(app)))
         }),
     )

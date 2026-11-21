@@ -341,7 +341,6 @@ impl Campfire {
                 ),
             )
         });
-        let response = response.on_hover_text(&name);
         keyboard::focus_outline(interface, &response, 7.0, accent_color());
         let footer_buttons = if is_stream && rect.width() >= 200.0 && rect.height() >= 84.0 {
             if !own && self.players.contains_key(&id) {
@@ -360,6 +359,13 @@ impl Campfire {
                 name_height,
             ),
         );
+        // A tooltip covering the whole stream also claims the statistics
+        // overlay, preventing its detailed counters from opening.
+        let response = if !is_stream || interface.rect_contains_pointer(label) {
+            response.on_hover_text(&name)
+        } else {
+            response
+        };
         if rect.height() >= 24.0 && rect.width() >= 24.0 {
             controls::badge(
                 interface.painter(),
@@ -447,15 +453,33 @@ impl Campfire {
                     egui::FontId::proportional(10.0),
                     text_color(),
                 );
-                interface
-                    .interact(
-                        area,
-                        egui::Id::new(("stream_statistics", &id)),
-                        egui::Sense::hover(),
+                let statistics_button = interface.interact(
+                    area,
+                    egui::Id::new(("stream_statistics", &id)),
+                    egui::Sense::click(),
+                );
+                statistics_button.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        true,
+                        "Статистика трансляции",
                     )
-                    .on_hover_ui(|interface| {
+                });
+                let statistics_button = statistics_button.on_hover_ui(|interface| {
+                    interface.label(statistics.details(own));
+                });
+                keyboard::focus_outline(interface, &statistics_button, 4.0, accent_color());
+                menu::button(
+                    &statistics_button,
+                    egui::Popup::menu(&statistics_button)
+                        .width(420.0)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                    |interface| {
+                        interface.label(egui::RichText::new("Статистика трансляции").strong());
+                        interface.separator();
                         interface.label(statistics.details(own));
-                    });
+                    },
+                );
             }
             if !own
                 && !self.players.contains_key(&id)
