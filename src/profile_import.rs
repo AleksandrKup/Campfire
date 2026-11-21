@@ -314,8 +314,7 @@ mod tests {
 
     #[test]
     fn authenticated_import_preserves_old_profile_and_applies_only_on_next_start() -> Result<()> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        let root = crate::storage::test_fixture_root()
             .join(format!("profile-import-{}", rand::random::<u64>()));
         let paths = DataPaths {
             settings: root.join("Settings"),
@@ -386,8 +385,7 @@ mod tests {
 
     #[test]
     fn interrupted_transaction_is_replayed_and_invalid_profiles_do_not_write_keys() -> Result<()> {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        let directory = crate::storage::test_fixture_root()
             .join(format!("profile-journal-{}", rand::random::<u64>()));
         fs::create_dir_all(&directory)?;
         let payload = serde_json::json!({"format":"campfire-profile","version":1,"settings":{"schema_version":crate::app::SETTINGS_SCHEMA_VERSION + 1},"room_key":vec![7;32],"contacts_key":vec![9;32]});

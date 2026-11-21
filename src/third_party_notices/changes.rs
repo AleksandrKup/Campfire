@@ -353,12 +353,10 @@ mod tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("target")
-                .join(format!(
-                    "license-changes-{}",
-                    crate::networking::room::random_id()
-                ));
+            let directory = crate::storage::test_fixture_root().join(format!(
+                "license-changes-{}",
+                crate::networking::room::random_id()
+            ));
             fs::create_dir_all(&directory).unwrap();
             Self(directory)
         }

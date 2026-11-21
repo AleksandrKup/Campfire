@@ -249,8 +249,7 @@ mod tests {
                 .iter()
                 .any(|identifier| identifier == "MIT")
         );
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        let root = crate::storage::test_fixture_root()
             .join(format!("notices-{}", crate::networking::room::random_id()));
         let settings = root.join("DataCampfire/Settings");
         let first = save(&settings).unwrap();

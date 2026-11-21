@@ -1,6 +1,6 @@
 use crate::call_states::{CallOutcome, CallSignal};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 use tokio::sync::mpsc;
 
 use super::connections::{Handshake, establish_connection};
@@ -312,8 +312,7 @@ fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected_channel() 
 #[test]
 fn message_changes_bind_the_author_to_the_connection_and_deliver_edits_and_deletion() {
     use crate::chat::revisions::{MessageChange, MessageOperation};
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
+    let root = crate::storage::test_fixture_root()
         .join(format!("message-changes-network-{}", random_id()));
     let settings = |name: &str| {
         let path = root.join(name);
@@ -409,15 +408,13 @@ fn message_changes_bind_the_author_to_the_connection_and_deliver_edits_and_delet
     host.stop_and_wait().unwrap();
     drop(guest);
     drop(host);
-    assert!(root.starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")));
+    assert!(root.starts_with(crate::storage::test_fixture_root()));
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn selected_room_call_rings_only_chosen_peers_and_an_empty_selection_never_broadcasts() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("selected-call-{}", random_id()));
+    let root = crate::storage::test_fixture_root().join(format!("selected-call-{}", random_id()));
     let settings = |name: &str| {
         let path = root.join(name).join("DataCampfire/Settings");
         std::fs::create_dir_all(&path).unwrap();
@@ -565,9 +562,7 @@ fn selected_room_call_rings_only_chosen_peers_and_an_empty_selection_never_broad
 #[test]
 fn local_network_room_requires_admission_and_delivers_chat_and_voice_by_ip() {
     use crate::networking::mode::NetworkMode;
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("direct-room-{}", random_id()));
+    let root = crate::storage::test_fixture_root().join(format!("direct-room-{}", random_id()));
     for profile in ["host", "guest"] {
         std::fs::create_dir_all(root.join(profile).join("DataCampfire/Settings")).unwrap();
     }
@@ -660,15 +655,13 @@ fn local_network_room_requires_admission_and_delivers_chat_and_voice_by_ip() {
     host.stop_and_wait().unwrap();
     drop(guest);
     drop(host);
-    assert!(root.starts_with(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")));
+    assert!(root.starts_with(crate::storage::test_fixture_root()));
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn live_room_nickname_updates_the_authenticated_member_and_new_messages() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("room-nickname-{}", random_id()));
+    let root = crate::storage::test_fixture_root().join(format!("room-nickname-{}", random_id()));
     for profile in ["host", "guest"] {
         std::fs::create_dir_all(root.join(profile)).unwrap();
     }
@@ -783,9 +776,8 @@ fn readable_member_address_preserves_room_wire_format() {
 }
 #[test]
 fn sticker_reaches_a_second_peer_without_installing_the_pack() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("sticker-room-test-{}", random_id()));
+    let root =
+        crate::storage::test_fixture_root().join(format!("sticker-room-test-{}", random_id()));
     let host_directory = root.join("host");
     let guest_directory = root.join("guest");
     std::fs::create_dir_all(&host_directory).unwrap();
@@ -801,11 +793,7 @@ fn sticker_reaches_a_second_peer_without_installing_the_pack() {
         &host,
         |event| matches!(event, Event::Members(members) if members.len() == 2),
     );
-    let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/media/Stickers/Костёр/Огонёк с маршмеллоу.png");
-    let sticker =
-        crate::chat::media::ChatMedia::from_path(&png, crate::chat::media::MediaKind::Sticker)
-            .unwrap();
+    let sticker = crate::chat::media::ChatMedia::sample_sticker();
     let fallback = sticker.fallback();
     host.commands
         .blocking_send(Command::Text {
@@ -831,9 +819,8 @@ fn sticker_reaches_a_second_peer_without_installing_the_pack() {
 
 #[test]
 fn oversized_message_does_not_disconnect_room() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("oversized-message-test-{}", random_id()));
+    let root =
+        crate::storage::test_fixture_root().join(format!("oversized-message-test-{}", random_id()));
     let host_directory = root.join("host");
     let guest_directory = root.join("guest");
     std::fs::create_dir_all(&host_directory).unwrap();
@@ -879,9 +866,7 @@ fn oversized_message_does_not_disconnect_room() {
 
 #[test]
 fn a_reply_keeps_the_original_author_and_message_id_across_local_peers() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("reply-room-test-{}", random_id()));
+    let root = crate::storage::test_fixture_root().join(format!("reply-room-test-{}", random_id()));
     let host_directory = root.join("host");
     let guest_directory = root.join("guest");
     std::fs::create_dir_all(&host_directory).unwrap();
@@ -984,9 +969,8 @@ async fn discarded_link_does_not_emit_room_events() {
     assert_eq!(addresses.len(), 1);
     assert!(addresses[0].ip().is_loopback());
     let host_hello = hello(&host, "Host");
-    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("discarded-admission-{}", random_id()));
+    let directory =
+        crate::storage::test_fixture_root().join(format!("discarded-admission-{}", random_id()));
     std::fs::create_dir_all(directory.join("RoomAdmission")).unwrap();
     let invite = Invite::create(host.addr(), "l".repeat(43), &host_key).unwrap();
     crate::storage::save_json(
@@ -1046,9 +1030,8 @@ async fn discarded_link_does_not_emit_room_events() {
 }
 #[test]
 fn concurrent_guest_with_same_key_uses_one_roster_entry() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("room-rejoin-test-{}", random_id()));
+    let root =
+        crate::storage::test_fixture_root().join(format!("room-rejoin-test-{}", random_id()));
     let host_settings = root.join("host");
     let guest_settings = root.join("guest");
     std::fs::create_dir_all(&host_settings).unwrap();
@@ -1126,9 +1109,8 @@ fn concurrent_guest_with_same_key_uses_one_roster_entry() {
 }
 #[test]
 fn room_friend_requests_presence_and_ringing() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("room-social-test-{}", random_id()));
+    let root =
+        crate::storage::test_fixture_root().join(format!("room-social-test-{}", random_id()));
     let alice_directory = root.join("a");
     let bob_directory = root.join("b");
     std::fs::create_dir_all(&alice_directory).unwrap();
@@ -1336,9 +1318,8 @@ fn room_friend_requests_presence_and_ringing() {
 }
 #[test]
 fn room_identity_persists_across_rejoins_and_is_independent_of_nickname() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!("room-identity-test-{}", random_id()));
+    let root =
+        crate::storage::test_fixture_root().join(format!("room-identity-test-{}", random_id()));
     let host_settings = root.join("host");
     let guest_settings = root.join("guest");
     let fresh_settings = root.join("fresh");

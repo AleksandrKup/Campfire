@@ -532,8 +532,7 @@ mod tests {
             .renew_at(&host, super::super::InvitationLifetime::OneHour, issued)
             .unwrap();
         let expires = invite.validity.expires_at;
-        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
+        let directory = crate::storage::test_fixture_root()
             .join(format!("invite-approval-boundary-{}", random_id()));
         std::fs::create_dir_all(&directory).unwrap();
         let approved_path = directory

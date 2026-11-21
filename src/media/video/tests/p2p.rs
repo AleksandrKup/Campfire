@@ -7,7 +7,6 @@ use bytes::Bytes;
 use moq_video::{Frame, I420, Size, Surface};
 use std::{
     fs,
-    path::PathBuf,
     sync::{Arc, atomic::Ordering, mpsc},
     thread,
     time::{Duration, Instant},
@@ -158,7 +157,7 @@ fn run_fixture(
     frame_count: u64,
     simulate_burst: bool,
 ) -> Result<(Arc<StreamStatistics>, Reception)> {
-    let fixture_parent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+    let fixture_parent = crate::storage::test_fixture_root();
     let root = fixture_parent.join(format!("video-e2e-{}", room::random_id()));
     let host_settings = root.join("Host/DataCampfire/Settings");
     let viewer_settings = root.join("Viewer/DataCampfire/Settings");
