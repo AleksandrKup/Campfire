@@ -8,6 +8,13 @@ use std::time::Instant;
 impl Campfire {
     pub(super) fn toggle_microphone(&mut self) {
         self.microphone_check.take();
+        if self.call.muted
+            && self.call.in_voice
+            && let Err(error) = self.open_microphone_if_needed()
+        {
+            self.status = format!("Не удалось включить микрофон: {error:#}");
+            return;
+        }
         self.call.muted = !self.call.muted;
     }
 
