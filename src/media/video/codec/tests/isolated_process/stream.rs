@@ -6,6 +6,29 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 const FRAMES: usize = 180;
 const WARMUP: usize = 12;
 const LEVELS: [u8; 4] = [48, 104, 160, 216];
+const SAMPLE_POINTS: [(u32, u32); 5] = [
+    (31, 31),
+    (181, 777),
+    (1551, 1050),
+    (2500, 2017),
+    (3801, 2131),
+];
+
+fn pattern_luma(phase: usize, x: u32, y: u32) -> u8 {
+    LEVELS[(phase + (x / 128 + 3 * (y / 96)) as usize) % LEVELS.len()]
+}
+
+fn pattern_texture(device: &ID3D11Device, phase: usize) -> Result<ID3D11Texture2D> {
+    let plane = (WIDTH * HEIGHT) as usize;
+    let mut pixels = vec![128; plane + plane / 2];
+    for (y, row) in pixels[..plane].chunks_exact_mut(WIDTH as usize).enumerate() {
+        for (column, tile) in row.chunks_mut(128).enumerate() {
+            tile.fill(pattern_luma(phase, (column * 128) as u32, y as u32));
+        }
+    }
+    nv12_texture(device, &pixels, 0)
+}
+
 const RUN: &str = "CAMPFIRE_Q10_STREAM_RUN";
 const EXPECT_IDLE: &str = "CAMPFIRE_Q10_STREAM_IDLE";
 const NAME: &str = "media::video::codec::tests::isolated_process::stream::continuous_shared_textures_survive_worker_exit";
@@ -77,9 +100,8 @@ fn session(
     let id = rand::random::<u128>();
     let input = SharedTexture::new(input_device, id, SurfaceRole::Input, 16)?;
     let output = SharedTexture::new(output_device, id, SurfaceRole::Output, 16)?;
-    let colors: Vec<_> = LEVELS
-        .iter()
-        .map(|&y| nv12_texture(input_device, y, 0))
+    let patterns: Vec<_> = (0..LEVELS.len())
+        .map(|phase| pattern_texture(input_device, phase))
         .collect::<Result<_>>()?;
     let staging = staging_texture(output_device, &output.texture)?;
     let output_context = unsafe { output_device.GetImmediateContext()? };
@@ -114,7 +136,7 @@ fn session(
                     &context,
                     &input.texture,
                     &input.texture,
-                    &colors[index % LEVELS.len()],
+                    &patterns[index % patterns.len()],
                     0,
                     1,
                 )
@@ -131,13 +153,15 @@ fn session(
             if index == WARMUP {
                 started = Instant::now();
             }
-            let y = sample_luma(&output_context, &output.texture, &staging)
+            let samples = sample_luma(&output_context, &output.texture, &staging, SAMPLE_POINTS)
                 .with_context(|| format!("Read output {index}"))?;
-            let expected = LEVELS[index % LEVELS.len()];
-            ensure!(
-                y.abs_diff(expected) < 12,
-                "Frame {index}: luma {y}, expected {expected}"
-            );
+            for ((x, y), actual) in SAMPLE_POINTS.into_iter().zip(samples) {
+                let expected = pattern_luma(index, x, y);
+                ensure!(
+                    actual.abs_diff(expected) < 12,
+                    "Frame {index} at ({x}, {y}): luma {actual}, expected {expected}"
+                );
+            }
         }
         let elapsed = started.elapsed();
         if stop == Stop::Terminated {

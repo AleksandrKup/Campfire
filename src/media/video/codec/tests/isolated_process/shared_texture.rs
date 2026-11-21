@@ -58,7 +58,10 @@ impl SharedTexture {
     ) -> Result<Self> {
         let flags =
             (D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX).0 as u32;
-        let texture = nv12_texture(device, luma, flags)?;
+        let plane = (WIDTH * HEIGHT) as usize;
+        let mut pixels = vec![128; plane + plane / 2];
+        pixels[..plane].fill(luma);
+        let texture = nv12_texture(device, &pixels, flags)?;
         let resource: Dxgi::IDXGIResource1 = texture.cast()?;
         let access = Dxgi::DXGI_SHARED_RESOURCE_READ.0 | Dxgi::DXGI_SHARED_RESOURCE_WRITE.0;
         let handle = unsafe { resource.CreateSharedHandle(None, access, &role.name(id))? };
@@ -69,7 +72,11 @@ impl SharedTexture {
     }
 }
 
-pub(super) fn nv12_texture(device: &ID3D11Device, luma: u8, flags: u32) -> Result<ID3D11Texture2D> {
+pub(super) fn nv12_texture(
+    device: &ID3D11Device,
+    pixels: &[u8],
+    flags: u32,
+) -> Result<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: WIDTH,
         Height: HEIGHT,
@@ -86,8 +93,10 @@ pub(super) fn nv12_texture(device: &ID3D11Device, luma: u8, flags: u32) -> Resul
         ..Default::default()
     };
     let plane = (WIDTH * HEIGHT) as usize;
-    let mut pixels = vec![128u8; plane + plane / 2];
-    pixels[..plane].fill(luma);
+    ensure!(
+        pixels.len() == plane + plane / 2,
+        "Invalid NV12 fixture buffer"
+    );
     let initial = D3D11_SUBRESOURCE_DATA {
         pSysMem: pixels.as_ptr().cast(),
         SysMemPitch: WIDTH,
@@ -175,7 +184,7 @@ pub(super) fn transfer(native: &Texture, id: u128, role: SurfaceRole) -> Result<
 pub(super) fn read_luma(device: &ID3D11Device, output: &ID3D11Texture2D) -> Result<u8> {
     let staging = staging_texture(device, output)?;
     let context = unsafe { device.GetImmediateContext()? };
-    sample_luma(&context, output, &staging)
+    Ok(sample_luma(&context, output, &staging, [(0, 0)])?[0])
 }
 
 pub(super) fn staging_texture(
@@ -196,16 +205,23 @@ pub(super) fn staging_texture(
     staging.context("Missing staging texture")
 }
 
-pub(super) fn sample_luma(
+pub(super) fn sample_luma<const N: usize>(
     context: &ID3D11DeviceContext,
     output: &ID3D11Texture2D,
     staging: &ID3D11Texture2D,
-) -> Result<u8> {
+    points: [(u32, u32); N],
+) -> Result<[u8; N]> {
+    ensure!(points.iter().all(|&(x, y)| x < WIDTH && y < HEIGHT));
     copy_locked(context, output, staging, output, 1, 0)?;
     unsafe {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
-        let luma = *mapped.pData.cast::<u8>();
+        let luma = points.map(|(x, y)| {
+            *mapped
+                .pData
+                .cast::<u8>()
+                .add(y as usize * mapped.RowPitch as usize + x as usize)
+        });
         context.Unmap(staging, 0);
         Ok(luma)
     }
