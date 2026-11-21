@@ -1,4 +1,6 @@
 pub(crate) mod binding;
+#[cfg(test)]
+mod connectivity_report;
 pub(crate) mod contacts;
 pub(crate) mod errors;
 pub(crate) mod files;
