@@ -262,8 +262,13 @@ impl ReceivedVoice {
             packet: bytes.slice(HEADER_BYTES..),
             gate: gate.clone(),
         };
-        (received.accepted_by(local) && VoiceHeader::parse(&received.packet).is_some())
-            .then_some(received)
+        let accepted =
+            received.accepted_by(local) && VoiceHeader::parse(&received.packet).is_some();
+        #[cfg(test)]
+        if accepted && let Some(header) = VoiceHeader::parse(&received.packet) {
+            crate::voice_timing_fixture::record(header, "network");
+        }
+        accepted.then_some(received)
     }
 
     fn accepted_by(&self, local: VoiceRoute) -> bool {

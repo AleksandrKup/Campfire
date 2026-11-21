@@ -174,6 +174,20 @@ impl OutputMixer {
                         && let Some(playback) = &mut voice.voice_playback
                         && let Some(frame) = playback.buffer.pop_packet(now)
                     {
+                        #[cfg(test)]
+                        if let Some(session) = voice.session {
+                            crate::voice_timing_fixture::record(
+                                voice_codec::VoiceHeader {
+                                    session,
+                                    sequence: frame.sequence,
+                                },
+                                if frame.payload.is_some() {
+                                    "played"
+                                } else {
+                                    "concealed"
+                                },
+                            );
+                        }
                         let samples = playback
                             .decoder
                             .decode(frame.sequence, frame.payload.as_deref());

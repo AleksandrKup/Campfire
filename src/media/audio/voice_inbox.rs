@@ -32,21 +32,35 @@ impl VoiceInbox {
         let Some((header, payload)) = voice_codec::parse_packet(packet) else {
             return;
         };
+        let arrived_at = Instant::now();
+        #[cfg(test)]
+        crate::voice_timing_fixture::record(header, "receive");
         let received = ReceivedVoice {
             peer,
             header,
             payload,
             volume_percent,
-            arrived_at: Instant::now(),
+            arrived_at,
             generation: self.generation.load(Ordering::Acquire),
         };
         // Every packet follows the same FIFO. A mixer fast path could overtake
         // pending packets and reverse the order of Opus session changes.
         if let Ok(mut pending) = self.pending.lock() {
-            if pending.len() == MAX_PENDING_PACKETS {
-                pending.pop_front();
-            }
+            let evicted = if pending.len() == MAX_PENDING_PACKETS {
+                pending.pop_front()
+            } else {
+                None
+            };
             pending.push_back(received);
+            drop(pending);
+            #[cfg(test)]
+            {
+                if let Some(evicted) = &evicted {
+                    crate::voice_timing_fixture::record(evicted.header, "inbox_evicted");
+                }
+                crate::voice_timing_fixture::record(header, "inbox_queued");
+            }
+            drop(evicted);
         }
     }
 
@@ -94,6 +108,8 @@ impl VoiceInbox {
                 received.payload,
                 received.arrived_at,
             );
+            #[cfg(test)]
+            crate::voice_timing_fixture::record(received.header, "buffered");
         }
     }
 
