@@ -78,10 +78,10 @@ pub(crate) fn export_profile_delegations(settings: &Path) -> Result<Vec<Admissio
     validate_profile_delegations(&decisions)?;
     Ok(decisions)
 }
-pub(crate) fn restore_profile_delegations(
+pub(in crate::networking::room) fn merge_profile_delegations(
     settings: &Path,
     incoming: &[AdmissionDelegation],
-) -> Result<()> {
+) -> Result<Vec<(std::path::PathBuf, Vec<AdmissionDelegation>)>> {
     validate_profile_delegations(incoming)?;
     let mut rooms: BTreeMap<&str, Vec<AdmissionDelegation>> = BTreeMap::new();
     for decision in incoming {
@@ -90,6 +90,7 @@ pub(crate) fn restore_profile_delegations(
             .or_default()
             .push(decision.clone());
     }
+    let mut files = Vec::with_capacity(rooms.len());
     for (room, incoming) in rooms {
         let path = settings
             .join("RoomAdmission")
@@ -130,12 +131,7 @@ pub(crate) fn restore_profile_delegations(
         }
         let decisions: Vec<_> = merged.into_values().collect();
         validate_profile_delegations(&decisions)?;
-        let bytes = serde_json::to_vec_pretty(&StoredDelegations {
-            version: 1,
-            decisions,
-        })?;
-        std::fs::create_dir_all(path.parent().context("Не найдена папка полномочий")?)?;
-        crate::storage::write_atomically(&path, &bytes)?;
+        files.push((path, decisions));
     }
-    Ok(())
+    Ok(files)
 }

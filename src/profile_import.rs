@@ -9,6 +9,8 @@ use crate::profile_backup::{
     MAX_PROFILE_CIPHERTEXT_BYTES, MAX_PROFILE_PLAINTEXT_BYTES, MAX_SCRYPT_WORK_FACTOR,
 };
 use crate::profile_keys::{self, Identity};
+pub(crate) const SCHEDULED_PROFILE: &str = "profile-import.scheduled.json";
+// Older versions could already have written part of the profile under this name.
 pub(crate) const PENDING_PROFILE: &str = "profile-import.pending.json";
 
 #[derive(Deserialize)]
@@ -136,10 +138,16 @@ fn read_bounded(reader: impl Read, maximum_bytes: u64) -> Result<Zeroizing<Vec<u
 /// The running session keeps its old identity until it exits. A complete journal
 /// is committed only after the previous profile has been preserved.
 pub(crate) fn schedule(directory: &Path, prepared: &PreparedProfile) -> Result<std::path::PathBuf> {
-    PreparedProfile::validate(Zeroizing::new(prepared.payload.to_string()))?;
-    let journal = directory.join(PENDING_PROFILE);
+    let payload = decode(&prepared.payload)?;
+    crate::app::validate_import_settings(payload.settings.get())?;
+    crate::networking::room::ProfilePolicies::prepare(
+        directory,
+        &payload.access_decisions,
+        &payload.admission_delegations,
+    )?;
+    let scheduled = directory.join(SCHEDULED_PROFILE);
     ensure!(
-        !journal.try_exists()?,
+        !scheduled.try_exists()? && !directory.join(PENDING_PROFILE).try_exists()?,
         "Восстановление уже запланировано. Перезапустите Campfire"
     );
     let recovery = directory.join("Recovery").join(format!(
@@ -166,21 +174,34 @@ pub(crate) fn schedule(directory: &Path, prepared: &PreparedProfile) -> Result<s
             )?;
         }
     }
-    profile_keys::write_secret_file(directory, &journal, prepared.payload.as_bytes())
+    profile_keys::write_secret_file(directory, &scheduled, prepared.payload.as_bytes())
         .context("Не удалось запланировать восстановление")?;
     Ok(recovery)
 }
 
-/// Must run under the application lock, before loading settings or opening any
-/// network endpoint. Failed writes leave the journal intact; startup stops and
-/// retries the entire transaction next time instead of using mixed identities.
-pub(crate) fn apply_pending(directory: &Path) -> Result<bool> {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ImportOutcome {
+    Idle,
+    Restored,
+    KeptCurrent(String),
+}
+
+/// Run under the instance lock before opening endpoints. A scheduled import has
+/// made no profile changes. Once promoted to the old journal name, a failed
+/// write must be replayed before the app can use either identity.
+pub(crate) fn apply_pending(directory: &Path) -> Result<ImportOutcome> {
     let journal = directory.join(PENDING_PROFILE);
-    let Some(bytes) =
-        profile_keys::read_secret_file(&journal, MAX_PROFILE_PLAINTEXT_BYTES as usize)
-            .context("Журнал восстановления недоступен")?
+    let scheduled = directory.join(SCHEDULED_PROFILE);
+    let committing = journal.try_exists()?;
+    ensure!(
+        !committing || !scheduled.try_exists()?,
+        "Найдены два журнала восстановления профиля"
+    );
+    let source = if committing { &journal } else { &scheduled };
+    let Some(bytes) = profile_keys::read_secret_file(source, MAX_PROFILE_PLAINTEXT_BYTES as usize)
+        .context("Журнал восстановления недоступен")?
     else {
-        return Ok(false);
+        return Ok(ImportOutcome::Idle);
     };
     let text = std::str::from_utf8(&bytes).context("Журнал восстановления повреждён")?;
     let payload = decode(text)?;
@@ -188,11 +209,27 @@ pub(crate) fn apply_pending(directory: &Path) -> Result<bool> {
     let mut settings: serde_json::Value = serde_json::from_str(payload.settings.get())?;
     settings["schema_version"] = crate::app::SETTINGS_SCHEMA_VERSION.into();
     let settings = Zeroizing::new(serde_json::to_vec(&settings)?);
-    crate::networking::room::restore_profile_access(directory, &payload.access_decisions)?;
-    crate::networking::room::restore_profile_delegations(
+    let policies = crate::networking::room::ProfilePolicies::prepare(
         directory,
+        &payload.access_decisions,
         &payload.admission_delegations,
-    )?;
+    );
+    let policies = match policies {
+        Ok(policies) => policies,
+        Err(error) if !committing => {
+            // Nothing has been written. The encrypted backup chosen by the user stays intact.
+            fs::remove_file(&scheduled)
+                .context("Не удалось отменить запланированное восстановление")?;
+            return Ok(ImportOutcome::KeptCurrent(format!(
+                "Восстановление отменено. Сохранён текущий профиль. {error:#}"
+            )));
+        }
+        Err(error) => return Err(error),
+    };
+    if !committing {
+        fs::rename(&scheduled, &journal).context("Не удалось начать восстановление профиля")?;
+    }
+    policies.write()?;
     for (identity, key) in [
         (Identity::Room, &payload.room_key),
         (Identity::Contacts, &payload.contacts_key),
@@ -205,7 +242,7 @@ pub(crate) fn apply_pending(directory: &Path) -> Result<bool> {
             .context("Восстановление не завершено. Освободите место и проверьте доступ к DataCampfire, затем запустите Campfire снова")?;
     }
     fs::remove_file(&journal).context("Не удалось завершить восстановление профиля")?;
-    Ok(true)
+    Ok(ImportOutcome::Restored)
 }
 
 #[cfg(test)]
@@ -236,7 +273,7 @@ mod tests {
         let prepared = PreparedProfile::validate(Zeroizing::new(source.to_string()))?;
         let recovery = schedule(&directory, &prepared)?;
         assert_ne!(
-            fs::read(directory.join(PENDING_PROFILE))?,
+            fs::read(directory.join(SCHEDULED_PROFILE))?,
             source.to_string().as_bytes()
         );
         assert_eq!(
@@ -247,8 +284,8 @@ mod tests {
             fs::read(recovery.join(Identity::Room.filename()))?,
             [51; 32]
         );
-        assert!(apply_pending(&directory)?);
-        assert!(!directory.join(PENDING_PROFILE).exists());
+        assert_eq!(apply_pending(&directory)?, ImportOutcome::Restored);
+        assert!(!directory.join(SCHEDULED_PROFILE).exists());
         assert!(profile_keys::enabled(&directory)?);
         assert_eq!(
             *profile_keys::read_key(&directory, Identity::Room)?.unwrap(),
@@ -291,7 +328,7 @@ mod tests {
         )?;
         crate::run_interface(paths.clone())?;
         ensure!(
-            paths.settings.join(PENDING_PROFILE).is_file(),
+            paths.settings.join(SCHEDULED_PROFILE).is_file(),
             "Confirm import before closing this fixture"
         );
         ensure!(
@@ -299,7 +336,10 @@ mod tests {
             "Identity changed before restart"
         );
         let _lock = paths.lock_instance()?;
-        ensure!(apply_pending(&paths.settings)?, "Import was not applied");
+        ensure!(
+            apply_pending(&paths.settings)? == ImportOutcome::Restored,
+            "Import was not applied"
+        );
         let restored = fs::read_to_string(paths.settings.join("settings.json"))?;
         ensure!(
             crate::app::validate_import_settings(&restored)? == "Восстановленный тестовый профиль",
@@ -359,15 +399,15 @@ mod tests {
             .err()
             .context("Expected work factor rejection")?;
         assert!(failure.to_string().contains("Сложность шифрования"));
-        assert!(!paths.settings.join(PENDING_PROFILE).exists());
+        assert!(!paths.settings.join(SCHEDULED_PROFILE).exists());
         let prepared = inspect(&backup, password())?;
         assert_eq!(prepared.name, "Восстановленный профиль");
         let recovery = schedule(&paths.settings, &prepared)?;
         assert!(schedule(&paths.settings, &prepared).is_err());
         assert_eq!(fs::read(paths.settings.join("identity.key"))?, [21; 32]);
         assert_eq!(fs::read(recovery.join("contacts.key"))?, [23; 32]);
-        assert!(apply_pending(&paths.settings)?);
-        assert!(!apply_pending(&paths.settings)?);
+        assert_eq!(apply_pending(&paths.settings)?, ImportOutcome::Restored);
+        assert_eq!(apply_pending(&paths.settings)?, ImportOutcome::Idle);
         assert_eq!(fs::read(paths.settings.join("identity.key"))?, [11; 32]);
         assert_eq!(fs::read(paths.settings.join("contacts.key"))?, [13; 32]);
         let restored: serde_json::Value =
@@ -402,7 +442,7 @@ mod tests {
         assert!(apply_pending(&directory).is_err());
         assert!(directory.join(PENDING_PROFILE).is_file());
         fs::remove_dir(directory.join("contacts.key"))?;
-        assert!(apply_pending(&directory)?);
+        assert_eq!(apply_pending(&directory)?, ImportOutcome::Restored);
         assert_eq!(fs::read(directory.join("contacts.key"))?, [9; 32]);
         for filename in ["settings.json", "settings.backup.json"] {
             let settings: serde_json::Value =

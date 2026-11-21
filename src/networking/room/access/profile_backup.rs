@@ -77,7 +77,10 @@ pub(crate) fn export_profile_access(settings: &Path) -> Result<Vec<AccessDecisio
     validate_profile_access(&decisions)?;
     Ok(decisions)
 }
-pub(crate) fn restore_profile_access(settings: &Path, incoming: &[AccessDecision]) -> Result<()> {
+pub(in crate::networking::room) fn merge_profile_access(
+    settings: &Path,
+    incoming: &[AccessDecision],
+) -> Result<Vec<(std::path::PathBuf, Vec<AccessDecision>)>> {
     validate_profile_access(incoming)?;
     let mut rooms: BTreeMap<&str, Vec<AccessDecision>> = BTreeMap::new();
     for decision in incoming {
@@ -86,6 +89,7 @@ pub(crate) fn restore_profile_access(settings: &Path, incoming: &[AccessDecision
             .or_default()
             .push(decision.clone());
     }
+    let mut files = Vec::with_capacity(rooms.len());
     for (room, incoming) in rooms {
         let path = settings
             .join("RoomAdmission")
@@ -120,7 +124,7 @@ pub(crate) fn restore_profile_access(settings: &Path, incoming: &[AccessDecision
         }
         let decisions: Vec<_> = merged.into_values().collect();
         validate_profile_access(&decisions)?;
-        super::write_access_file(&path, decisions)?;
+        files.push((path, decisions));
     }
-    Ok(())
+    Ok(files)
 }

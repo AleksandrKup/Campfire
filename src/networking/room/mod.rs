@@ -15,9 +15,7 @@ use std::{
 };
 use tokio::sync::mpsc;
 mod access;
-pub(crate) use access::{
-    AccessDecision, export_profile_access, restore_profile_access, validate_profile_access,
-};
+pub(crate) use access::{AccessDecision, export_profile_access, validate_profile_access};
 mod admission;
 #[cfg(test)]
 mod admission_tests;
@@ -26,8 +24,7 @@ mod avatar_tests;
 mod connections;
 mod delegations;
 pub(crate) use delegations::{
-    AdmissionDelegation, export_profile_delegations, restore_profile_delegations,
-    validate_profile_delegations,
+    AdmissionDelegation, export_profile_delegations, validate_profile_delegations,
 };
 mod discovery;
 #[cfg(test)]
@@ -40,7 +37,9 @@ pub(crate) mod load_tests;
 mod pins;
 mod private_calls;
 pub(crate) use pins::SharedPin;
+mod profile_restore;
 mod protocol;
+pub(crate) use profile_restore::ProfilePolicies;
 mod recent_messages;
 mod runtime;
 mod stream_viewers;
