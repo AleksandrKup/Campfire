@@ -54,8 +54,8 @@ impl Drop for Worker {
 #[test]
 #[ignore = "Continuous synthetic 4K NV12 across processes, including forced exit and real idle expiry"]
 fn continuous_shared_textures_survive_worker_exit() -> Result<()> {
-    crate::validate_ui_fixture_directory()?;
     if let Some(run) = std::env::var_os(RUN) {
+        crate::validate_ui_fixture_directory()?;
         let id = run.to_str().context("Invalid stream fixture id")?.parse()?;
         let result = run_codec(id, std::env::var_os(EXPECT_IDLE).is_some());
         if let Err(error) = &result {
@@ -63,16 +63,27 @@ fn continuous_shared_textures_survive_worker_exit() -> Result<()> {
         }
         return result;
     }
+    let mut stops = [Stop::Requested; 14];
+    stops[4] = Stop::Terminated;
+    stops[9] = Stop::Idle;
+    verify_sessions(&stops)
+}
+
+#[test]
+#[ignore = "Ten real idle expiries in one parent, followed by another complete 4K session"]
+fn repeated_stream_worker_idle_expiry_bounds_parent_handles() -> Result<()> {
+    let mut stops = [Stop::Requested; 13];
+    stops[2..12].fill(Stop::Idle);
+    verify_sessions(&stops)
+}
+
+fn verify_sessions(stops: &[Stop]) -> Result<()> {
+    crate::validate_ui_fixture_directory()?;
     // The input and output threads each own their immediate D3D11 context.
     let input_device = hardware_device()?;
     let output_device = hardware_device()?;
     let mut counts = Vec::new();
-    for round in 0..14 {
-        let stop = match round {
-            4 => Stop::Terminated,
-            9 => Stop::Idle,
-            _ => Stop::Requested,
-        };
+    for (round, &stop) in stops.iter().enumerate() {
         let verified = if stop == Stop::Terminated {
             FRAMES / 2
         } else {
