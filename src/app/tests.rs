@@ -493,12 +493,20 @@ fn readable_setting_names_preserve_existing_profile_keys() {
 }
 
 #[test]
-fn screen_bitrate_defaults_and_legacy_choices_round_trip() {
+fn manual_screen_bitrate_requires_an_explicit_choice() {
     assert_eq!(Settings::default().screen_bitrate_limit(), None);
     for (profile, expected) in [
         (serde_json::json!({}), None),
         (serde_json::json!({"screen_mbps":40}), None),
-        (serde_json::json!({"screen_mbps":63}), Some(63)),
+        (serde_json::json!({"screen_mbps":63}), None),
+        (
+            serde_json::json!({"screen_mbps":63, "screen_automatic_bitrate":null}),
+            None,
+        ),
+        (
+            serde_json::json!({"screen_mbps":63, "screen_automatic_bitrate":false}),
+            Some(63),
+        ),
         (
             serde_json::json!({"screen_mbps":40, "screen_automatic_bitrate":false}),
             Some(40),
@@ -508,7 +516,9 @@ fn screen_bitrate_defaults_and_legacy_choices_round_trip() {
             None,
         ),
     ] {
+        let manual_mbps = profile["screen_mbps"].as_u64().unwrap_or(40);
         let settings: Settings = serde_json::from_value(profile).unwrap();
+        assert_eq!(u64::from(settings.screen_megabits_per_second), manual_mbps);
         assert_eq!(settings.screen_bitrate_limit(), expected);
         let restored: Settings =
             serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
