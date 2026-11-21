@@ -19,6 +19,7 @@ struct Trace {
     active: AtomicBool,
     events: Mutex<Vec<Event>>,
     dropped: AtomicU64,
+    next_route: AtomicU64,
 }
 
 #[derive(Clone, Copy)]
@@ -27,9 +28,13 @@ struct Event {
     session: u64,
     sequence: u64,
     stage: &'static str,
+    route: Option<TraceRoute>,
 }
 
 pub(crate) struct Recording(PathBuf);
+
+#[derive(Clone, Copy)]
+pub(crate) struct TraceRoute(u64);
 
 pub(crate) fn start(paths: &DataPaths) -> io::Result<Option<Recording>> {
     if std::env::var("CAMPFIRE_TEST_VOICE_TIMING").as_deref() != Ok("1") {
@@ -43,28 +48,42 @@ pub(crate) fn start(paths: &DataPaths) -> io::Result<Option<Recording>> {
             active: AtomicBool::new(true),
             events: Mutex::new(Vec::with_capacity(MAX_EVENTS)),
             dropped: AtomicU64::new(0),
+            next_route: AtomicU64::new(1),
         })
         .map_err(|_| io::Error::other("Voice timing was already initialized"))?;
     Ok(Some(Recording(directory.join("voice-packet-timing.csv"))))
 }
 
-pub(crate) fn record(header: VoiceHeader, stage: &'static str) {
-    let Some(trace) = TRACE
+fn active_trace() -> Option<&'static Trace> {
+    TRACE
         .get()
         .filter(|trace| trace.active.load(Ordering::Relaxed))
-    else {
-        return;
-    };
-    trace.record(header, stage);
+}
+
+pub(crate) fn allocate_route() -> Option<TraceRoute> {
+    active_trace().map(|trace| TraceRoute(trace.next_route.fetch_add(1, Ordering::Relaxed)))
+}
+
+pub(crate) fn record(header: VoiceHeader, stage: &'static str) {
+    if let Some(trace) = active_trace() {
+        trace.record(header, stage, None);
+    }
+}
+
+pub(crate) fn record_route(header: VoiceHeader, stage: &'static str, route: TraceRoute) {
+    if let Some(trace) = active_trace() {
+        trace.record(header, stage, Some(route));
+    }
 }
 
 impl Trace {
-    fn record(&self, header: VoiceHeader, stage: &'static str) {
+    fn record(&self, header: VoiceHeader, stage: &'static str, route: Option<TraceRoute>) {
         let event = Event {
             elapsed_us: self.started.elapsed().as_micros(),
             session: header.session,
             sequence: header.sequence,
             stage,
+            route,
         };
         // Never block the device callback or the network task for diagnostics.
         if let Ok(mut events) = self.events.try_lock()
@@ -79,16 +98,20 @@ impl Trace {
 
 fn write_events(mut writer: impl Write, events: &[Event], dropped: u64) -> io::Result<()> {
     writeln!(writer, "# dropped_trace_events={dropped}")?;
-    writeln!(writer, "elapsed_us,stream,sequence,stage")?;
+    writeln!(writer, "elapsed_us,stream,sequence,stage,route")?;
     let mut streams = HashMap::new();
     for event in events {
         let next = streams.len() + 1;
         let stream = streams.entry(event.session).or_insert(next);
-        writeln!(
+        write!(
             writer,
-            "{},{stream},{},{}",
+            "{},{stream},{},{},",
             event.elapsed_us, event.sequence, event.stage
         )?;
+        if let Some(route) = event.route {
+            write!(writer, "{}", route.0)?;
+        }
+        writeln!(writer)?;
     }
     Ok(())
 }
@@ -115,25 +138,49 @@ fn timing_export_replaces_session_ids_and_reports_incomplete_traces() {
             session: 98_765_432,
             sequence: 7,
             stage: "network",
+            route: None,
         },
         Event {
             elapsed_us: 20,
             session: 98_765_432,
             sequence: 7,
-            stage: "receive",
+            stage: "dequeued",
+            route: None,
+        },
+        Event {
+            elapsed_us: 24,
+            session: 98_765_432,
+            sequence: 7,
+            stage: "send_ok",
+            route: Some(TraceRoute(1)),
+        },
+        Event {
+            elapsed_us: 25,
+            session: 98_765_432,
+            sequence: 7,
+            stage: "send_error",
+            route: Some(TraceRoute(2)),
         },
         Event {
             elapsed_us: 30,
             session: 12_345_678,
             sequence: 2,
             stage: "played",
+            route: None,
+        },
+        Event {
+            elapsed_us: 35,
+            session: 98_765_432,
+            sequence: 8,
+            stage: "send_ok",
+            route: Some(TraceRoute(1)),
         },
     ];
     let mut output = Vec::new();
     write_events(&mut output, &events, 3).unwrap();
     assert_eq!(
         String::from_utf8(output).unwrap(),
-        "# dropped_trace_events=3\nelapsed_us,stream,sequence,stage\n10,1,7,network\n20,1,7,receive\n30,2,2,played\n"
+        "# dropped_trace_events=3\nelapsed_us,stream,sequence,stage,route\n10,1,7,network,\n20,1,7,dequeued,\n24,1,7,send_ok,1\n25,1,7,send_error,2\n30,2,2,played,\n35,1,8,send_ok,1\n"
     );
 }
 
@@ -144,21 +191,22 @@ fn busy_or_full_trace_does_not_block_audio_and_reports_its_own_losses() {
         active: AtomicBool::new(true),
         events: Mutex::new(Vec::with_capacity(MAX_EVENTS)),
         dropped: AtomicU64::new(0),
+        next_route: AtomicU64::new(1),
     };
     let header = VoiceHeader {
         session: 42,
         sequence: 7,
     };
     let busy = trace.events.lock().unwrap();
-    trace.record(header, "network");
+    trace.record(header, "network", None);
     assert_eq!(trace.dropped.load(Ordering::Relaxed), 1);
     drop(busy);
-    trace.record(header, "network");
+    trace.record(header, "network", None);
     let mut events = trace.events.lock().unwrap();
     let event = events[0];
     events.resize(MAX_EVENTS, event);
     drop(events);
-    trace.record(header, "played");
+    trace.record(header, "played", None);
     assert_eq!(trace.events.lock().unwrap().len(), MAX_EVENTS);
     assert_eq!(trace.dropped.load(Ordering::Relaxed), 2);
 }
