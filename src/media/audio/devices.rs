@@ -20,6 +20,7 @@ impl PreparedOutput {
     pub(super) fn prepare(
         output_id: &str,
         mixer: Mixer,
+        voice_inbox: super::voice_inbox::VoiceInbox,
         deafened: Arc<AtomicBool>,
         echo_reference: Arc<EchoReference>,
         error_sender: &std::sync::mpsc::Sender<String>,
@@ -37,6 +38,8 @@ impl PreparedOutput {
         let mut playback = OutputMixer {
             enabled: enabled.clone(),
             mixer: mixer.clone(),
+            voice_inbox,
+            pending_voice_batch: Default::default(),
             deafened: deafened.clone(),
             output_rate: config.sample_rate(),
             channels: config.channels() as usize,

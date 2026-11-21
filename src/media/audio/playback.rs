@@ -128,6 +128,8 @@ pub(super) fn set_notification_gains(
 pub(super) struct OutputMixer {
     pub(super) enabled: Arc<AtomicBool>,
     pub(super) mixer: Mixer,
+    pub(super) voice_inbox: super::voice_inbox::VoiceInbox,
+    pub(super) pending_voice_batch: VecDeque<super::voice_inbox::ReceivedVoice>,
     pub(super) deafened: Arc<AtomicBool>,
     pub(super) output_rate: u32,
     pub(super) channels: usize,
@@ -159,6 +161,8 @@ impl OutputMixer {
             return;
         };
         let deafened = self.deafened.load(Ordering::Relaxed);
+        self.voice_inbox
+            .drain(&mut voices, &mut self.pending_voice_batch, deafened);
         let now = std::time::Instant::now();
         for frame in data.chunks_exact_mut(self.channels) {
             let mut mixed = [0.0f32; 2];
@@ -213,31 +217,7 @@ impl Audio {
         if self.deafened.load(Ordering::Relaxed) {
             return;
         }
-        let Some((header, payload)) = voice_codec::parse_packet(packet) else {
-            return;
-        };
-        let Ok(mut mixer) = self.mixer.try_lock() else {
-            return;
-        };
-        let voice = mixer.entry(peer).or_default();
-        voice.set_gain(f32::from(volume_percent.min(200)) / 100.0);
-        if voice.gain == 0.0 || !voice.accepts_session(header.session) {
-            return;
-        }
-        if voice.voice_playback.is_none() {
-            let Ok(decoder) = voice_codec::VoiceDecoder::new() else {
-                return;
-            };
-            voice.voice_playback = Some(VoicePlayback {
-                buffer: Default::default(),
-                decoder,
-            });
-        }
-        if let Some(playback) = &mut voice.voice_playback {
-            playback
-                .buffer
-                .insert(header.sequence, payload, std::time::Instant::now());
-        }
+        self.voice_inbox.receive(peer, packet, volume_percent);
     }
     pub fn receive_system(&self, peer: &str, bytes: &[u8]) {
         if bytes.len() != 980 || &bytes[..4] != b"CFA2" || self.deafened.load(Ordering::Relaxed) {
@@ -261,17 +241,20 @@ impl Audio {
     }
     fn set_channel_volume(&self, key: &str, volume: f32) {
         if let Ok(mut mixer) = self.mixer.lock() {
+            self.voice_inbox.remove_peer(key);
             let voice = mixer.entry(key.to_owned()).or_default();
             voice.set_gain(volume);
         }
     }
     pub fn remove_peer(&self, peer: &str) {
         if let Ok(mut mixer) = self.mixer.lock() {
+            self.voice_inbox.remove_peer(peer);
             mixer.remove(peer);
             mixer.remove(&format!("screen:{peer}"));
         }
     }
     pub fn clear_voice_playback(&self) {
+        self.voice_inbox.reset();
         if let Ok(mut mixer) = self.mixer.lock() {
             reset_voice_channels(&mut mixer);
         }
