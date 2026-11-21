@@ -278,6 +278,79 @@ fn startup_bitrate(manual_limit_bps: Option<u64>, feedback: VideoEgressFeedback)
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Requires Windows hardware H.264 encoder and decoder; synthetic frames only"]
+    fn manual_headroom_is_applied_to_a_running_hardware_4k_encoder() -> anyhow::Result<()> {
+        use crate::media::video::{EncodedVideoPacket, VideoDecoder};
+        use moq_video::{Frame, I420, Size, Surface};
+
+        let feedback = VideoEgressFeedback {
+            viewers: 1,
+            ..Default::default()
+        };
+        let statistics = StreamStatistics::default();
+        let mut adaptive = AdaptiveBitrate::new(Some(40), Instant::now() - SAMPLE_PERIOD, feedback);
+        let mut encoder = VideoEncoder::new(3840, 2160, 60, STARTUP_BITS_PER_SECOND)?;
+        adaptive.record_encoder_bitrate(&statistics, STARTUP_BITS_PER_SECOND);
+        let size = Size::new(3840, 2160);
+        let mut pixels = vec![128; I420::len(size)?];
+        for (position, pixel) in pixels[..3840 * 2160].iter_mut().enumerate() {
+            *pixel = ((position / 3840 + position % 3840) % 200 + 16) as u8;
+        }
+        let mut frame = Frame::new(
+            Surface::I420(I420::new(size, pixels)?),
+            moq_net::Timestamp::from_micros(0)?,
+        );
+        let mut packets = Vec::new();
+        for index in 0..24 {
+            if index == 12 {
+                adaptive.adjust_encoder(
+                    &mut encoder,
+                    &statistics,
+                    VideoEgressFeedback {
+                        delay_samples: 1,
+                        bandwidth_estimate_bps: Some(2_000_000),
+                        ..feedback
+                    },
+                    |_| {
+                        anyhow::bail!("manual hardware reduction must apply to the running session")
+                    },
+                )?;
+                assert_eq!(
+                    statistics.target_bits_per_second.load(Ordering::Relaxed),
+                    1_600_000
+                );
+                assert!(adaptive.can_adjust);
+                assert!(
+                    !statistics
+                        .bitrate_adjustment_unavailable
+                        .load(Ordering::Relaxed)
+                );
+            }
+            frame.timestamp = moq_net::Timestamp::from_micros(index * 1_000_000 / 60)?;
+            packets.extend(encoder.encode(&frame)?);
+        }
+        packets.extend(encoder.flush()?);
+        let mut decoder = VideoDecoder::new();
+        let mut session = None;
+        let mut decoded = 0;
+        for bytes in packets {
+            let packet = EncodedVideoPacket::parse(bytes.clone())?;
+            assert_eq!((packet.width, packet.height), (3840, 2160));
+            assert_eq!(*session.get_or_insert(packet.session), packet.session);
+            for frame in decoder.decode(bytes)? {
+                assert_eq!(frame.size(), size);
+                decoded += 1;
+            }
+        }
+        assert!(decoded >= 22, "only {decoded}/24 synthetic frames decoded");
+        println!(
+            "hardware manual headroom: 2500000 -> 1600000 bps accepted live; {decoded}/24 decoded at 3840x2160 in one session; no realtime throughput guarantee"
+        );
+        Ok(())
+    }
+
     #[test]
     fn manual_limit_reduces_from_the_actual_load_when_a_static_scene_is_congested() {
         let start = Instant::now();
