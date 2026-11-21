@@ -78,6 +78,7 @@ enum Scenario {
     VoiceOnly,
     FixedVideo,
     AdaptiveVideo,
+    AutomaticVideo,
 }
 
 #[derive(Serialize)]
@@ -255,15 +256,15 @@ async fn send_video(
     clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let fixed_bitrate = u64::from(config.maximum_video_mbps) * 1_000_000 / config.viewers as u64;
     let mut adaptive = AdaptiveBitrate::new(
-        config.maximum_video_mbps,
+        (!matches!(scenario, Scenario::AutomaticVideo)).then_some(config.maximum_video_mbps),
         Instant::now(),
         pressure.feedback(),
     );
     let mut bitrate = fixed_bitrate;
     for sequence in 0..config.duration_seconds * VIDEO_FPS {
         clock.tick().await;
-        if matches!(scenario, Scenario::AdaptiveVideo) {
-            bitrate = adaptive.update_target(Instant::now(), pressure.feedback());
+        if matches!(scenario, Scenario::AdaptiveVideo | Scenario::AutomaticVideo) {
+            bitrate = adaptive.update_target(Instant::now(), pressure.feedback(), bitrate);
         }
         let keyframe = sequence % (VIDEO_FPS / 2) == 0;
         let mut payload = vec![0x42; (bitrate / (8 * VIDEO_FPS)).max(4) as usize];
@@ -367,6 +368,7 @@ async fn impaired_voice_video() -> Result<()> {
         Scenario::VoiceOnly,
         Scenario::FixedVideo,
         Scenario::AdaptiveVideo,
+        Scenario::AutomaticVideo,
     ] {
         let report = timeout(scenario_budget, run_scenario(config, scenario))
             .await

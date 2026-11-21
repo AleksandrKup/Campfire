@@ -34,7 +34,19 @@ fn connect_to_member(
         let id = address.id.to_string();
         let lifetime = Duration::from_secs(140);
         let result = tokio::time::timeout(lifetime, async {
-            let connection = transport::connect(&endpoint, address).await?;
+            #[cfg(test)]
+            let observation = super::fixture_activity::handshakes::Attempt::start(true);
+            let transport = transport::connect(&endpoint, address).await;
+            #[cfg(test)]
+            if let Some(observation) = observation {
+                observation.finish(
+                    transport
+                        .as_ref()
+                        .err()
+                        .map(super::fixture_activity::handshakes::outgoing),
+                );
+            }
+            let connection = transport?;
             establish_attempt(
                 connection,
                 true,

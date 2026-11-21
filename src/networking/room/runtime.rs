@@ -258,6 +258,8 @@ pub(super) async fn run_room_service(
     channels: RoomChannels,
 ) -> Result<()> {
     let RoomChannels {
+        #[cfg(test)]
+        fixture_listen_only,
         private_call_members,
         mut commands,
         mut contact_address,
@@ -348,6 +350,14 @@ pub(super) async fn run_room_service(
     let mut connection_samplers =
         BTreeMap::<String, crate::networking::connection_status::ConnectionSampler>::new();
     let mut connecting = PendingConnections::default();
+    #[cfg(test)]
+    {
+        connecting.fixture_listen_only = fixture_listen_only;
+    }
+    #[cfg(test)]
+    let mut fixture_incoming = 0u64;
+    #[cfg(test)]
+    let mut fixture_last_incoming = None;
     let mut rejected = HashSet::new();
     let mut recent_messages = super::recent_messages::RecentMessages::default();
     let registry = crate::networking::files::Registry::default();
@@ -809,10 +819,15 @@ pub(super) async fn run_room_service(
                 }
                 #[cfg(test)]
                 Some(Command::InspectFixtureConnections(reply)) => {
-                    let _ = reply.send(format!(
-                        "members={}, approvals={}, outgoing={:?}",
-                        peers.len() + 1, pending_admissions.len(), connecting.fixture_phases()
-                    ));
+                    let _ = reply.send(super::fixture_activity::FixtureSnapshot {
+                        runtime_id: tokio::runtime::Handle::current().id(),
+                        phase: format!("members={}, approvals={}, outgoing={:?}",
+                            peers.len() + 1, pending_admissions.len(), connecting.fixture_phases()),
+                        socket: super::fixture_activity::SocketActivity::read(&endpoint),
+                        incoming: fixture_incoming,
+                        last_incoming:fixture_last_incoming.clone(),
+                        bound_sockets: endpoint.bound_sockets(),
+                    });
                 }
                 Some(Command::NetworkChanged) => {
                     connecting.cancel_all();
@@ -824,13 +839,29 @@ pub(super) async fn run_room_service(
                 Some(Command::Stop) | None => break,
             },
             Some(incoming_connection) = endpoint.accept() => {
+                #[cfg(test)]
+                let fixture_sample = {
+                    fixture_incoming += 1;
+                    let sample = super::fixture_activity::IncomingSample::new(&incoming_connection);
+                    fixture_last_incoming = Some(sample.clone());
+                    sample
+                };
                 let hello = super::connections::Handshake { member: own.clone() };
                 let sender = internal.clone();
                 let admission = admission.clone();
                 tokio::spawn(async move {
                     let lifetime = Duration::from_secs(140);
                     match tokio::time::timeout(lifetime, async {
-                        let connection = incoming_connection.await?;
+                        #[cfg(test)]
+                        let observation = super::fixture_activity::handshakes::Attempt::start(false);
+                        let handshake = incoming_connection.await;
+                        #[cfg(test)]
+                        if let Some(observation) = observation {
+                            observation.finish(handshake.as_ref().err().map(super::fixture_activity::handshakes::incoming));
+                        }
+                        #[cfg(test)]
+                        fixture_sample.handshake(handshake.is_ok());
+                        let connection = handshake?;
                         establish_connection(connection, false, hello, sender.clone(), admission).await
                     })
                     .await

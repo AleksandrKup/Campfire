@@ -196,10 +196,21 @@ impl Campfire {
                     "60 кадров/с",
                 );
             });
-            interface.add(
-                egui::Slider::new(&mut self.settings.screen_megabits_per_second, 5..=100)
-                    .text("Видеобитрейт суммарно, Мбит/с"),
-            );
+            let mut automatic = self.settings.screen_bitrate_limit().is_none();
+            if interface
+                .checkbox(&mut automatic, "Подбирать видеобитрейт автоматически")
+                .changed()
+            {
+                self.settings.screen_automatic_bitrate = Some(automatic);
+            }
+            if automatic {
+                interface.small("Битрейт зависит от нагрузки на сеть и числа зрителей.");
+            } else {
+                interface.add(
+                    egui::Slider::new(&mut self.settings.screen_megabits_per_second, 5..=100)
+                        .text("Суммарный лимит, Мбит/с"),
+                );
+            }
             interface.checkbox(
                 &mut self.settings.share_audio,
                 "Передавать звук демонстрации",

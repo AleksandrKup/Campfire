@@ -30,6 +30,8 @@ mod discovery;
 #[cfg(test)]
 mod discovery_tests;
 #[cfg(test)]
+mod fixture_activity;
+#[cfg(test)]
 mod invitation_tests;
 mod invitations;
 #[cfg(test)]
@@ -64,7 +66,7 @@ pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
 pub enum Command {
     NetworkChanged,
     #[cfg(test)]
-    InspectFixtureConnections(std::sync::mpsc::Sender<String>),
+    InspectFixtureConnections(std::sync::mpsc::Sender<fixture_activity::FixtureSnapshot>),
     #[cfg(test)]
     DisconnectFixturePeer {
         peer: String,
@@ -301,6 +303,8 @@ enum InternalRoomEvent {
     },
 }
 struct RoomChannels {
+    #[cfg(test)]
+    fixture_listen_only: bool,
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
     commands: mpsc::Receiver<Command>,
     contact_address: tokio::sync::watch::Receiver<Option<EndpointAddr>>,
@@ -321,7 +325,15 @@ pub fn start(
     invite: Option<Invite>,
     mode: impl Into<crate::networking::mode::EndpointMode>,
 ) -> RoomHandle {
-    start_with_private_members(settings, name, invite, mode.into(), None)
+    start_with_private_members(
+        settings,
+        name,
+        invite,
+        mode.into(),
+        None,
+        #[cfg(test)]
+        false,
+    )
 }
 
 pub(crate) fn start_private_call(
@@ -330,7 +342,15 @@ pub(crate) fn start_private_call(
     members: std::collections::BTreeSet<iroh::PublicKey>,
     mode: impl Into<crate::networking::mode::EndpointMode>,
 ) -> RoomHandle {
-    start_with_private_members(settings, name, None, mode.into(), Some(members))
+    start_with_private_members(
+        settings,
+        name,
+        None,
+        mode.into(),
+        Some(members),
+        #[cfg(test)]
+        false,
+    )
 }
 
 fn start_with_private_members(
@@ -339,6 +359,7 @@ fn start_with_private_members(
     invite: Option<Invite>,
     mode: crate::networking::mode::EndpointMode,
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
+    #[cfg(test)] fixture_listen_only: bool,
 ) -> RoomHandle {
     #[cfg(test)]
     let (stop_confirmation, stopped) = standard_channel::channel();
@@ -369,6 +390,8 @@ fn start_with_private_members(
                 invite,
                 mode,
                 RoomChannels {
+                    #[cfg(test)]
+                    fixture_listen_only,
                     private_call_members,
                     commands: receiver,
                     contact_address: contact_updates,

@@ -1,5 +1,10 @@
 use super::admission_tests::{approve, members, ready};
 mod rebind_control;
+mod return_destinations;
+mod return_transmits;
+mod reverse_tuple;
+mod strict_udp;
+use super::fixture_activity::{FixtureSnapshot, SocketActivity};
 use super::tests::event_matching;
 use super::{Command, Event, Invite, RoomHandle};
 use crate::networking::mode::NetworkMode;
@@ -471,6 +476,25 @@ fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale_address() 
 }
 
 fn recover_returning_member(inspect_progress: bool) {
+    let observation = if inspect_progress {
+        RecoveryObservation::Progress
+    } else {
+        RecoveryObservation::Membership
+    };
+    run_guest_recovery(false, observation).unwrap();
+}
+
+#[derive(Clone, Copy)]
+enum RecoveryObservation<'a> {
+    Membership,
+    Progress,
+    IncomingTuple(&'a return_transmits::TransmitTrace),
+}
+
+fn run_guest_recovery(
+    listen_only: bool,
+    observation: RecoveryObservation<'_>,
+) -> Result<(), String> {
     let fixture = Fixture::new();
     let host = connect(&fixture.settings("unchanged-host"), "Host", None);
     let (invitation, host_id) = ready(&host);
@@ -493,14 +517,46 @@ fn recover_returning_member(inspect_progress: bool) {
     let mut obsolete = invitation.clone();
     obsolete.host =
         iroh::EndpointAddr::new(invitation.host.id).with_ip_addr(blackhole.local_addr().unwrap());
-    let guest = connect(&guest_settings, "Guest returned", Some(obsolete));
+    let guest = super::start_with_private_members(
+        guest_settings,
+        "Guest returned".into(),
+        Some(obsolete),
+        NetworkMode::LocalNetwork.into(),
+        None,
+        listen_only,
+    );
     assert_eq!(ready(&guest).1, guest_id);
     members(&guest, 1);
+    let baseline = (!matches!(observation, RecoveryObservation::Membership)).then(|| {
+        [&host, &guest].map(|handle| {
+            fixture_snapshot(handle, Duration::from_millis(500))
+                .ok()
+                .map(|snapshot| snapshot.socket)
+        })
+    });
+    let handshakes = match observation {
+        RecoveryObservation::IncomingTuple(trace) => trace.begin(&host, &guest),
+        _ => None,
+    };
     host.commands
         .blocking_send(Command::NetworkChanged)
         .unwrap();
-    if inspect_progress {
-        observe_recovery(&host, &guest);
+    let mut transmit_measurement = None;
+    if let Some(baseline) = baseline {
+        let probe = return_destinations::ObsoleteDestination::new(&blackhole, &invitation.host);
+        let outcome = observe_recovery(&host, &guest, baseline, probe, listen_only);
+        if let RecoveryObservation::IncomingTuple(trace) = observation {
+            transmit_measurement = Some(trace.report(&host, &guest, &invitation.host));
+        }
+        if let Err(reason) = outcome {
+            return reverse_tuple::finish(
+                host,
+                guest,
+                transmit_measurement,
+                handshakes.as_deref(),
+                Err(reason),
+            );
+        }
     } else {
         members(&host, 2);
         members(&guest, 2);
@@ -528,29 +584,39 @@ fn recover_returning_member(inspect_progress: bool) {
         assert_eq!(author, expected);
         assert_eq!(received, packet);
     }
-    stop(host);
-    stop(guest);
+    reverse_tuple::finish(
+        host,
+        guest,
+        transmit_measurement,
+        handshakes.as_deref(),
+        Ok(()),
+    )
 }
 
-fn fixture_snapshot(handle: &RoomHandle, timeout: Duration) -> String {
+fn fixture_snapshot(
+    handle: &RoomHandle,
+    timeout: Duration,
+) -> Result<FixtureSnapshot, &'static str> {
     let (reply, snapshot) = std::sync::mpsc::channel();
     if handle
         .commands
         .try_send(Command::InspectFixtureConnections(reply))
         .is_err()
     {
-        return "snapshot command unavailable".into();
+        return Err("snapshot command unavailable");
     }
     snapshot
         .recv_timeout(timeout)
-        .unwrap_or_else(|_| "actor snapshot timed out".into())
+        .map_err(|_| "actor snapshot timed out")
 }
 
 async fn await_guest_reply_phase(guest: &RoomHandle) -> anyhow::Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let snapshot = fixture_snapshot(guest, remaining.min(Duration::from_millis(500)));
+        let snapshot = fixture_snapshot(guest, remaining.min(Duration::from_millis(500)))
+            .map(|snapshot| snapshot.phase)
+            .unwrap_or_else(str::to_owned);
         if snapshot == "members=1, approvals=0, outgoing=[ReceiveHello]" {
             return Ok(());
         }
@@ -563,10 +629,18 @@ async fn await_guest_reply_phase(guest: &RoomHandle) -> anyhow::Result<()> {
     }
 }
 
-fn observe_recovery(host: &RoomHandle, guest: &RoomHandle) {
+fn observe_recovery(
+    host: &RoomHandle,
+    guest: &RoomHandle,
+    baseline: [Option<SocketActivity>; 2],
+    mut probe: return_destinations::ObsoleteDestination<'_>,
+    listen_only: bool,
+) -> Result<(), String> {
+    let mut incoming = [None; 2];
     let started = std::time::Instant::now();
     let mut connected = [false; 2];
     let mut previous = [String::new(), String::new()];
+    let mut traffic = [None; 2];
     while started.elapsed() < Duration::from_secs(15) {
         for (index, (role, handle)) in [("host", host), ("guest", guest)].into_iter().enumerate() {
             for event in handle.events.try_iter() {
@@ -578,24 +652,50 @@ fn observe_recovery(host: &RoomHandle, guest: &RoomHandle) {
                     _ => {}
                 }
             }
-            let snapshot = fixture_snapshot(handle, Duration::from_millis(500));
+            let snapshot = match fixture_snapshot(handle, Duration::from_millis(500)) {
+                Ok(snapshot) => {
+                    incoming[index] = Some(snapshot.incoming);
+                    if index == 0 {
+                        probe.observe_host(&snapshot.bound_sockets);
+                    } else {
+                        probe.observe_guest(&snapshot.bound_sockets, snapshot.socket.sent_v4);
+                    }
+                    traffic[index] = baseline[index].map(|start| snapshot.socket.since(start));
+                    snapshot.phase
+                }
+                Err(error) => {
+                    incoming[index] = None;
+                    probe.missing_snapshot(index);
+                    traffic[index] = None;
+                    error.into()
+                }
+            };
             if snapshot != previous[index] {
                 eprintln!(
-                    "recovery {}ms {role}: {snapshot}",
-                    started.elapsed().as_millis()
+                    "recovery {}ms {role}: {snapshot}, traffic={:?}",
+                    started.elapsed().as_millis(),
+                    traffic[index]
                 );
                 previous[index] = snapshot;
             }
         }
         if connected == [true, true] {
-            return;
+            eprintln!(
+                "recovered socket counters host={:?}, guest={:?}",
+                traffic[0], traffic[1]
+            );
+            eprintln!("return destinations {probe}, incoming_total={incoming:?}");
+            if listen_only && !probe.silent_guest_verified() {
+                return Err("Listening guest sent to obsolete destination or lacked a valid socket snapshot".into());
+            }
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    panic!(
-        "Recovery deadline: host [{}], guest [{}]",
+    Err(format!(
+        "Recovery deadline: host [{}], guest [{}], socket counters={traffic:?}, return destinations {probe}, incoming_total={incoming:?}",
         previous[0], previous[1]
-    );
+    ))
 }
 
 #[test]
@@ -605,6 +705,26 @@ fn repeated_creator_resume_reports_setup_phases() {
         eprintln!("recovery phase round {round}/24");
         recover_returning_member(true);
     }
+}
+
+#[test]
+#[ignore = "Compare the production guest dial with a listener-only guest during reverse recovery"]
+fn reverse_recovery_with_and_without_guest_dial() {
+    let mut failures = [0; 2];
+    for pair in 0..12 {
+        for listen_only in [pair % 2 == 1, pair % 2 == 0] {
+            eprintln!("recovery pair {} listen_only={listen_only}", pair + 1);
+            if let Err(reason) = run_guest_recovery(listen_only, RecoveryObservation::Progress) {
+                failures[usize::from(listen_only)] += 1;
+                eprintln!("pair {} listen_only={listen_only}: {reason}", pair + 1);
+            }
+        }
+    }
+    eprintln!(
+        "recovery failures normal={}/12 listen_only={}/12",
+        failures[0], failures[1]
+    );
+    assert_eq!(failures, [0, 0]);
 }
 
 #[test]

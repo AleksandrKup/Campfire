@@ -84,6 +84,7 @@ pub(crate) fn send_stream(
                     pressure.record_delay();
                 }
                 pressure.observe_path_rtt(now, statistics.rtt);
+                pressure.observe_bandwidth(now, statistics.bandwidth_estimate);
                 if loss.observe(now, statistics.sent_bytes, statistics.lost_bytes) {
                     pressure.record_loss();
                 }

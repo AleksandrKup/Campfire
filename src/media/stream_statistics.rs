@@ -95,6 +95,9 @@ impl StreamStatistics {
         self.bits_per_second
             .store(meter.bits_per_second, Ordering::Relaxed);
     }
+    pub(crate) fn measured_bits_per_second(&self) -> u64 {
+        self.bits_per_second.load(Ordering::Relaxed)
+    }
     pub fn record_packet(&self, length: usize) {
         self.bytes.fetch_add(length as u64, Ordering::Relaxed);
         self.record(0, length as u64);

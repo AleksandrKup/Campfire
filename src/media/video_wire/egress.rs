@@ -13,6 +13,8 @@ pub(crate) struct VideoEgressFeedback {
     pub(crate) delay_samples: u64,
     pub(crate) loss_samples: u64,
     pub(crate) high_latency_path_active: bool,
+    #[serde(default)]
+    pub(crate) bandwidth_estimate_bps: Option<u64>,
 }
 
 #[derive(Default)]
@@ -22,11 +24,16 @@ pub(crate) struct VideoSendPressure {
     delay_samples: AtomicU64,
     loss_samples: AtomicU64,
     last_high_latency: Mutex<Option<Instant>>,
+    // All viewers receive the same encoded stream. Use the lowest recent QUIC estimate.
+    bandwidth_sample: Mutex<Option<(Instant, u64)>>,
 }
 
 impl VideoSendPressure {
     pub(crate) fn update_from_client(&self, feedback: VideoEgressFeedback) {
         self.set_viewers(feedback.viewers);
+        *self.bandwidth_sample.lock().unwrap() = feedback
+            .bandwidth_estimate_bps
+            .map(|bps| (Instant::now(), bps));
         self.blocked_writes
             .store(feedback.blocked_writes, Ordering::Relaxed);
         self.delay_samples
@@ -48,6 +55,29 @@ impl VideoSendPressure {
             delay_samples: self.delay_samples.load(Ordering::Relaxed),
             loss_samples: self.loss_samples.load(Ordering::Relaxed),
             high_latency_path_active: self.high_latency_path_active(Instant::now()),
+            bandwidth_estimate_bps: self.recent_bandwidth(Instant::now()),
+        }
+    }
+
+    fn recent_bandwidth(&self, now: Instant) -> Option<u64> {
+        self.bandwidth_sample
+            .lock()
+            .unwrap()
+            .filter(|(start, _)| now.saturating_duration_since(*start) < PATH_ACTIVITY_WINDOW)
+            .map(|(_, bps)| bps)
+    }
+
+    pub(super) fn observe_bandwidth(&self, now: Instant, bps: Option<u64>) {
+        if let Some(rate) = bps.filter(|&rate| rate > 0) {
+            let mut sample = self.bandwidth_sample.lock().unwrap();
+            match sample.as_mut() {
+                Some((start, minimum))
+                    if now.saturating_duration_since(*start) < PATH_ACTIVITY_WINDOW =>
+                {
+                    *minimum = rate.min(*minimum)
+                }
+                _ => *sample = Some((now, rate)),
+            }
         }
     }
 
@@ -152,6 +182,25 @@ impl VideoPathLoss {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_recent_path_estimates_limit_the_shared_stream() {
+        let pressure = VideoSendPressure::default();
+        let now = Instant::now();
+        for bps in [Some(100_000_000), Some(30_000_000), None, Some(60_000_000)] {
+            pressure.observe_bandwidth(now, bps);
+        }
+        assert_eq!(pressure.recent_bandwidth(now), Some(30_000_000));
+        let capture = VideoSendPressure::default();
+        capture.update_from_client(pressure.feedback());
+        assert_eq!(capture.feedback().bandwidth_estimate_bps, Some(30_000_000));
+        assert_eq!(pressure.recent_bandwidth(now + PATH_ACTIVITY_WINDOW), None);
+        pressure.observe_bandwidth(now + PATH_ACTIVITY_WINDOW, Some(90_000_000));
+        assert_eq!(
+            pressure.recent_bandwidth(now + PATH_ACTIVITY_WINDOW),
+            Some(90_000_000)
+        );
+    }
 
     #[test]
     fn rising_rtt_reports_queue_pressure_without_waiting_for_a_blocked_write() {
