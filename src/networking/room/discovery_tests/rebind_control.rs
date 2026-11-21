@@ -93,7 +93,9 @@ async fn fresh_pairs_compare_network_change_after_guest_rebind() -> Result<()> {
     for pair in 1..=12 {
         for notify in [pair % 2 == 0, pair % 2 != 0] {
             let fixture = Fixture::new();
-            let host = bind(&fixture.settings("host"), &SecretKey::generate()).await?;
+            let host_settings = fixture.settings("host");
+            let host_identity = SecretKey::generate();
+            let host = bind(&host_settings, &host_identity).await?;
             let guest_settings = fixture.settings("guest");
             let identity = SecretKey::generate();
             let guest = bind(&guest_settings, &identity).await?;
@@ -139,13 +141,38 @@ async fn fresh_pairs_compare_network_change_after_guest_rebind() -> Result<()> {
             if notify {
                 host.network_change().await;
             }
-            let recovered = exchange(&host, &guest, saved).await;
-            guest.close().await;
-            host.close().await;
+            let recovered = exchange(&host, &guest, saved.clone()).await;
             if let Err(error) = recovered {
                 failures[usize::from(notify)] += 1;
                 eprintln!("fresh pair {pair} notify={notify}: {error}");
+                let retry = exchange(&host, &guest, saved.clone()).await;
+                let host_sockets = host.bound_sockets();
+                host.close().await;
+                drop(host);
+                match retry {
+                    Ok(_) => eprintln!("fresh pair {pair}: same-host retry succeeded"),
+                    Err(error) => {
+                        eprintln!("fresh pair {pair}: same-host retry: {error}");
+                        let reopened = bind(&host_settings, &host_identity).await?;
+                        let rebound = reopened.bound_sockets();
+                        ensure!(
+                            !host_sockets.is_empty()
+                                && host_sockets.len() == rebound.len()
+                                && host_sockets.iter().all(|socket| rebound.contains(socket)),
+                            "Host did not reopen its saved sockets"
+                        );
+                        let result = exchange(&reopened, &guest, saved).await;
+                        reopened.close().await;
+                        match result {
+                            Ok(_) => eprintln!("fresh pair {pair}: reopened host succeeded"),
+                            Err(error) => eprintln!("fresh pair {pair}: reopened host: {error}"),
+                        }
+                    }
+                }
+            } else {
+                host.close().await;
             }
+            guest.close().await;
         }
     }
     eprintln!(
@@ -161,6 +188,8 @@ async fn exchange(
     listener: &Endpoint,
     target: EndpointAddr,
 ) -> Result<Option<TransportAddr>> {
+    let before_dial = SocketActivity::read(initiator);
+    let before_accept = SocketActivity::read(listener);
     let mut phase = "transport";
     let mut dial_phase = "connect";
     let mut accept_phase = "await-incoming";
@@ -216,13 +245,77 @@ async fn exchange(
         result
     })
     .await;
-    match outcome {
-        Ok(Ok(observed)) => Ok(observed),
-        Ok(Err(_)) => bail!(
-            "Direct rebind control failed during {phase}, dial={dial_phase}, accept={accept_phase}"
-        ),
-        Err(_) => bail!(
-            "Direct rebind control timed out during {phase}, dial={dial_phase}, accept={accept_phase}"
-        ),
+    let failure = match outcome {
+        Ok(Ok(observed)) => return Ok(observed),
+        Ok(Err(_)) => "failed",
+        Err(_) => "timed out",
+    };
+    let caller = before_dial.delta(initiator);
+    let receiver = before_accept.delta(listener);
+    bail!(
+        "Direct rebind control {failure} during {phase}, dial={dial_phase}, accept={accept_phase}, caller={caller:?}, listener={receiver:?}"
+    )
+}
+
+#[derive(Debug)]
+struct SocketActivity {
+    sent_v4: u64,
+    sent_v6: u64,
+    received_v4: u64,
+    received_v6: u64,
+    link_changes: u64,
+}
+
+impl SocketActivity {
+    fn read(endpoint: &Endpoint) -> Self {
+        let socket = &endpoint.metrics().socket;
+        Self {
+            sent_v4: socket.send_ipv4.get(),
+            sent_v6: socket.send_ipv6.get(),
+            received_v4: socket.recv_data_ipv4.get(),
+            received_v6: socket.recv_data_ipv6.get(),
+            link_changes: socket.actor_link_change.get(),
+        }
     }
+
+    fn delta(&self, endpoint: &Endpoint) -> Self {
+        let end = Self::read(endpoint);
+        Self {
+            sent_v4: end.sent_v4.saturating_sub(self.sent_v4),
+            sent_v6: end.sent_v6.saturating_sub(self.sent_v6),
+            received_v4: end.received_v4.saturating_sub(self.received_v4),
+            received_v6: end.received_v6.saturating_sub(self.received_v6),
+            link_changes: end.link_changes.saturating_sub(self.link_changes),
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "Calibrate transport counters on two synthetic endpoints and a local silent UDP socket"]
+async fn silent_route_distinguishes_outgoing_bytes_from_listener_activity() -> Result<()> {
+    let caller = super::super::loopback_endpoint_builder()?
+        .alpns(vec![super::super::ALPN.to_vec()])
+        .bind()
+        .await?;
+    let listener = super::super::loopback_endpoint_builder()?
+        .alpns(vec![super::super::ALPN.to_vec()])
+        .bind()
+        .await?;
+    let silent = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    let target = EndpointAddr::new(listener.id()).with_ip_addr(silent.local_addr()?);
+    let before_caller = SocketActivity::read(&caller);
+    let before_listener = SocketActivity::read(&listener);
+    let error = exchange(&caller, &listener, target).await.unwrap_err();
+    eprintln!("silent route control: {error}");
+    let sent = before_caller.delta(&caller);
+    let received = before_listener.delta(&listener);
+    ensure!(sent.sent_v4 > 0 && received.received_v4 == 0 && received.received_v6 == 0);
+    let before_listener = SocketActivity::read(&listener);
+    let recovered = exchange(&caller, &listener, listener.addr()).await;
+    let received = before_listener.delta(&listener);
+    listener.close().await;
+    caller.close().await;
+    recovered?;
+    ensure!(received.received_v4 > 0 || received.received_v6 > 0);
+    Ok(())
 }
