@@ -573,7 +573,10 @@ fn encrypted_profile_restore_preserves_delegations_access_policy_and_windows_key
             .exists()
     );
     assert!(!conflict_target.join("Recovery").exists());
-    assert!(!crate::profile_import::apply_pending(&conflict_target).unwrap());
+    assert_eq!(
+        crate::profile_import::apply_pending(&conflict_target).unwrap(),
+        crate::profile_import::ImportOutcome::Idle
+    );
     assert_eq!(local.decision(organizer), Some(local_decision));
 
     // A local decision can also arrive between scheduling and the next launch.
@@ -582,10 +585,13 @@ fn encrypted_profile_restore_preserves_delegations_access_policy_and_windows_key
     let late = Delegations::load(&late_target, &invite).unwrap();
     late.set(&creator, organizer, "Local organizer", false)
         .unwrap();
-    assert!(crate::profile_import::apply_pending(&late_target).is_err());
+    assert!(matches!(
+        crate::profile_import::apply_pending(&late_target).unwrap(),
+        crate::profile_import::ImportOutcome::KeptCurrent(_)
+    ));
     assert!(
-        late_target
-            .join(crate::profile_import::PENDING_PROFILE)
+        !late_target
+            .join(crate::profile_import::SCHEDULED_PROFILE)
             .is_file()
     );
     assert!(!late_target.join("identity.key").exists());
@@ -602,7 +608,7 @@ fn encrypted_profile_restore_preserves_delegations_access_policy_and_windows_key
     profile_keys::set_enabled(&target, true).unwrap();
     let recovery = crate::profile_import::schedule(&target, &prepared).unwrap();
     assert!(
-        std::fs::read(target.join(crate::profile_import::PENDING_PROFILE))
+        std::fs::read(target.join(crate::profile_import::SCHEDULED_PROFILE))
             .unwrap()
             .starts_with(b"CampfireDPAPI\0")
     );
@@ -612,7 +618,10 @@ fn encrypted_profile_restore_preserves_delegations_access_policy_and_windows_key
             .unwrap(),
         [23; 32]
     );
-    assert!(crate::profile_import::apply_pending(&target).unwrap());
+    assert_eq!(
+        crate::profile_import::apply_pending(&target).unwrap(),
+        crate::profile_import::ImportOutcome::Restored
+    );
     assert!(profile_keys::enabled(&target).unwrap());
     assert_eq!(
         *profile_keys::read_key(&target, Identity::Room)
@@ -664,7 +673,10 @@ fn encrypted_profile_restore_preserves_delegations_access_policy_and_windows_key
             legacy.to_string().as_bytes(),
         )
         .unwrap();
-        assert!(crate::profile_import::apply_pending(&target).unwrap());
+        assert_eq!(
+            crate::profile_import::apply_pending(&target).unwrap(),
+            crate::profile_import::ImportOutcome::Restored
+        );
         assert_eq!(
             Delegations::load(&target, &invite)
                 .unwrap()

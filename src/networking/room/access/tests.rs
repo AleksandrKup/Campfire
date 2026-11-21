@@ -469,7 +469,10 @@ fn encrypted_profile_backup_keeps_signed_access_decisions_when_imported() {
     let target = directory.join("restored-profile");
     std::fs::create_dir_all(&target).unwrap();
     crate::profile_import::schedule(&target, &prepared).unwrap();
-    assert!(crate::profile_import::apply_pending(&target).unwrap());
+    assert_eq!(
+        crate::profile_import::apply_pending(&target).unwrap(),
+        crate::profile_import::ImportOutcome::Restored
+    );
     assert!(
         AccessStore::load(&target, &invitation)
             .unwrap()
@@ -486,7 +489,7 @@ fn encrypted_profile_backup_keeps_signed_access_decisions_when_imported() {
     std::fs::write(protected_target.join("identity.key"), previous_identity).unwrap();
     profile_keys::set_enabled(&protected_target, true).unwrap();
     let recovery = crate::profile_import::schedule(&protected_target, &prepared).unwrap();
-    let journal = protected_target.join(crate::profile_import::PENDING_PROFILE);
+    let journal = protected_target.join(crate::profile_import::SCHEDULED_PROFILE);
     assert!(
         std::fs::read(&journal)
             .unwrap()
@@ -503,7 +506,10 @@ fn encrypted_profile_backup_keeps_signed_access_decisions_when_imported() {
         previous_identity
     );
 
-    assert!(crate::profile_import::apply_pending(&protected_target).unwrap());
+    assert_eq!(
+        crate::profile_import::apply_pending(&protected_target).unwrap(),
+        crate::profile_import::ImportOutcome::Restored
+    );
     assert!(!journal.exists());
     assert!(profile_keys::enabled(&protected_target).unwrap());
     for (identity, expected) in [
