@@ -93,7 +93,7 @@ impl Campfire {
                                     .screen_frames_per_second,
                                 configured_megabits_per_second: self
                                     .settings
-                                    .screen_megabits_per_second,
+                                    .screen_bitrate_limit(),
                             },
                         );
                         self.diagnostic_report = Some(report.save(&self.paths.settings)?);

@@ -35,7 +35,8 @@ pub struct ShareQuality {
     pub encoder: crate::media::video::encoder_options::EncoderMode,
     pub resolution: ShareResolution,
     pub frames_per_second: u32,
-    pub megabits_per_second: u32,
+    #[serde(rename = "megabits_per_second")]
+    pub bitrate_limit_mbps: Option<u32>,
 }
 
 pub(super) fn fit_even_size(source: Size, bounds: Size) -> Size {

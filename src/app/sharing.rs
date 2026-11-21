@@ -208,7 +208,7 @@ impl Campfire {
                 encoder: self.settings.screen_encoder,
                 resolution: self.settings.screen_resolution,
                 frames_per_second: self.settings.screen_frames_per_second,
-                megabits_per_second: self.settings.screen_megabits_per_second,
+                bitrate_limit_mbps: self.settings.screen_bitrate_limit(),
             },
             handle.video_send_pressure.clone(),
             &self.encoder_workers,

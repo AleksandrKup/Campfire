@@ -125,7 +125,7 @@ impl Sharing {
                     config.source = source;
                     config.framerate = Some(moq_video::Rate::new(quality.frames_per_second, 1)?);
                     let mut adaptive = AdaptiveBitrate::new(
-                        quality.megabits_per_second,
+                        quality.bitrate_limit_mbps,
                         Instant::now(),
                         send_pressure.feedback(),
                     );
@@ -181,7 +181,16 @@ impl Sharing {
                                         active_encoder,
                                         &counters,
                                         send_pressure.feedback(),
-                                    );
+                                        |target| {
+                                            VideoEncoder::for_sharing(
+                                                &frame,
+                                                quality.frames_per_second,
+                                                target,
+                                                quality.encoder,
+                                                idle,
+                                            )
+                                        },
+                                    )?;
                                 }
                                 active_encoder.encode(&frame)?
                             } else {

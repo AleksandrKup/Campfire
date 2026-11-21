@@ -157,7 +157,10 @@ impl CaptureServer {
         feedback: VideoEgressFeedback,
     ) -> Result<Self> {
         anyhow::ensure!(
-            [30, 60].contains(&quality.frames_per_second) && quality.megabits_per_second > 0,
+            [30, 60].contains(&quality.frames_per_second)
+                && quality
+                    .bitrate_limit_mbps
+                    .is_none_or(|limit| (5..=100).contains(&limit)),
             "Неверное качество трансляции"
         );
         let source = match source {

@@ -493,6 +493,34 @@ fn readable_setting_names_preserve_existing_profile_keys() {
 }
 
 #[test]
+fn screen_bitrate_defaults_and_legacy_choices_round_trip() {
+    assert_eq!(Settings::default().screen_bitrate_limit(), None);
+    for (profile, expected) in [
+        (serde_json::json!({}), None),
+        (serde_json::json!({"screen_mbps":40}), None),
+        (serde_json::json!({"screen_mbps":63}), Some(63)),
+        (
+            serde_json::json!({"screen_mbps":40, "screen_automatic_bitrate":false}),
+            Some(40),
+        ),
+        (
+            serde_json::json!({"screen_mbps":63, "screen_automatic_bitrate":true}),
+            None,
+        ),
+    ] {
+        let settings: Settings = serde_json::from_value(profile).unwrap();
+        assert_eq!(settings.screen_bitrate_limit(), expected);
+        let restored: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(restored.screen_bitrate_limit(), expected);
+        assert_eq!(
+            restored.screen_megabits_per_second,
+            settings.screen_megabits_per_second
+        );
+    }
+}
+
+#[test]
 fn screen_resolution_is_saved_in_the_profile() {
     let settings = Settings {
         screen_resolution: super::ShareResolution::FullHd,

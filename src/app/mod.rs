@@ -126,6 +126,8 @@ pub(crate) struct Settings {
     screen_frames_per_second: u32,
     #[serde(rename = "screen_mbps")]
     screen_megabits_per_second: u32,
+    #[serde(default)]
+    screen_automatic_bitrate: Option<bool>,
     share_audio: bool,
     share_audio_source: crate::media::desktop_audio::SourceSelection,
     rooms: Vec<SavedRoom>,
@@ -149,6 +151,8 @@ pub(crate) struct Settings {
     read_markers: crate::read_markers::ReadMarkers,
     pinned_messages: crate::chat::pins::PinnedMessages,
 }
+const DEFAULT_MANUAL_SCREEN_MBPS: u32 = 40;
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -184,7 +188,8 @@ impl Default for Settings {
             screen_resolution: ShareResolution::default(),
             screen_encoder: crate::media::video::encoder_options::EncoderMode::default(),
             screen_frames_per_second: 60,
-            screen_megabits_per_second: 40,
+            screen_megabits_per_second: DEFAULT_MANUAL_SCREEN_MBPS,
+            screen_automatic_bitrate: Some(true),
             share_audio: true,
             share_audio_source: Default::default(),
             rooms: vec![],
@@ -211,6 +216,14 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    fn screen_bitrate_limit(&self) -> Option<u32> {
+        // Old profiles saved 40 even when the slider had never been touched.
+        let automatic = self
+            .screen_automatic_bitrate
+            .unwrap_or(self.screen_megabits_per_second == DEFAULT_MANUAL_SCREEN_MBPS);
+        (!automatic).then_some(self.screen_megabits_per_second)
+    }
+
     fn contact_profile(&self) -> crate::networking::contacts::Profile {
         let mut presence = self.profile_presence.normalized();
         presence.activity = None;
@@ -262,6 +275,7 @@ pub(crate) fn load_settings(
         },
     )?;
     loaded.value.schema_version = SETTINGS_SCHEMA_VERSION;
+    loaded.value.screen_automatic_bitrate = Some(loaded.value.screen_bitrate_limit().is_none());
     loaded.value.missed_calls.truncate();
     loaded.value.friends.retain(|friend| {
         !loaded
