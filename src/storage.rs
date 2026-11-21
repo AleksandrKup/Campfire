@@ -42,6 +42,11 @@ impl DataPaths {
             settings: root.join("Settings"),
             root,
         };
+        #[cfg(target_os = "linux")]
+        {
+            create_private_directory(&paths.root)?;
+            create_private_directory(&paths.settings)?;
+        }
         for path in [&paths.chats, &paths.files, &paths.settings] {
             fs::create_dir_all(path).map_err(|error| {
                 io::Error::new(error.kind(), format!("{}: {error}", path.display()))
@@ -49,6 +54,32 @@ impl DataPaths {
         }
         Ok(paths)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn create_private_directory(path: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    match fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+    {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || metadata.uid() != rustix::process::geteuid().as_raw() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Campfire требует собственную папку данных без символических ссылок",
+        ));
+    }
+    if metadata.mode() & 0o077 != 0 {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -109,10 +140,14 @@ pub(crate) fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> anyhow::
     use std::io::Write;
     let temporary = path.with_extension(format!("{}.tmp", crate::networking::room::random_id()));
     let result = (|| -> anyhow::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
         file.write_all(bytes)?;
         file.flush()?;
         file.sync_all()?;

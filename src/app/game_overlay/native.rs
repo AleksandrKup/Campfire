@@ -17,7 +17,7 @@ use windows::{
     core::BOOL,
 };
 
-pub(super) const TITLE: &str = "Campfire — игровой оверлей";
+use super::TITLE;
 const SUBCLASS_ID: usize = 0x43464f56;
 
 struct State {

@@ -161,6 +161,7 @@ fn renewing_admission_permissions_keeps_existing_permits_but_revocation_does_not
 }
 
 #[test]
+#[cfg(windows)]
 fn permission_commit_cannot_diverge_on_backup_or_authoritative_file_write_errors() {
     use std::os::windows::fs::OpenOptionsExt;
     let (directory, creator, invite, store, member) = fixture();
@@ -531,6 +532,7 @@ fn restoring_older_delegations_cannot_restore_revoked_power_and_tampering_is_ato
     std::fs::remove_dir_all(directory).unwrap();
 }
 #[test]
+#[cfg(windows)]
 fn encrypted_profile_restore_preserves_delegations_access_policy_and_windows_key_protection() {
     use crate::profile_keys::{self, Identity};
     let (directory, creator, invite, store, organizer) = fixture();

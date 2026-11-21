@@ -3,6 +3,13 @@ use crate::profile_presence::{PresenceMode, ProfilePresence};
 use eframe::egui;
 use std::time::Instant;
 
+fn choose_game_executable() -> Option<std::path::PathBuf> {
+    let dialog = rfd::FileDialog::new().set_title("Выбрать игру для показа активности");
+    #[cfg(windows)]
+    let dialog = dialog.add_filter("Программа", &["exe"]);
+    dialog.pick_file()
+}
+
 impl Campfire {
     pub(super) fn live_profile_presence(&self) -> ProfilePresence {
         let mut profile = self.settings.profile_presence.normalized();
@@ -36,17 +43,14 @@ impl Campfire {
                     &mut preferences.enabled,
                     "Показывать выбранную игру друзьям и в комнате",
                 );
-                interface.label("Передаётся только указанное имя, пока выбранный EXE запущен в этой сессии Windows. Путь, список процессов и заголовки окон не публикуются. «Невидимый» скрывает игру.");
+                interface.label("Передаётся только указанное имя, пока выбранная игра запущена в этой сессии. Путь, список процессов и заголовки окон не публикуются. «Невидимый» скрывает игру.");
                 if let Some(path) = &preferences.executable {
                     interface
                         .add(egui::Label::new(path.display().to_string()).truncate())
                         .on_hover_text(path.display().to_string());
                 }
-                if interface.button("Выбрать EXE игры…").clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .set_title("Выбрать игру для показа активности")
-                        .add_filter("Программа", &["exe"])
-                        .pick_file()
+                if interface.button("Выбрать файл игры…").clicked()
+                    && let Some(path) = choose_game_executable()
                 {
                     if path.to_str().is_some() {
                         preferences.name = crate::game_activity::normalize_name(

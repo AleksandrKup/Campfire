@@ -1,17 +1,17 @@
+#[cfg(windows)]
 mod dpapi;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
 
+use crate::platform_files::is_redirected;
 use anyhow::{Context, Result, ensure};
 use iroh::SecretKey;
 use std::{
     fs::{self, File},
     io::{self, Read},
-    os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Mutex,
 };
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 use zeroize::Zeroizing;
 
 const POLICY_FILE: &str = "key-protection.mode";
@@ -89,6 +89,7 @@ pub(crate) fn enabled(directory: &Path) -> Result<bool> {
     Ok(protection_state(directory)?.unwrap_or(false))
 }
 
+#[cfg(windows)]
 pub(crate) fn set_enabled(directory: &Path, enabled: bool) -> Result<()> {
     let _guard = lock_files()?;
     let rewrites = prepare_rewrites(directory, enabled)?;
@@ -133,7 +134,7 @@ fn infer_existing_protection(directory: &Path) -> Result<Option<bool>> {
         crate::profile_import::PENDING_PROFILE,
         crate::profile_import::SCHEDULED_PROFILE,
     ] {
-        let mut file = match File::open(directory.join(filename)) {
+        let mut file = match open_secret(&directory.join(filename)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
@@ -176,6 +177,16 @@ fn encode(bytes: &[u8], protected: bool) -> Result<Zeroizing<Vec<u8>>> {
     if !protected {
         return Ok(Zeroizing::new(bytes.to_vec()));
     }
+    seal_protected(bytes)
+}
+
+#[cfg(target_os = "linux")]
+fn seal_protected(_: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    anyhow::bail!("Для переноса ключей Windows используйте зашифрованную копию профиля")
+}
+
+#[cfg(windows)]
+fn seal_protected(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let ciphertext = dpapi::seal(bytes)?;
     let encoded_size = HEADER.len() + 1 + ciphertext.len();
     ensure!(
@@ -193,7 +204,7 @@ fn read_encoded(
     path: &Path,
     maximum_plaintext: usize,
 ) -> Result<Option<(Zeroizing<Vec<u8>>, bool)>> {
-    let file = match File::open(path) {
+    let file = match open_secret(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -211,7 +222,7 @@ fn read_encoded(
             envelope.first() == Some(&VERSION),
             "Неподдерживаемая версия защиты ключей"
         );
-        (dpapi::open(&envelope[1..])?, true)
+        (open_protected(&envelope[1..])?, true)
     } else {
         (bytes, false)
     };
@@ -220,6 +231,47 @@ fn read_encoded(
         "Файл закрытых данных слишком велик"
     );
     Ok(Some((plaintext, protected)))
+}
+
+#[cfg(windows)]
+fn open_protected(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    dpapi::open(bytes)
+}
+
+#[cfg(target_os = "linux")]
+fn open_protected(_: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    anyhow::bail!("Файл защищён учётной записью Windows. Восстановите зашифрованную копию профиля")
+}
+
+#[cfg(windows)]
+fn open_secret(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+#[cfg(target_os = "linux")]
+fn open_secret(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let file = File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.nlink() != 1
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Файл ключа должен принадлежать текущему пользователю",
+        ));
+    }
+    if metadata.mode() & 0o077 != 0 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
 }
 
 fn prepare_rewrites(directory: &Path, enabled: bool) -> Result<Vec<(PathBuf, Zeroizing<Vec<u8>>)>> {
@@ -260,7 +312,7 @@ fn prepare_rewrites(directory: &Path, enabled: bool) -> Result<Vec<(PathBuf, Zer
             Err(error) => return Err(error.into()),
         };
         ensure!(
-            metadata.is_file() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+            metadata.is_file() && !is_redirected(&metadata),
             "Файл ключей должен находиться в папке профиля"
         );
         if let Some((bytes, protected)) = read_encoded(&path, maximum).with_context(|| {
@@ -286,7 +338,7 @@ fn is_plain_directory(path: &Path) -> Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
     };
-    Ok(metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0)
+    Ok(metadata.is_dir() && !is_redirected(&metadata))
 }
 
 fn apply_rewrites(rewrites: Vec<(PathBuf, Zeroizing<Vec<u8>>)>) -> Result<()> {

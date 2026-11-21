@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
 
 pub(super) struct StreamWindow {

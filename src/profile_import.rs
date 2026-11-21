@@ -251,6 +251,7 @@ mod tests {
     use crate::storage::DataPaths;
 
     #[test]
+    #[cfg(windows)]
     fn restoring_a_portable_copy_preserves_enabled_windows_key_protection() -> Result<()> {
         let directory = DataPaths::initialize()?.settings.join(format!(
             "protected-import-{}",

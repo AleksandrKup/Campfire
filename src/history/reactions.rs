@@ -3,13 +3,13 @@ use crate::chat::{
     MessageKey,
     reactions::{ReactionBook, ReactionChange},
 };
+use crate::platform_files::is_redirected;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{BufReader, Read, Seek, SeekFrom, Write},
-    os::windows::fs::MetadataExt,
     sync::atomic::AtomicBool,
 };
 
@@ -47,10 +47,7 @@ impl HistoryStorage {
             Err(error) => return Err(error.into()),
         };
         ensure!(
-            metadata.is_dir()
-                && metadata.file_attributes()
-                    & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0
-                    == 0,
+            metadata.is_dir() && !is_redirected(&metadata),
             "Папка истории реакций не должна быть ссылкой или точкой перенаправления"
         );
         Ok(Some(Self {

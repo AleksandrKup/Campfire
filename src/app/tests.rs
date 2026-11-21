@@ -164,7 +164,6 @@ fn room_nicknames_survive_profile_reload_without_changing_global_name() {
 #[ignore = "Explicit synthetic call grid; no microphone, screen capture or room connection"]
 fn call_tile_layout_ui_fixture() -> anyhow::Result<()> {
     use eframe::egui;
-    use winit::platform::windows::EventLoopBuilderExtWindows;
     crate::validate_ui_fixture_directory()?;
     let paths = crate::storage::DataPaths::initialize()?;
     let profile_path = paths.settings.join("settings.json");
@@ -191,9 +190,7 @@ fn call_tile_layout_ui_fixture() -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Campfire — проверка плиток")
             .with_inner_size([1050.0, 700.0]),
-        event_loop_builder: Some(Box::new(|builder| {
-            builder.with_any_thread(true);
-        })),
+        event_loop_builder: Some(Box::new(crate::configure_test_event_loop)),
         ..Default::default()
     };
     eframe::run_native(
@@ -253,7 +250,6 @@ fn run_admission_fixture(require_new_invitation: bool) -> anyhow::Result<()> {
         },
         time::Duration,
     };
-    use winit::platform::windows::EventLoopBuilderExtWindows;
     crate::validate_ui_fixture_directory()?;
     let paths = crate::storage::DataPaths::initialize()?;
     let profile_path = paths.settings.join("settings.json");
@@ -355,9 +351,7 @@ fn run_admission_fixture(require_new_invitation: bool) -> anyhow::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Campfire — проверка допуска")
             .with_inner_size([1380.0, 900.0]),
-        event_loop_builder: Some(Box::new(|builder| {
-            builder.with_any_thread(true);
-        })),
+        event_loop_builder: Some(Box::new(crate::configure_test_event_loop)),
         ..Default::default()
     };
     let result = eframe::run_native(

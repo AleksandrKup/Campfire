@@ -8,7 +8,10 @@ use std::{
     sync::LazyLock,
 };
 
+#[cfg(windows)]
 const EMBEDDED: &str = include_str!("../assets/licenses/third-party.json");
+#[cfg(target_os = "linux")]
+const EMBEDDED: &str = include_str!("../assets/licenses/third-party-linux.json");
 mod changes;
 static CATALOG: LazyLock<Catalog> =
     LazyLock::new(|| serde_json::from_str(EMBEDDED).expect("Invalid bundled third-party notices"));
@@ -237,10 +240,15 @@ mod tests {
                 .iter()
                 .any(|notice| notice.path == "opus/COPYING")
         );
+        let reference_package = if cfg!(windows) {
+            "mslnk"
+        } else {
+            "ebml-iterable-specification"
+        };
         let shortcut = CATALOG
             .packages
             .iter()
-            .find(|package| package.name == "mslnk")
+            .find(|package| package.name == reference_package)
             .unwrap();
         assert!(shortcut.notices.is_empty());
         assert!(

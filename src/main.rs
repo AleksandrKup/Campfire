@@ -8,6 +8,10 @@ mod build_info;
 mod call_states;
 mod chat;
 mod chat_drafts;
+#[cfg(windows)]
+mod desktop_integration;
+#[cfg(target_os = "linux")]
+#[path = "desktop_integration/linux.rs"]
 mod desktop_integration;
 mod desktop_notifications;
 mod diagnostics;
@@ -24,6 +28,7 @@ mod networking;
 mod notification_sounds;
 #[cfg(test)]
 mod parser_mutations;
+mod platform_files;
 mod portable_update;
 #[cfg(test)]
 mod process_resources;
@@ -40,10 +45,17 @@ mod talk_shortcut;
 mod third_party_notices;
 mod ui;
 mod voice_channels;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod voice_probe;
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == "--build-info")
+    {
+        println!("{}", build_info::MANIFEST);
+        return;
+    }
     if media::codec_process::is_worker() {
         std::process::exit(if media::codec_process::serve().is_ok() {
             0
@@ -108,13 +120,9 @@ fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
         ..Default::default()
     };
     #[cfg(test)]
-    let options = {
-        use winit::platform::windows::EventLoopBuilderExtWindows;
-        let mut options = options;
-        options.event_loop_builder = Some(Box::new(|builder| {
-            builder.with_any_thread(true);
-        }));
-        options
+    let options = eframe::NativeOptions {
+        event_loop_builder: Some(Box::new(configure_test_event_loop)),
+        ..options
     };
     eframe::run_native(
         "Campfire",
@@ -129,6 +137,21 @@ fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
         }),
     )
     .map_err(|error| anyhow::anyhow!("Не удалось открыть окно: {error}"))
+}
+
+#[cfg(test)]
+fn configure_test_event_loop(builder: &mut winit::event_loop::EventLoopBuilder<eframe::UserEvent>) {
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        builder.with_any_thread(true);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::{wayland::EventLoopBuilderExtWayland, x11::EventLoopBuilderExtX11};
+        EventLoopBuilderExtX11::with_any_thread(builder, true);
+        EventLoopBuilderExtWayland::with_any_thread(builder, true);
+    }
 }
 
 #[cfg(test)]

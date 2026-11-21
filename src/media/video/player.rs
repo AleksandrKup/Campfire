@@ -11,11 +11,14 @@ use std::{
 };
 
 use super::DecodedVideoFrame;
-use crate::media::codec_process::{Control, PresentationDevices, RemoteDecoder};
+#[cfg(windows)]
+use crate::media::codec_process::PresentationDevices;
+use crate::media::codec_process::{Control, RemoteDecoder};
 
 #[derive(Default)]
 pub(crate) struct PlayerWorkers {
     threads: Arc<CodecWorkers<()>>,
+    #[cfg(windows)]
     presentation_devices: Arc<PresentationDevices>,
 }
 
@@ -51,6 +54,7 @@ impl Player {
         let stop_requested = stopped.clone();
         let process = Control::default();
         let control = process.clone();
+        #[cfg(windows)]
         let presentation_devices = workers.presentation_devices.clone();
         let task = workers.threads.start(move |_| {
             let mut decoder = None;
@@ -87,6 +91,7 @@ impl Player {
                         }
                         decoder = Some(RemoteDecoder::start(
                             &control,
+                            #[cfg(windows)]
                             presentation_devices.clone(),
                         )?);
                     }
@@ -139,7 +144,7 @@ impl Player {
             task: Some(task),
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn interrupt_decoder_fixture(&self) {
         self.process.interrupt_fixture();
     }

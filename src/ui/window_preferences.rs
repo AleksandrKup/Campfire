@@ -1,9 +1,11 @@
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::{HWND, RECT},
     UI::WindowsAndMessaging::{
@@ -72,6 +74,7 @@ impl WindowPreferences {
     pub fn take_notice(&mut self) -> Option<String> {
         self.recovery_notice.take()
     }
+    #[cfg(windows)]
     pub fn restore(&self, window: &impl HasWindowHandle) {
         let (Some(geometry), Some(handle)) = (&self.geometry, native_handle(window)) else {
             return;
@@ -105,12 +108,23 @@ impl WindowPreferences {
     /// Synchronize the saved mode with egui's viewport after native placement.
     pub fn restore_mode(&mut self, context: &eframe::egui::Context) -> bool {
         if let Some(maximized) = self.pending_mode.take() {
+            #[cfg(target_os = "linux")]
+            if let Some(geometry) = &self.geometry {
+                let [left, top, right, bottom] = geometry.normal_bounds;
+                context.send_viewport_cmd(eframe::egui::ViewportCommand::OuterPosition(
+                    eframe::egui::pos2(left as f32, top as f32),
+                ));
+                context.send_viewport_cmd(eframe::egui::ViewportCommand::InnerSize(
+                    eframe::egui::vec2((right - left) as f32, (bottom - top) as f32),
+                ));
+            }
             context.send_viewport_cmd(eframe::egui::ViewportCommand::Maximized(maximized));
             true
         } else {
             false
         }
     }
+    #[cfg(windows)]
     pub fn observe(&mut self, window: &impl HasWindowHandle, fullscreen: bool) {
         if !fullscreen && let Some(handle) = native_handle(window) {
             let mut placement = WINDOWPLACEMENT {
@@ -126,12 +140,55 @@ impl WindowPreferences {
                     normal_bounds: [bounds.left, bounds.top, bounds.right, bounds.bottom],
                     maximized: placement.showCmd == SW_SHOWMAXIMIZED.0 as u32,
                 };
-                if geometry.is_valid() && self.geometry.as_ref() != Some(&geometry) {
-                    self.geometry = Some(geometry);
-                    self.save_after = Some(Instant::now() + Duration::from_millis(500));
-                }
+                self.record(geometry);
             }
         }
+        self.flush_if_due();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn observe(&mut self, context: &eframe::egui::Context, fullscreen: bool) {
+        if !fullscreen {
+            let geometry = context.input(|input| {
+                let viewport = input.viewport();
+                if viewport.minimized == Some(true) {
+                    return None;
+                }
+                let maximized = viewport.maximized.unwrap_or(false);
+                if maximized {
+                    let mut geometry = self.geometry.clone()?;
+                    geometry.maximized = true;
+                    return Some(geometry);
+                }
+                let inner = viewport.inner_rect?;
+                let origin = viewport
+                    .outer_rect
+                    .map_or(eframe::egui::Pos2::ZERO, |rect| rect.min);
+                Some(WindowGeometry {
+                    normal_bounds: [
+                        origin.x.round() as i32,
+                        origin.y.round() as i32,
+                        (origin.x + inner.width()).round() as i32,
+                        (origin.y + inner.height()).round() as i32,
+                    ],
+                    maximized,
+                })
+            });
+            if let Some(geometry) = geometry {
+                self.record(geometry);
+            }
+        }
+        self.flush_if_due();
+    }
+
+    fn record(&mut self, geometry: WindowGeometry) {
+        if geometry.is_valid() && self.geometry.as_ref() != Some(&geometry) {
+            self.geometry = Some(geometry);
+            self.save_after = Some(Instant::now() + Duration::from_millis(500));
+        }
+    }
+
+    fn flush_if_due(&mut self) {
         if self
             .save_after
             .is_some_and(|deadline| Instant::now() >= deadline)
@@ -154,6 +211,7 @@ impl WindowPreferences {
     }
 }
 
+#[cfg(windows)]
 fn native_handle(window: &impl HasWindowHandle) -> Option<HWND> {
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),

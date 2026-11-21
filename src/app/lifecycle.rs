@@ -11,7 +11,7 @@ impl eframe::App for Campfire {
         [0.0; 4]
     }
 
-    fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
+    fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_network_resume();
         self.poll_global_shortcuts(context);
         self.poll_avatar_selection();
@@ -69,7 +69,10 @@ impl eframe::App for Campfire {
         if context.input(|input| input.viewport().close_requested())
             && !self.exiting
             && self.settings.close_to_tray
-            && self.desktop.is_some()
+            && self
+                .desktop
+                .as_ref()
+                .is_some_and(|desktop| desktop.can_minimize())
         {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             context.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -77,7 +80,10 @@ impl eframe::App for Campfire {
             self.save_settings();
         }
         if !self.window_preferences.restore_mode(context) {
-            self.window_preferences.observe(frame, self.fullscreen);
+            #[cfg(windows)]
+            self.window_preferences.observe(_frame, self.fullscreen);
+            #[cfg(target_os = "linux")]
+            self.window_preferences.observe(context, self.fullscreen);
         }
         if self
             .settings_changed_at
@@ -89,7 +95,7 @@ impl eframe::App for Campfire {
         self.poll_storage_usage();
         self.dismiss_suppressed_notification();
         self.poll_game_activity();
-        self.poll_events();
+        self.poll_events(context);
         self.poll_message_changes();
         self.poll_friend_requests();
         self.update_game_overlay(context);

@@ -593,7 +593,7 @@ fn run_guest_recovery(
     )
 }
 
-fn fixture_snapshot(
+pub(super) fn fixture_snapshot(
     handle: &RoomHandle,
     timeout: Duration,
 ) -> Result<FixtureSnapshot, &'static str> {

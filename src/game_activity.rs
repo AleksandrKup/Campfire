@@ -25,15 +25,22 @@ struct Selection {
 }
 impl Preferences {
     fn selection(&self) -> Result<Option<Selection>> {
+        #[cfg(windows)]
         use std::os::windows::ffi::OsStrExt;
         if !self.enabled {
             return Ok(None);
         }
-        let executable = self.executable.as_ref().context("Выбери EXE игры")?;
+        let executable = self
+            .executable
+            .as_ref()
+            .context("Выбери исполняемый файл игры")?;
         ensure!(
-            executable.is_absolute()
-                && executable.as_os_str().to_str().is_some()
-                && executable.as_os_str().encode_wide().count() <= 32760
+            executable.is_absolute() && executable.as_os_str().to_str().is_some(),
+            "Нужен полный путь к игре"
+        );
+        #[cfg(windows)]
+        ensure!(
+            executable.as_os_str().encode_wide().count() <= 32760
                 && executable
                     .extension()
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("exe")),
@@ -57,6 +64,10 @@ pub(crate) fn normalize_name(name: &str) -> String {
         .into()
 }
 
+#[cfg(windows)]
+mod process;
+#[cfg(target_os = "linux")]
+#[path = "game_activity/linux.rs"]
 mod process;
 
 struct Probe {

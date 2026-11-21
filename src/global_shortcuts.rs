@@ -2,6 +2,10 @@ use crate::talk_shortcut::TalkShortcut;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
+#[cfg(windows)]
+mod native;
+#[cfg(target_os = "linux")]
+#[path = "global_shortcuts/linux.rs"]
 mod native;
 pub(crate) use native::Registration;
 #[cfg(test)]
@@ -166,7 +170,10 @@ pub(crate) fn show(
         interface,
         "Глобальные сочетания",
         |interface| {
+            #[cfg(windows)]
             interface.label("Работают и в игре, и в трее. По умолчанию выключены. Windows резервирует включённые сочетания до выхода из Campfire. Push-to-Talk имеет приоритет.");
+            #[cfg(target_os = "linux")]
+            interface.label("X11 поддерживает глобальные сочетания. В Wayland они работают в активном окне Campfire. Push-to-Talk имеет приоритет.");
             for (index, entry) in preferences
                 .entries
                 .iter_mut()
@@ -197,7 +204,7 @@ pub(crate) fn show(
                     });
                 });
             }
-            interface.small("Для букв и цифр нужен Ctrl или Alt. F12 зарезервирована Windows. Если сочетание занято другой программой, действие не регистрируется; изменение настройки или «Повторить» повторяет попытку.");
+            interface.small("Для букв и цифр нужен Ctrl или Alt. F12 недоступна. Если сочетание занято другой программой, действие не регистрируется; изменение настройки или «Повторить» повторяет попытку.");
             for error in errors {
                 interface.colored_label(crate::ui::theme::danger_color(), error);
             }

@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::{Attachment, Registry, outgoing_snapshot_name, safe_name, valid_id};
+use super::{Attachment, Registry, native_filename, outgoing_snapshot_name, safe_name, valid_id};
 /// Locate a previously downloaded attachment without contacting its sender.
 /// This restores the local open-file action; it does not revalidate the hash.
 pub fn existing_download(root: &std::path::Path, attachment: &Attachment) -> Option<PathBuf> {
@@ -30,7 +30,9 @@ fn existing_copy(
     if !valid_id(&attachment.id) {
         return None;
     }
-    let path = directory.join(&attachment.id).join(filename);
+    let path = directory
+        .join(&attachment.id)
+        .join(native_filename(filename));
     let metadata = std::fs::metadata(&path).ok()?;
     (metadata.is_file() && metadata.len() == attachment.size).then_some(path)
 }
@@ -48,7 +50,7 @@ pub async fn verify_download(root: &std::path::Path, attachment: &Attachment) ->
     let path = root
         .join("Received")
         .join(&attachment.id)
-        .join(safe_name(&attachment.name));
+        .join(native_filename(safe_name(&attachment.name)));
     let mut file = tokio::fs::File::open(&path)
         .await
         .context("Скачанный файл недоступен")?;
@@ -98,7 +100,7 @@ pub async fn prepare(path: PathBuf, root: PathBuf, registry: Registry) -> Result
     tokio::fs::create_dir_all(&outgoing).await?;
     let directory = outgoing.join(&id);
     tokio::fs::create_dir(&directory).await?;
-    let destination = directory.join(&name);
+    let destination = directory.join(native_filename(name.clone()));
     let result = async {
         // Keep a private snapshot: the original can be changed or moved after sending.
         let mut source = tokio::fs::File::open(path).await?;
@@ -178,7 +180,9 @@ pub async fn restore(root: &std::path::Path, registry: &Registry) -> Result<()> 
         {
             continue;
         }
-        let path = entry.path().join(outgoing_snapshot_name(&attachment.name));
+        let path = entry
+            .path()
+            .join(native_filename(outgoing_snapshot_name(&attachment.name)));
         if path.is_file() {
             registry
                 .write()

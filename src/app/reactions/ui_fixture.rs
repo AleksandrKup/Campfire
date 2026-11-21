@@ -94,7 +94,6 @@ impl eframe::App for Fixture {
 #[test]
 #[ignore = "Explicit two-node reaction GUI fixture; no microphone or screen capture"]
 fn message_reactions_ui_fixture() -> anyhow::Result<()> {
-    use winit::platform::windows::EventLoopBuilderExtWindows;
     crate::validate_ui_fixture_directory()?;
     let paths = crate::storage::DataPaths::initialize()?;
     let mut loaded = load_settings(&paths.settings)?;
@@ -151,9 +150,7 @@ fn message_reactions_ui_fixture() -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Campfire — проверка реакций")
             .with_inner_size([1280.0, 820.0]),
-        event_loop_builder: Some(Box::new(|builder| {
-            builder.with_any_thread(true);
-        })),
+        event_loop_builder: Some(Box::new(crate::configure_test_event_loop)),
         ..Default::default()
     };
     eframe::run_native(

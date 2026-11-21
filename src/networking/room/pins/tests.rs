@@ -234,6 +234,7 @@ fn an_invalid_or_conflicting_batch_cannot_persist_its_valid_prefix() {
 }
 
 #[test]
+#[cfg(windows)]
 fn shared_pin_commit_has_one_authoritative_file_and_failed_replacement_keeps_state() {
     use std::os::windows::fs::OpenOptionsExt;
     let (directory, creator, invite, mut pins, key) = fixture();

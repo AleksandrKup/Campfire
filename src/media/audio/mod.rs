@@ -14,14 +14,14 @@ mod devices;
 mod echo;
 mod packet_sender;
 mod playback;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod resource_soak;
 pub(crate) use packet_sender::AudioPacketSender;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 use capture::MicrophonePacketizer;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) use capture::probe_tone_packets;
 pub(crate) use capture_processing::{CaptureEffects, NoiseSuppression};
 use devices::PreparedOutput;

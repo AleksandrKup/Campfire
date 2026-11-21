@@ -9,7 +9,6 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use winit::platform::windows::EventLoopBuilderExtWindows;
 
 struct Fixture {
     application: Campfire,
@@ -120,9 +119,7 @@ fn private_call_lifecycle_ui_fixture() -> Result<()> {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([800.0, 500.0])
                 .with_active(false),
-            event_loop_builder: Some(Box::new(|builder| {
-                builder.with_any_thread(true);
-            })),
+            event_loop_builder: Some(Box::new(crate::configure_test_event_loop)),
             ..Default::default()
         },
         Box::new(move |creation| {

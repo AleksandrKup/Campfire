@@ -87,9 +87,14 @@ impl Campfire {
                             } else {
                                 "Предпросмотр"
                             };
-                            if interface
-                                .add_enabled(ready, egui::Button::new(preview_label))
-                                .clicked()
+                            let preview_available =
+                                self.selected_share_source().is_ok_and(|source| {
+                                    crate::media::screen::supports_preview(&source)
+                                });
+                            if preview_available
+                                && interface
+                                    .add_enabled(ready, egui::Button::new(preview_label))
+                                    .clicked()
                             {
                                 self.actions.push(Action::PreviewShare);
                             }

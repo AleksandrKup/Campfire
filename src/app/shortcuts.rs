@@ -2,7 +2,7 @@ use super::{Action, Campfire};
 use crate::ui::keyboard::Direction;
 use eframe::egui;
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
 
 impl Campfire {

@@ -75,12 +75,40 @@ pub fn available_keys() -> Vec<(u16, String)> {
         ]
         .map(|(key, name)| (key, name.to_owned())),
     );
+    #[cfg(target_os = "linux")]
+    keys.retain(|(key, _)| !matches!(key, 0xa3 | 0xa5));
     keys
 }
-pub fn is_key_down(virtual_key: u16) -> bool {
+#[cfg(windows)]
+pub fn is_key_down(virtual_key: u16, _: &eframe::egui::Context) -> bool {
     unsafe {
         windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(i32::from(virtual_key)) < 0
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn is_key_down(virtual_key: u16, context: &eframe::egui::Context) -> bool {
+    use eframe::egui::{Key, PointerButton};
+    context.input(|input| {
+        if input.viewport().focused != Some(true) {
+            return false;
+        }
+        match virtual_key {
+            0x10 => input.modifiers.shift,
+            0x11 => input.modifiers.ctrl,
+            0x12 => input.modifiers.alt,
+            0x05 => input.pointer.button_down(PointerButton::Extra1),
+            0x06 => input.pointer.button_down(PointerButton::Extra2),
+            0x20 => input.key_down(Key::Space),
+            0x70..=0x7b => Key::from_name(&format!("F{}", virtual_key - 0x6f))
+                .is_some_and(|key| input.key_down(key)),
+            0x30..=0x39 | 0x41..=0x5a => {
+                let name = char::from(virtual_key as u8).to_string();
+                Key::from_name(&name).is_some_and(|key| input.key_down(key))
+            }
+            _ => false,
+        }
+    })
 }
 #[derive(Default)]
 pub struct TalkGate {

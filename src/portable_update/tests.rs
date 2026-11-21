@@ -1,11 +1,13 @@
 use super::{
     checked_release,
-    install::apply,
-    package::{create_signing_key, sign_distribution},
+    install::{PREVIOUS_EXECUTABLE, apply},
+    package::{EXECUTABLE_NAME, create_signing_key, sign_distribution},
     pin_publisher,
 };
 use crate::{networking::room::random_id, storage::DataPaths};
-use std::{fs, os::windows::fs::OpenOptionsExt, path::PathBuf};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
+use std::{fs, path::PathBuf};
 
 struct UpdateFixture {
     root: PathBuf,
@@ -38,7 +40,7 @@ impl UpdateFixture {
     }
 
     fn executable(&self) -> PathBuf {
-        self.install.join("Campfire.exe")
+        self.install.join(EXECUTABLE_NAME)
     }
 
     fn data(&self) -> PathBuf {
@@ -47,7 +49,7 @@ impl UpdateFixture {
 
     fn publish(&self, sequence: u64, payload: u8) -> anyhow::Result<String> {
         fs::write(
-            self.download.join("Campfire.exe"),
+            self.download.join(EXECUTABLE_NAME),
             sample_executable(payload),
         )?;
         sign_distribution(&self.download, sequence, &self.signing_key)?;
@@ -70,6 +72,7 @@ impl Drop for UpdateFixture {
     }
 }
 
+#[cfg(windows)]
 fn sample_executable(payload: u8) -> Vec<u8> {
     let mut bytes = vec![0_u8; 96];
     bytes[..2].copy_from_slice(b"MZ");
@@ -79,6 +82,17 @@ fn sample_executable(payload: u8) -> Vec<u8> {
     bytes[84..86].copy_from_slice(&2_u16.to_le_bytes());
     bytes[86..88].copy_from_slice(&2_u16.to_le_bytes());
     bytes[88..90].copy_from_slice(&0x20b_u16.to_le_bytes());
+    bytes.push(payload);
+    bytes
+}
+
+#[cfg(target_os = "linux")]
+fn sample_executable(payload: u8) -> Vec<u8> {
+    let mut bytes = vec![0_u8; 64];
+    bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    bytes[16..18].copy_from_slice(&3_u16.to_le_bytes());
+    bytes[18..20].copy_from_slice(&62_u16.to_le_bytes());
+    bytes[24..32].copy_from_slice(&64_u64.to_le_bytes());
     bytes.push(payload);
     bytes
 }
@@ -94,7 +108,7 @@ fn signed_replacement_preserves_profile_and_backup_on_retry() -> anyhow::Result<
     assert_eq!(fs::read(fixture.executable())?, sample_executable(2));
     assert_eq!(fs::read(&profile)?, b"profile-state");
     fixture.apply(&approval)?;
-    let backup = fixture.data().join("Updates/Campfire.previous.exe");
+    let backup = fixture.data().join("Updates").join(PREVIOUS_EXECUTABLE);
     assert_eq!(fs::read(&backup)?, sample_executable(1));
 
     assert!(fixture.publish(1, 3).is_err());
@@ -111,13 +125,14 @@ fn signed_replacement_preserves_profile_and_backup_on_retry() -> anyhow::Result<
 fn signatures_and_payload_are_checked_before_replacing_anything() -> anyhow::Result<()> {
     let fixture = UpdateFixture::new()?;
     let approval = fixture.publish(2, 2)?;
-    fs::write(fixture.download.join("Campfire.exe"), sample_executable(3))?;
+    fs::write(fixture.download.join(EXECUTABLE_NAME), sample_executable(3))?;
     assert!(fixture.apply(&approval).is_err());
     assert!(checked_release(&fixture.data(), &fixture.manifest).is_err());
     assert!(
         !fixture
             .data()
-            .join("Updates/Campfire.previous.exe")
+            .join("Updates")
+            .join(PREVIOUS_EXECUTABLE)
             .exists()
     );
 
@@ -136,6 +151,7 @@ fn signatures_and_payload_are_checked_before_replacing_anything() -> anyhow::Res
     Ok(())
 }
 
+#[cfg(windows)]
 #[test]
 fn interrupted_replacement_resumes_when_windows_releases_the_executable() -> anyhow::Result<()> {
     let fixture = UpdateFixture::new()?;
@@ -159,8 +175,11 @@ fn interrupted_replacement_resumes_when_windows_releases_the_executable() -> any
 fn publisher_cannot_sign_a_non_x64_executable() -> anyhow::Result<()> {
     let fixture = UpdateFixture::new()?;
     let mut executable = sample_executable(2);
+    #[cfg(windows)]
     executable[68..70].copy_from_slice(&0x14c_u16.to_le_bytes());
-    fs::write(fixture.download.join("Campfire.exe"), executable)?;
+    #[cfg(target_os = "linux")]
+    executable[18..20].copy_from_slice(&183_u16.to_le_bytes());
+    fs::write(fixture.download.join(EXECUTABLE_NAME), executable)?;
     assert!(sign_distribution(&fixture.download, 2, &fixture.signing_key).is_err());
     assert!(!fixture.manifest.exists());
     Ok(())

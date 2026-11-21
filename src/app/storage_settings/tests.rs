@@ -125,7 +125,6 @@ impl eframe::App for Fixture {
 #[test]
 #[ignore = "Explicit disposable storage GUI: cancel, then delete only the synthetic copied file"]
 fn storage_manager_ui_fixture() -> anyhow::Result<()> {
-    use winit::platform::windows::EventLoopBuilderExtWindows;
     crate::validate_ui_fixture_directory()?;
     let paths = crate::storage::DataPaths::initialize()?;
     let mut loaded = load_settings(&paths.settings)?;
@@ -146,9 +145,7 @@ fn storage_manager_ui_fixture() -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Campfire — тест памяти")
             .with_inner_size([1100.0, 820.0]),
-        event_loop_builder: Some(Box::new(|builder| {
-            builder.with_any_thread(true);
-        })),
+        event_loop_builder: Some(Box::new(crate::configure_test_event_loop)),
         ..Default::default()
     };
     eframe::run_native(

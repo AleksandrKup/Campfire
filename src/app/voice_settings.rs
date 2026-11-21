@@ -220,7 +220,11 @@ impl Campfire {
                     settings_ui::row(
                         interface,
                         "Клавиша",
-                        "Сочетание работает и при фокусе на игре.",
+                        if cfg!(windows) {
+                            "Сочетание работает и при фокусе на игре."
+                        } else {
+                            "Сочетание работает в активном окне Campfire."
+                        },
                         |interface, width| {
                             egui::ComboBox::from_id_salt("talk_key")
                                 .width(width)

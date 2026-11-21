@@ -44,6 +44,26 @@ fn explicit_software_encoder_and_decoder_preserve_frames_without_gpu() {
     assert_eq!(decoded_count, 6);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_codec_worker_decodes_packets_without_stdout_interference() -> anyhow::Result<()> {
+    use crate::media::codec_process::{Control, RemoteDecoder};
+
+    let size = Size::new(640, 360);
+    let surface = Surface::I420(I420::new(size, vec![128; I420::len(size)?])?);
+    let mut encoder = VideoEncoder::with_mode(640, 360, 30, 1_000_000, EncoderMode::Software)?;
+    let frame = Frame::new(surface, moq_net::Timestamp::from_micros(0)?);
+    let mut packets = encoder.encode(&frame)?;
+    packets.extend(encoder.flush()?);
+    assert_eq!(packets.len(), 1);
+    let control = Control::default();
+    let mut decoder = RemoteDecoder::start(&control)?;
+    let decoded = decoder.decode(&packets[0], false)?;
+    assert_eq!(decoded.frames, 1);
+    assert_eq!(decoded.frame.unwrap().size(), size);
+    Ok(())
+}
+
 #[test]
 fn old_profiles_keep_hardware_and_explicit_software_survives_reload() {
     assert_eq!(EncoderMode::default(), EncoderMode::Hardware);
