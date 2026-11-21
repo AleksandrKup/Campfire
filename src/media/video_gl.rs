@@ -14,6 +14,8 @@ mod d3d11;
 mod resource_soak;
 #[cfg(all(test, windows))]
 mod tests;
+#[cfg(test)]
+pub(crate) mod timing_fixture;
 
 #[derive(Clone, Default)]
 pub struct Renderer {
@@ -36,6 +38,8 @@ struct Resources {
     #[cfg(windows)]
     use_native: bool,
     downloaded: Option<(u64, I420)>,
+    #[cfg(test)]
+    render_timing: timing_fixture::RendererTiming,
 }
 impl Renderer {
     #[cfg(all(test, windows))]
@@ -162,6 +166,8 @@ impl Resources {
                     #[cfg(windows)]
                     use_native: true,
                     downloaded: None,
+                    #[cfg(test)]
+                    render_timing: timing_fixture::RendererTiming::default(),
                 })
             })();
             if result.is_err() {
@@ -186,7 +192,15 @@ impl Resources {
                 .color()
                 .unwrap_or_else(|| Color::infer(frame.size()));
             match self.paint_native(graphics_context, surface, color, frame.id) {
-                Ok(()) => return,
+                Ok(()) => {
+                    #[cfg(test)]
+                    self.render_timing.record_draw(
+                        frame.id,
+                        frame.surface.width(),
+                        frame.surface.height(),
+                    );
+                    return;
+                }
                 Err(error) => {
                     self.use_native = false;
                     if let Some(native) = self.native.take() {
@@ -418,5 +432,8 @@ impl Resources {
             graphics_context.use_program(None);
             graphics_context.active_texture(glow::TEXTURE0);
         }
+        #[cfg(test)]
+        self.render_timing
+            .record_draw(frame_id, pixels.width(), pixels.height());
     }
 }
