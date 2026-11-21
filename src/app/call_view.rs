@@ -478,6 +478,9 @@ impl Campfire {
                         interface.label(egui::RichText::new("Статистика трансляции").strong());
                         interface.separator();
                         interface.label(statistics.details(own));
+                        if interface.button("Закрыть").clicked() {
+                            interface.close();
+                        }
                     },
                 );
             }
