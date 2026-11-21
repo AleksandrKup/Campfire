@@ -1058,6 +1058,10 @@ fn concurrent_guest_with_same_key_uses_one_roster_entry() {
         &host,
         |event| matches!(event, Event::Members(members) if members.len() == 2),
     );
+    event_matching(
+        &first,
+        |event| matches!(event, Event::Members(members) if members.len() == 2),
+    );
     first
         .commands
         .blocking_send(text_command("first link"))
@@ -1110,6 +1114,10 @@ fn concurrent_guest_with_same_key_uses_one_roster_entry() {
             member.address.id.to_string() == own_id && member.name == "Returning guest"
         })
     });
+    event_matching(
+        &reconnecting,
+        |event| matches!(event, Event::Members(members) if members.len() == 2),
+    );
     host.commands
         .blocking_send(text_command("host sees returning link"))
         .unwrap();
