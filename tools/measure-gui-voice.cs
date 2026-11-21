@@ -125,7 +125,7 @@ public static class CampfireGuiVoice
         public int Frequency, Start, End, MatchedWindows, LongestBreak;
     }
 
-    private sealed class ToneMeter
+    internal sealed class ToneMeter
     {
         private readonly List<int> windows = new List<int>();
         private readonly double[,] reference = new double[4, SamplesPerWindow];
