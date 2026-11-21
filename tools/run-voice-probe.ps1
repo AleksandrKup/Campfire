@@ -62,5 +62,12 @@ try {
         & (Join-Path $PSScriptRoot 'compare-voice-probe.ps1') @reports
     }
 } finally {
-    foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
+    foreach ($name in $previous.Keys) {
+        $value = $previous[$name]
+        if ($null -eq $value) {
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+        }
+    }
 }
