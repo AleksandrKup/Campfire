@@ -236,7 +236,10 @@ impl AccessStore {
     }
 }
 
-fn write_access_file(path: &std::path::Path, decisions: Vec<AccessDecision>) -> Result<()> {
+pub(super) fn write_access_file(
+    path: &std::path::Path,
+    decisions: Vec<AccessDecision>,
+) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(&StoredAccess {
         version: 1,
         decisions,
@@ -279,9 +282,8 @@ impl std::fmt::Display for RevokedAccess {
 impl std::error::Error for RevokedAccess {}
 
 mod profile_backup;
-pub(crate) use profile_backup::{
-    export_profile_access, restore_profile_access, validate_profile_access,
-};
+pub(super) use profile_backup::merge_profile_access;
+pub(crate) use profile_backup::{export_profile_access, validate_profile_access};
 
 #[cfg(test)]
 mod tests;

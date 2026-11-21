@@ -131,6 +131,7 @@ fn infer_existing_protection(directory: &Path) -> Result<Option<bool>> {
         Identity::Room.filename(),
         Identity::Contacts.filename(),
         crate::profile_import::PENDING_PROFILE,
+        crate::profile_import::SCHEDULED_PROFILE,
     ] {
         let mut file = match File::open(directory.join(filename)) {
             Ok(file) => file,
@@ -226,10 +227,15 @@ fn prepare_rewrites(directory: &Path, enabled: bool) -> Result<Vec<(PathBuf, Zer
     for identity in Identity::ALL {
         files.push((directory.join(identity.filename()), KEY_BYTES));
     }
-    files.push((
-        directory.join(crate::profile_import::PENDING_PROFILE),
-        crate::profile_backup::MAX_PROFILE_PLAINTEXT_BYTES as usize,
-    ));
+    for journal in [
+        crate::profile_import::PENDING_PROFILE,
+        crate::profile_import::SCHEDULED_PROFILE,
+    ] {
+        files.push((
+            directory.join(journal),
+            crate::profile_backup::MAX_PROFILE_PLAINTEXT_BYTES as usize,
+        ));
+    }
     let recovery = directory.join("Recovery");
     if is_plain_directory(&recovery)? {
         for entry in fs::read_dir(recovery)? {

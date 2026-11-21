@@ -232,12 +232,7 @@ impl Delegations {
         Ok(changed)
     }
     fn save_decisions(&self, decisions: &BTreeMap<PublicKey, AdmissionDelegation>) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(&StoredDelegations {
-            version: 1,
-            decisions: decisions.values().cloned().collect(),
-        })?;
-        std::fs::create_dir_all(self.path.parent().context("Не найдена папка полномочий")?)?;
-        crate::storage::write_atomically(&self.path, &bytes)
+        write_delegation_file(&self.path, decisions.values().cloned().collect())
     }
     pub(super) fn set(
         &self,
@@ -301,9 +296,8 @@ impl Delegations {
 }
 
 mod profile_backup;
-pub(crate) use profile_backup::{
-    export_profile_delegations, restore_profile_delegations, validate_profile_delegations,
-};
+pub(super) use profile_backup::merge_profile_delegations;
+pub(crate) use profile_backup::{export_profile_delegations, validate_profile_delegations};
 #[cfg(test)]
 mod tests;
 
@@ -350,4 +344,16 @@ pub(super) fn send(
             }
         }
     });
+}
+
+pub(super) fn write_delegation_file(
+    path: &std::path::Path,
+    decisions: Vec<AdmissionDelegation>,
+) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(&StoredDelegations {
+        version: 1,
+        decisions,
+    })?;
+    std::fs::create_dir_all(path.parent().context("Не найдена папка полномочий")?)?;
+    crate::storage::write_atomically(path, &bytes)
 }

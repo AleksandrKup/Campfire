@@ -512,7 +512,9 @@ fn restoring_older_delegations_cannot_restore_revoked_power_and_tampering_is_ato
     let granted = store.set(&creator, member, "Organizer", true).unwrap();
     let backup = export_profile_delegations(&directory).unwrap();
     let revoked = store.set(&creator, member, "Organizer", false).unwrap();
-    restore_profile_delegations(&directory, &backup).unwrap();
+    crate::networking::room::ProfilePolicies::prepare(&directory, &[], &backup)
+        .and_then(|policies| policies.write())
+        .unwrap();
     assert_eq!(
         Delegations::load(&directory, &invite)
             .unwrap()
@@ -522,7 +524,9 @@ fn restoring_older_delegations_cannot_restore_revoked_power_and_tampering_is_ato
     let before = std::fs::read(&store.path).unwrap();
     let mut altered = granted;
     altered.may_admit = false;
-    assert!(restore_profile_delegations(&directory, &[altered]).is_err());
+    assert!(
+        crate::networking::room::ProfilePolicies::prepare(&directory, &[], &[altered]).is_err()
+    );
     assert_eq!(std::fs::read(&store.path).unwrap(), before);
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -552,6 +556,51 @@ fn encrypted_profile_restore_preserves_delegations_access_policy_and_windows_key
     )
     .unwrap();
     let prepared = crate::profile_import::inspect(&backup, password()).unwrap();
+    let conflict_target = directory.join("diverged-profile");
+    let local = Delegations::load(&conflict_target, &invite).unwrap();
+    let local_decision = local
+        .set(&creator, organizer, "Local organizer", false)
+        .unwrap();
+    let conflict = crate::profile_import::schedule(&conflict_target, &prepared).unwrap_err();
+    assert!(
+        conflict
+            .to_string()
+            .contains("Конфликт поколений полномочий")
+    );
+    assert!(
+        !conflict_target
+            .join(crate::profile_import::PENDING_PROFILE)
+            .exists()
+    );
+    assert!(!conflict_target.join("Recovery").exists());
+    assert_eq!(
+        crate::profile_import::apply_pending(&conflict_target).unwrap(),
+        crate::profile_import::ImportOutcome::Idle
+    );
+    assert_eq!(local.decision(organizer), Some(local_decision));
+
+    // A local decision can also arrive between scheduling and the next launch.
+    let late_target = directory.join("diverged-after-scheduling");
+    crate::profile_import::schedule(&late_target, &prepared).unwrap();
+    let late = Delegations::load(&late_target, &invite).unwrap();
+    late.set(&creator, organizer, "Local organizer", false)
+        .unwrap();
+    assert!(matches!(
+        crate::profile_import::apply_pending(&late_target).unwrap(),
+        crate::profile_import::ImportOutcome::KeptCurrent(_)
+    ));
+    assert!(
+        !late_target
+            .join(crate::profile_import::SCHEDULED_PROFILE)
+            .is_file()
+    );
+    assert!(!late_target.join("identity.key").exists());
+    assert!(
+        super::super::export_profile_access(&late_target)
+            .unwrap()
+            .is_empty()
+    );
+
     let target = directory.join("protected-restored");
     std::fs::create_dir_all(&target).unwrap();
     std::fs::write(target.join("identity.key"), [23; 32]).unwrap();
@@ -559,7 +608,7 @@ fn encrypted_profile_restore_preserves_delegations_access_policy_and_windows_key
     profile_keys::set_enabled(&target, true).unwrap();
     let recovery = crate::profile_import::schedule(&target, &prepared).unwrap();
     assert!(
-        std::fs::read(target.join(crate::profile_import::PENDING_PROFILE))
+        std::fs::read(target.join(crate::profile_import::SCHEDULED_PROFILE))
             .unwrap()
             .starts_with(b"CampfireDPAPI\0")
     );
@@ -569,7 +618,10 @@ fn encrypted_profile_restore_preserves_delegations_access_policy_and_windows_key
             .unwrap(),
         [23; 32]
     );
-    assert!(crate::profile_import::apply_pending(&target).unwrap());
+    assert_eq!(
+        crate::profile_import::apply_pending(&target).unwrap(),
+        crate::profile_import::ImportOutcome::Restored
+    );
     assert!(profile_keys::enabled(&target).unwrap());
     assert_eq!(
         *profile_keys::read_key(&target, Identity::Room)
@@ -621,7 +673,10 @@ fn encrypted_profile_restore_preserves_delegations_access_policy_and_windows_key
             legacy.to_string().as_bytes(),
         )
         .unwrap();
-        assert!(crate::profile_import::apply_pending(&target).unwrap());
+        assert_eq!(
+            crate::profile_import::apply_pending(&target).unwrap(),
+            crate::profile_import::ImportOutcome::Restored
+        );
         assert_eq!(
             Delegations::load(&target, &invite)
                 .unwrap()

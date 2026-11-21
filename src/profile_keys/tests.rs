@@ -13,10 +13,18 @@ fn windows_protection_preserves_active_and_recovery_keys_and_the_pending_import(
     let journal = directory.join(crate::profile_import::PENDING_PROFILE);
     fs::write(&recovery_path, [51; 32])?;
     fs::write(&journal, b"Synthetic profile import")?;
+    let scheduled = directory.join(crate::profile_import::SCHEDULED_PROFILE);
+    fs::write(&scheduled, b"Scheduled fixture")?;
 
     set_enabled(&directory, true)?;
     assert!(enabled(&directory)?);
-    for path in [&room_path, &contacts_path, &recovery_path, &journal] {
+    for path in [
+        &room_path,
+        &contacts_path,
+        &recovery_path,
+        &journal,
+        &scheduled,
+    ] {
         assert!(fs::read(path)?.starts_with(HEADER));
     }
     assert_eq!(load_or_create(&directory, Identity::Room)?.public(), room);
@@ -36,6 +44,7 @@ fn windows_protection_preserves_active_and_recovery_keys_and_the_pending_import(
     assert_eq!(fs::read(contacts_path)?.len(), KEY_BYTES);
     assert_eq!(fs::read(recovery_path)?, [51; 32]);
     assert_eq!(fs::read(journal)?, b"Synthetic profile import");
+    assert_eq!(fs::read(scheduled)?, b"Scheduled fixture");
     fs::remove_dir_all(directory)?;
     Ok(())
 }

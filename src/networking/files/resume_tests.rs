@@ -14,12 +14,10 @@ impl Fixture {
     fn new(size: usize) -> Self {
         let payload: Vec<u8> = (0..size).map(|index| (index % 251) as u8).collect();
         Self {
-            root: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("target")
-                .join(format!(
-                    "file-resume-{}",
-                    crate::networking::room::random_id()
-                )),
+            root: crate::storage::test_fixture_root().join(format!(
+                "file-resume-{}",
+                crate::networking::room::random_id()
+            )),
             attachment: Attachment {
                 id: "synthetic-attachment".into(),
                 name: "test.bin".into(),

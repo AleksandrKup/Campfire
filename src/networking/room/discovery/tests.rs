@@ -46,6 +46,26 @@ fn route() -> EndpointAddr {
 }
 
 #[test]
+fn a_selected_direct_path_fits_even_when_the_advertised_list_is_full() {
+    let mut advertised = route();
+    for port in 1..32 {
+        advertised = advertised.with_ip_addr(([127, 0, 0, 1], port).into());
+    }
+    let observed = ([127, 0, 0, 1], 43211).into();
+    let address = with_observed_direct_path(&advertised, observed);
+    assert!(valid_address(&address));
+    assert!(address.ip_addrs().any(|socket| *socket == observed));
+    assert_eq!(address.addrs.intersection(&advertised.addrs).count(), 31);
+    assert_eq!(with_observed_direct_path(&address, observed), address);
+
+    let oversized = advertised.with_ip_addr(([127, 0, 0, 1], 32).into());
+    assert_eq!(
+        with_observed_direct_path(&oversized, observed),
+        EndpointAddr::new(oversized.id).with_ip_addr(observed)
+    );
+}
+
+#[test]
 fn a_network_change_retries_confirmed_routes_without_promoting_untrusted_hints_or_writing_data() {
     let fixture = Fixture::new();
     let mut directory = fixture.directory();

@@ -15,9 +15,7 @@ use std::{
 };
 use tokio::sync::mpsc;
 mod access;
-pub(crate) use access::{
-    AccessDecision, export_profile_access, restore_profile_access, validate_profile_access,
-};
+pub(crate) use access::{AccessDecision, export_profile_access, validate_profile_access};
 mod admission;
 #[cfg(test)]
 mod admission_tests;
@@ -26,8 +24,7 @@ mod avatar_tests;
 mod connections;
 mod delegations;
 pub(crate) use delegations::{
-    AdmissionDelegation, export_profile_delegations, restore_profile_delegations,
-    validate_profile_delegations,
+    AdmissionDelegation, export_profile_delegations, validate_profile_delegations,
 };
 mod discovery;
 #[cfg(test)]
@@ -40,7 +37,9 @@ pub(crate) mod load_tests;
 mod pins;
 mod private_calls;
 pub(crate) use pins::SharedPin;
+mod profile_restore;
 mod protocol;
+pub(crate) use profile_restore::ProfilePolicies;
 mod recent_messages;
 mod runtime;
 mod stream_viewers;
@@ -112,7 +111,6 @@ pub enum Command {
         peer: String,
         digest: AvatarDigest,
     },
-    Contact(EndpointAddr),
     FriendRequest {
         peer: String,
         profile: crate::networking::contacts::Friend,
@@ -233,6 +231,7 @@ pub struct RoomHandle {
     #[cfg(test)]
     stopped: standard_channel::Receiver<()>,
     pub commands: mpsc::Sender<Command>,
+    contact_address: tokio::sync::watch::Sender<Option<EndpointAddr>>,
     pub events: standard_channel::Receiver<Event>,
     pub audio: VoiceSender,
     pub audio_events: VoiceEvents,
@@ -242,6 +241,11 @@ pub struct RoomHandle {
     pub screen_events: standard_channel::Receiver<(String, Bytes)>,
     pub(crate) uploads: crate::networking::files::uploads::Uploads,
     pub(crate) video_send_pressure: Arc<VideoSendPressure>,
+}
+impl RoomHandle {
+    pub(crate) fn publish_contact(&self, address: EndpointAddr) {
+        self.contact_address.send_replace(Some(address));
+    }
 }
 impl Drop for RoomHandle {
     fn drop(&mut self) {
@@ -299,6 +303,7 @@ enum InternalRoomEvent {
 struct RoomChannels {
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
     commands: mpsc::Receiver<Command>,
+    contact_address: tokio::sync::watch::Receiver<Option<EndpointAddr>>,
     events: standard_channel::Sender<Event>,
     audio: mpsc::Receiver<voice::QueuedVoice>,
     audio_events: standard_channel::SyncSender<voice::ReceivedVoice>,
@@ -338,6 +343,7 @@ fn start_with_private_members(
     #[cfg(test)]
     let (stop_confirmation, stopped) = standard_channel::channel();
     let (commands, receiver) = mpsc::channel(64);
+    let (contact_address, contact_updates) = tokio::sync::watch::channel(None);
     let (events, event_receiver) = standard_channel::channel();
     let (audio, audio_receiver) = VoiceSender::channel(8);
     let voice_route = audio.local_route();
@@ -365,6 +371,7 @@ fn start_with_private_members(
                 RoomChannels {
                     private_call_members,
                     commands: receiver,
+                    contact_address: contact_updates,
                     events: events.clone(),
                     audio: audio_receiver,
                     audio_events,
@@ -391,6 +398,7 @@ fn start_with_private_members(
         #[cfg(test)]
         stopped,
         commands,
+        contact_address,
         events: event_receiver,
         audio,
         audio_events: VoiceEvents::new(audio_event_receiver, event_route),

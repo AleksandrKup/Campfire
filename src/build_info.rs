@@ -105,12 +105,10 @@ mod tests {
             assert!(!package.to_string().contains("https://"));
             assert!(!package.to_string().contains("registry+"));
         }
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!(
-                "build-info-{}",
-                crate::networking::room::random_id()
-            ));
+        let root = crate::storage::test_fixture_root().join(format!(
+            "build-info-{}",
+            crate::networking::room::random_id()
+        ));
         let settings = root.join("DataCampfire/Settings");
         let first = save(&settings).unwrap();
         let second = save(&settings).unwrap();
