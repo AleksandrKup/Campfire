@@ -1,4 +1,7 @@
-use super::{RoomHandle, fixture_snapshot};
+mod send_errors;
+use send_errors::SendErrors;
+
+use super::{RoomHandle, fixture_snapshot, strict_udp::DatagramShape};
 use crate::networking::room::fixture_activity::{SocketActivity, handshakes::Pair};
 use iroh::EndpointAddr;
 use std::{
@@ -22,34 +25,18 @@ use tracing_subscriber::{
 #[derive(Default, Clone)]
 pub(super) struct TransmitTrace(Arc<Mutex<Option<Round>>>);
 
+pub(super) struct Measurement {
+    pub(super) route: Result<super::reverse_tuple::ReturnPath, &'static str>,
+    pub(super) coverage: Result<(), &'static str>,
+    pub(super) exact_error_shape: Option<DatagramShape>,
+}
+
 struct Round {
     runtime: tokio::runtime::Id,
     baseline: SocketActivity,
     paths: BTreeMap<Path, u64>,
     unclassified_bytes: u64,
     send_errors: SendErrors,
-}
-
-#[derive(Default)]
-struct SendErrors {
-    reports: u64,
-    last_code: Option<i32>,
-}
-
-impl Visit for SendErrors {
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        if field.name() != "message" {
-            return;
-        }
-        let message = format!("{value:?}");
-        if let Some(details) = message.strip_prefix("sendmsg error: ") {
-            self.reports += 1;
-            self.last_code = details
-                .strip_prefix("Os { code: ")
-                .and_then(|detail| detail.split_once(','))
-                .and_then(|(code, _)| code.parse().ok());
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -149,18 +136,28 @@ impl TransmitTrace {
     }
     pub(super) fn report(
         &self,
+        host_room: &RoomHandle,
         guest: &RoomHandle,
         host: &EndpointAddr,
-    ) -> Result<(), &'static str> {
+    ) -> Measurement {
         let snapshot = fixture_snapshot(guest, Duration::from_millis(500));
         let round = self.0.lock().unwrap().take();
+        let route = snapshot
+            .as_ref()
+            .map_err(|&reason| reason)
+            .and_then(|guest| super::reverse_tuple::observed(host_room, guest, host));
         let (Ok(guest), Some(round)) = (snapshot, round) else {
             eprintln!("return transmit snapshot unavailable");
-            return Err("Guest snapshots unavailable for transmit measurement");
+            return Measurement {
+                route,
+                coverage: Err("Guest snapshots unavailable for transmit measurement"),
+                exact_error_shape: None,
+            };
         };
         let sent = guest.socket.since(round.baseline);
         let peer = guest.last_incoming.as_ref().and_then(|s| s.peer);
         let local = guest.last_incoming.as_ref().and_then(|s| s.local);
+        let exact_error_shape = round.send_errors.report(peer, local, host);
         let mut exact_bytes = 0;
         let mut other_hint_bytes = 0;
         let mut outside_hints_bytes = 0;
@@ -191,10 +188,14 @@ impl TransmitTrace {
             round.send_errors.reports,
             round.send_errors.last_code
         );
-        if exact_bytes + other_hint_bytes + outside_hints_bytes == 0 {
-            return Err("No classified direct sends in the guest runtime");
+        let coverage = (exact_bytes + other_hint_bytes + outside_hints_bytes > 0)
+            .then_some(())
+            .ok_or("No classified direct sends in the guest runtime");
+        Measurement {
+            route,
+            coverage,
+            exact_error_shape,
         }
-        Ok(())
     }
 }
 
@@ -254,6 +255,6 @@ fn windows_udp_send_can_report_success_after_a_socket_error() -> anyhow::Result<
         },
     )?;
     let observed = observed.0.lock().unwrap();
-    assert_eq!((observed.reports, observed.last_code), (1, Some(10040)));
+    observed.check_native_control(receiver.local_addr()?);
     Ok(())
 }

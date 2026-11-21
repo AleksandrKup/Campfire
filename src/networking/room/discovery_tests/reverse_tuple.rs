@@ -5,19 +5,22 @@ use std::{
     time::Duration,
 };
 
-struct ReturnPath {
-    host: SocketAddr,
-    guest: SocketAddr,
+pub(super) struct ReturnPath {
+    pub(super) host: SocketAddr,
+    pub(super) guest: SocketAddr,
+    pub(super) guest_binding: SocketAddr,
 }
 
-fn observed(
+pub(super) fn observed(
     host: &RoomHandle,
-    guest: &RoomHandle,
+    guest: &super::FixtureSnapshot,
     advertised: &EndpointAddr,
 ) -> Result<ReturnPath, &'static str> {
     let host = fixture_snapshot(host, Duration::from_millis(500))?;
-    let guest = fixture_snapshot(guest, Duration::from_millis(500))?;
-    let sample = guest.last_incoming.ok_or("no guest incoming attempt")?;
+    let sample = guest
+        .last_incoming
+        .as_ref()
+        .ok_or("no guest incoming attempt")?;
     eprintln!(
         "reverse incoming phase={} has_ip_source={} has_local_ip={}",
         sample.phase(),
@@ -46,13 +49,15 @@ fn observed(
     if !source_matches_binding || !source_is_advertised || !unique {
         return Err("observed tuple does not identify both fixture endpoints");
     }
+    let binding = *guest_binding.ok_or("no guest binding")?;
     Ok(ReturnPath {
         host: peer,
-        guest: SocketAddr::new(local, guest_binding.unwrap().port()),
+        guest: SocketAddr::new(local, binding.port()),
+        guest_binding: binding,
     })
 }
 
-fn datagram_exchange(path: ReturnPath) -> Result<(), &'static str> {
+fn datagram_exchange(path: &ReturnPath) -> Result<(), &'static str> {
     // Rebind the synthetic endpoints' exact IP/ports only after both QUIC actors have stopped.
     let host = UdpSocket::bind(path.host).map_err(|_| "host tuple unavailable after QUIC close")?;
     let guest =
@@ -93,25 +98,29 @@ fn datagram_exchange(path: ReturnPath) -> Result<(), &'static str> {
 pub(super) fn finish(
     host: RoomHandle,
     guest: RoomHandle,
-    advertised: &EndpointAddr,
-    inspect_tuple: bool,
+    measurement: Option<super::return_transmits::Measurement>,
     handshakes: Option<&crate::networking::room::fixture_activity::handshakes::Pair>,
     room_result: Result<(), String>,
 ) -> Result<(), String> {
-    let route = inspect_tuple.then(|| observed(&host, &guest, advertised));
     if let Some(pair) = handshakes {
         pair.finish(room_result.is_err());
     }
     stop(host);
     stop(guest);
-    if let Some(route) = route {
-        let result = route.and_then(datagram_exchange);
+    if let Some(measurement) = measurement {
+        let route = measurement.route;
+        let result = route.as_ref().map_err(|&e| e).and_then(datagram_exchange);
+        let strict_result =
+            route.and_then(|path| super::strict_udp::compare(&path, measurement.exact_error_shape));
+        eprintln!("return strict-udp setup={strict_result:?}");
         eprintln!(
             "observed-tuple room_ok={} post_close_udp={result:?}",
             room_result.is_ok()
         );
         room_result?;
         result.map_err(str::to_owned)?;
+        strict_result.map_err(str::to_owned)?;
+        measurement.coverage.map_err(str::to_owned)?;
     } else {
         room_result?;
     }

@@ -3,6 +3,7 @@ mod rebind_control;
 mod return_destinations;
 mod return_transmits;
 mod reverse_tuple;
+mod strict_udp;
 use super::fixture_activity::{FixtureSnapshot, SocketActivity};
 use super::tests::event_matching;
 use super::{Command, Event, Invite, RoomHandle};
@@ -494,7 +495,6 @@ fn run_guest_recovery(
     listen_only: bool,
     observation: RecoveryObservation<'_>,
 ) -> Result<(), String> {
-    let inspect_tuple = matches!(observation, RecoveryObservation::IncomingTuple(_));
     let fixture = Fixture::new();
     let host = connect(&fixture.settings("unchanged-host"), "Host", None);
     let (invitation, host_id) = ready(&host);
@@ -541,19 +541,18 @@ fn run_guest_recovery(
     host.commands
         .blocking_send(Command::NetworkChanged)
         .unwrap();
-    let mut transmit_measurement = Ok(());
+    let mut transmit_measurement = None;
     if let Some(baseline) = baseline {
         let probe = return_destinations::ObsoleteDestination::new(&blackhole, &invitation.host);
         let outcome = observe_recovery(&host, &guest, baseline, probe, listen_only);
         if let RecoveryObservation::IncomingTuple(trace) = observation {
-            transmit_measurement = trace.report(&guest, &invitation.host);
+            transmit_measurement = Some(trace.report(&host, &guest, &invitation.host));
         }
         if let Err(reason) = outcome {
             return reverse_tuple::finish(
                 host,
                 guest,
-                &invitation.host,
-                inspect_tuple,
+                transmit_measurement,
                 handshakes.as_deref(),
                 Err(reason),
             );
@@ -588,12 +587,10 @@ fn run_guest_recovery(
     reverse_tuple::finish(
         host,
         guest,
-        &invitation.host,
-        inspect_tuple,
+        transmit_measurement,
         handshakes.as_deref(),
         Ok(()),
-    )?;
-    transmit_measurement.map_err(str::to_owned)
+    )
 }
 
 fn fixture_snapshot(
