@@ -3,13 +3,16 @@ use eframe::{
     egui,
     glow::{self, HasContext},
 };
-use moq_video::{Color, I420, Surface};
+#[cfg(windows)]
+use moq_video::Color;
+use moq_video::{I420, Surface};
 use std::sync::{Arc, Mutex};
 
+#[cfg(windows)]
 mod d3d11;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod resource_soak;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
 
 #[derive(Clone, Default)]
@@ -28,12 +31,14 @@ struct Resources {
     textures: [glow::Texture; 3],
     size: [u32; 2],
     last: u64,
+    #[cfg(windows)]
     native: Option<d3d11::NativePresenter>,
+    #[cfg(windows)]
     use_native: bool,
     downloaded: Option<(u64, I420)>,
 }
 impl Renderer {
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn presented_on_gpu(&self, frame_id: u64) -> bool {
         self.state
             .lock()
@@ -152,7 +157,9 @@ impl Resources {
                         .map(|plane| plane.expect("All plane textures were allocated")),
                     size: [0, 0],
                     last: 0,
+                    #[cfg(windows)]
                     native: None,
+                    #[cfg(windows)]
                     use_native: true,
                     downloaded: None,
                 })
@@ -170,6 +177,7 @@ impl Resources {
         }
     }
     fn paint(&mut self, graphics_context: &glow::Context, frame: &DecodedVideoFrame) {
+        #[cfg(windows)]
         if let Some(surface) = frame.surface.native()
             && self.use_native
         {
@@ -213,8 +221,9 @@ impl Resources {
         }
     }
 
-    fn destroy(mut self, graphics_context: &glow::Context) {
-        if let Some(native) = self.native.take() {
+    fn destroy(self, graphics_context: &glow::Context) {
+        #[cfg(windows)]
+        if let Some(native) = self.native {
             native.destroy(graphics_context);
         }
         unsafe {
@@ -226,6 +235,7 @@ impl Resources {
         }
     }
 
+    #[cfg(windows)]
     fn paint_native(
         &mut self,
         graphics_context: &glow::Context,

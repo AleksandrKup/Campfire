@@ -445,6 +445,7 @@ fn profile_access_restore_keeps_newer_local_decisions_and_rejects_modified_recor
     assert!(!invalid_target.exists());
 }
 #[test]
+#[cfg(windows)]
 fn encrypted_profile_backup_keeps_signed_access_decisions_when_imported() {
     use crate::profile_keys::{self, Identity};
 
@@ -571,6 +572,7 @@ fn an_unavailable_backup_path_cannot_split_live_and_persisted_access_policy() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 #[test]
+#[cfg(windows)]
 fn a_failed_authoritative_file_replacement_keeps_access_memory_and_disk_unchanged() {
     use std::os::windows::fs::OpenOptionsExt;
     let (directory, creator, invitation, store) = fixture();

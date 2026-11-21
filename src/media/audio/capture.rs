@@ -3,13 +3,13 @@ use crate::media::voice_codec::{
     self, FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET, SAMPLE_RATE as VOICE_SAMPLE_RATE,
 };
 use anyhow::{Context, Result};
-#[cfg(test)]
+#[cfg(all(test, windows))]
 use bytes::Bytes;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
 };
-#[cfg(test)]
+#[cfg(all(test, windows))]
 use tokio::sync::mpsc;
 
 pub(super) struct MicrophonePacketizer {
@@ -124,7 +124,7 @@ impl MicrophonePacketizer {
         }
     }
 }
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
     let (sender, mut receiver) = mpsc::channel(128);
     let mut capture = MicrophonePacketizer {

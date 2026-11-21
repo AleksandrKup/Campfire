@@ -7,6 +7,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
 use super::encoder_options::EncoderMode;
@@ -14,14 +15,20 @@ use super::{EncodedVideoPacket, is_keyframe, validate_dimensions};
 
 enum EncoderInput {
     SystemMemory,
+    #[cfg(windows)]
     Direct3D(ID3D11Device),
+    #[cfg(target_os = "linux")]
+    DmaBuf,
 }
 
 impl EncoderInput {
     fn from_surface(surface: &Surface) -> Result<Self> {
         Ok(match surface {
             Surface::I420(_) => Self::SystemMemory,
+            #[cfg(windows)]
             Surface::Texture(texture) => Self::Direct3D(texture.device().clone()),
+            #[cfg(target_os = "linux")]
+            Surface::DmaBuf(_) => Self::DmaBuf,
             _ => anyhow::bail!("Неподдерживаемый тип кадра для кодирования"),
         })
     }
@@ -29,7 +36,10 @@ impl EncoderInput {
     fn matches(&self, surface: &Surface) -> bool {
         match (self, surface) {
             (Self::SystemMemory, Surface::I420(_)) => true,
+            #[cfg(windows)]
             (Self::Direct3D(device), Surface::Texture(texture)) => device == texture.device(),
+            #[cfg(target_os = "linux")]
+            (Self::DmaBuf, Surface::DmaBuf(_)) => true,
             _ => false,
         }
     }
@@ -210,6 +220,7 @@ impl DecodedVideoFrame {
             cpu_presentation,
         })
     }
+    #[cfg(any(test, windows))]
     pub fn size(&self) -> moq_video::Size {
         moq_video::Size::new(self.surface.width(), self.surface.height())
     }
@@ -295,7 +306,7 @@ impl VideoDecoder {
     pub(crate) fn skipped_packet_count(&self) -> u64 {
         self.skipped_packets
     }
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn park(&mut self, idle: &mut IdleCodec<ReusableDecoder>) {
         if let Some(mut codec) = self.inner.take()
             && codec.can_reuse()
@@ -347,7 +358,14 @@ impl VideoDecoder {
                 Some(codec) => codec,
                 None => {
                     let mut config = decode::Config::new();
-                    config.kind = decode::Kind::Hardware;
+                    #[cfg(windows)]
+                    {
+                        config.kind = decode::Kind::Hardware;
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        config.output = moq_video::Output::Cpu;
+                    }
                     ReusableDecoder {
                         inner: decode::Decoder::new(&catalog, &config)?,
                         parameter_sets,
@@ -397,5 +415,5 @@ impl VideoDecoder {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;

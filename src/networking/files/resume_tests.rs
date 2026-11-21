@@ -131,7 +131,7 @@ async fn restoring_outgoing_files_skips_an_oversized_descriptor_and_keeps_the_ne
 async fn long_unicode_names_fit_windows_and_previously_valid_names_stay_stable() {
     let fixture = Fixture::new(10);
     std::fs::create_dir_all(&fixture.root).unwrap();
-    let name = format!("{}.bin", "🔥".repeat(125));
+    let name = native_filename(format!("{}.bin", "🔥".repeat(125)));
     let source = fixture.root.join(&name);
     std::fs::write(&source, &fixture.payload).unwrap();
     let attachment = prepare(source, fixture.root.join("Files"), Registry::default())
@@ -238,6 +238,7 @@ async fn zero_offset_starts_a_new_file_and_missing_offset_preserves_a_saved_pref
 
 #[tokio::test]
 async fn receiving_a_long_unicode_filename_publishes_and_keeps_an_existing_copy() {
+    #[cfg(windows)]
     use std::os::windows::ffi::OsStrExt;
     let mut fixture = Fixture::new(100);
     fixture.attachment.name = safe_name(&format!("{}.bin", "🔥".repeat(125)));
@@ -245,8 +246,11 @@ async fn receiving_a_long_unicode_filename_publishes_and_keeps_an_existing_copy(
         .root
         .join("Received")
         .join(&fixture.attachment.id)
-        .join(safe_name(&fixture.attachment.name));
+        .join(native_filename(safe_name(&fixture.attachment.name)));
+    #[cfg(windows)]
     assert!(expected.as_os_str().encode_wide().count() > 260);
+    #[cfg(target_os = "linux")]
+    assert!(expected.file_name().unwrap().len() <= 255);
     let path = receive_download(
         fixture.response(Some(0), &fixture.payload),
         &fixture.attachment,

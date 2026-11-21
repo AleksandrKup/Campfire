@@ -1,8 +1,12 @@
 //! Read-only current-process sampling shared by explicit resource fixtures.
+#[cfg(windows)]
 pub(crate) mod handle_types;
-use anyhow::{Result, ensure};
+use anyhow::Result;
+#[cfg(windows)]
+use anyhow::ensure;
 use serde::Serialize;
 use std::time::Instant;
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::FILETIME,
     System::{
@@ -23,6 +27,7 @@ pub(crate) struct ProcessSample {
     pub(crate) processor_milliseconds: u64,
 }
 impl ProcessSample {
+    #[cfg(windows)]
     pub(crate) fn read(round: u16, started: Instant) -> Result<Self> {
         let process = unsafe { GetCurrentProcess() };
         let mut handles = 0;
@@ -60,6 +65,34 @@ impl ProcessSample {
             processor_milliseconds: ticks(kernel).saturating_add(ticks(user)) / 10_000,
         })
     }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read(round: u16, started: Instant) -> Result<Self> {
+        use rustix::time::{ClockId, clock_gettime};
+        use std::fs;
+
+        fn metrics(input: &str, key: &str) -> Result<usize> {
+            Ok(input
+                .lines()
+                .find_map(|line| line.strip_prefix(key))
+                .and_then(|value| value.split_whitespace().next())
+                .ok_or_else(|| anyhow::anyhow!("Missing {key} in /proc/self"))?
+                .parse::<usize>()?
+                * 1024)
+        }
+
+        let memory = fs::read_to_string("/proc/self/smaps_rollup")?;
+        let cpu = clock_gettime(ClockId::ProcessCPUTime);
+        Ok(Self {
+            round,
+            elapsed_milliseconds: started.elapsed().as_millis(),
+            handles: fs::read_dir("/proc/self/fd")?.count().try_into()?,
+            private_bytes: metrics(&memory, "Private_Clean:")?
+                + metrics(&memory, "Private_Dirty:")?,
+            working_set_bytes: metrics(&memory, "Rss:")?,
+            processor_milliseconds: (cpu.tv_sec as u64) * 1000 + (cpu.tv_nsec as u64) / 1_000_000,
+        })
+    }
 }
 
 #[test]
@@ -89,6 +122,7 @@ fn current_process_sampling_preserves_the_transport_report_contract() {
 }
 
 /// Counts only this process's threads; the Toolhelp handle is closed before return.
+#[cfg(windows)]
 pub(crate) fn current_process_thread_count() -> Result<u32> {
     use windows::{
         Win32::{
@@ -129,6 +163,11 @@ pub(crate) fn current_process_thread_count() -> Result<u32> {
     }
     ensure!(count > 0, "Не удалось подтвердить потоки текущего процесса");
     Ok(count)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn current_process_thread_count() -> Result<u32> {
+    Ok(std::fs::read_dir("/proc/self/task")?.count().try_into()?)
 }
 
 #[test]

@@ -20,7 +20,23 @@ pub use preview::PreviewCapture;
 pub use quality::{ShareQuality, ShareResolution};
 
 pub type Source = moq_video::capture::Source;
+
+pub fn supports_preview(_source: &Source) -> bool {
+    #[cfg(target_os = "linux")]
+    if matches!(_source, Source::Display(None)) && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return false;
+    }
+    true
+}
+
 pub fn sources() -> Result<Vec<(String, Source)>> {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return Ok(vec![(
+            "Выбрать экран в системе…".into(),
+            Source::Display(None),
+        )]);
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

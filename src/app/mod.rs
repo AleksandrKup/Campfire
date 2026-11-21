@@ -45,7 +45,7 @@ mod unread_messages;
 mod voice_channels;
 mod voice_settings;
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod layout_fixture;
 mod network_settings;
 mod resume;
@@ -441,6 +441,7 @@ pub struct Campfire {
     portable_update_job: portable_updates::PortableUpdateJob,
     all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch,
     profile_import: profile_import::ProfileImport,
+    #[cfg(windows)]
     key_protection: key_protection::KeyProtection,
     room: rooms::RoomSession,
     chat: chat::ChatState,
@@ -591,6 +592,7 @@ impl Campfire {
             ),
             egui::TextureOptions::LINEAR,
         );
+        #[cfg(windows)]
         window_preferences.restore(creation_context);
         let (desktop, desktop_status) = match crate::desktop_integration::DesktopIntegration::new(
             creation_context,
@@ -626,6 +628,7 @@ impl Campfire {
             portable_update_job: portable_updates::PortableUpdateJob::default(),
             all_history: crate::ui::chat::search::all_rooms::AllRoomsSearch::default(),
             profile_import: profile_import::ProfileImport::default(),
+            #[cfg(windows)]
             key_protection: Default::default(),
             active_network_mode,
             room: rooms::RoomSession::new(),

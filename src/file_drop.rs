@@ -54,7 +54,7 @@ impl FileDrop {
         let mut unique = HashSet::new();
         combined.retain(|path| unique.insert(path.clone()));
         if combined.is_empty() {
-            return Err("Выберите обычные файлы из Проводника".into());
+            return Err("Выберите обычные файлы в файловом менеджере".into());
         }
         if combined.len() > crate::chat::attachments::MAX_ATTACHMENTS {
             return Err(format!(
@@ -222,6 +222,12 @@ impl FileDrop {
 mod tests {
     use super::*;
 
+    fn absolute_fixture(filename: impl AsRef<std::path::Path>) -> PathBuf {
+        std::env::temp_dir()
+            .join("campfire-file-drop")
+            .join(filename)
+    }
+
     #[test]
     fn confirmation_renders_all_files_and_one_click_queues_the_caption_once() {
         let context = egui::Context::default();
@@ -229,7 +235,10 @@ mod tests {
         let mut files = FileDrop::default();
         files
             .select(
-                vec!["C:/source/Первый.txt".into(), "C:/source/Второй.png".into()],
+                vec![
+                    absolute_fixture("Первый.txt"),
+                    absolute_fixture("Второй.png"),
+                ],
                 ("room", "Комната", crate::chat::channels::TextChannel::Media),
             )
             .unwrap();
@@ -296,18 +305,18 @@ mod tests {
         let mut files = FileDrop::default();
         let room = ("room", "Room", crate::chat::channels::TextChannel::Media);
         files
-            .select(vec!["C:/source/one.txt".into()], room)
+            .select(vec![absolute_fixture("one.txt")], room)
             .unwrap();
         files.pending.as_mut().unwrap().caption = "Подпись".into();
         files
             .select(
-                vec!["C:/source/one.txt".into(), "C:/source/two.txt".into()],
+                vec![absolute_fixture("one.txt"), absolute_fixture("two.txt")],
                 room,
             )
             .unwrap();
         assert_eq!(files.pending.as_ref().unwrap().paths.len(), 2);
         let overflow = (0..crate::chat::attachments::MAX_ATTACHMENTS)
-            .map(|index| PathBuf::from(format!("C:/source/extra-{index}")))
+            .map(|index| absolute_fixture(format!("extra-{index}")))
             .collect();
         assert!(files.select(overflow, room).is_err());
         let pending = files.pending.as_ref().unwrap();
@@ -337,9 +346,9 @@ mod tests {
         let mut files = FileDrop::default();
         let mut output = context.run_ui(
             egui::RawInput {
-                dropped_files: vec![std::sync::Arc::new(TestDroppedFile(
-                    "C:/fixture/first.txt".into(),
-                ))],
+                dropped_files: vec![std::sync::Arc::new(TestDroppedFile(absolute_fixture(
+                    "first.txt",
+                )))],
                 ..Default::default()
             },
             |interface| {

@@ -3,17 +3,25 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use iroh::{PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::io::SeekFrom;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, Write},
     path::Path,
 };
 use zeroize::Zeroizing;
 
+#[cfg(windows)]
 pub(super) const EXECUTABLE_NAME: &str = "Campfire.exe";
+#[cfg(target_os = "linux")]
+pub(super) const EXECUTABLE_NAME: &str = "Campfire";
 const MANIFEST_NAME: &str = "Campfire.update.json";
 const SIGNATURE_DOMAIN: &[u8] = b"Campfire portable update v1\0";
+#[cfg(windows)]
 const RELEASE_FORMAT: &str = "campfire-windows-x64-v1";
+#[cfg(target_os = "linux")]
+const RELEASE_FORMAT: &str = "campfire-linux-x64-v1";
 const MAX_EXECUTABLE_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -59,7 +67,7 @@ impl UpdateRelease {
             executable.metadata()?.len() == self.executable_bytes,
             "Размер EXE отличается от подписанного"
         );
-        check_windows_executable(&mut executable)?;
+        check_executable(&mut executable)?;
         let (bytes, hash) =
             copy_and_hash(&mut executable.take(self.executable_bytes + 1), destination)?;
         ensure!(
@@ -121,7 +129,7 @@ pub(super) fn sign_distribution(
     let key =
         SecretKey::try_from(private_bytes.as_slice()).context("Некорректный закрытый ключ")?;
     let mut executable = File::open(directory.join(EXECUTABLE_NAME))?;
-    check_windows_executable(&mut executable)?;
+    check_executable(&mut executable)?;
     let (executable_bytes, executable_sha256) = copy_and_hash(
         &mut executable.take(MAX_EXECUTABLE_BYTES + 1),
         &mut io::sink(),
@@ -149,10 +157,14 @@ pub(super) fn create_signing_key(key_file: &Path) -> anyhow::Result<()> {
     );
     let key = SecretKey::generate();
     let key_bytes = Zeroizing::new(key.to_bytes());
-    let mut private_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(key_file)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut private_file = options.open(key_file)?;
     let result = (|| {
         private_file.write_all(key_bytes.as_slice())?;
         private_file.sync_all()?;
@@ -182,7 +194,8 @@ pub(super) fn read_small_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn check_windows_executable(executable: &mut File) -> anyhow::Result<()> {
+#[cfg(windows)]
+fn check_executable(executable: &mut File) -> anyhow::Result<()> {
     let mut dos_header = [0; 64];
     executable
         .read_exact(&mut dos_header)
@@ -206,6 +219,24 @@ fn check_windows_executable(executable: &mut File) -> anyhow::Result<()> {
             && characteristics & 0x2002 == 0x0002
             && pe_header[24..26] == 0x020b_u16.to_le_bytes(),
         "Обновление должно содержать EXE для Windows x64"
+    );
+    executable.rewind()?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn check_executable(executable: &mut File) -> anyhow::Result<()> {
+    let mut header = [0; 64];
+    executable
+        .read_exact(&mut header)
+        .context("Не прочитан заголовок ELF")?;
+    let file_kind = u16::from_le_bytes(header[16..18].try_into()?);
+    ensure!(
+        &header[..7] == b"\x7fELF\x02\x01\x01"
+            && matches!(file_kind, 2 | 3)
+            && header[18..20] == 62_u16.to_le_bytes()
+            && u64::from_le_bytes(header[24..32].try_into()?) != 0,
+        "Обновление должно содержать исполняемый ELF для Linux x64"
     );
     executable.rewind()?;
     Ok(())

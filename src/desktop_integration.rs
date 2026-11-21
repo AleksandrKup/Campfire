@@ -182,6 +182,10 @@ impl DesktopIntegration {
         self.receiver.try_iter().collect()
     }
 
+    pub(crate) fn can_minimize(&self) -> bool {
+        true
+    }
+
     #[cfg(test)]
     pub(crate) fn show_fixture_menu(&self) {
         unsafe {

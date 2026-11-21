@@ -351,6 +351,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn first_license_baseline_is_published_in_a_long_settings_path() -> Result<()> {
         use std::os::windows::ffi::OsStrExt;
 

@@ -39,8 +39,63 @@ jobs:
     needs: validate-tag
     uses: ./.github/workflows/windows.yml
 
-  stage-release:
-    needs: [validate-tag, windows]
+  linux:
+    name: Build ${{ matrix.platform }} x64
+    needs: validate-tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: debian-13
+            image: debian@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6
+          - platform: alt-p11
+            image: registry.altlinux.org/p11/alt@sha256:cbda35cda519389fff7c64d68dc35092835f9a1c12063663917cd6bcfb7390cd
+          - platform: centos-stream-10
+            image: quay.io/centos/centos@sha256:a266f7ae08c4b3f5d0eaaa8a500201d40d260ecdfa81e49991fe8d27699d69e9
+    env:
+      RELEASE_PLATFORM: ${{ matrix.platform }}
+      RELEASE_BASE: ${{ matrix.image }}
+      RELEASE_REVISION: ${{ needs.validate-tag.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate-tag.outputs.revision }}
+          persist-credentials: false
+      - name: Prepare native toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 --tag "campfire-$RELEASE_PLATFORM" \
+            --build-arg "RELEASE_BASE=$RELEASE_BASE" --build-arg "RELEASE_PLATFORM=$RELEASE_PLATFORM" \
+            --build-arg "RUST_VERSION=$(cat tools/rust-version.txt)" tools/linux-release
+      - name: Check, test and package Campfire
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/packages"
+          docker run --rm --platform linux/amd64 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/source,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/packages,target=/packages" \
+            "campfire-$RELEASE_PLATFORM" bash -euc '
+              if [[ "$CAMPFIRE_RELEASE_PLATFORM" == debian-13 ]]; then
+                cargo fmt --check
+                cargo clippy --all-targets --locked -- -D warnings
+                CAMPFIRE_TEST_RUNNER_ROOT=/build/ui-fixtures bash tools/run-local-tests.sh --test-threads=4
+              fi
+              bash tools/linux-release/package.sh "$@"
+            ' -- "$GITHUB_REF_NAME" "$RELEASE_REVISION" /packages
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: Campfire-linux-${{ matrix.platform }}-x64-${{ needs.validate-tag.outputs.revision }}
+          path: ${{ runner.temp }}/packages/Campfire-*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  publish-release:
+    needs: [validate-tag, windows, linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -49,6 +104,11 @@ jobs:
         with:
           name: Campfire-windows-x64-${{ github.sha }}
           path: windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: Campfire-linux-*-x64-${{ needs.validate-tag.outputs.revision }}
+          path: linux
+          merge-multiple: false
       - name: Verify and package the Windows build
         shell: bash
         env:
@@ -67,13 +127,49 @@ jobs:
             ' "$manifest" >/dev/null
           archive="Campfire-${GITHUB_REF_NAME}-windows-x64.zip"
           zip -j -q "$archive" "$exe" "$manifest"
-          sha256sum "$archive" > SHA256SUMS
-      - name: Stage the release on GitHub
+      - name: Verify Linux archives and compute release checksums
+        shell: bash
+        env:
+          RELEASE_REVISION: ${{ needs.validate-tag.outputs.revision }}
+        run: |
+          set -euo pipefail
+          archives=("Campfire-${GITHUB_REF_NAME}-windows-x64.zip")
+          for platform in debian-13 alt-p11 centos-stream-10; do
+            name="Campfire-${GITHUB_REF_NAME}-$platform-x64"
+            archive="$name.tar.gz"
+            mv "linux/Campfire-linux-$platform-x64-$RELEASE_REVISION/$archive" "$archive"
+            tar -xOzf "$archive" "$name/Campfire.manifest.json" > "$platform.json"
+            tar -xOzf "$archive" "$name/Campfire" > "$platform.bin"
+            digest=$(sha256sum "$platform.bin" | cut -d ' ' -f 1)
+            size=$(stat -c '%s' "$platform.bin")
+            jq -e --arg distro "$platform" --arg digest "$digest" --argjson size "$size" \
+              --arg revision "$RELEASE_REVISION" --arg version "${GITHUB_REF_NAME#v}" '
+                .schema_version == 1 and .distribution == $distro and
+                .executable_sha256 == $digest and .executable_bytes == $size and
+                .build.git_revision == $revision and .build.modified_checkout == false and
+                .build.version == $version and .build.target == "x86_64-unknown-linux-gnu" and .build.profile == "release"
+              ' "$platform.json" >/dev/null
+            archives+=("$archive")
+          done
+          sha256sum "${archives[@]}" > SHA256SUMS
+      - name: Publish complete release on GitHub
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --draft --generate-notes \
-            "Campfire-${GITHUB_REF_NAME}-windows-x64.zip" SHA256SUMS
+          shopt -s failglob
+          assets=(Campfire-"${GITHUB_REF_NAME}"-windows-x64.zip Campfire-"${GITHUB_REF_NAME}"-*-x64.tar.gz SHA256SUMS)
+          test "${#assets[@]}" -eq 5
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft > release.json; then
+            if jq -e '.isDraft == false' release.json >/dev/null; then
+              gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --output published-sums.txt
+              cmp SHA256SUMS published-sums.txt
+              exit 0
+            fi
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --draft --generate-notes "${assets[@]}"
+          fi
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false

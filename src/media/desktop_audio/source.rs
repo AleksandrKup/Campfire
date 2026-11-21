@@ -1,6 +1,5 @@
-use crate::media::screen::Source;
+use super::CaptureSource;
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::Win32::{
     Foundation::{FILETIME, HANDLE, HWND, STILL_ACTIVE},
@@ -9,20 +8,6 @@ use windows::Win32::{
     },
     UI::WindowsAndMessaging::GetWindowThreadProcessId,
 };
-
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum SourceSelection {
-    #[default]
-    FollowVideo,
-    AllApplications,
-    OtherWindow,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CaptureSource {
-    AllApplications,
-    Window(String),
-}
 
 pub(crate) struct PreparedSource {
     window: Option<WindowTarget>,
@@ -132,36 +117,9 @@ impl PreparedSource {
     }
 }
 
-impl SourceSelection {
-    pub(crate) const ALL: [Self; 3] = [Self::FollowVideo, Self::AllApplications, Self::OtherWindow];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::FollowVideo => "Звук выбранного экрана или окна",
-            Self::AllApplications => "Все приложения, кроме Campfire",
-            Self::OtherWindow => "Звук другого приложения",
-        }
-    }
-
-    pub(crate) fn resolve(self, video: &Source, window: Option<&str>) -> Result<CaptureSource> {
-        Ok(match self {
-            Self::FollowVideo => match video {
-                Source::Window(window) => CaptureSource::Window(window.clone()),
-                _ => CaptureSource::AllApplications,
-            },
-            Self::AllApplications => CaptureSource::AllApplications,
-            Self::OtherWindow => CaptureSource::Window(
-                window
-                    .filter(|window| !window.is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("Выбери окно приложения для передачи звука"))?
-                    .to_owned(),
-            ),
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::{Source, SourceSelection};
     use super::*;
 
     #[test]

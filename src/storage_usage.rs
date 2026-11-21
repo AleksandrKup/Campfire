@@ -1,10 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use std::{
-    fs::{self, File},
-    os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
-    },
+    fs,
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
@@ -13,6 +9,12 @@ use std::{
     },
     thread::JoinHandle,
 };
+#[cfg(windows)]
+use std::{
+    fs::File,
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+};
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::{GENERIC_READ, HANDLE},
     Storage::FileSystem::*,
@@ -27,6 +29,12 @@ pub(crate) struct Category {
     pub files: u64,
 }
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::{FileIdentity, identity, open_copy, remove_verified_copy};
+
+#[cfg(windows)]
 #[derive(Clone, PartialEq, Eq)]
 struct FileIdentity {
     volume: u32,
@@ -36,6 +44,7 @@ struct FileIdentity {
     size: u64,
 }
 
+#[cfg(windows)]
 fn identity(file: &File) -> Result<FileIdentity> {
     let mut information = BY_HANDLE_FILE_INFORMATION::default();
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut information) }?;
@@ -119,10 +128,15 @@ fn copy_components(relative: &Path) -> Option<(String, String)> {
     .then(|| (id.into(), name.into()))
 }
 
+#[cfg(windows)]
+fn open_copy(path: &Path) -> std::io::Result<File> {
+    File::open(path)
+}
+
 fn ordinary_directory(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     ensure!(
-        metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+        metadata.is_dir() && !crate::platform_files::is_redirected(&metadata),
         "Папка данных недоступна или является ссылкой"
     );
     Ok(())
@@ -169,7 +183,7 @@ fn scan(root: &Path, cancelled: &AtomicBool) -> Result<Usage> {
                     continue;
                 }
             };
-            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            if crate::platform_files::is_redirected(&metadata) {
                 usage.skipped += 1;
                 continue;
             }
@@ -197,7 +211,7 @@ fn scan(root: &Path, cancelled: &AtomicBool) -> Result<Usage> {
                     usage.incomplete = true;
                     continue;
                 }
-                let captured = File::open(&path)
+                let captured = open_copy(&path)
                     .map_err(anyhow::Error::from)
                     .and_then(|file| identity(&file));
                 match captured {
@@ -227,10 +241,15 @@ fn remove_copy(root: &Path, copy: &LocalCopy) -> Result<()> {
         id == copy.attachment_id && name == copy.name,
         "Описание копии изменилось"
     );
+    remove_verified_copy(root, copy, &id, &name)
+}
+
+#[cfg(windows)]
+fn remove_verified_copy(root: &Path, copy: &LocalCopy, id: &str, _name: &str) -> Result<()> {
     ordinary_directory(root)?;
     let files = root.join("Files");
     let received = files.join("Received");
-    let directory = received.join(&id);
+    let directory = received.join(id);
     for path in [&files, &received, &directory] {
         ordinary_directory(path)?;
     }

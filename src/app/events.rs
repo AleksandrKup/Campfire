@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 impl Campfire {
-    pub(super) fn poll_events(&mut self) {
+    pub(super) fn poll_events(&mut self, context: &eframe::egui::Context) {
         self.poll_contacts();
         self.poll_attachment_picker();
         self.poll_history_retention();
@@ -29,7 +29,7 @@ impl Campfire {
                     self.settings.push_to_talk,
                     self.call.muted || self.call.deafened,
                     Instant::now(),
-                    crate::talk_shortcut::is_key_down,
+                    |key| crate::talk_shortcut::is_key_down(key, context),
                 ),
                 Ordering::Relaxed,
             );

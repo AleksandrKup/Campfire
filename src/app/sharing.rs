@@ -5,7 +5,10 @@ use bytes::Bytes;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{Sender, error::TrySendError};
 
+#[cfg(windows)]
 const SOURCE_PREPARATION_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(target_os = "linux")]
+const SOURCE_PREPARATION_TIMEOUT: Duration = Duration::from_secs(90);
 
 fn unwatch_needs_retry(commands: &Sender<Command>, peer: &str) -> bool {
     matches!(
@@ -32,6 +35,15 @@ impl Campfire {
         use eframe::egui;
 
         for selection in SourceSelection::ALL {
+            #[cfg(target_os = "linux")]
+            if selection == SourceSelection::OtherWindow
+                && std::env::var_os("WAYLAND_DISPLAY").is_some()
+            {
+                if self.settings.share_audio_source == selection {
+                    self.settings.share_audio_source = SourceSelection::FollowVideo;
+                }
+                continue;
+            }
             interface.radio_value(
                 &mut self.settings.share_audio_source,
                 selection,
@@ -55,6 +67,7 @@ impl Campfire {
                     }
                 });
         }
+        #[cfg(windows)]
         interface.label(match self.settings.share_audio_source {
             SourceSelection::FollowVideo => {
                 "Для экрана — все приложения, кроме Campfire. Для окна — его приложение \
@@ -69,6 +82,8 @@ impl Campfire {
                  другие его окна. После перезапуска окно нужно выбрать заново."
             }
         });
+        #[cfg(target_os = "linux")]
+        interface.label("Захват звука использует PulseAudio или pipewire-pulse. Звук отдельного приложения доступен для окон X11.");
     }
 
     pub(super) fn close_share_dialog(&mut self) {

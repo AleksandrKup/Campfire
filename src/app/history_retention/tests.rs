@@ -4,7 +4,6 @@ use crate::chat::MessageKey;
 #[test]
 #[ignore = "Explicit pending retention confirmation; no approval, room or microphone"]
 fn history_retention_confirmation_ui_fixture() -> anyhow::Result<()> {
-    use winit::platform::windows::EventLoopBuilderExtWindows;
     crate::validate_ui_fixture_directory()?;
     let paths = crate::storage::DataPaths::initialize()?;
     let _profile_lock = paths.lock_instance()?;
@@ -28,9 +27,7 @@ fn history_retention_confirmation_ui_fixture() -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Проверка срока истории")
             .with_inner_size([1100.0, 820.0]),
-        event_loop_builder: Some(Box::new(|builder| {
-            builder.with_any_thread(true);
-        })),
+        event_loop_builder: Some(Box::new(crate::configure_test_event_loop)),
         ..Default::default()
     };
     eframe::run_native(

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+cd "$repo"
+fixture_root=${CAMPFIRE_TEST_RUNNER_ROOT:-$repo/target/ui-fixtures}
+case ${CAMPFIRE_TEST_SLOT:-1} in
+    1|2) slot="$fixture_root/slot-${CAMPFIRE_TEST_SLOT:-1}" ;;
+    *) echo "CAMPFIRE_TEST_SLOT must be 1 or 2" >&2; exit 2 ;;
+esac
+mkdir -p "$slot"
+export CAMPFIRE_TEST_RUNNER_ROOT
+CAMPFIRE_TEST_RUNNER_ROOT=$(cd "$fixture_root" && pwd -P)
+
+exec 9>"$slot/.runner.lock"
+flock -n 9
+build_output=$(mktemp)
+trap 'rm -f -- "$build_output"' EXIT
+cargo test --locked --no-run --bin campfire --message-format=json > "$build_output"
+executable=$(python3 - "$build_output" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as messages:
+    executables = [
+        message["executable"]
+        for line in messages
+        if (message := json.loads(line)).get("reason") == "compiler-artifact"
+        and message["target"]["name"] == "campfire"
+        and message["profile"]["test"]
+        and message.get("executable")
+    ]
+if len(executables) != 1:
+    raise SystemExit("Expected exactly one Campfire test executable")
+print(executables[0])
+PYTHON
+)
+install -m 0700 -- "$executable" "$slot/CampfireTests"
+export CAMPFIRE_TEST_PROFILE=${CAMPFIRE_TEST_PROFILE:-local}
+"$slot/CampfireTests" "$@"

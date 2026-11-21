@@ -1,17 +1,67 @@
+use crate::media::screen::Source;
+#[cfg(windows)]
 use anyhow::Result;
 use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 mod source;
-#[cfg(test)]
-use source::CaptureSource;
-pub(crate) use source::{PreparedSource, SourceSelection};
-use std::{
-    collections::VecDeque,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+#[cfg(target_os = "linux")]
+#[path = "desktop_audio/linux.rs"]
+mod source;
+pub(crate) use source::PreparedSource;
+#[cfg(target_os = "linux")]
+use source::run;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
 };
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum SourceSelection {
+    #[default]
+    FollowVideo,
+    AllApplications,
+    OtherWindow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureSource {
+    AllApplications,
+    Window(String),
+}
+
+impl SourceSelection {
+    pub(crate) const ALL: [Self; 3] = [Self::FollowVideo, Self::AllApplications, Self::OtherWindow];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::FollowVideo => "Звук выбранного экрана или окна",
+            Self::AllApplications => "Все приложения, кроме Campfire",
+            Self::OtherWindow => "Звук другого приложения",
+        }
+    }
+
+    pub(crate) fn resolve(
+        self,
+        video: &Source,
+        window: Option<&str>,
+    ) -> anyhow::Result<CaptureSource> {
+        Ok(match self {
+            Self::FollowVideo => match video {
+                Source::Window(identifier) => CaptureSource::Window(identifier.clone()),
+                _ => CaptureSource::AllApplications,
+            },
+            Self::AllApplications => CaptureSource::AllApplications,
+            Self::OtherWindow => CaptureSource::Window(
+                window
+                    .filter(|window| !window.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("Выбери окно приложения для передачи звука"))?
+                    .to_owned(),
+            ),
+        })
+    }
+}
 
 pub struct Capture {
     stop: Arc<AtomicBool>,
@@ -45,11 +95,14 @@ impl Drop for Capture {
     }
 }
 
+#[cfg(windows)]
 fn run(
     source: PreparedSource,
     sender: tokio::sync::mpsc::Sender<Bytes>,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
+    use std::collections::VecDeque;
+
     let (process_id, include) = source.target()?;
     wasapi::initialize_mta().ok()?;
     struct ComApartment;
@@ -108,7 +161,7 @@ fn run(
     result
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     #[test]

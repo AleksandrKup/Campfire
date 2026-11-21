@@ -9,7 +9,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
-use winit::platform::windows::EventLoopBuilderExtWindows;
 
 const ORIGINAL: &str = "Сообщение для редактирования";
 const EDITED: &str = "Исправленный текст";
@@ -212,9 +211,7 @@ fn message_changes_ui_fixture() -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Campfire — проверка правок")
             .with_inner_size([1280.0, 820.0]),
-        event_loop_builder: Some(Box::new(|builder| {
-            builder.with_any_thread(true);
-        })),
+        event_loop_builder: Some(Box::new(crate::configure_test_event_loop)),
         ..Default::default()
     };
     let completed = Arc::new(AtomicBool::new(false));

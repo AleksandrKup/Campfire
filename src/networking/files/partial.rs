@@ -1,5 +1,5 @@
 use super::progress::{TransferProgress, cancellation_error};
-use super::{Attachment, safe_name, valid_id};
+use super::{Attachment, native_filename, safe_name, valid_id};
 use crate::platform_files::{is_redirected, publish_new_file};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
@@ -93,7 +93,7 @@ impl PartialDownload {
         lock.try_lock()
             .map_err(|_| anyhow::anyhow!("Этот файл уже скачивается другим заданием"))?;
         ordinary_path(&path, false).await?;
-        let destination = directory.join(safe_name(&expected.name));
+        let destination = directory.join(native_filename(safe_name(&expected.name)));
         // Keep completed copies untouched, including a corrupt local copy.
         ensure!(
             !destination.try_exists()?,

@@ -16,7 +16,10 @@ impl EncoderMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Hardware => "Аппаратный H.264 · Windows",
+            #[cfg(windows)]
+            Self::Hardware => "Аппаратный H.264 · Media Foundation",
+            #[cfg(target_os = "linux")]
+            Self::Hardware => "Аппаратный H.264 · VA-API",
             Self::Software => "Программный H.264 · OpenH264",
         }
     }
@@ -36,6 +39,7 @@ pub(crate) struct Adapter {
     pub software: bool,
 }
 
+#[cfg(windows)]
 pub(crate) fn adapters() -> anyhow::Result<Vec<Adapter>> {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIFactory1,
@@ -61,4 +65,39 @@ pub(crate) fn adapters() -> anyhow::Result<Vec<Adapter>> {
         });
     }
     anyhow::bail!("Слишком много графических адаптеров")
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn adapters() -> anyhow::Result<Vec<Adapter>> {
+    use std::fs;
+    let entries = match fs::read_dir("/sys/class/drm") {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut adapters = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let node = entry.file_name().to_string_lossy().into_owned();
+        if !node.starts_with("renderD") {
+            continue;
+        }
+        let device = entry.path().join("device");
+        let driver = fs::read_link(device.join("driver")).ok().and_then(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        });
+        let dedicated_mebibytes = fs::read_to_string(device.join("mem_info_vram_total"))
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+            / (1024 * 1024);
+        adapters.push(Adapter {
+            name: driver.map_or_else(|| node.clone(), |driver| format!("{node} · {driver}")),
+            dedicated_mebibytes,
+            software: false,
+        });
+    }
+    adapters.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(adapters)
 }

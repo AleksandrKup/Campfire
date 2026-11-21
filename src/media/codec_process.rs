@@ -9,19 +9,19 @@ use moq_video::{Color, I420, Size, Surface};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
-    io::Read,
-    os::windows::io::FromRawHandle,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    io::{Read, Write},
+    sync::{Arc, atomic::AtomicBool},
 };
 
 mod channel;
 mod process;
+#[cfg(windows)]
 mod texture;
 mod watchdog;
 pub(crate) use process::{Client, Control};
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
+#[cfg(windows)]
 pub(crate) use texture::{NativePicture, OwnedPicture, PresentationDevices};
 
 #[derive(Serialize, Deserialize)]
@@ -39,8 +39,10 @@ pub(crate) enum Command {
     Next(VideoEgressFeedback),
     Decode {
         wait_for_keyframe: bool,
+        #[cfg(windows)]
         cpu: bool,
     },
+    #[cfg(windows)]
     Readback,
 }
 #[derive(Serialize, Deserialize)]
@@ -51,6 +53,7 @@ pub(crate) struct CaptureStatus {
     pub fixed_rate: bool,
     pub backend: Option<String>,
 }
+#[cfg(windows)]
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TextureInfo {
     id: u128,
@@ -61,8 +64,12 @@ pub(crate) struct TextureInfo {
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Image {
+    #[cfg(windows)]
     Native(TextureInfo),
-    Planes { width: u32, height: u32 },
+    Planes {
+        width: u32,
+        height: u32,
+    },
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Reply {
@@ -111,8 +118,9 @@ fn worker_entry() -> Result<()> {
     serve()
 }
 
-pub(crate) fn serve() -> Result<()> {
-    let mut input = std::io::stdin().lock();
+#[cfg(windows)]
+fn open_response_pipe(input: &mut impl Read) -> Result<File> {
+    use std::os::windows::io::FromRawHandle;
     let mut raw = [0; size_of::<usize>()];
     input.read_exact(&mut raw)?;
     let handle = windows::Win32::Foundation::HANDLE(usize::from_le_bytes(raw) as _);
@@ -121,10 +129,40 @@ pub(crate) fn serve() -> Result<()> {
         !handle.is_invalid() && unsafe { GetFileType(handle) } == FILE_TYPE_PIPE,
         "Нет выходного канала"
     );
-    let mut output = unsafe { File::from_raw_handle(handle.0) };
+    Ok(unsafe { File::from_raw_handle(handle.0) })
+}
+
+#[cfg(target_os = "linux")]
+fn open_response_pipe(_input: &mut impl Read) -> Result<File> {
+    use rustix::{
+        fs::{FileType, fstat},
+        io::{FdFlags, fcntl_setfd},
+    };
+    use std::os::fd::{BorrowedFd, FromRawFd};
+
+    let descriptor: i32 = std::env::var("CAMPFIRE_CODEC_PIPE_FD")?.parse()?;
+    ensure!(descriptor > 2, "Нет выходного канала");
+    let borrowed = unsafe { BorrowedFd::borrow_raw(descriptor) };
+    ensure!(
+        FileType::from_raw_mode(fstat(borrowed)?.st_mode) == FileType::Fifo,
+        "Выход кодека должен быть каналом"
+    );
+    fcntl_setfd(borrowed, FdFlags::CLOEXEC)?;
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+pub(crate) fn serve() -> Result<()> {
+    let mut input = std::io::stdin().lock();
+    let mut output = open_response_pipe(&mut input)?;
+    serve_requests(&mut input, &mut output)
+}
+
+fn serve_requests(mut input: impl Read, mut output: impl Write) -> Result<()> {
     let mut capture = None;
     let mut decoder = VideoDecoder::new();
+    #[cfg(windows)]
     let mut export = None;
+    #[cfg(windows)]
     let mut last_frame = None;
     loop {
         let Some((request, data)) = channel::receive_next(&mut input)? else {
@@ -147,6 +185,7 @@ pub(crate) fn serve() -> Result<()> {
                     .next(feedback),
                 Command::Decode {
                     wait_for_keyframe,
+                    #[cfg(windows)]
                     cpu,
                 } => {
                     if wait_for_keyframe {
@@ -156,27 +195,43 @@ pub(crate) fn serve() -> Result<()> {
                     let frames = decoder.decode_packet(data.into(), None)?;
                     let count = frames.len();
                     let skipped = decoder.skipped_packet_count().saturating_sub(before);
-                    last_frame = frames.into_iter().last();
+                    let decoded_frame = frames.into_iter().last();
+                    #[cfg(windows)]
+                    let decoded_frame = {
+                        last_frame = decoded_frame;
+                        &last_frame
+                    };
                     let mut bytes = Bytes::new();
                     let mut image = None;
-                    let color = last_frame
+                    let color = decoded_frame
                         .as_ref()
                         .and_then(|f| wire_color(f.surface.color()));
-                    if let Some(frame) = &last_frame {
+                    if let Some(frame) = &decoded_frame {
+                        #[cfg(windows)]
                         if !cpu
                             && let Picture::Local(Surface::Texture(surface)) = &frame.surface
                             && let Ok(info) = texture::Export::publish(&mut export, surface)
                         {
-                            image = Some(Image::Native(info));
-                        } else {
-                            export = None;
-                            let pixels = frame.surface.to_i420()?;
-                            image = Some(Image::Planes {
-                                width: pixels.width(),
-                                height: pixels.height(),
-                            });
-                            bytes = Bytes::copy_from_slice(pixels.data());
+                            return Ok((
+                                Reply::Picture {
+                                    image: Some(Image::Native(info)),
+                                    color,
+                                    frames: count,
+                                    skipped,
+                                },
+                                bytes,
+                            ));
                         }
+                        #[cfg(windows)]
+                        {
+                            export = None;
+                        }
+                        let pixels = frame.surface.to_i420()?;
+                        image = Some(Image::Planes {
+                            width: pixels.width(),
+                            height: pixels.height(),
+                        });
+                        bytes = Bytes::copy_from_slice(pixels.data());
                     }
                     Ok((
                         Reply::Picture {
@@ -188,6 +243,7 @@ pub(crate) fn serve() -> Result<()> {
                         bytes,
                     ))
                 }
+                #[cfg(windows)]
                 Command::Readback => {
                     export = None;
                     let frame = last_frame.as_ref().context("Нет готового кадра")?;
@@ -222,7 +278,9 @@ pub(crate) fn serve() -> Result<()> {
 }
 pub(crate) struct RemoteDecoder {
     client: Client,
+    #[cfg(windows)]
     import: Option<texture::Import>,
+    #[cfg(windows)]
     presentation_devices: Arc<PresentationDevices>,
     cpu: Arc<AtomicBool>,
 }
@@ -234,11 +292,13 @@ pub(crate) struct Output {
 impl RemoteDecoder {
     pub(crate) fn start(
         control: &Control,
-        presentation_devices: Arc<PresentationDevices>,
+        #[cfg(windows)] presentation_devices: Arc<PresentationDevices>,
     ) -> Result<Self> {
         Ok(Self {
             client: Client::start(control)?,
+            #[cfg(windows)]
             import: None,
+            #[cfg(windows)]
             presentation_devices,
             cpu: Arc::default(),
         })
@@ -247,6 +307,7 @@ impl RemoteDecoder {
         let (reply, data) = self.client.call(
             &Command::Decode {
                 wait_for_keyframe,
+                #[cfg(windows)]
                 cpu: self.cpu.load(Ordering::Relaxed),
             },
             packet,
@@ -269,6 +330,7 @@ impl RemoteDecoder {
             Some(image) => {
                 let picture = match image {
                     Image::Planes { width, height } => planes(width, height, data, color)?,
+                    #[cfg(windows)]
                     Image::Native(info) => match texture::Import::frame(
                         &mut self.import,
                         info,

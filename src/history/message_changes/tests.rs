@@ -441,6 +441,7 @@ fn future_revision_records_survive_edit_attempts_and_retention_cleanup() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_busy_append_tail_and_failed_replace_keep_the_previous_history() {
     let fixture = Fixture::new();
     let original = message("author", "message", "Исходный");

@@ -6,9 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 mod native;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
+const TITLE: &str = "Campfire — игровой оверлей";
 
 #[derive(Clone, Default, PartialEq)]
 struct WindowLayout {
@@ -224,6 +226,7 @@ impl Campfire {
         drop(current);
         let previous = self.game_overlay.last_layout.as_ref();
         if previous.is_none_or(|previous| previous.editing != editing) {
+            #[cfg(windows)]
             native::set_non_activating(!editing);
             context.send_viewport_cmd_to(
                 viewport_id(),
@@ -239,6 +242,7 @@ impl Campfire {
                 .send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::InnerSize(layout.size));
         }
         if previous.is_none_or(|previous| previous.visible != layout.visible) {
+            #[cfg(windows)]
             native::set_non_activating(!editing);
             context.send_viewport_cmd_to(
                 viewport_id(),
@@ -271,7 +275,7 @@ impl Campfire {
         #[cfg(test)]
         let presented = self.game_overlay.presented.clone();
         let builder = egui::ViewportBuilder::default()
-            .with_title(native::TITLE)
+            .with_title(TITLE)
             .with_decorations(false)
             .with_transparent(true)
             .with_resizable(false)
@@ -287,6 +291,7 @@ impl Campfire {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone();
+            #[cfg(windows)]
             native::set_non_activating(!view.layout.editing);
             let native = class != egui::ViewportClass::EmbeddedWindow;
             let (close, escape, position) = interface.input(|input| {
@@ -310,7 +315,23 @@ impl Campfire {
                     )
                 })
                 .inner;
+            #[cfg(windows)]
             native::set_drag_region(result.drag_region, interface.ctx().pixels_per_point());
+            #[cfg(target_os = "linux")]
+            if view.layout.editing
+                && let Some(region) = result.drag_region
+            {
+                let drag = interface.interact(
+                    region,
+                    interface.id().with("overlay_drag"),
+                    egui::Sense::drag(),
+                );
+                if drag.drag_started() {
+                    interface
+                        .ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+            }
             #[cfg(test)]
             {
                 *presented.lock().unwrap() = Some(view.snapshot.clone());

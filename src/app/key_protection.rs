@@ -1,10 +1,12 @@
 use super::Campfire;
+#[cfg(windows)]
 use crate::{
     profile_keys,
     ui::{settings, theme},
 };
 use eframe::egui;
 
+#[cfg(windows)]
 #[derive(Default)]
 pub(super) struct KeyProtection {
     mode: Option<Result<bool, String>>,
@@ -12,6 +14,7 @@ pub(super) struct KeyProtection {
 }
 
 impl Campfire {
+    #[cfg(windows)]
     pub(super) fn draw_key_protection(&mut self, interface: &mut egui::Ui) {
         settings::section(interface, "Защита ключей", |interface| {
             let mode = self.key_protection.mode.get_or_insert_with(|| {
@@ -45,6 +48,14 @@ impl Campfire {
         });
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn draw_key_protection(&mut self, interface: &mut egui::Ui) {
+        crate::ui::settings::section(interface, "Защита ключей", |interface| {
+            interface.label("Файлы ключей доступны только владельцу профиля. Для переноса на другой ПК используйте зашифрованную копию.");
+        });
+    }
+
+    #[cfg(windows)]
     fn set_key_protection(&mut self, enabled: bool) {
         self.key_protection.error = profile_keys::set_enabled(&self.paths.settings, enabled)
             .err()

@@ -1,6 +1,9 @@
 //! Native resume notifications with opaque tokens; callbacks never borrow app memory.
-use anyhow::{Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::Result;
 use eframe::egui;
+#[cfg(windows)]
 use std::{
     collections::HashMap,
     ffi::c_void,
@@ -8,8 +11,8 @@ use std::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicU8, AtomicUsize, Ordering},
     },
-    time::Duration,
 };
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::{ERROR_SUCCESS, HANDLE},
     System::Power::{
@@ -22,8 +25,11 @@ use windows::Win32::{
 };
 const ROOM: u8 = 1;
 const CONTACTS: u8 = 2;
+#[cfg(windows)]
 static NEXT_TOKEN: AtomicUsize = AtomicUsize::new(1);
+#[cfg(windows)]
 static LISTENERS: OnceLock<Mutex<HashMap<usize, Weak<ResumeState>>>> = OnceLock::new();
+#[cfg(windows)]
 struct ResumeState {
     pending: AtomicU8,
     repaint: egui::Context,
@@ -33,12 +39,14 @@ struct Pending {
     room: bool,
     contacts: bool,
 }
+#[cfg(windows)]
 pub(crate) struct Monitor {
     token: usize,
     state: Arc<ResumeState>,
     registration: HPOWERNOTIFY,
     _parameters: Box<DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS>,
 }
+#[cfg(windows)]
 unsafe extern "system" fn resumed(
     context: *const c_void,
     notification: u32,
@@ -61,6 +69,7 @@ unsafe extern "system" fn resumed(
     }));
     0
 }
+#[cfg(windows)]
 impl Monitor {
     pub(crate) fn new(repaint: egui::Context) -> Result<Self> {
         let mut token = NEXT_TOKEN.load(Ordering::Relaxed);
@@ -128,7 +137,7 @@ impl Monitor {
         self.state.pending.fetch_or(bits, Ordering::Release);
         self.state
             .repaint
-            .request_repaint_after(Duration::from_millis(100));
+            .request_repaint_after(std::time::Duration::from_millis(100));
     }
     #[cfg(test)]
     pub(crate) fn simulate_resume(&self) {
@@ -141,6 +150,7 @@ impl Monitor {
         };
     }
 }
+#[cfg(windows)]
 impl Drop for Monitor {
     fn drop(&mut self) {
         if let Some(listeners) = LISTENERS.get()
@@ -152,6 +162,55 @@ impl Drop for Monitor {
         if status != ERROR_SUCCESS {
             eprintln!("Освобождение уведомлений питания: {}", status.0);
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct Monitor {
+    repaint: egui::Context,
+    suspend_time: std::cell::Cell<i64>,
+    pending: std::cell::Cell<u8>,
+}
+
+#[cfg(target_os = "linux")]
+impl Monitor {
+    pub(crate) fn new(repaint: egui::Context) -> Result<Self> {
+        Ok(Self {
+            repaint,
+            suspend_time: std::cell::Cell::new(Self::suspend_time()),
+            pending: std::cell::Cell::new(0),
+        })
+    }
+
+    fn suspend_time() -> i64 {
+        use rustix::time::{ClockId, clock_gettime};
+        let awake = clock_gettime(ClockId::Monotonic);
+        let elapsed = clock_gettime(ClockId::Boottime);
+        (elapsed.tv_sec - awake.tv_sec) * 1_000_000_000 + elapsed.tv_nsec - awake.tv_nsec
+    }
+
+    fn take_pending(&self) -> Pending {
+        let now = Self::suspend_time();
+        let suspended = now.saturating_sub(self.suspend_time.get()) >= 100_000_000;
+        if suspended {
+            self.suspend_time.set(now);
+        }
+        let bits = self.pending.replace(0) | if suspended { ROOM | CONTACTS } else { 0 };
+        Pending {
+            room: bits & ROOM != 0,
+            contacts: bits & CONTACTS != 0,
+        }
+    }
+
+    fn retry(&self, flags: u8) {
+        self.pending.set(self.pending.get() | flags);
+        self.repaint
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_resume(&self) {
+        self.pending.set(ROOM | CONTACTS);
     }
 }
 pub(crate) fn forward_pending(
@@ -179,7 +238,7 @@ pub(crate) fn forward_pending(
         monitor.retry(ROOM);
     }
 }
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     #[test]
@@ -238,10 +297,12 @@ mod tests {
     }
 }
 
+#[cfg(windows)]
 #[test]
 #[ignore = "Isolated repeated native power-notification registration; no actual suspend"]
 fn repeated_resume_subscriptions_release_native_handles() -> Result<()> {
     crate::validate_ui_fixture_directory()?;
+    use std::time::Duration;
     use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
     let count = || -> Result<u32> {
         let mut handles = 0;

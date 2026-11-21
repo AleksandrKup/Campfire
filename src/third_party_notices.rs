@@ -240,10 +240,15 @@ mod tests {
                 .iter()
                 .any(|notice| notice.path == "opus/COPYING")
         );
+        let reference_package = if cfg!(windows) {
+            "mslnk"
+        } else {
+            "ebml-iterable-specification"
+        };
         let shortcut = CATALOG
             .packages
             .iter()
-            .find(|package| package.name == "mslnk")
+            .find(|package| package.name == reference_package)
             .unwrap();
         assert!(shortcut.notices.is_empty());
         assert!(

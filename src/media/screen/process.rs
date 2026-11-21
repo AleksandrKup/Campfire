@@ -128,12 +128,15 @@ impl CaptureClient {
 
 // WGC waits on sub-frame deadlines. In a standalone worker Windows gives
 // these waits its default coarse resolution unless the worker requests it.
+#[cfg(windows)]
 struct CaptureClock(bool);
+#[cfg(windows)]
 impl CaptureClock {
     fn start(fps: u32) -> Self {
         Self(fps == 60 && unsafe { windows::Win32::Media::timeBeginPeriod(1) } == 0)
     }
 }
+#[cfg(windows)]
 impl Drop for CaptureClock {
     fn drop(&mut self) {
         if self.0 {
@@ -148,6 +151,7 @@ pub(crate) struct CaptureServer {
     packets: tokio::sync::mpsc::Receiver<Bytes>,
     pressure: Arc<VideoSendPressure>,
     runtime: tokio::runtime::Runtime,
+    #[cfg(windows)]
     _clock: CaptureClock,
 }
 impl CaptureServer {
@@ -168,12 +172,14 @@ impl CaptureServer {
             CaptureSource::Window(id) => Source::Window(id),
         };
         let (sender, packets) = tokio::sync::mpsc::channel(1);
+        #[cfg(windows)]
         let clock = CaptureClock::start(quality.frames_per_second);
         let pressure = Arc::new(VideoSendPressure::default());
         pressure.update_from_client(feedback);
         let pending =
             Sharing::prepare_local(source, sender, quality, pressure.clone(), &Arc::default());
         Ok(Self {
+            #[cfg(windows)]
             _clock: clock,
             pending: Some(pending),
             active: None,

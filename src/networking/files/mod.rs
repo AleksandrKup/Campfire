@@ -57,6 +57,22 @@ fn outgoing_snapshot_name(name: &str) -> String {
     sanitize_name(name, SOURCE_NAME_CHARS + prefix_chars)
 }
 
+fn native_filename(filename: String) -> String {
+    #[cfg(target_os = "linux")]
+    if filename.len() > 255 {
+        let extension = filename
+            .rfind('.')
+            .filter(|index| filename.len() - index <= 24);
+        let suffix = extension.map_or("", |index| &filename[index..]);
+        let boundary = filename.floor_char_boundary(255 - suffix.len());
+        return format!(
+            "{}{suffix}",
+            filename[..boundary].trim_end_matches([' ', '.'])
+        );
+    }
+    filename
+}
+
 fn sanitize_name(name: &str, max_chars: usize) -> String {
     let cleaned: String = name
         .chars()

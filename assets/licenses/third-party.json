@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargo_lock_sha256": "7f6301865ac1328f2be11db8c402479decc561ca8754ae6df3a467299706d231",
+  "cargo_lock_sha256": "4d8513513adedf3aab14ba67df36e90ea938553a6786d5986f62bc583e126cfe",
   "scope": "Resolved Windows default-feature dependencies including build and dev tools; packaged notices for registry packages and the local noq-udp 1.4.1 patch",
   "packages": [
     {
@@ -240,6 +240,50 @@
       ],
       "reference_license_ids": [
         "MIT"
+      ]
+    },
+    {
+      "name": "annotate-snippets",
+      "version": "0.11.5",
+      "license_expression": "MIT OR Apache-2.0",
+      "declared_authors": [],
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "kind": "packaged"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+          "kind": "packaged"
+        }
+      ],
+      "reference_license_ids": [
+        "MIT",
+        "Apache-2.0"
+      ]
+    },
+    {
+      "name": "anstyle",
+      "version": "1.0.14",
+      "license_expression": "MIT OR Apache-2.0",
+      "declared_authors": [],
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "kind": "packaged"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+          "kind": "packaged"
+        }
+      ],
+      "reference_license_ids": [
+        "MIT",
+        "Apache-2.0"
       ]
     },
     {

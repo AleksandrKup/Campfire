@@ -141,7 +141,6 @@ impl eframe::App for UnreadFixture {
 #[test]
 #[ignore = "Explicit isolated unread/focus GUI; synthetic messages, no room or microphone"]
 fn unread_messages_ui_fixture() -> anyhow::Result<()> {
-    use winit::platform::windows::EventLoopBuilderExtWindows;
     crate::validate_ui_fixture_directory()?;
     let paths = crate::storage::DataPaths::initialize()?;
     let profile_path = paths.settings.join("settings.json");
@@ -157,9 +156,7 @@ fn unread_messages_ui_fixture() -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Campfire — непрочитанные")
             .with_inner_size([1040.0, 760.0]),
-        event_loop_builder: Some(Box::new(|builder| {
-            builder.with_any_thread(true);
-        })),
+        event_loop_builder: Some(Box::new(crate::configure_test_event_loop)),
         ..Default::default()
     };
     eframe::run_native(

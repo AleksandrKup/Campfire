@@ -9,6 +9,7 @@ use std::{
     path::{Component, Path},
     process::Command,
 };
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
@@ -18,9 +19,15 @@ use windows::{
 };
 
 const UPDATE_DIRECTORY: &str = "Updates";
+#[cfg(windows)]
 const INSTALLER_NAME: &str = "CampfireUpdater.exe";
+#[cfg(target_os = "linux")]
+const INSTALLER_NAME: &str = "CampfireUpdater";
 const TRUST_STATE_NAME: &str = "publisher.json";
-const PREVIOUS_EXECUTABLE: &str = "Campfire.previous.exe";
+#[cfg(windows)]
+pub(super) const PREVIOUS_EXECUTABLE: &str = "Campfire.previous.exe";
+#[cfg(target_os = "linux")]
+pub(super) const PREVIOUS_EXECUTABLE: &str = "Campfire.previous";
 const EXIT_TIMEOUT_MS: u32 = 20_000;
 
 #[derive(Deserialize, Serialize)]
@@ -151,6 +158,7 @@ pub(super) fn run_installer(
     )
 }
 
+#[cfg(windows)]
 fn wait_for_exit(running_pid: u32) -> anyhow::Result<()> {
     let process = match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, running_pid) } {
         Ok(process) => process,
@@ -163,6 +171,34 @@ fn wait_for_exit(running_pid: u32) -> anyhow::Result<()> {
     unsafe { CloseHandle(process) }?;
     ensure!(
         status == WAIT_OBJECT_0,
+        "Закройте Campfire перед обновлением"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_exit(running_pid: u32) -> anyhow::Result<()> {
+    use rustix::{
+        event::{PollFd, PollFlags, Timespec, poll},
+        io::Errno,
+        process::{Pid, PidfdFlags, pidfd_open},
+    };
+
+    let pid =
+        Pid::from_raw(i32::try_from(running_pid)?).context("Некорректный процесс Campfire")?;
+    let process = match pidfd_open(pid, PidfdFlags::empty()) {
+        Ok(process) => process,
+        Err(Errno::SRCH) => return Ok(()),
+        Err(error) => return Err(error).context("Не удалось дождаться закрытия Campfire"),
+    };
+    let mut poll_descriptors = [PollFd::new(&process, PollFlags::IN)];
+    let timeout = Timespec {
+        tv_sec: i64::from(EXIT_TIMEOUT_MS / 1000),
+        tv_nsec: 0,
+    };
+    ensure!(
+        poll(&mut poll_descriptors, Some(&timeout))? > 0
+            && poll_descriptors[0].revents().contains(PollFlags::IN),
         "Закройте Campfire перед обновлением"
     );
     Ok(())
@@ -219,5 +255,12 @@ fn open_staging_file(path: &Path) -> io::Result<File> {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    OpenOptions::new().write(true).create_new(true).open(path)
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o700);
+    }
+    options.open(path)
 }
