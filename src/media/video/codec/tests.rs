@@ -1,4 +1,5 @@
 mod activation_probe;
+mod isolated_process;
 
 use super::*;
 use crate::media::codec_workers::CodecWorkers;
