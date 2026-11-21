@@ -16,6 +16,7 @@ mod packet_sender;
 mod playback;
 #[cfg(all(test, windows))]
 mod resource_soak;
+mod voice_inbox;
 pub(crate) use packet_sender::AudioPacketSender;
 #[cfg(test)]
 mod tests;
@@ -38,6 +39,7 @@ pub struct Audio {
     output: PreparedOutput,
     output_device_id: String,
     mixer: Mixer,
+    voice_inbox: voice_inbox::VoiceInbox,
     echo_reference: Arc<echo::EchoReference>,
     pub muted: Arc<AtomicBool>,
     pub deafened: Arc<AtomicBool>,
@@ -53,6 +55,7 @@ pub struct Audio {
 impl Audio {
     pub fn open(output_id: &str) -> Result<Self> {
         let mixer: Mixer = Arc::new(Mutex::new(HashMap::new()));
+        let voice_inbox = voice_inbox::VoiceInbox::default();
         let muted = Arc::new(AtomicBool::new(true));
         let deafened = Arc::new(AtomicBool::new(false));
         let level = Arc::new(AtomicU32::new(0));
@@ -61,6 +64,7 @@ impl Audio {
         let output = PreparedOutput::prepare(
             output_id,
             mixer.clone(),
+            voice_inbox.clone(),
             deafened.clone(),
             echo_reference.clone(),
             &error_sender,
@@ -72,6 +76,7 @@ impl Audio {
             output,
             output_device_id: output_id.to_owned(),
             mixer,
+            voice_inbox,
             echo_reference,
             muted,
             deafened,
@@ -100,6 +105,7 @@ impl Audio {
         let replacement = PreparedOutput::prepare(
             output_id,
             self.mixer.clone(),
+            self.voice_inbox.clone(),
             self.deafened.clone(),
             self.echo_reference.clone(),
             &self.error_sender,

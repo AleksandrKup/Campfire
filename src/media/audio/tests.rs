@@ -80,6 +80,8 @@ fn notification_mute_preserves_voice_and_screen_output() {
     let mut playback = OutputMixer {
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
+        voice_inbox: Default::default(),
+        pending_voice_batch: Default::default(),
         deafened: Arc::new(AtomicBool::new(false)),
         output_rate: VOICE_SAMPLE_RATE,
         channels: 2,
@@ -134,6 +136,8 @@ fn output_mixer_drains_voice_buffer_in_order_and_mute_clears_it() {
     let mut playback = OutputMixer {
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
+        voice_inbox: Default::default(),
+        pending_voice_batch: Default::default(),
         deafened: Arc::new(AtomicBool::new(false)),
         output_rate: VOICE_SAMPLE_RATE,
         channels: 2,
@@ -291,6 +295,8 @@ fn friends_can_be_amplified_independently_and_muted_immediately() {
     let mut output = OutputMixer {
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
+        voice_inbox: Default::default(),
+        pending_voice_batch: Default::default(),
         deafened: Arc::new(AtomicBool::new(false)),
         output_rate: VOICE_SAMPLE_RATE,
         channels: 2,
@@ -459,6 +465,8 @@ fn stream_volume_is_independent_of_voice() {
     let mut playback = OutputMixer {
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
+        voice_inbox: Default::default(),
+        pending_voice_batch: Default::default(),
         deafened: deafened.clone(),
         output_rate: 16_000,
         channels: 2,
