@@ -109,9 +109,15 @@ impl MicrophonePacketizer {
                         session: self.session,
                         sequence: self.sequence,
                     };
+                    #[cfg(test)]
+                    crate::voice_timing_fixture::record(header, "captured");
                     let packet = self.encoder.encode(header, &self.pending);
                     self.pending.clear();
                     self.sequence += 1;
+                    #[cfg(test)]
+                    if packet.is_err() {
+                        crate::voice_timing_fixture::record(header, "encode_error");
+                    }
                     if let Ok(packet) = packet {
                         let _ = self.sender.try_send_packet(packet);
                     }
