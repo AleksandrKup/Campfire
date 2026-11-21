@@ -161,6 +161,7 @@ jobs:
           shopt -s failglob
           assets=(Campfire-"${GITHUB_REF_NAME}"-windows-x64.zip Campfire-"${GITHUB_REF_NAME}"-*-x64.tar.gz SHA256SUMS)
           test "${#assets[@]}" -eq 5
+          notes='Выберите архив для своей ОС и распакуйте его в доступную для записи папку. На Linux нужны системные библиотеки ALSA, PipeWire и OpenGL. Для X11 нужен пакет libxkbcommon-x11-0 (Debian) или libxkbcommon-x11 (ALT и CentOS). Для звука демонстрации нужны pactl и parec. В Wayland экран выбирается через системный портал.'
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft > release.json; then
             if jq -e '.isDraft == false' release.json >/dev/null; then
               gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --output published-sums.txt
@@ -170,6 +171,6 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
           else
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-              --verify-tag --draft --generate-notes "${assets[@]}"
+              --verify-tag --draft --generate-notes --notes "$notes" "${assets[@]}"
           fi
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false

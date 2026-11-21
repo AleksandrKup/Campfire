@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# shellcheck source=/dev/null
 source /etc/os-release
 
 case "$1" in
@@ -10,7 +11,7 @@ case "$1" in
             binutils build-essential ca-certificates clang cmake git libclang-dev nasm pkg-config python3 \
             libasound2-dev libdrm-dev libegl1-mesa-dev libgbm-dev libgl-dev libpipewire-0.3-dev \
             libpulse-dev libva-dev libwayland-dev libx11-dev libxcb-randr0-dev libxcb-shm0-dev \
-            libxcb-xfixes0-dev libxcursor-dev libxi-dev libxkbcommon-dev libxrandr-dev
+            libxcb-xfixes0-dev libxcursor-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-0 libxrandr-dev
         rm -rf /var/lib/apt/lists/*
         ;;
     alt-p11)
@@ -23,10 +24,10 @@ case "$1" in
         apt_options=(-o Acquire::https::CaInfo=/tmp/campfire-build-ca.pem -o Acquire::Retries=3)
         apt-get "${apt_options[@]}" -qq update
         apt-get "${apt_options[@]}" -qy install \
-            binutils ca-certificates clang cmake gcc-c++ git gzip make nasm pkg-config python3 tar util-linux \
+            binutils ca-certificates clang libclang19 cmake gcc-c++ git gzip make nasm pkg-config python3 tar util-linux \
             libalsa-devel libdrm-devel libglvnd-devel pipewire-libs-devel libpulseaudio-devel \
             libva-devel libgbm-devel libwayland-client-devel libwayland-egl-devel libX11-devel libxcb-devel libXcursor-devel libXi-devel \
-            libxkbcommon-devel libXrandr-devel
+            libxkbcommon-devel libxkbcommon-x11 libXrandr-devel
         apt-get clean
         ;;
     centos-stream-10)
@@ -35,7 +36,7 @@ case "$1" in
             binutils ca-certificates clang clang-devel cmake diffutils findutils gcc gcc-c++ git gzip make nasm \
             pkgconf-pkg-config python3 tar util-linux \
             alsa-lib-devel libdrm-devel libva-devel libX11-devel libxcb-devel libXcursor-devel libXi-devel \
-            libxkbcommon-devel libXrandr-devel mesa-libGL-devel pipewire-devel pulseaudio-libs-devel wayland-devel
+            libxkbcommon-devel libxkbcommon-x11 libXrandr-devel mesa-libGL-devel pipewire-devel pulseaudio-libs-devel wayland-devel
         dnf clean all
         ;;
     *)

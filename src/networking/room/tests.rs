@@ -929,6 +929,7 @@ fn a_reply_keeps_the_original_author_and_message_id_across_local_peers() {
     assert!(!reference.points_to(&reply.author, &original.id));
     assert_eq!(reply.reply_to, Some(reference));
 }
+#[track_caller]
 pub(super) fn event_matching(handle: &RoomHandle, predicate: impl Fn(&Event) -> bool) -> Event {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -1057,6 +1058,17 @@ fn concurrent_guest_with_same_key_uses_one_roster_entry() {
         &host,
         |event| matches!(event, Event::Members(members) if members.len() == 2),
     );
+    first
+        .commands
+        .blocking_send(text_command("first link"))
+        .unwrap();
+    event_matching(
+        &host,
+        |event| matches!(event, Event::Message(message) if message.author == own_id && message.text == "first link"),
+    );
+    let inspect =
+        || super::discovery_tests::fixture_snapshot(&host, Duration::from_millis(500)).unwrap();
+    let incoming_before_reconnect = inspect().incoming;
     let reconnecting = start(guest_settings, "Returning guest".into(), Some(invite), true);
     let Event::Ready {
         own_id: rejoining_id,
@@ -1066,19 +1078,26 @@ fn concurrent_guest_with_same_key_uses_one_roster_entry() {
         unreachable!()
     };
     assert_eq!(rejoining_id, own_id);
-    first
-        .commands
-        .blocking_send(text_command("first link"))
-        .unwrap();
-    event_matching(&host, |event| match event {
-        Event::Message(message) => message.author == own_id && message.text == "first link",
-        Event::Members(members) => {
-            assert!(members.len() <= 2, "A duplicate guest appeared");
-            false
+
+    // The actor may keep or replace the old connection. Observe an overlapping
+    // authenticated handshake before stopping the first instance.
+    let overlap_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let snapshot = inspect();
+        if snapshot.incoming > incoming_before_reconnect
+            && snapshot
+                .last_incoming
+                .is_some_and(|incoming| incoming.phase() == "handshake-complete")
+        {
+            break;
         }
-        _ => false,
-    });
-    drop(first);
+        assert!(
+            std::time::Instant::now() < overlap_deadline,
+            "No overlapping guest connection arrived"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    first.stop_and_wait().unwrap();
     event_matching(&host, |event| {
         let Event::Members(members) = event else {
             return false;
