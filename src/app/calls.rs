@@ -3,6 +3,9 @@ use crate::call_states::{CallOutcome, CallSignal, CallTarget};
 use crate::networking::room::{self, Command, Invite};
 use std::time::{Duration, Instant};
 
+#[cfg(all(test, windows))]
+mod tests;
+
 pub(super) struct IncomingCall {
     pub(super) name: String,
     pub(super) voice_channel: crate::voice_channels::VoiceChannel,
@@ -80,10 +83,11 @@ impl Campfire {
             changed = true;
         }
         if self.call.in_voice
+            && (!self.call.muted || audio.input_device_id().is_some())
             && audio.input_device_id() != Some(self.settings.input_device.as_str())
             && let Some(handle) = &self.room.handle
         {
-            let previous = audio.input_device_id().unwrap_or_default().to_owned();
+            let previous = audio.input_device_id().map(str::to_owned);
             match audio.microphone(
                 handle.audio.capture_sender(),
                 &self.settings.input_device,
@@ -91,7 +95,12 @@ impl Campfire {
             ) {
                 Ok(()) => self.status = "Микрофон изменён".into(),
                 Err(error) => {
-                    self.settings.input_device = previous;
+                    if let Some(previous) = previous {
+                        self.settings.input_device = previous;
+                    } else {
+                        // Retain the requested input and wait for an explicit retry.
+                        self.call.muted = true;
+                    }
                     self.status = format!("Не удалось сменить микрофон: {error:#}");
                 }
             }
@@ -117,6 +126,27 @@ impl Campfire {
         Ok(())
     }
 
+    pub(super) fn open_microphone_if_needed(&mut self) -> anyhow::Result<()> {
+        let handle = self
+            .room
+            .handle
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?;
+        let audio = self
+            .call
+            .audio
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("Звуковой вывод не подключён"))?;
+        if audio.input_device_id() != Some(self.settings.input_device.as_str()) {
+            audio.microphone(
+                handle.audio.capture_sender(),
+                &self.settings.input_device,
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn join_voice_channel(&mut self) -> anyhow::Result<()> {
         self.microphone_check.take();
         if self.call.in_voice {
@@ -132,13 +162,11 @@ impl Campfire {
             .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?;
         handle.audio.select_channel(Some(self.call.voice_channel));
         let sender = handle.audio.capture_sender();
-        if let Err(error) =
-            self.call
-                .audio
-                .as_mut()
-                .unwrap()
-                .microphone(sender, &self.settings.input_device, true)
-        {
+        if let Err(error) = self.call.audio.as_mut().unwrap().microphone(
+            sender,
+            &self.settings.input_device,
+            !self.call.muted,
+        ) {
             handle.audio.select_channel(None);
             return Err(error);
         }
