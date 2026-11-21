@@ -43,6 +43,13 @@ mod voice_channels;
 mod voice_probe;
 
 fn main() {
+    if media::codec_process::is_worker() {
+        std::process::exit(if media::codec_process::serve().is_ok() {
+            0
+        } else {
+            1
+        });
+    }
     if let Err(error) = launch() {
         eprintln!("Campfire: {error:#}");
         let _ = rfd::MessageDialog::new()

@@ -161,51 +161,7 @@ fn run_fixture(
     let root = fixture_parent.join(format!("video-e2e-{}", room::random_id()));
     let host_settings = root.join("Host/DataCampfire/Settings");
     let viewer_settings = root.join("Viewer/DataCampfire/Settings");
-    fs::create_dir_all(&host_settings)?;
-    fs::create_dir_all(&viewer_settings)?;
-    let host =
-        room::start_automatically_approved_fixture(host_settings, "Video host".into(), None, true);
-    let deadline = Instant::now() + SETUP_TIMEOUT;
-    let invite = loop {
-        let event = host
-            .events
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .context("Video host did not open the fixture room")?;
-        if let Event::Ready { invite, .. } = event {
-            break invite;
-        }
-    };
-    let host_id = invite.host.id.to_string();
-    let viewer = room::start_automatically_approved_fixture(
-        viewer_settings,
-        "Video viewer".into(),
-        Some(invite),
-        true,
-    );
-    let deadline = Instant::now() + SETUP_TIMEOUT;
-    loop {
-        let event = viewer
-            .events
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .context("Video viewer did not join the fixture room")?;
-        if let Event::Members(members) = event
-            && members.len() == 2
-        {
-            break;
-        }
-    }
-    viewer.commands.blocking_send(Command::Watch {
-        peer: host_id,
-        enabled: true,
-    })?;
-    let deadline = Instant::now() + SETUP_TIMEOUT;
-    while host.video_send_pressure.feedback().viewers != 1 {
-        ensure!(
-            Instant::now() < deadline,
-            "The host did not accept the viewer's subscription"
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
+    let (host, viewer) = joined_video_room(host_settings, viewer_settings)?;
 
     let player = Player::new();
     let stats = player.stats.clone();
@@ -312,4 +268,56 @@ fn receive_video(
         }
     }
     Ok(received)
+}
+
+pub(crate) fn joined_video_room(
+    host_settings: std::path::PathBuf,
+    viewer_settings: std::path::PathBuf,
+) -> Result<(RoomHandle, RoomHandle)> {
+    fs::create_dir_all(&host_settings)?;
+    fs::create_dir_all(&viewer_settings)?;
+    let host =
+        room::start_automatically_approved_fixture(host_settings, "Video host".into(), None, true);
+    let deadline = Instant::now() + SETUP_TIMEOUT;
+    let invite = loop {
+        let event = host
+            .events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .context("Video host did not open the fixture room")?;
+        if let Event::Ready { invite, .. } = event {
+            break invite;
+        }
+    };
+    let host_id = invite.host.id.to_string();
+    let viewer = room::start_automatically_approved_fixture(
+        viewer_settings,
+        "Video viewer".into(),
+        Some(invite),
+        true,
+    );
+    let deadline = Instant::now() + SETUP_TIMEOUT;
+    loop {
+        let event = viewer
+            .events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .context("Video viewer did not join the fixture room")?;
+        if let Event::Members(members) = event
+            && members.len() == 2
+        {
+            break;
+        }
+    }
+    viewer.commands.blocking_send(Command::Watch {
+        peer: host_id,
+        enabled: true,
+    })?;
+    let deadline = Instant::now() + SETUP_TIMEOUT;
+    while host.video_send_pressure.feedback().viewers != 1 {
+        ensure!(
+            Instant::now() < deadline,
+            "The host did not accept the viewer's subscription"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok((host, viewer))
 }

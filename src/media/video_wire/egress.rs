@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct VideoEgressFeedback {
     pub(crate) viewers: usize,
     pub(crate) blocked_writes: u64,
@@ -25,6 +25,18 @@ pub(crate) struct VideoSendPressure {
 }
 
 impl VideoSendPressure {
+    pub(crate) fn update_from_client(&self, feedback: VideoEgressFeedback) {
+        self.set_viewers(feedback.viewers);
+        self.blocked_writes
+            .store(feedback.blocked_writes, Ordering::Relaxed);
+        self.delay_samples
+            .store(feedback.delay_samples, Ordering::Relaxed);
+        self.loss_samples
+            .store(feedback.loss_samples, Ordering::Relaxed);
+        *self.last_high_latency.lock().unwrap() =
+            feedback.high_latency_path_active.then(Instant::now);
+    }
+
     pub(crate) fn set_viewers(&self, viewers: usize) {
         self.viewers.store(viewers, Ordering::Relaxed);
     }

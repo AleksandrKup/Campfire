@@ -10,23 +10,37 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::codec::ReusableDecoder;
-use super::{DecodedVideoFrame, VideoDecoder};
+use super::DecodedVideoFrame;
+use crate::media::codec_process::{Control, PresentationDevices, RemoteDecoder};
+
+#[derive(Default)]
+pub(crate) struct PlayerWorkers {
+    threads: Arc<CodecWorkers<()>>,
+    presentation_devices: Arc<PresentationDevices>,
+}
+
+impl PlayerWorkers {
+    pub(crate) fn release_idle(&self) {
+        self.threads.release_idle();
+    }
+}
+
 pub struct Player {
     sender: Option<mpsc::SyncSender<(Bytes, Instant)>>,
     latest: Arc<Mutex<Option<Arc<DecodedVideoFrame>>>>,
     pub stats: Arc<StreamStatistics>,
     pub errors: mpsc::Receiver<String>,
     stopped: Arc<AtomicBool>,
-    task: Option<CodecTask<ReusableDecoder>>,
+    process: Control,
+    task: Option<CodecTask<()>>,
 }
 impl Player {
     #[cfg(test)]
     pub fn new() -> Self {
-        Self::with_workers(&Arc::new(CodecWorkers::default()))
+        Self::with_workers(&PlayerWorkers::default())
     }
 
-    pub(crate) fn with_workers(workers: &Arc<CodecWorkers<ReusableDecoder>>) -> Self {
+    pub(crate) fn with_workers(workers: &PlayerWorkers) -> Self {
         let (sender, receiver) = mpsc::sync_channel::<(Bytes, Instant)>(16);
         let latest = Arc::new(Mutex::new(None));
         let output = latest.clone();
@@ -35,40 +49,76 @@ impl Player {
         let (error_sender, errors) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
         let stop_requested = stopped.clone();
-        let task = workers.start(move |idle| {
-            let mut decoder = VideoDecoder::new();
-            while let Some((bytes, arrival)) = idle.receive(&receiver) {
+        let process = Control::default();
+        let control = process.clone();
+        let presentation_devices = workers.presentation_devices.clone();
+        let task = workers.threads.start(move |_| {
+            let mut decoder = None;
+            let mut wait_for_keyframe = false;
+            loop {
+                let message = if decoder.is_some() {
+                    match receiver.recv_timeout(crate::media::codec_workers::CODEC_IDLE_TIMEOUT) {
+                        Ok(packet) => Some(packet),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            decoder.take();
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                    }
+                } else {
+                    receiver.recv().ok()
+                };
+                let Some((bytes, arrival)) = message else {
+                    break;
+                };
                 if stop_requested.load(Ordering::Acquire) {
                     break;
                 }
                 if arrival.elapsed() > Duration::from_millis(150) {
                     counters.late_skipped.fetch_add(1, Ordering::Relaxed);
-                    decoder.wait_for_keyframe();
+                    wait_for_keyframe = true;
                     continue;
                 }
-                let previous_skips = decoder.skipped_packet_count();
-                let decoded = decoder.decode_packet(bytes, Some(idle));
-                counters.keyframe_skipped.fetch_add(
-                    decoder
-                        .skipped_packet_count()
-                        .saturating_sub(previous_skips),
-                    Ordering::Relaxed,
-                );
+                let decoded = (|| -> anyhow::Result<_> {
+                    if decoder.is_none() {
+                        if !super::EncodedVideoPacket::parse(bytes.clone())?.keyframe {
+                            counters.keyframe_skipped.fetch_add(1, Ordering::Relaxed);
+                            return Ok(None);
+                        }
+                        decoder = Some(RemoteDecoder::start(
+                            &control,
+                            presentation_devices.clone(),
+                        )?);
+                    }
+                    Ok(Some(
+                        decoder
+                            .as_mut()
+                            .unwrap()
+                            .decode(&bytes, std::mem::take(&mut wait_for_keyframe))?,
+                    ))
+                })();
                 match decoded {
-                    Ok(frames) => {
-                        for frame in frames {
-                            counters.record_frame(frame.surface.width(), frame.surface.height());
-                            if output.lock().unwrap().replace(frame).is_some() {
+                    Ok(None) => {}
+                    Ok(Some(decoded)) => {
+                        counters
+                            .keyframe_skipped
+                            .fetch_add(decoded.skipped, Ordering::Relaxed);
+                        if let Some(frame) = decoded.frame {
+                            for _ in 0..decoded.frames {
                                 counters
-                                    .presentation_skipped
-                                    .fetch_add(1, Ordering::Relaxed);
+                                    .record_frame(frame.surface.width(), frame.surface.height());
                             }
+                            let replaced = output.lock().unwrap().replace(frame).is_some();
+                            counters.presentation_skipped.fetch_add(
+                                decoded.frames.saturating_sub(1) as u64 + u64::from(replaced),
+                                Ordering::Relaxed,
+                            );
                         }
                     }
+                    Err(_) if stop_requested.load(Ordering::Acquire) => break,
                     Err(error) => {
                         counters.decode_errors.fetch_add(1, Ordering::Relaxed);
-                        decoder = VideoDecoder::new();
-                        idle.clear();
+                        decoder.take();
                         eprintln!("video decode: {error:#}");
                         let _ = error_sender.send(
                             "Не удалось прочитать видеопоток. Ожидаем следующий ключевой кадр"
@@ -78,7 +128,6 @@ impl Player {
                 }
             }
             output.lock().unwrap().take();
-            decoder.park(idle);
         });
         Self {
             sender: Some(sender),
@@ -86,8 +135,13 @@ impl Player {
             stats,
             errors,
             stopped,
+            process,
             task: Some(task),
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn interrupt_decoder_fixture(&self) {
+        self.process.interrupt_fixture();
     }
     pub fn submit(&self, bytes: Bytes) {
         self.stats.record_packet(bytes.len());
@@ -108,6 +162,7 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
         self.sender.take();
+        self.process.stop();
         self.task.take();
     }
 }
@@ -125,6 +180,7 @@ mod tests {
             stats: Arc::new(StreamStatistics::default()),
             errors,
             stopped: Arc::new(AtomicBool::new(false)),
+            process: Control::default(),
             task: None,
         };
         player.submit(Bytes::from_static(b"first"));

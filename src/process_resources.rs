@@ -1,4 +1,5 @@
 //! Read-only current-process sampling shared by explicit resource fixtures.
+pub(crate) mod handle_types;
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::time::Instant;

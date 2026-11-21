@@ -4,12 +4,16 @@ use bytes::{BufMut, Bytes, BytesMut};
 
 mod codec;
 pub(crate) mod encoder_options;
+mod picture;
 mod player;
+pub(crate) use picture::Picture;
 #[cfg(test)]
 mod tests;
-pub(crate) use codec::ReusableDecoder;
 pub use codec::{DecodedVideoFrame, VideoDecoder, VideoEncoder};
 pub use player::Player;
+pub(crate) use player::PlayerWorkers;
+#[cfg(test)]
+pub(crate) use tests::joined_video_room;
 pub const MAX_VIDEO_PACKET_BYTES: usize = 16 * 1024 * 1024;
 const VIDEO_HEADER_BYTES: usize = 45;
 pub const MAX_PIXELS: u64 = 4096 * 2160;

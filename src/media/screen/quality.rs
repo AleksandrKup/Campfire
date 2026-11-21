@@ -30,7 +30,7 @@ impl ShareResolution {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct ShareQuality {
     pub encoder: crate::media::video::encoder_options::EncoderMode,
     pub resolution: ShareResolution,
