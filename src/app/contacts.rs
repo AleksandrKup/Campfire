@@ -1,7 +1,19 @@
 use super::Campfire;
 use crate::call_states::{CallOutcome, CallTarget};
+use crate::networking::contacts::{AdvertisedContact, Command as ContactCommand, Friend};
 use crate::networking::room::Command;
 use std::time::{Duration, Instant};
+
+fn publish_pending_friends(
+    dirty: &mut bool,
+    friends: &[Friend],
+    commands: &tokio::sync::mpsc::Sender<ContactCommand>,
+) {
+    if *dirty && let Ok(slot) = commands.try_reserve() {
+        slot.send(ContactCommand::Friends(friends.to_vec()));
+        *dirty = false;
+    }
+}
 
 impl Campfire {
     pub(super) fn own_contact(
@@ -57,17 +69,11 @@ impl Campfire {
         {
             self.contact_profile_dirty = false;
         }
-        if self.contact_list_dirty
-            && self
-                .contacts
-                .commands
-                .try_send(crate::networking::contacts::Command::Friends(
-                    self.settings.friends.clone(),
-                ))
-                .is_ok()
-        {
-            self.contact_list_dirty = false;
-        }
+        publish_pending_friends(
+            &mut self.contact_list_dirty,
+            &self.settings.friends,
+            &self.contacts.commands,
+        );
         while let Ok(event) = self.contacts.events.try_recv() {
             match event {
                 crate::networking::contacts::Event::Ready(address) => {
@@ -79,26 +85,25 @@ impl Campfire {
                 crate::networking::contacts::Event::Online {
                     id,
                     online,
-                    name,
-                    address,
+                    advertised,
                     presence,
-                    avatar_digest,
                 } => {
                     if !self.settings.accepts_contact(&id) {
                         continue;
                     }
                     self.friend_online
                         .insert(id.clone(), presence.visible_to_friends(online));
-                    if online && address.is_some() {
-                        self.friend_avatars.observe(&id, avatar_digest, |digest| {
-                            self.contacts
-                                .commands
-                                .try_send(crate::networking::contacts::Command::FetchAvatar {
-                                    id: id.clone(),
-                                    digest,
-                                })
-                                .is_ok()
-                        });
+                    if let Some(profile) = advertised.as_ref() {
+                        self.friend_avatars
+                            .observe(&id, profile.avatar_digest, |digest| {
+                                self.contacts
+                                    .commands
+                                    .try_send(crate::networking::contacts::Command::FetchAvatar {
+                                        id: id.clone(),
+                                        digest,
+                                    })
+                                    .is_ok()
+                            });
                     }
                     if online {
                         self.friend_presences.insert(id.clone(), presence);
@@ -108,32 +113,11 @@ impl Campfire {
                     if !online {
                         self.clear_disconnected_incoming(&CallTarget::Contact(id.clone()));
                     }
-                    let mut changed = false;
-                    if let Some(friend) = self
-                        .settings
-                        .friends
-                        .iter_mut()
-                        .find(|friend| friend.address.id.to_string() == id)
+                    if let Some(advertised) = advertised
+                        && apply_friend_profile(&mut self.settings.friends, advertised)
                     {
-                        let name = name.chars().take(40).collect::<String>();
-                        if friend.name != name {
-                            friend.name = name;
-                            changed = true;
-                        }
-                        if let Some(address) = address
-                            && friend.address != address
-                        {
-                            friend.address = address;
-                            changed = true;
-                        }
-                    }
-                    if changed {
+                        self.contact_list_dirty = true;
                         self.save_settings();
-                        let _ = self.contacts.commands.try_send(
-                            crate::networking::contacts::Command::Friends(
-                                self.settings.friends.clone(),
-                            ),
-                        );
                     }
                 }
                 crate::networking::contacts::Event::Avatar { id, avatar } => {
@@ -222,5 +206,62 @@ impl Campfire {
             }
             self.call.ring_tick = Instant::now();
         }
+    }
+}
+
+fn apply_friend_profile(friends: &mut [Friend], advertised: AdvertisedContact) -> bool {
+    let Some(friend) = friends
+        .iter_mut()
+        .find(|friend| friend.address.id == advertised.address.id)
+    else {
+        return false;
+    };
+    let name: String = advertised.name.chars().take(40).collect();
+    if friend.name == name && friend.address == advertised.address {
+        return false;
+    }
+    friend.name = name;
+    friend.address = advertised.address;
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pending_friend_routes_deliver_the_latest_profile_when_the_queue_reopens() {
+        let identity = iroh::SecretKey::generate().public();
+        let mut friends = vec![Friend {
+            name: "Старое имя".into(),
+            address: identity.into(),
+            room_peer: "synthetic".into(),
+            token: "fixture".into(),
+        }];
+        let (commands, mut inbox) = tokio::sync::mpsc::channel(1);
+        commands.try_send(ContactCommand::NetworkChanged).unwrap();
+        let mut dirty = false;
+        for port in [41001, 41002] {
+            let advertised = AdvertisedContact {
+                name: format!("Друг {port}"),
+                address: iroh::EndpointAddr::new(identity)
+                    .with_ip_addr(([127, 0, 0, 1], port).into()),
+                avatar_digest: None,
+            };
+            dirty |= apply_friend_profile(&mut friends, advertised);
+            publish_pending_friends(&mut dirty, &friends, &commands);
+            assert!(dirty);
+        }
+        assert!(matches!(
+            inbox.try_recv(),
+            Ok(ContactCommand::NetworkChanged)
+        ));
+        publish_pending_friends(&mut dirty, &friends, &commands);
+        let Ok(ContactCommand::Friends(delivered)) = inbox.try_recv() else {
+            panic!("Missing friend list")
+        };
+        assert_eq!(delivered[0].name, "Друг 41002");
+        assert_eq!(delivered[0].address, friends[0].address);
+        assert_eq!(delivered[0].token, "fixture");
+        assert!(!dirty);
     }
 }
