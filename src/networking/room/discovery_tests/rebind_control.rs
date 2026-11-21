@@ -154,17 +154,15 @@ async fn fresh_pairs_compare_network_change_after_guest_rebind() -> Result<()> {
                     Ok(_) => eprintln!("fresh pair {pair}: same-host retry succeeded"),
                     Err(error) => {
                         eprintln!("fresh pair {pair}: same-host retry: {error}");
-                        let reopened = bind(&host_settings, &host_identity).await?;
-                        let rebound = reopened.bound_sockets();
-                        ensure!(
-                            !host_sockets.is_empty()
-                                && host_sockets.len() == rebound.len()
-                                && host_sockets.iter().all(|socket| rebound.contains(socket)),
-                            "Host did not reopen its saved sockets"
-                        );
-                        let result = exchange(&reopened, &guest, saved).await;
-                        reopened.close().await;
-                        match result {
+                        match exchange_after_reopen(
+                            &host_settings,
+                            &host_identity,
+                            &host_sockets,
+                            &guest,
+                            saved,
+                        )
+                        .await
+                        {
                             Ok(_) => eprintln!("fresh pair {pair}: reopened host succeeded"),
                             Err(error) => eprintln!("fresh pair {pair}: reopened host: {error}"),
                         }
@@ -182,6 +180,27 @@ async fn fresh_pairs_compare_network_change_after_guest_rebind() -> Result<()> {
     );
     ensure!(failures == [0, 0], "A reverse QUIC exchange failed");
     Ok(())
+}
+
+async fn exchange_after_reopen(
+    settings: &Path,
+    identity: &SecretKey,
+    previous: &[std::net::SocketAddr],
+    listener: &Endpoint,
+    target: EndpointAddr,
+) -> Result<Option<TransportAddr>> {
+    let reopened = bind(settings, identity).await?;
+    let rebound = reopened.bound_sockets();
+    let result = if !previous.is_empty()
+        && previous.len() == rebound.len()
+        && previous.iter().all(|socket| rebound.contains(socket))
+    {
+        exchange(&reopened, listener, target).await
+    } else {
+        Err(anyhow::anyhow!("Host did not reopen its saved sockets"))
+    };
+    reopened.close().await;
+    result
 }
 
 async fn exchange(
@@ -261,10 +280,10 @@ async fn exchange(
 #[tokio::test]
 #[ignore = "Calibrate transport counters on two synthetic endpoints and a local silent UDP socket"]
 async fn silent_route_distinguishes_outgoing_bytes_from_listener_activity() -> Result<()> {
-    let caller = super::super::loopback_endpoint_builder()?
-        .alpns(vec![super::super::ALPN.to_vec()])
-        .bind()
-        .await?;
+    let fixture = Fixture::new();
+    let settings = fixture.settings("caller");
+    let identity = SecretKey::generate();
+    let caller = bind(&settings, &identity).await?;
     let listener = super::super::loopback_endpoint_builder()?
         .alpns(vec![super::super::ALPN.to_vec()])
         .bind()
@@ -275,15 +294,25 @@ async fn silent_route_distinguishes_outgoing_bytes_from_listener_activity() -> R
     let before_listener = SocketActivity::read(&listener);
     let error = exchange(&caller, &listener, target).await.unwrap_err();
     eprintln!("silent route control: {error}");
+    silent.set_nonblocking(true)?;
+    ensure!(
+        silent.recv_from(&mut [0; 1500])?.0 > 0,
+        "The silent socket received no bytes"
+    );
     let sent = SocketActivity::read(&caller).since(before_caller);
     let received = SocketActivity::read(&listener).since(before_listener);
     ensure!(sent.sent_v4 > 0 && received.received_v4 == 0 && received.received_v6 == 0);
     let before_listener = SocketActivity::read(&listener);
     let recovered = exchange(&caller, &listener, listener.addr()).await;
     let received = SocketActivity::read(&listener).since(before_listener);
-    listener.close().await;
+    let sockets = caller.bound_sockets();
     caller.close().await;
+    drop(caller);
+    let reopened =
+        exchange_after_reopen(&settings, &identity, &sockets, &listener, listener.addr()).await;
+    listener.close().await;
     recovered?;
+    reopened?;
     ensure!(received.received_v4 > 0 || received.received_v6 > 0);
     Ok(())
 }

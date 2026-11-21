@@ -493,7 +493,10 @@ fn observe_recovery(host: &RoomHandle, guest: &RoomHandle, baseline: [Option<Soc
                     traffic[index] = baseline[index].map(|start| snapshot.socket.since(start));
                     snapshot.phase
                 }
-                Err(error) => error.into(),
+                Err(error) => {
+                    traffic[index] = None;
+                    error.into()
+                }
             };
             if snapshot != previous[index] {
                 eprintln!(
