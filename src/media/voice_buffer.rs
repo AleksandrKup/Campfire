@@ -29,6 +29,19 @@ impl VoiceBuffer {
         (minimum + (4.0 * self.jitter_seconds / PACKET_DURATION.as_secs_f64()).round())
             .clamp(minimum, f64::from(MAX_BUFFER_PACKETS)) as usize
     }
+    fn has_contiguous_preroll(&self, target_packets: usize) -> bool {
+        let Some(expected) = self.next_sequence else {
+            return false;
+        };
+        // Keep the requested preroll behind the frame about to be played.
+        // A future packet across a hole cannot replace missing ready speech.
+        self.packets.len() > target_packets
+            && (0..=target_packets).all(|offset| {
+                expected
+                    .checked_add(offset as u64)
+                    .is_some_and(|sequence| self.packets.contains_key(&sequence))
+            })
+    }
     pub fn insert(&mut self, sequence: u64, payload: Bytes, arrival: Instant) {
         if self.exhausted {
             return;
@@ -102,8 +115,13 @@ impl VoiceBuffer {
         }
         if !self.started {
             let buffering_since = self.buffering_since?;
-            let delay = PACKET_DURATION * self.target_packets() as u32;
-            if now.saturating_duration_since(buffering_since) < delay {
+            let target_packets = self.target_packets();
+            let delay = PACKET_DURATION * target_packets as u32;
+            // A delivered burst may already contain the entire preroll. Waiting
+            // again would lengthen the dropout and discard more queued speech.
+            if now.saturating_duration_since(buffering_since) < delay
+                && !self.has_contiguous_preroll(target_packets)
+            {
                 return None;
             }
             self.started = true;
@@ -133,6 +151,42 @@ mod tests {
                 f32::from_le_bytes(payload[..].try_into().unwrap())
             })
         })
+    }
+    #[test]
+    fn ready_preroll_plays_a_buffered_burst_without_another_wait() {
+        let start = Instant::now();
+        let mut buffer = VoiceBuffer::default();
+        buffer.insert(0, packet(0.1), start);
+        buffer.insert(1, packet(0.2), start + PACKET_DURATION);
+        assert!(play(&mut buffer, start + Duration::from_millis(39)).is_none());
+        assert_eq!(
+            play(&mut buffer, start + Duration::from_millis(40)),
+            Some(0.1)
+        );
+        assert_eq!(
+            play(&mut buffer, start + Duration::from_millis(60)),
+            Some(0.2)
+        );
+        assert!(play(&mut buffer, start + Duration::from_millis(80)).is_none());
+
+        let resumed = start + Duration::from_secs(1);
+        for sequence in 2..12 {
+            buffer.insert(sequence, packet(0.3), resumed);
+        }
+        assert_eq!(play(&mut buffer, resumed), Some(0.3));
+        assert_eq!(play(&mut buffer, resumed + PACKET_DURATION), Some(0.3));
+    }
+    #[test]
+    fn ready_preroll_keeps_the_reorder_wait_until_the_gap_is_filled() {
+        let start = Instant::now();
+        let mut buffer = VoiceBuffer::default();
+        for sequence in [0, 2, 3, 4, 5] {
+            buffer.insert(sequence, packet(sequence as f32 / 10.0), start);
+        }
+        assert!(play(&mut buffer, start).is_none());
+        let reordered = start + PACKET_DURATION;
+        buffer.insert(1, packet(0.1), reordered);
+        assert_eq!(play(&mut buffer, reordered), Some(0.1));
     }
     #[test]
     fn an_old_packet_cannot_replay_after_an_empty_queue() {
