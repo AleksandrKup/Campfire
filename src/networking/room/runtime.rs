@@ -1262,7 +1262,10 @@ pub(super) async fn run_room_service(
                         }
                         _ => unreachable!(),
                     };
-                    if is_host || peers.contains_key(&id) { continue; }
+                    // An optional cached mesh route must not report a room
+                    // failure while another authenticated link is working.
+                    if is_host || peers.contains_key(&id)
+                        || (!peers.is_empty() && id != invite.host.id.to_string()) { continue; }
                     let status = if id == invite.host.id.to_string() && !peers.is_empty() {
                         "Создатель сейчас недоступен. Связь с остальными участниками сохранена.".into()
                     } else { error };
