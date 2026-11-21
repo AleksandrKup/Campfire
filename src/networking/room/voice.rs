@@ -129,15 +129,29 @@ pub(crate) struct CaptureVoiceSender {
 
 impl CaptureVoiceSender {
     pub(crate) fn try_send_packet(&self, packet: Bytes) -> bool {
-        self.captured.channel.is_some()
-            && self.captured == self.route.current()
-            && self
-                .queue
-                .try_send(QueuedVoice {
-                    route: self.captured,
-                    packet,
-                })
-                .is_ok()
+        #[cfg(test)]
+        let header = VoiceHeader::parse(&packet);
+        if self.captured.channel.is_none() || self.captured != self.route.current() {
+            #[cfg(test)]
+            if let Some(header) = header {
+                crate::voice_timing_fixture::record(header, "route_rejected");
+            }
+            return false;
+        }
+        let result = self.queue.try_send(QueuedVoice {
+            route: self.captured,
+            packet,
+        });
+        #[cfg(test)]
+        if let Some(header) = header {
+            let stage = match &result {
+                Ok(()) => "queued",
+                Err(mpsc::error::TrySendError::Full(_)) => "queue_full",
+                Err(mpsc::error::TrySendError::Closed(_)) => "queue_closed",
+            };
+            crate::voice_timing_fixture::record(header, stage);
+        }
+        result.is_ok()
     }
 }
 
