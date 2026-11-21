@@ -11,6 +11,7 @@ use std::{
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 mod shared_texture;
+mod stream;
 use shared_texture::{SharedTexture, SurfaceRole, hardware_device, read_luma, transfer};
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
@@ -132,7 +133,7 @@ impl Drop for PacketFile {
     }
 }
 
-fn codec_child(id: u128) -> Result<()> {
+fn native_input_frame() -> Result<Frame> {
     // moq-video 0.1.23 exposes its native Texture by reference but has no
     // public constructor for importing an external ID3D11Texture2D. Obtain
     // an owned NV12 destination on its device, then copy the shared input on GPU.
@@ -142,7 +143,11 @@ fn codec_child(id: u128) -> Result<()> {
     let mut seed_encoder = VideoEncoder::new(WIDTH, HEIGHT, 60, 24_000_000)?;
     let seed_packets = encode_frames(&mut seed_encoder, &mut seed)?;
     drop(seed_encoder);
-    let mut frame = decode_native_frame(&seed_packets)?;
+    decode_native_frame(&seed_packets)
+}
+
+fn codec_child(id: u128) -> Result<()> {
+    let mut frame = native_input_frame()?;
     let Surface::Texture(input) = &frame.surface else {
         anyhow::bail!("Expected native input")
     };

@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CODEC_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const CODEC_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 type CodecJob<Codec> = Box<dyn FnOnce(&mut IdleCodec<Codec>) + Send>;
 

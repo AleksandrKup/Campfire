@@ -56,35 +56,9 @@ impl SharedTexture {
         role: SurfaceRole,
         luma: u8,
     ) -> Result<Self> {
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: WIDTH,
-            Height: HEIGHT,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_NV12,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-            MiscFlags: (D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)
-                .0 as u32,
-            ..Default::default()
-        };
-        let plane = (WIDTH * HEIGHT) as usize;
-        let mut pixels = vec![128u8; plane + plane / 2];
-        pixels[..plane].fill(luma);
-        let initial = D3D11_SUBRESOURCE_DATA {
-            pSysMem: pixels.as_ptr().cast(),
-            SysMemPitch: WIDTH,
-            SysMemSlicePitch: 0,
-        };
-        let mut texture = None;
-        unsafe {
-            device.CreateTexture2D(&desc, Some(&initial), Some(&mut texture))?;
-        }
-        let texture = texture.context("Missing shared NV12 texture")?;
+        let flags =
+            (D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX).0 as u32;
+        let texture = nv12_texture(device, luma, flags)?;
         let resource: Dxgi::IDXGIResource1 = texture.cast()?;
         let access = Dxgi::DXGI_SHARED_RESOURCE_READ.0 | Dxgi::DXGI_SHARED_RESOURCE_WRITE.0;
         let handle = unsafe { resource.CreateSharedHandle(None, access, &role.name(id))? };
@@ -93,6 +67,37 @@ impl SharedTexture {
             _export: unsafe { OwnedHandle::from_raw_handle(handle.0) },
         })
     }
+}
+
+pub(super) fn nv12_texture(device: &ID3D11Device, luma: u8, flags: u32) -> Result<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: WIDTH,
+        Height: HEIGHT,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_NV12,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        MiscFlags: flags,
+        ..Default::default()
+    };
+    let plane = (WIDTH * HEIGHT) as usize;
+    let mut pixels = vec![128u8; plane + plane / 2];
+    pixels[..plane].fill(luma);
+    let initial = D3D11_SUBRESOURCE_DATA {
+        pSysMem: pixels.as_ptr().cast(),
+        SysMemPitch: WIDTH,
+        SysMemSlicePitch: 0,
+    };
+    let mut texture = None;
+    unsafe {
+        device.CreateTexture2D(&desc, Some(&initial), Some(&mut texture))?;
+    }
+    texture.context("Missing NV12 texture")
 }
 
 fn description(texture: &ID3D11Texture2D) -> D3D11_TEXTURE2D_DESC {
@@ -110,7 +115,11 @@ fn acquire(texture: &ID3D11Texture2D, key: u64) -> Result<Dxgi::IDXGIKeyedMutex>
     Ok(mutex)
 }
 
-pub(super) fn transfer(native: &Texture, id: u128, role: SurfaceRole) -> Result<()> {
+pub(super) fn open_shared(
+    native: &Texture,
+    id: u128,
+    role: SurfaceRole,
+) -> Result<ID3D11Texture2D> {
     let device: ID3D11Device1 = native.device().cast()?;
     let access = match role {
         SurfaceRole::Input => Dxgi::DXGI_SHARED_RESOURCE_READ.0,
@@ -134,23 +143,45 @@ pub(super) fn transfer(native: &Texture, id: u128, role: SurfaceRole) -> Result<
             "Expected one 4K NV12 texture"
         );
     }
-    let context = unsafe { device.GetImmediateContext()? };
-    let mutex = acquire(&shared, 0)?;
+    Ok(shared)
+}
+
+pub(super) fn copy_locked(
+    context: &ID3D11DeviceContext,
+    shared: &ID3D11Texture2D,
+    destination: &ID3D11Texture2D,
+    source: &ID3D11Texture2D,
+    acquire_key: u64,
+    release_key: u64,
+) -> Result<()> {
+    let mutex = acquire(shared, acquire_key)?;
     unsafe {
-        match role {
-            SurfaceRole::Input => context.CopyResource(native.texture(), &shared),
-            SurfaceRole::Output => context.CopyResource(&shared, native.texture()),
-        }
+        context.CopyResource(destination, source);
         context.Flush();
-        mutex
-            .ReleaseSync(1)
-            .context("Release shared texture to the parent")?;
+        mutex.ReleaseSync(release_key)?;
     }
     Ok(())
 }
 
+pub(super) fn transfer(native: &Texture, id: u128, role: SurfaceRole) -> Result<()> {
+    let shared = open_shared(native, id, role)?;
+    let context = unsafe { native.device().GetImmediateContext()? };
+    match role {
+        SurfaceRole::Input => copy_locked(&context, &shared, native.texture(), &shared, 0, 1),
+        SurfaceRole::Output => copy_locked(&context, &shared, &shared, native.texture(), 0, 1),
+    }
+}
+
 pub(super) fn read_luma(device: &ID3D11Device, output: &ID3D11Texture2D) -> Result<u8> {
-    // Final assertion only. The encoder and decoder exchange textures on GPU.
+    let staging = staging_texture(device, output)?;
+    let context = unsafe { device.GetImmediateContext()? };
+    sample_luma(&context, output, &staging)
+}
+
+pub(super) fn staging_texture(
+    device: &ID3D11Device,
+    output: &ID3D11Texture2D,
+) -> Result<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
         Usage: D3D11_USAGE_STAGING,
         CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
@@ -162,17 +193,20 @@ pub(super) fn read_luma(device: &ID3D11Device, output: &ID3D11Texture2D) -> Resu
     unsafe {
         device.CreateTexture2D(&desc, None, Some(&mut staging))?;
     }
-    let staging = staging.context("Missing staging texture")?;
-    let context = unsafe { device.GetImmediateContext()? };
-    let mutex = acquire(output, 1)?;
+    staging.context("Missing staging texture")
+}
+
+pub(super) fn sample_luma(
+    context: &ID3D11DeviceContext,
+    output: &ID3D11Texture2D,
+    staging: &ID3D11Texture2D,
+) -> Result<u8> {
+    copy_locked(context, output, staging, output, 1, 0)?;
     unsafe {
-        context.CopyResource(&staging, output);
-        context.Flush();
-        mutex.ReleaseSync(2)?;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
         let luma = *mapped.pData.cast::<u8>();
-        context.Unmap(&staging, 0);
+        context.Unmap(staging, 0);
         Ok(luma)
     }
 }
