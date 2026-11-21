@@ -1,7 +1,7 @@
 use std::{
     io::{self, IoSliceMut},
     mem,
-    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
+    net::{IpAddr, Ipv4Addr},
     num::NonZeroUsize,
     os::windows::io::AsRawSocket,
     ptr,
@@ -21,6 +21,11 @@ use crate::{
     log::debug,
     log_sendmsg_error,
 };
+
+#[path = "windows_source_retry.rs"]
+mod source_retry;
+
+use source_retry::{routed_ipv4_source, send_with_ipv4_source_retry};
 
 /// QUIC-friendly UDP socket for Windows
 ///
@@ -253,16 +258,11 @@ impl UdpSocketState {
     /// instead.
     #[deprecated(note = "silences I/O errors; use `UdpSocketState::try_send()` instead")]
     pub fn send(&self, socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
-        let result = match send(self, &socket, transmit) {
-            Err(error) if can_retry_without_ipv4_source(&socket, transmit, &error) => {
-                let retry = Transmit {
-                    src_ip: None,
-                    ..*transmit
-                };
-                send(self, &socket, &retry)
-            }
-            result => result,
-        };
+        let result = send_with_ipv4_source_retry(
+            transmit,
+            |destination| routed_ipv4_source(socket.0.as_raw_socket(), destination),
+            |packet| send(self, &socket, packet),
+        );
         match result {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
@@ -447,51 +447,6 @@ impl UdpSocketState {
     pub fn may_fragment(&self) -> bool {
         self.may_fragment
     }
-}
-
-fn can_retry_without_ipv4_source(
-    socket: &UdpSockRef<'_>,
-    transmit: &Transmit<'_>,
-    error: &io::Error,
-) -> bool {
-    if error.raw_os_error() != Some(WinSock::WSAEINVAL)
-        || transmit.ecn != Some(EcnCodepoint::Ect0)
-        || transmit.segment_size.is_some()
-    {
-        return false;
-    }
-    let (Some(IpAddr::V4(source)), SocketAddr::V4(destination)) =
-        (transmit.src_ip, transmit.destination)
-    else {
-        return false;
-    };
-    // Keep the original source on multihomed hosts when Winsock rejects IP_PKTINFO.
-    routed_ipv4_source(socket, destination) == Some(source)
-}
-
-fn routed_ipv4_source(socket: &UdpSockRef<'_>, destination: SocketAddrV4) -> Option<Ipv4Addr> {
-    let destination = socket2::SockAddr::from(SocketAddr::V4(destination));
-    let mut source = WinSock::SOCKADDR_IN::default();
-    let mut returned = 0;
-    let source_size = size_of_val(&source) as u32;
-    let result = unsafe {
-        WinSock::WSAIoctl(
-            socket.0.as_raw_socket() as usize,
-            WinSock::SIO_ROUTING_INTERFACE_QUERY,
-            destination.as_ptr().cast(),
-            destination.len() as u32,
-            (&mut source as *mut WinSock::SOCKADDR_IN).cast(),
-            source_size,
-            &mut returned,
-            ptr::null_mut(),
-            None,
-        )
-    };
-    if result == 0 && returned == source_size && source.sin_family == WinSock::AF_INET {
-        let address = unsafe { source.sin_addr.S_un.S_addr };
-        return Some(Ipv4Addr::from(address.to_ne_bytes()));
-    }
-    None
 }
 
 fn is_unsupported_error(e: &io::Error) -> bool {
