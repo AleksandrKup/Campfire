@@ -170,6 +170,20 @@ impl OutputMixer {
                         && let Some(playback) = &mut voice.voice_playback
                         && let Some(frame) = playback.buffer.pop_packet(now)
                     {
+                        #[cfg(test)]
+                        if let Some(session) = voice.session {
+                            crate::voice_timing_fixture::record(
+                                voice_codec::VoiceHeader {
+                                    session,
+                                    sequence: frame.sequence,
+                                },
+                                if frame.payload.is_some() {
+                                    "played"
+                                } else {
+                                    "concealed"
+                                },
+                            );
+                        }
                         let samples = playback
                             .decoder
                             .decode(frame.sequence, frame.payload.as_deref());
@@ -216,7 +230,11 @@ impl Audio {
         let Some((header, payload)) = voice_codec::parse_packet(packet) else {
             return;
         };
+        #[cfg(test)]
+        crate::voice_timing_fixture::record(header, "receive");
         let Ok(mut mixer) = self.mixer.try_lock() else {
+            #[cfg(test)]
+            crate::voice_timing_fixture::record(header, "mixer_busy");
             return;
         };
         let voice = mixer.entry(peer).or_default();
@@ -237,6 +255,8 @@ impl Audio {
             playback
                 .buffer
                 .insert(header.sequence, payload, std::time::Instant::now());
+            #[cfg(test)]
+            crate::voice_timing_fixture::record(header, "buffered");
         }
     }
     pub fn receive_system(&self, peer: &str, bytes: &[u8]) {
