@@ -183,8 +183,8 @@ impl Operation<'_> {
                 return;
             }
             let local = ordinal(&mut buffer.endpoints, &self.local);
-            // Before TLS completes, a direct incoming attempt has no verified
-            // peer identity. Zero is reserved for that unknown identity.
+            // Until Iroh returns a ready connection, do not promote address
+            // hints to a verified peer identity. Zero means unresolved here.
             let peer = self
                 .peer
                 .map_or(0, |peer| ordinal(&mut buffer.endpoints, &peer));
