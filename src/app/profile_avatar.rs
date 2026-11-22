@@ -327,15 +327,21 @@ impl Campfire {
             return;
         }
         let previous = std::mem::replace(&mut self.settings.avatar, avatar);
+        let previous_dismissed = self.settings.steam_avatar_dismissed;
+        self.settings.steam_avatar_dismissed = self.settings.avatar.is_none();
         let settings_path = self.paths.settings.join("settings.json");
         if crate::storage::save_json(&settings_path, &self.settings).is_err() {
             // The primary file may already have committed before the backup failed.
             let saved = std::fs::read(&settings_path)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<super::Settings>(&bytes).ok())
-                .is_some_and(|settings| settings.avatar == self.settings.avatar);
+                .is_some_and(|settings| {
+                    settings.avatar == self.settings.avatar
+                        && settings.steam_avatar_dismissed == self.settings.steam_avatar_dismissed
+                });
             if !saved {
                 self.settings.avatar = previous;
+                self.settings.steam_avatar_dismissed = previous_dismissed;
                 self.avatar_editor.error = Some("Не удалось сохранить аватар".into());
                 return;
             }
