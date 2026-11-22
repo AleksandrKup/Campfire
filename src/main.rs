@@ -161,6 +161,7 @@ fn configure_test_event_loop(builder: &mut winit::event_loop::EventLoopBuilder<e
 #[ignore = "Explicit isolated GUI fixture; opens a native test window"]
 fn isolated_portable_ui_fixture() -> anyhow::Result<()> {
     validate_ui_fixture_directory()?;
+    networking::relay_fixture::initialize_isolated_gui()?;
     let paths = storage::DataPaths::initialize()?;
     let timing_origin = std::time::Instant::now();
     let voice_timing = voice_timing_fixture::start(&paths, timing_origin)?;

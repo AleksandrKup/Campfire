@@ -292,6 +292,8 @@ pub(super) async fn run_room_service(
     if mode.uses_external_services() {
         let _ = events.send(Event::Status("Поиск маршрута подключения…".into()));
         let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
+        #[cfg(test)]
+        crate::networking::relay_fixture::report_gui_room_home_relay(&endpoint);
     }
     let mut own = Member {
         structured_calls: true,
