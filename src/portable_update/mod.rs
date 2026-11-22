@@ -1,6 +1,10 @@
+#[cfg(windows)]
+mod github;
 mod install;
 mod package;
 
+#[cfg(windows)]
+pub(crate) use github::{GithubRelease, check_latest, download};
 #[cfg(not(test))]
 pub use install::remove_installer;
 pub use install::{checked_release, launch_installer, pin_publisher, publisher_is_pinned};
@@ -52,7 +56,7 @@ pub fn run_command() -> anyhow::Result<bool> {
             };
             package::create_signing_key(&PathBuf::from(key_file))?;
         }
-        Some("--sign-portable-update") => {
+        Some(command @ ("--sign-portable-update" | "--sign-official-update")) => {
             let (Some(directory), Some(sequence), Some(key_file), None) = (
                 arguments.next(),
                 arguments.next(),
@@ -65,10 +69,11 @@ pub fn run_command() -> anyhow::Result<bool> {
                 .to_str()
                 .and_then(|number| number.parse().ok())
                 .ok_or_else(|| anyhow::anyhow!("Некорректный номер выпуска"))?;
-            package::sign_distribution(
+            package::sign_package(
                 &PathBuf::from(directory),
                 sequence,
                 &PathBuf::from(key_file),
+                command == "--sign-official-update",
             )?;
         }
         _ => return Ok(false),

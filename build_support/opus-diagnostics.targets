@@ -1,0 +1,11 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(CampfirePreviousCppTargets)" Condition="'$(CampfirePreviousCppTargets)' != '' and Exists('$(CampfirePreviousCppTargets)')" />
+  <!-- Keep Opus hardening checks and line numbers. Its CMake project passes
+       absolute translation unit paths to cl.exe, which otherwise stores them
+       in the __FILE__ argument of the fatal diagnostic. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'opus'">
+    <ClCompile Update="@(ClCompile)">
+      <AdditionalOptions>%(ClCompile.AdditionalOptions) /experimental:deterministic /pathmap:"%(ClCompile.FullPath)=Opus"</AdditionalOptions>
+    </ClCompile>
+  </ItemGroup>
+</Project>
