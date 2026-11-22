@@ -126,6 +126,7 @@ pub(super) fn set_notification_gains(
     }
 }
 pub(super) struct OutputMixer {
+    pub(super) limiter: super::limiter::PeakLimiter,
     pub(super) enabled: Arc<AtomicBool>,
     pub(super) mixer: Mixer,
     pub(super) voice_inbox: super::voice_inbox::VoiceInbox,
@@ -144,6 +145,7 @@ impl OutputMixer {
         convert: impl Fn(f32) -> T,
     ) {
         if !self.enabled.load(Ordering::Relaxed) {
+            self.limiter.reset();
             data.fill(convert(0.0));
             return;
         }
@@ -203,6 +205,7 @@ impl OutputMixer {
             if deafened {
                 mixed = [0.0; 2];
             }
+            let mixed = self.limiter.stereo(mixed);
             let reference_sample;
             if self.channels == 1 {
                 reference_sample = ((mixed[0] + mixed[1]) * 0.5).clamp(-1.0, 1.0);

@@ -1,5 +1,6 @@
 mod activation_probe;
 mod isolated_process;
+mod motion_quality;
 
 use super::*;
 use crate::media::codec_workers::CodecWorkers;

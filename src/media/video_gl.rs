@@ -20,6 +20,7 @@ pub(crate) mod timing_fixture;
 #[derive(Clone, Default)]
 pub struct Renderer {
     state: Arc<Mutex<RendererState>>,
+    stats: Option<Arc<crate::media::video::StreamStatistics>>,
 }
 
 #[derive(Default)]
@@ -42,6 +43,12 @@ struct Resources {
     render_timing: timing_fixture::RendererTiming,
 }
 impl Renderer {
+    pub(crate) fn with_statistics(stats: Arc<crate::media::video::StreamStatistics>) -> Self {
+        Self {
+            stats: Some(stats),
+            ..Default::default()
+        }
+    }
     #[cfg(all(test, windows))]
     pub(crate) fn presented_on_gpu(&self, frame_id: u64) -> bool {
         self.state
@@ -73,6 +80,7 @@ impl Renderer {
     fn show(&self, interface: &mut egui::Ui, frame: Arc<DecodedVideoFrame>, size: egui::Vec2) {
         let (rect, _) = interface.allocate_exact_size(size, egui::Sense::hover());
         let state = self.state.clone();
+        let stats = self.stats.clone();
         interface.painter().add(egui::PaintCallback {
             rect,
             callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| {
@@ -92,8 +100,11 @@ impl Renderer {
                         }
                     }
                 }
-                if let Some(resources) = state.resources.as_mut() {
-                    resources.paint(graphics_context, &frame);
+                if let Some(resources) = state.resources.as_mut()
+                    && resources.paint(graphics_context, &frame)
+                    && let Some(stats) = &stats
+                {
+                    stats.record_draw(frame.id);
                 }
             })),
         });
@@ -182,7 +193,7 @@ impl Resources {
             result
         }
     }
-    fn paint(&mut self, graphics_context: &glow::Context, frame: &DecodedVideoFrame) {
+    fn paint(&mut self, graphics_context: &glow::Context, frame: &DecodedVideoFrame) -> bool {
         #[cfg(windows)]
         if let Some(surface) = frame.surface.native()
             && self.use_native
@@ -199,7 +210,7 @@ impl Resources {
                         frame.surface.width(),
                         frame.surface.height(),
                     );
-                    return;
+                    return true;
                 }
                 Err(error) => {
                     self.use_native = false;
@@ -213,7 +224,7 @@ impl Resources {
         if let crate::media::video::Picture::Local(Surface::I420(pixels)) = &frame.surface {
             self.downloaded = None;
             self.paint_planes(graphics_context, pixels, frame.id);
-            return;
+            return true;
         }
         frame.request_cpu_presentation();
         if self
@@ -225,14 +236,16 @@ impl Resources {
                 Ok(pixels) => self.downloaded = Some((frame.id, pixels.into_owned())),
                 Err(error) => {
                     eprintln!("video texture download: {error}");
-                    return;
+                    return false;
                 }
             }
         }
         if let Some((id, pixels)) = self.downloaded.take() {
             self.paint_planes(graphics_context, &pixels, id);
             self.downloaded = Some((id, pixels));
+            return true;
         }
+        false
     }
 
     fn destroy(self, graphics_context: &glow::Context) {

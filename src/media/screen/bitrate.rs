@@ -17,6 +17,7 @@ const CLEAR_SAMPLES: u8 = 20;
 const STARTUP_CLEAR_SAMPLES: u8 = 4;
 const HIGH_LATENCY_STARTUP_CLEAR_SAMPLES: u8 = 12;
 const MINIMUM_BITS_PER_SECOND: u64 = 1_000_000;
+const MOTION_BPS_PER_VIEWER: u64 = 2_000_000;
 const STARTUP_BITS_PER_SECOND: u64 = 2_500_000;
 const HIGH_LATENCY_STARTUP_BITS_PER_SECOND: u64 = 1_500_000;
 
@@ -27,6 +28,12 @@ pub(super) struct AdaptiveBitrate {
     codec_limit_bps: Option<u64>,
     last_sample: Instant,
     last_reduction: Option<Instant>,
+    reduction_viewers: usize,
+    loss_backoff_active: bool,
+    last_loss_sample: Option<Instant>,
+    recent_loss_load_bps: u64,
+    last_capacity_reduction: Option<Instant>,
+    last_capacity_reduction_had_blocked_writes: bool,
     last_feedback: VideoEgressFeedback,
     blocked_samples: u8,
     clear_samples: u8,
@@ -48,6 +55,12 @@ impl AdaptiveBitrate {
             codec_limit_bps: None,
             last_sample: now,
             last_reduction: None,
+            reduction_viewers: 0,
+            loss_backoff_active: false,
+            last_loss_sample: None,
+            recent_loss_load_bps: 0,
+            last_capacity_reduction: None,
+            last_capacity_reduction_had_blocked_writes: false,
             last_feedback: feedback,
             blocked_samples: 0,
             clear_samples: 0,
@@ -57,6 +70,8 @@ impl AdaptiveBitrate {
     }
 
     pub(super) fn reset_samples(&mut self, now: Instant, feedback: VideoEgressFeedback) {
+        self.recent_loss_load_bps = 0;
+        self.reduction_viewers = 0;
         self.apply_new_high_latency(feedback);
         self.last_sample = now;
         self.last_feedback = feedback;
@@ -145,6 +160,9 @@ impl AdaptiveBitrate {
             self.total_bits_per_second = startup_bitrate(self.manual_limit_bps, feedback);
             self.probing_capacity = true;
             self.last_reduction = None;
+            self.loss_backoff_active = false;
+            self.last_loss_sample = None;
+            self.last_capacity_reduction = None;
             self.reset_samples(now, feedback);
             return self
                 .manual_limit_bps
@@ -152,6 +170,13 @@ impl AdaptiveBitrate {
                 .min(self.codec_limit_bps.unwrap_or(u64::MAX));
         }
         let viewers = feedback.viewers as u64;
+        if self.last_feedback.viewers != feedback.viewers || feedback.high_latency_path_active {
+            self.recent_loss_load_bps = 0;
+            self.reduction_viewers = 0;
+            if self.last_feedback.viewers != feedback.viewers {
+                self.clear_samples = 0;
+            }
+        }
         if self.manual_limit_bps.is_none() && self.last_feedback.viewers > feedback.viewers {
             // Leaving viewers free upload capacity; probe it before raising a remaining stream.
             self.total_bits_per_second = (self.total_bits_per_second
@@ -161,78 +186,168 @@ impl AdaptiveBitrate {
         }
         self.last_feedback.viewers = feedback.viewers;
         if now.saturating_duration_since(self.last_sample) >= SAMPLE_PERIOD {
-            self.update_budget(now, feedback, encoded_bps.saturating_mul(viewers));
+            self.update_budget(now, feedback, encoded_bps);
         }
         // Both supported encoders accept a 32-bit bitrate. This bounds the codec's
         // input per viewer, while the total budget remains shared across the uplink.
-        let mut per_viewer_limit = self.codec_limit_bps.unwrap_or(i32::MAX as u64);
+        let codec_limit = self.codec_limit_bps.unwrap_or(i32::MAX as u64);
+        self.total_bits_per_second = self
+            .total_bits_per_second
+            .min(codec_limit.saturating_mul(viewers));
+        let mut per_viewer_limit = codec_limit;
         // A delivery estimate on an idle/clean path can reflect only what the app
         // offered. Hold a margin after pressure, then resume small demand-driven probes.
         // A configured maximum is still a ceiling: after actual pressure the
         // measured path needs the same voice headroom in either bitrate mode.
         if self
-            .last_reduction
+            .last_capacity_reduction
             .is_some_and(|last| now.saturating_duration_since(last) <= HEADROOM_HOLD)
             && let Some(estimate) = feedback.bandwidth_estimate_bps
+            && (self.last_capacity_reduction_had_blocked_writes
+                || estimate >= (MINIMUM_BITS_PER_SECOND * 5 / 4).max(encoded_bps / 4))
         {
+            let minimum = if self.last_capacity_reduction_had_blocked_writes {
+                1
+            } else {
+                self.motion_budget(feedback, encoded_bps)
+            };
             per_viewer_limit =
-                per_viewer_limit.min(estimate.saturating_sub(estimate.div_ceil(5)).max(1));
+                per_viewer_limit.min(estimate.saturating_sub(estimate.div_ceil(5)).max(minimum));
         }
-        self.total_bits_per_second = self
-            .total_bits_per_second
-            .min(per_viewer_limit.saturating_mul(viewers));
-        (self.total_bits_per_second / viewers).max(1)
+        // An estimate during the hold protects voice, but it must not permanently
+        // overwrite the budget. On expiry retain the actual congestion backoff.
+        (self.total_bits_per_second / viewers)
+            .min(per_viewer_limit)
+            .max(1)
     }
 
-    fn update_budget(&mut self, now: Instant, feedback: VideoEgressFeedback, offered_bps: u64) {
+    fn update_budget(&mut self, now: Instant, feedback: VideoEgressFeedback, encoded_bps: u64) {
+        let viewers = feedback.viewers as u64;
+        let offered_bps = encoded_bps.saturating_mul(viewers);
+        let group_motion_budget = self
+            .motion_budget(feedback, encoded_bps)
+            .saturating_mul(viewers);
         if now.saturating_duration_since(self.last_sample) >= Duration::from_secs(2) {
             self.blocked_samples = 0;
             self.clear_samples = 0;
         }
-        let congested = feedback.delay_samples != self.last_feedback.delay_samples
-            || feedback.loss_samples != self.last_feedback.loss_samples;
+        let delayed = feedback.delay_samples != self.last_feedback.delay_samples;
+        let losing = feedback.loss_samples != self.last_feedback.loss_samples;
+        let congested = delayed || losing;
         let blocked = feedback.blocked_writes != self.last_feedback.blocked_writes;
+        if delayed || blocked {
+            self.recent_loss_load_bps = 0;
+        }
+        // End a loss episode independently of whether a static scene needs more bitrate.
+        if self
+            .last_loss_sample
+            .is_some_and(|last| now.saturating_duration_since(last) >= HEADROOM_HOLD)
+        {
+            self.loss_backoff_active = false;
+        }
+        if losing {
+            self.last_loss_sample = Some(now);
+        }
         self.apply_new_high_latency(feedback);
         self.last_sample = now;
         self.last_feedback = feedback;
 
         if congested || blocked {
             self.clear_samples = 0;
-            self.blocked_samples = if blocked { self.blocked_samples + 1 } else { 0 };
-            if (congested || self.blocked_samples >= 2)
+            self.blocked_samples = if blocked {
+                self.blocked_samples.saturating_add(1)
+            } else {
+                0
+            };
+            let sustained_blocking = self.blocked_samples >= 2;
+            let capacity_pressure = delayed || sustained_blocking;
+            if (capacity_pressure || (losing && !self.loss_backoff_active))
                 && self.last_reduction.is_none_or(|previous| {
                     now.saturating_duration_since(previous) >= REDUCTION_INTERVAL
                 })
             {
-                self.blocked_samples = 0;
+                if capacity_pressure {
+                    self.last_capacity_reduction_had_blocked_writes = blocked;
+                    self.blocked_samples = 0;
+                }
                 self.probing_capacity = false;
                 self.last_reduction = Some(now);
+                self.reduction_viewers = feedback.viewers;
+                if capacity_pressure {
+                    self.last_capacity_reduction = Some(now);
+                }
+                if losing
+                    && !blocked
+                    && !delayed
+                    && self.manual_limit_bps.is_none()
+                    && !feedback.high_latency_path_active
+                    && self
+                        .last_capacity_reduction
+                        .is_none_or(|last| now.saturating_duration_since(last) > HEADROOM_HOLD)
+                {
+                    // An isolated loss still takes the full backoff. Remember only
+                    // what the encoder was actually sending for a short recovery.
+                    self.recent_loss_load_bps = offered_bps.min(self.total_bits_per_second);
+                }
+                self.loss_backoff_active |= losing;
                 // A static scene may use only a fraction of the target. Back off
                 // from the traffic actually competing with voice if it is lower.
-                let loaded = if offered_bps > 0 {
+                // Random path loss can persist at any sending rate. Back off once,
+                // then require queue/delay pressure before cutting again. A static
+                // scene's small payload is not evidence of a small path capacity.
+                let loaded = if sustained_blocking && offered_bps > 0 {
                     self.total_bits_per_second.min(offered_bps)
                 } else {
                     self.total_bits_per_second
                 };
                 let reduced = loaded - loaded.div_ceil(if congested { 3 } else { 4 });
-                let minimum = if self.manual_limit_bps.is_some() {
-                    MINIMUM_BITS_PER_SECOND
-                } else {
+                // Only sustained blocking justifies driving automatic video below
+                // the baseline budget. This budget is shared across all viewers.
+                let minimum = if sustained_blocking && self.manual_limit_bps.is_none() {
                     1
+                } else {
+                    group_motion_budget.max(MINIMUM_BITS_PER_SECOND)
                 };
                 self.total_bits_per_second = reduced.max(minimum).min(self.total_bits_per_second);
             }
         } else {
             self.blocked_samples = 0;
-            if self.manual_limit_bps.is_none() && offered_bps < self.total_bits_per_second / 2 {
+            // A quiet scene may never use enough of a reduced budget to trigger
+            // normal probing. Recover to the conservative startup budget after
+            // a clear interval so the next scene starts with usable headroom.
+            let recovery_floor = startup_bitrate(None, feedback);
+            let recovering_below_startup = self.last_capacity_reduction.is_some()
+                && self.total_bits_per_second < recovery_floor;
+            let low_demand =
+                self.manual_limit_bps.is_none() && offered_bps < self.total_bits_per_second / 2;
+            if low_demand && !recovering_below_startup {
                 self.clear_samples = 0;
                 return;
             }
             self.clear_samples += 1;
+            let recovery_ceiling =
+                feedback
+                    .bandwidth_estimate_bps
+                    .map_or(self.recent_loss_load_bps, |estimate| {
+                        self.recent_loss_load_bps
+                            .min((estimate - estimate.div_ceil(5)).saturating_mul(viewers))
+                    });
+            let recovering_loss = !low_demand
+                && self.total_bits_per_second < recovery_ceiling
+                && self
+                    .last_reduction
+                    .is_some_and(|last| now.saturating_duration_since(last) <= HEADROOM_HOLD);
+            let recovering_motion = self.reduction_viewers == feedback.viewers
+                && self.total_bits_per_second < group_motion_budget
+                && !(self.last_capacity_reduction_had_blocked_writes
+                    && self
+                        .last_capacity_reduction
+                        .is_some_and(|last| now.saturating_duration_since(last) <= HEADROOM_HOLD));
             let clear_samples_needed =
                 match (self.probing_capacity, feedback.high_latency_path_active) {
                     (true, false) => STARTUP_CLEAR_SAMPLES,
                     (true, true) => HIGH_LATENCY_STARTUP_CLEAR_SAMPLES,
+                    (false, false) if recovering_motion || recovering_loss => STARTUP_CLEAR_SAMPLES,
                     (false, _) => CLEAR_SAMPLES,
                 };
             if self.clear_samples >= clear_samples_needed {
@@ -240,13 +355,37 @@ impl AdaptiveBitrate {
                 let recovery = if self.probing_capacity {
                     self.total_bits_per_second / 4
                 } else {
-                    self.total_bits_per_second.div_ceil(10).min(1_000_000)
+                    let step_limit = if recovering_loss || recovering_motion {
+                        1_000_000u64.saturating_mul(viewers)
+                    } else {
+                        1_000_000
+                    };
+                    self.total_bits_per_second.div_ceil(10).min(step_limit)
                 };
                 self.total_bits_per_second = self.total_bits_per_second.saturating_add(recovery);
+                if recovering_loss && !recovering_motion {
+                    self.total_bits_per_second = self.total_bits_per_second.min(recovery_ceiling);
+                }
+                if low_demand {
+                    self.total_bits_per_second = self.total_bits_per_second.min(recovery_floor);
+                }
                 if let Some(limit) = self.manual_limit_bps {
                     self.total_bits_per_second = self.total_bits_per_second.min(limit);
                 }
             }
+        }
+    }
+
+    fn motion_budget(&self, feedback: VideoEgressFeedback, encoded_bps: u64) -> u64 {
+        // On a busy direct stream, a delivery estimate can track the encoder's
+        // own reduced output. Avoid turning that feedback loop into a quality cap.
+        if self.manual_limit_bps.is_none()
+            && !feedback.high_latency_path_active
+            && encoded_bps >= MINIMUM_BITS_PER_SECOND * 3 / 4
+        {
+            MOTION_BPS_PER_VIEWER
+        } else {
+            1
         }
     }
 
@@ -277,6 +416,273 @@ fn startup_bitrate(manual_limit_bps: Option<u64>, feedback: VideoEgressFeedback)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_audiences_recover_per_viewer_inside_the_shared_upload_budget() {
+        for viewers in [1, 2, 4, 20] {
+            let start = Instant::now();
+            let mut feedback = VideoEgressFeedback {
+                viewers,
+                ..Default::default()
+            };
+            let mut adaptive = AdaptiveBitrate::new(None, start, feedback);
+            // All copies shared this measured upload before the loss.
+            adaptive.total_bits_per_second = 6_000_000 * viewers as u64;
+            feedback.loss_samples += 1;
+            let mut rate = adaptive.update_target(start + SAMPLE_PERIOD, feedback, 5_600_000);
+            assert_eq!(rate, 4_000_000);
+            feedback.bandwidth_estimate_bps = Some(6_500_000);
+            for tick in 2..=17 {
+                rate = adaptive.update_target(start + SAMPLE_PERIOD * tick, feedback, rate);
+                assert!(rate <= 5_200_000);
+            }
+            assert_eq!(rate, 5_200_000);
+            assert_eq!(adaptive.total_bits_per_second, rate * viewers as u64);
+            feedback.bandwidth_estimate_bps = None;
+            for tick in [22, 26, 30, 34] {
+                feedback.delay_samples += 1;
+                rate = adaptive.update_target(start + SAMPLE_PERIOD * tick, feedback, rate);
+            }
+            assert_eq!(rate, MOTION_BPS_PER_VIEWER);
+            for tick in [38, 39] {
+                feedback.blocked_writes += 1;
+                rate = adaptive.update_target(start + SAMPLE_PERIOD * tick, feedback, rate);
+            }
+            assert!(rate < MOTION_BPS_PER_VIEWER);
+        }
+    }
+    #[test]
+    fn a_brief_loss_recovers_only_the_bitrate_recently_sent_to_one_viewer() {
+        let start = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 1,
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(None, start, feedback);
+        let mut target = adaptive.total_bits_per_second;
+        for tick in 1..=16 {
+            target = adaptive.update_target(start + SAMPLE_PERIOD * tick, feedback, target);
+        }
+        let before_loss = target;
+        let sent = before_loss * 9 / 10;
+        feedback.loss_samples += 1;
+        let reduced = adaptive.update_target(start + SAMPLE_PERIOD * 17, feedback, sent);
+        assert_eq!(reduced, before_loss - before_loss.div_ceil(3));
+        target = reduced;
+        for tick in 18..=33 {
+            target = adaptive.update_target(start + SAMPLE_PERIOD * tick, feedback, target);
+            assert!(target <= sent);
+        }
+        assert_eq!(
+            target, sent,
+            "restore the demonstrated load during four clear seconds"
+        );
+
+        // A later loss followed by a blocked write invalidates that recovery rate.
+        feedback.loss_samples += 1;
+        adaptive.update_target(start + SAMPLE_PERIOD * 38, feedback, target);
+        feedback.blocked_writes += 1;
+        let blocked = adaptive.update_target(start + SAMPLE_PERIOD * 39, feedback, target);
+        for tick in 40..=43 {
+            assert_eq!(
+                adaptive.update_target(start + SAMPLE_PERIOD * tick, feedback, blocked),
+                blocked
+            );
+        }
+    }
+
+    #[test]
+    fn loss_recovery_leaves_room_on_a_slower_path_and_stops_when_viewers_change() {
+        let start = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 1,
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(None, start, feedback);
+        feedback.loss_samples += 1;
+        let mut target =
+            adaptive.update_target(start + SAMPLE_PERIOD, feedback, STARTUP_BITS_PER_SECOND);
+        assert_eq!(target, MOTION_BPS_PER_VIEWER);
+        feedback.bandwidth_estimate_bps = Some(2_625_000);
+        for tick in 2..=9 {
+            target = adaptive.update_target(start + SAMPLE_PERIOD * tick, feedback, target);
+        }
+        assert_eq!(target, 2_100_000);
+        feedback.viewers = 2;
+        feedback.bandwidth_estimate_bps = Some(20_000_000);
+        for tick in 10..=13 {
+            target = adaptive.update_target(start + SAMPLE_PERIOD * tick, feedback, target);
+        }
+        assert_eq!(target, 1_050_000);
+    }
+
+    #[test]
+    fn busy_single_viewer_stream_preserves_motion_budget_until_writes_block() {
+        let now = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 1,
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(None, now, feedback);
+        for second in 1..=5 {
+            feedback.delay_samples += u64::from(second % 2 == 0);
+            feedback.loss_samples += u64::from(second % 2 == 1);
+            feedback.bandwidth_estimate_bps = Some(1_600_000);
+            assert_eq!(
+                adaptive.update_target(now + Duration::from_secs(second), feedback, 1_600_000),
+                MOTION_BPS_PER_VIEWER,
+            );
+        }
+
+        for sample in 24..=25 {
+            feedback.blocked_writes += 1;
+            adaptive.update_target(now + SAMPLE_PERIOD * sample, feedback, 1_600_000);
+        }
+        let target = adaptive.update_target(now + SAMPLE_PERIOD * 26, feedback, 1_600_000);
+        assert!(target < MOTION_BPS_PER_VIEWER);
+        assert!(adaptive.last_capacity_reduction_had_blocked_writes);
+    }
+
+    #[test]
+    fn delay_only_does_not_cap_video_far_below_observed_throughput() {
+        let now = Instant::now();
+        let clean = VideoEgressFeedback {
+            viewers: 1,
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(None, now, clean);
+        let delay = VideoEgressFeedback {
+            delay_samples: 1,
+            bandwidth_estimate_bps: Some(50_000),
+            ..clean
+        };
+        assert_eq!(
+            adaptive.update_target(now + SAMPLE_PERIOD, delay, 500_000),
+            1_666_666
+        );
+        for step in 1..=15 {
+            let feedback = VideoEgressFeedback {
+                delay_samples: step + 1,
+                ..delay
+            };
+            let target = adaptive.update_target(
+                now + SAMPLE_PERIOD + Duration::from_secs(step),
+                feedback,
+                350_000,
+            );
+            assert!(target >= MINIMUM_BITS_PER_SECOND);
+        }
+    }
+
+    #[test]
+    fn a_clean_static_scene_ends_the_loss_episode_before_motion_returns() {
+        let start = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 1,
+            loss_samples: 1,
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(
+            None,
+            start,
+            VideoEgressFeedback {
+                viewers: 1,
+                ..Default::default()
+            },
+        );
+        let first = adaptive.update_target(start + SAMPLE_PERIOD, feedback, 200_000);
+        for sample in 2..=241 {
+            assert_eq!(
+                adaptive.update_target(start + SAMPLE_PERIOD * sample, feedback, 200_000),
+                first
+            );
+        }
+        feedback.loss_samples += 1;
+        assert!(adaptive.update_target(start + SAMPLE_PERIOD * 242, feedback, 500_000) < first);
+    }
+
+    #[test]
+    fn loss_and_one_blocked_write_do_not_confirm_a_capacity_collapse() {
+        let start = Instant::now();
+        let feedback = VideoEgressFeedback {
+            viewers: 1,
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(None, start, feedback);
+        let pressured = VideoEgressFeedback {
+            loss_samples: 1,
+            blocked_writes: 1,
+            bandwidth_estimate_bps: Some(250_000),
+            ..feedback
+        };
+        assert_eq!(
+            adaptive.update_target(start + SAMPLE_PERIOD, pressured, 200_000),
+            1_666_666
+        );
+        assert!(adaptive.last_capacity_reduction.is_none());
+        let blocked = VideoEgressFeedback {
+            blocked_writes: 2,
+            ..pressured
+        };
+        adaptive.update_target(start + SAMPLE_PERIOD * 5, blocked, 200_000);
+        assert!(adaptive.total_bits_per_second <= 200_000);
+        assert!(adaptive.last_capacity_reduction.is_some());
+    }
+
+    #[test]
+    fn persistent_loss_without_queue_pressure_does_not_collapse_static_scene_quality() {
+        let start = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 1,
+            bandwidth_estimate_bps: Some(250_000),
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(None, start, feedback);
+        for sample in 1..=160 {
+            if sample % 4 == 1 {
+                feedback.loss_samples += 1;
+            }
+            let target = adaptive.update_target(start + SAMPLE_PERIOD * sample, feedback, 200_000);
+            assert_eq!(
+                target, 1_666_666,
+                "Persistent loss without queue growth must not repeatedly lower an idle scene's target"
+            );
+        }
+    }
+
+    #[test]
+    fn queue_pressure_can_still_reduce_a_stream_after_a_loss_only_backoff() {
+        let start = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 1,
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(None, start, feedback);
+        feedback.loss_samples = 1;
+        assert_eq!(
+            adaptive.update_target(start + SAMPLE_PERIOD, feedback, 200_000),
+            1_666_666
+        );
+        feedback.delay_samples = 1;
+        feedback.blocked_writes = 1;
+        adaptive.update_target(start + SAMPLE_PERIOD * 4, feedback, 200_000);
+        feedback.blocked_writes += 1;
+        feedback.bandwidth_estimate_bps = Some(150_000);
+        assert_eq!(
+            adaptive.update_target(start + SAMPLE_PERIOD * 5, feedback, 200_000),
+            120_000
+        );
+        for sample in 6..=20 {
+            feedback.blocked_writes += 1;
+            feedback.loss_samples += 1;
+            feedback.delay_samples += 1;
+            adaptive.update_target(start + SAMPLE_PERIOD * sample, feedback, 100_000);
+        }
+        assert!(
+            adaptive.total_bits_per_second < 100_000,
+            "Real queue pressure must retain priority over the quality budget"
+        );
+    }
 
     #[cfg(windows)]
     #[test]
@@ -364,8 +770,11 @@ mod tests {
         }
         assert_eq!(adaptive.total_bits_per_second, 40_000_000);
 
+        feedback.blocked_writes = 1;
+        adaptive.update_target(start + SAMPLE_PERIOD * 81, feedback, 4_000_000);
+        feedback.blocked_writes += 1;
         feedback.delay_samples += 1;
-        let reduced = adaptive.update_target(start + SAMPLE_PERIOD * 81, feedback, 4_000_000);
+        let reduced = adaptive.update_target(start + SAMPLE_PERIOD * 82, feedback, 4_000_000);
         assert_eq!(
             reduced, 2_666_666,
             "a 40 Mbps ceiling must not keep congested 4 Mbps traffic above its actual load"
@@ -410,12 +819,51 @@ mod tests {
         };
         let mut adaptive = AdaptiveBitrate::new(Some(40), start, feedback);
         assert_eq!(adaptive.update_target(start, feedback, 0), 2_500_000);
+        feedback.blocked_writes = 1;
+        adaptive.update_target(start + SAMPLE_PERIOD, feedback, 0);
+        feedback.blocked_writes += 1;
         feedback.delay_samples += 1;
         assert_eq!(
-            adaptive.update_target(start + SAMPLE_PERIOD, feedback, 0),
+            adaptive.update_target(start + SAMPLE_PERIOD * 2, feedback, 0),
             400_000,
             "the reduction floor must not override the slower measured path after pressure"
         );
+    }
+
+    #[test]
+    fn an_idle_delivery_estimate_expires_without_stranding_the_encoder_target() {
+        let start = Instant::now();
+        let mut feedback = VideoEgressFeedback {
+            viewers: 1,
+            ..Default::default()
+        };
+        let mut adaptive = AdaptiveBitrate::new(None, start, feedback);
+        let pressure_time = start + SAMPLE_PERIOD;
+        feedback.delay_samples += 1;
+        feedback.bandwidth_estimate_bps = Some(1_500_000);
+        assert_eq!(
+            adaptive.update_target(pressure_time, feedback, 0),
+            1_200_000
+        );
+
+        for sample in 1..=20 {
+            assert_eq!(
+                adaptive.update_target(pressure_time + SAMPLE_PERIOD * sample, feedback, 200_000),
+                1_200_000
+            );
+        }
+        assert_eq!(
+            adaptive.update_target(
+                pressure_time + HEADROOM_HOLD + SAMPLE_PERIOD,
+                feedback,
+                200_000
+            ),
+            1_833_333
+        );
+        for sample in 22..=160 {
+            adaptive.update_target(pressure_time + SAMPLE_PERIOD * sample, feedback, 200_000);
+        }
+        assert_eq!(adaptive.total_bits_per_second, STARTUP_BITS_PER_SECOND);
     }
 
     #[test]
@@ -463,7 +911,8 @@ mod tests {
         );
         feedback.delay_samples += 1;
         assert!(
-            adaptive.update_target(start + SAMPLE_PERIOD * 202, feedback, 36_000_000) <= 24_000_000
+            adaptive.update_target(start + SAMPLE_PERIOD * 202, feedback, 36_000_000)
+                == target - target.div_ceil(3)
         );
         feedback.viewers = 0;
         assert_eq!(
@@ -490,12 +939,12 @@ mod tests {
         feedback.blocked_writes += 1;
         feedback.delay_samples += 1;
         assert_eq!(
-            adaptive.update_target(start + SAMPLE_PERIOD * 101, feedback, target),
+            adaptive.update_target(start + SAMPLE_PERIOD * 101, feedback, 60_000_000),
             24_000_000
         );
         feedback.bandwidth_estimate_bps = Some(2_000_000);
         assert_eq!(
-            adaptive.update_target(start + SAMPLE_PERIOD * 101, feedback, target),
+            adaptive.update_target(start + SAMPLE_PERIOD * 101, feedback, 4_000_000),
             1_600_000
         );
     }

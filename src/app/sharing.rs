@@ -100,6 +100,9 @@ impl Campfire {
     }
 
     fn remove_stream_player(&mut self, id: &str) -> bool {
+        if let Some(room) = &self.room.handle {
+            room.screen_delivery.unwatch(id);
+        }
         if self.is_stream_in_window(id) {
             self.stream_window = None;
         }
@@ -130,10 +133,21 @@ impl Campfire {
     }
 
     fn ensure_stream_player(&mut self, id: String) {
-        self.players
-            .entry(id.clone())
-            .or_insert_with(|| crate::media::video::Player::with_workers(&self.decoder_workers));
-        self.renderers.entry(id).or_default();
+        let player = self.players.entry(id.clone()).or_insert_with(|| {
+            let context = self.context.clone();
+            crate::media::video::Player::with_frame_notification(
+                &self.decoder_workers,
+                move |delay| {
+                    context.request_repaint_after_for(delay, eframe::egui::ViewportId::ROOT);
+                },
+            )
+        });
+        if let Some(room) = &self.room.handle {
+            room.screen_delivery.watch(&id, player.input());
+        }
+        self.renderers.entry(id).or_insert_with(|| {
+            crate::media::video_gl::Renderer::with_statistics(player.stats.clone())
+        });
     }
 
     pub(super) fn update_own_stream_player(&mut self) {

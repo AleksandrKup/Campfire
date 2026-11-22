@@ -31,6 +31,7 @@ pub(super) struct MicrophonePacketizer {
     pub(super) input_clipped: Arc<AtomicBool>,
     pub(super) capture_effects: Arc<AtomicU8>,
     pub(super) processing: CaptureProcessing,
+    pub(super) limiter: super::limiter::PeakLimiter,
 }
 impl MicrophonePacketizer {
     pub(super) fn new(
@@ -62,6 +63,7 @@ impl MicrophonePacketizer {
                 audio.echo_reference.clone(),
                 CaptureEffects::decode(audio.capture_effects.load(Ordering::Relaxed)),
             ),
+            limiter: super::limiter::PeakLimiter::new(rate),
         })
     }
     pub(super) fn packetize_input<T: Copy>(
@@ -72,6 +74,7 @@ impl MicrophonePacketizer {
     ) {
         if self.muted.load(Ordering::Relaxed) || self.deafened.load(Ordering::Relaxed) {
             self.pending.clear();
+            self.limiter.reset();
             self.activation_gate.reset();
             self.transmitting.store(false, Ordering::Relaxed);
             self.level.store(0, Ordering::Relaxed);
@@ -87,6 +90,7 @@ impl MicrophonePacketizer {
                 / self.channels as f32
                 * gain;
             peak = peak.max(mono.abs());
+            let mono = self.limiter.mono(mono);
             self.phase += VOICE_SAMPLE_RATE;
             while self.phase >= self.rate {
                 self.phase -= self.rate;
@@ -154,6 +158,7 @@ pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
         input_clipped: Arc::new(AtomicBool::new(false)),
         capture_effects: Arc::new(AtomicU8::default()),
         processing: CaptureProcessing::new(Default::default(), CaptureEffects::default()),
+        limiter: Default::default(),
     };
     let samples: Vec<f32> = (0..VOICE_SAMPLE_RATE * 2)
         .map(|sample_index| {

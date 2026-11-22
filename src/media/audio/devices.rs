@@ -36,6 +36,7 @@ impl PreparedOutput {
         let sender = error_sender.clone();
         let enabled = Arc::new(AtomicBool::new(false));
         let mut playback = OutputMixer {
+            limiter: super::limiter::PeakLimiter::new(config.sample_rate()),
             enabled: enabled.clone(),
             mixer: mixer.clone(),
             voice_inbox,

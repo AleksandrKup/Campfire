@@ -44,12 +44,14 @@ mod protocol;
 pub(crate) use profile_restore::ProfilePolicies;
 mod recent_messages;
 mod runtime;
+mod screens;
 mod stream_viewers;
 #[cfg(test)]
 mod tests;
 mod voice;
 pub use invitations::InvitationLifetime;
 use protocol::RoomMessage;
+pub(crate) use protocol::StreamPressure;
 pub(crate) use protocol::normalized_display_name;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
 pub(crate) use voice::VoiceSubscription;
@@ -241,6 +243,8 @@ pub struct RoomHandle {
     pub system_audio: mpsc::Sender<Bytes>,
     pub system_audio_events: standard_channel::Receiver<(String, Bytes)>,
     pub screen: mpsc::Sender<Bytes>,
+    pub(crate) screen_delivery: screens::ScreenDelivery,
+    #[cfg(test)]
     pub screen_events: standard_channel::Receiver<(String, Bytes)>,
     pub(crate) uploads: crate::networking::files::uploads::Uploads,
     pub(crate) video_send_pressure: Arc<VideoSendPressure>,
@@ -316,7 +320,7 @@ struct RoomChannels {
     system_audio: mpsc::Receiver<Bytes>,
     system_audio_events: standard_channel::SyncSender<(String, Bytes)>,
     screen: mpsc::Receiver<Bytes>,
-    screen_events: standard_channel::SyncSender<(String, Bytes)>,
+    screen_events: screens::ScreenDelivery,
     uploads: crate::networking::files::uploads::Uploads,
     video_send_pressure: Arc<VideoSendPressure>,
 }
@@ -374,7 +378,13 @@ fn start_with_private_members(
     let (system_audio, system_audio_receiver) = mpsc::channel(16);
     let (system_audio_events, system_audio_event_receiver) = standard_channel::sync_channel(256);
     let (screen, screen_receiver) = mpsc::channel(8);
-    let (screen_events, screen_event_receiver) = standard_channel::sync_channel(64);
+    #[cfg(test)]
+    let (unclaimed, screen_event_receiver) = standard_channel::sync_channel(64);
+    let screen_delivery = screens::ScreenDelivery::new(
+        #[cfg(test)]
+        unclaimed,
+    );
+    let screen_events = screen_delivery.clone();
     let uploads = crate::networking::files::uploads::Uploads::default();
     let service_uploads = uploads.clone();
     let video_send_pressure = Arc::new(VideoSendPressure::default());
@@ -429,6 +439,8 @@ fn start_with_private_members(
         system_audio,
         system_audio_events: system_audio_event_receiver,
         screen,
+        screen_delivery,
+        #[cfg(test)]
         screen_events: screen_event_receiver,
         uploads,
         video_send_pressure,

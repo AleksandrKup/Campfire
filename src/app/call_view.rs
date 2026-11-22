@@ -7,6 +7,37 @@ use crate::ui::keyboard::{self, menu};
 use crate::ui::theme::{accent_color, danger_color, muted_text_color, success_color, text_color};
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 
+fn placeholder_avatar_rect(
+    rect: egui::Rect,
+    name_height: f32,
+    stream: bool,
+    pinned: bool,
+) -> Option<egui::Rect> {
+    let top = if stream && rect.width() >= 160.0 && rect.height() >= 84.0 {
+        58.0
+    } else if stream && rect.width() >= 100.0 && rect.height() >= 70.0 {
+        32.0
+    } else if stream {
+        14.0
+    } else {
+        6.0
+    };
+    let bottom = if pinned && rect.width() >= 120.0 && rect.height() >= 90.0 {
+        59.0
+    } else {
+        name_height + 8.0
+    };
+    let available = egui::Rect::from_min_max(
+        rect.min + egui::vec2(6.0, top),
+        rect.max - egui::vec2(6.0, bottom),
+    );
+    let size = (rect.height() * 0.3)
+        .clamp(8.0, 90.0)
+        .min(available.height() - 10.0)
+        .min(available.width() - 10.0);
+    (size >= 8.0).then(|| egui::Rect::from_center_size(available.center(), Vec2::splat(size)))
+}
+
 impl Campfire {
     pub(super) fn call_controls(&mut self, interface: &mut egui::Ui) {
         interface.horizontal_wrapped(|interface| {
@@ -214,6 +245,12 @@ impl Campfire {
         };
         let id = member.address.id.to_string();
         let name_height = if rect.height() < 70.0 { 16.0 } else { 23.0 };
+        let pinned = self
+            .room
+            .id
+            .as_ref()
+            .and_then(|room_id| self.settings.call_layouts.get(room_id))
+            .is_some_and(|layout| layout.is_pinned(&tile_key));
         let own = id == self.room.own_id;
         let in_window = is_stream && self.is_stream_in_window(&id);
         let window_action = if in_window {
@@ -292,23 +329,14 @@ impl Campfire {
             && let Some(renderer) = self.renderers.get(&id)
         {
             renderer.show_fitted(interface, frame.clone(), rect);
-        } else {
-            let avatar_space = (rect.height() - name_height - 8.0).max(0.0);
-            let size = (rect.height() * 0.3)
-                .clamp(8.0, 90.0)
-                .min((avatar_space - 4.0).max(0.0));
-            if size >= 8.0 {
-                self.room.avatars.paint_at(
-                    interface.painter(),
-                    egui::Rect::from_center_size(
-                        egui::pos2(rect.center().x, rect.top() + avatar_space * 0.5),
-                        Vec2::splat(size),
-                    ),
-                    &member.name,
-                    &id,
-                    member.presence.speaking,
-                );
-            }
+        } else if let Some(avatar) = placeholder_avatar_rect(rect, name_height, is_stream, pinned) {
+            self.room.avatars.paint_at(
+                interface.painter(),
+                avatar,
+                &member.name,
+                &id,
+                member.presence.speaking,
+            );
         }
         if member.presence.speaking && !is_stream {
             interface.painter().rect_stroke(
@@ -374,15 +402,7 @@ impl Campfire {
                 Color32::from_black_alpha(170),
             );
         }
-        if self
-            .room
-            .id
-            .as_ref()
-            .and_then(|room_id| self.settings.call_layouts.get(room_id))
-            .is_some_and(|layout| layout.is_pinned(&tile_key))
-            && rect.width() >= 120.0
-            && rect.height() >= 90.0
-        {
+        if pinned && rect.width() >= 120.0 && rect.height() >= 90.0 {
             controls::badge(
                 interface.painter(),
                 egui::Rect::from_min_size(
@@ -448,7 +468,7 @@ impl Campfire {
                     if own {
                         statistics.label()
                     } else {
-                        statistics.viewer_label()
+                        statistics.viewer_label(member.presence.stream_target_bps)
                     },
                     egui::FontId::proportional(10.0),
                     text_color(),
@@ -466,6 +486,16 @@ impl Campfire {
                     )
                 });
                 let statistics_button = statistics_button.on_hover_ui(|interface| {
+                    if !own {
+                        interface.label(crate::media::video::StreamStatistics::source_rates_label(
+                            member.presence.stream_target_bps,
+                            member.presence.stream_encoded_bps,
+                            member.presence.stream_encoded_fps,
+                        ));
+                    }
+                    if !own && let Some(pressure) = &member.presence.stream_pressure {
+                        interface.label(pressure.label());
+                    }
                     interface.label(statistics.details(own));
                 });
                 keyboard::focus_outline(interface, &statistics_button, 4.0, accent_color());
@@ -477,6 +507,18 @@ impl Campfire {
                     |interface| {
                         interface.label(egui::RichText::new("Статистика трансляции").strong());
                         interface.separator();
+                        if !own {
+                            interface.label(
+                                crate::media::video::StreamStatistics::source_rates_label(
+                                    member.presence.stream_target_bps,
+                                    member.presence.stream_encoded_bps,
+                                    member.presence.stream_encoded_fps,
+                                ),
+                            );
+                        }
+                        if !own && let Some(pressure) = &member.presence.stream_pressure {
+                            interface.label(pressure.label());
+                        }
                         interface.label(statistics.details(own));
                         if interface.button("Закрыть").clicked() {
                             interface.close();
@@ -727,6 +769,46 @@ impl Campfire {
                         });
                     });
                 });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_stream_avatars_leave_room_for_badges_viewers_and_names() {
+        let small = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(160.0, 90.0));
+        assert!(placeholder_avatar_rect(small, 23.0, true, false).is_none());
+        for dimensions in [[110.0, 62.0], [220.0, 125.0], [500.0, 280.0]] {
+            let rect = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), dimensions.into());
+            let name_height = if rect.height() < 70.0 { 16.0 } else { 23.0 };
+            for pinned in [false, true] {
+                if let Some(avatar) = placeholder_avatar_rect(rect, name_height, true, pinned) {
+                    let ring = avatar.expand(4.5);
+                    assert!(rect.contains_rect(ring));
+                    let name = egui::Rect::from_min_max(
+                        egui::pos2(rect.left(), rect.bottom() - name_height - 4.0),
+                        rect.max,
+                    );
+                    assert!(!ring.intersects(name));
+                    if rect.width() >= 160.0 && rect.height() >= 84.0 {
+                        let badges = egui::Rect::from_min_size(
+                            rect.right_top() + egui::vec2(-102.0, 8.0),
+                            egui::vec2(94.0, 45.0),
+                        );
+                        assert!(!ring.intersects(badges));
+                    }
+                    if pinned && rect.width() >= 120.0 && rect.height() >= 90.0 {
+                        let badge = egui::Rect::from_min_size(
+                            rect.left_bottom() + egui::vec2(8.0, -55.0),
+                            egui::vec2(88.0, 20.0),
+                        );
+                        assert!(!ring.intersects(badge));
+                    }
+                }
+            }
         }
     }
 }

@@ -207,8 +207,7 @@ pub fn avatar(
     size: f32,
     speaking: bool,
 ) -> egui::Response {
-    let (rect, response) =
-        interface.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let (rect, response) = allocate_avatar(interface, size);
     avatar_at(
         interface.painter(),
         rect.center(),
@@ -218,6 +217,18 @@ pub fn avatar(
         speaking,
     );
     response
+}
+
+/// Reserve the speaking ring even while silent, so adjacent rows never move or overlap.
+pub(crate) fn avatar_extent(size: f32) -> f32 {
+    size + 10.0
+}
+
+pub(crate) fn allocate_avatar(interface: &mut egui::Ui, size: f32) -> (egui::Rect, egui::Response) {
+    let margin = 5.0;
+    let (bounds, response) =
+        interface.allocate_exact_size(Vec2::splat(avatar_extent(size)), egui::Sense::hover());
+    (bounds.shrink(margin), response)
 }
 pub fn avatar_at(
     painter: &egui::Painter,

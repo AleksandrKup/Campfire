@@ -9,6 +9,7 @@ fn fixture() -> (VoiceInbox, Mixer, OutputMixer) {
     let inbox = VoiceInbox::default();
     let mixer: Mixer = Default::default();
     let output = OutputMixer {
+        limiter: Default::default(),
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
         voice_inbox: inbox.clone(),

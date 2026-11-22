@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use iroh::endpoint::{Connection, PathId, PathStats, RecvStream, SendStream};
 use std::{
-    sync::{Arc, mpsc},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{
@@ -112,7 +112,11 @@ fn reset_video_stream(stream: &mut Option<SendStream>) {
     }
 }
 
-pub fn receive(connection: Connection, peer: String, output: mpsc::SyncSender<(String, Bytes)>) {
+pub fn receive(
+    connection: Connection,
+    peer: String,
+    deliver: impl Fn(&str, Bytes) + Send + 'static,
+) {
     tokio::spawn(async move {
         while let Ok(mut stream) = connection.accept_uni().await {
             let mut first = true;
@@ -137,7 +141,7 @@ pub fn receive(connection: Connection, peer: String, output: mpsc::SyncSender<(S
                 }
                 first = false;
                 // A full queue drops a packet; decoder sequence checks then wait for an IDR.
-                let _ = output.try_send((peer.clone(), bytes));
+                deliver(&peer, bytes);
             }
         }
     });

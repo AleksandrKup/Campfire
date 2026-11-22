@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><title>Campfire · контроль движения 1080p60</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #17191d; color: white; font: 16px system-ui,sans-serif; }
+  main { height: 100vh; display: grid; place-items: center; }
+  canvas { display: block; width: min(100vw, 177.77778vh); height: auto; }
+  button { position: fixed; right: 1rem; top: 1rem; font: inherit; padding: .55rem .9rem; }
+  :fullscreen button { display: none; }
+</style>
+<main><canvas width="1920" height="1080" aria-label="Эталонное движение, 120 пронумерованных кадров"></canvas>
+<button type="button">На весь экран</button></main>
+<script>
+  // Same lossless source pattern and seven-bit frame tag as the native H.264 control.
+  const width = 1920, height = 1080, tileWidth = 2048;
+  const view = document.querySelector("canvas").getContext("2d", {alpha:false});
+  const tile = document.createElement("canvas");
+  tile.width = tileWidth;
+  tile.height = height;
+  const paint = tile.getContext("2d", {alpha:false});
+  const pixels = paint.createImageData(tileWidth, height);
+  function noise(x, y) {
+    let h = Math.imul(x, 0x1f123bb5) ^ Math.imul(y, 0x05491333);
+    return Math.imul(h ^ (h >>> 16), 0x45d9f3b) >>> 24;
+  }
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < tileWidth; x++) {
+      const value = 16 + (noise(Math.floor(x / 31), Math.floor(y / 31)) >>> 2)
+        + Math.floor(noise(Math.floor(x / 7), Math.floor(y / 7)) / 3)
+        + (noise(x >>> 1, y >>> 1) >>> 2);
+      const i = 4 * (y * tileWidth + x);
+      pixels.data[i] = pixels.data[i+1] = pixels.data[i+2] = value;
+      pixels.data[i+3] = 255;
+    }
+  }
+  paint.putImageData(pixels, 0, 0);
+  const epoch = performance.now();
+  function draw(time) {
+    const frame = Math.floor(Math.max(0, time - epoch) * 60 / 1000) % 120;
+    for (let y = 0; y < height; y += 90) {
+      const start = frame * (7 + y / 90) % tileWidth;
+      const first = Math.min(width, tileWidth - start);
+      view.drawImage(tile, start, y, first, 90, 0, y, first, 90);
+      if (first < width) view.drawImage(tile, 0, y, width-first, 90, first, y, width-first, 90);
+    }
+    for (let bit = 0; bit < 7; bit++) {
+      view.fillStyle = frame & (1 << bit) ? "#e0e0e0" : "#181818";
+      view.fillRect(16 + 32*bit, 16, 32, 32);
+    }
+    view.fillStyle = "#15171a";
+    view.fillRect(244, 16, 145, 32);
+    view.fillStyle = "white";
+    view.font = "22px monospace";
+    view.fillText("Кадр " + String(frame).padStart(3, "0"), 251, 39);
+    requestAnimationFrame(draw);
+  }
+  document.querySelector("button").onclick = () => document.documentElement.requestFullscreen();
+  requestAnimationFrame(draw);
+</script></html>

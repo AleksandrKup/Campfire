@@ -10,6 +10,11 @@ struct RateMeter {
     started: Instant,
     frames: u64,
     bytes: u64,
+    packets: u64,
+    draws: u64,
+    last_draw: Option<(u64, Instant)>,
+    packet_rate: u64,
+    draw_rate: u64,
     last_frame: Option<Instant>,
     last_packet: Option<Instant>,
     frames_per_second: u64,
@@ -21,6 +26,11 @@ impl Default for RateMeter {
             started: Instant::now(),
             frames: 0,
             bytes: 0,
+            packets: 0,
+            draws: 0,
+            last_draw: None,
+            packet_rate: 0,
+            draw_rate: 0,
             last_frame: None,
             last_packet: None,
             frames_per_second: 0,
@@ -36,10 +46,15 @@ impl RateMeter {
             self.last_frame = Some(now);
         }
         if bytes > 0 {
+            self.packets += 1;
             self.last_packet = Some(now);
         }
         let elapsed = now.saturating_duration_since(self.started);
         if elapsed >= Duration::from_secs(1) {
+            self.packet_rate = (self.packets as f64 / elapsed.as_secs_f64()).round() as u64;
+            self.draw_rate = (self.draws as f64 / elapsed.as_secs_f64()).round() as u64;
+            self.draws = 0;
+            self.packets = 0;
             self.frames_per_second = (self.frames as f64 / elapsed.as_secs_f64()).round() as u64;
             self.bits_per_second = (self.bytes as f64 * 8.0 / elapsed.as_secs_f64()).round() as u64;
             self.frames = 0;
@@ -57,6 +72,19 @@ impl RateMeter {
             .is_none_or(|time| now.saturating_duration_since(time) > Duration::from_millis(1500))
         {
             self.bits_per_second = 0;
+            self.packet_rate = 0;
+        }
+        if self.last_draw.is_none_or(|(_, time)| {
+            now.saturating_duration_since(time) > Duration::from_millis(1500)
+        }) {
+            self.draw_rate = 0;
+        }
+    }
+
+    fn draw(&mut self, id: u64, now: Instant) {
+        if self.last_draw.is_none_or(|(previous, _)| id > previous) {
+            self.last_draw = Some((id, now));
+            self.draws += 1;
         }
     }
 }
@@ -80,6 +108,13 @@ pub struct StreamStatistics {
     encoder: Mutex<Option<String>>,
 }
 impl StreamStatistics {
+    pub(crate) fn record_draw(&self, id: u64) {
+        self.meter.lock().unwrap().draw(id, Instant::now());
+    }
+    pub(crate) fn measured_frames_per_second(&self) -> u64 {
+        self.record(0, 0);
+        self.frames_per_second.load(Ordering::Relaxed)
+    }
     pub(crate) fn set_encoder(&self, name: &str) {
         *self.encoder.lock().unwrap() = Some(name.to_owned());
     }
@@ -118,14 +153,37 @@ impl StreamStatistics {
             self.bits_per_second.load(Ordering::Relaxed) as f64 / 1_000_000.0
         )
     }
-    pub fn viewer_label(&self) -> String {
+    pub(crate) fn source_rates_label(
+        target: Option<u64>,
+        encoded: Option<u64>,
+        frames: Option<u64>,
+    ) -> String {
+        let rate = |value: Option<u64>| {
+            value.map_or_else(
+                || "—".into(),
+                |bps| format!("{:.2} Мбит/с", bps as f64 / 1_000_000.0),
+            )
+        };
+        format!(
+            "У источника · Цель {} · Кодирует {} · {} кадров/с",
+            rate(target),
+            rate(encoded),
+            frames.map_or_else(|| "—".into(), |value| value.to_string())
+        )
+    }
+
+    pub fn viewer_label(&self, source_target_bps: Option<u64>) -> String {
         let skipped = self
             .queue_skipped
             .load(Ordering::Relaxed)
             .saturating_add(self.late_skipped.load(Ordering::Relaxed))
             .saturating_add(self.keyframe_skipped.load(Ordering::Relaxed));
+        let target = source_target_bps.map_or_else(
+            || "—".into(),
+            |bps| format!("{:.2} Мбит/с", bps as f64 / 1_000_000.0),
+        );
         format!(
-            "{}\nПропуски пакетов: {skipped} · не показано кадров: {}",
+            "{} · Цель источника {target}\nПропущено до декодирования: {skipped} · заменено до показа: {}",
             self.label(),
             self.presentation_skipped.load(Ordering::Relaxed)
         )
@@ -148,9 +206,13 @@ impl StreamStatistics {
                 self.bytes.load(Ordering::Relaxed)
             )
         } else {
+            let summary = self.label();
+            let meter = self.meter.lock().unwrap();
             format!(
-                "{}\nДекодировано кадров: {}\nПолучено: {} байт\nПропущено из-за заполненной очереди: {}\nУстарело в очереди: {}\nПропущено в ожидании ключевого кадра: {}\nОшибок декодирования: {}\nЗаменено до показа: {}\nFPS измеряется после декодирования. Это локальные счётчики, не оценка всех сетевых потерь. Заменённые кадры не накапливаются в задержку.",
-                self.label(),
+                "{summary}\nКадров/с · Получено {} · Декодировано {} · Отрисовано {}\nДекодировано кадров: {}\nПолучено: {} байт\nПропущено из-за заполненной очереди: {}\nУстарело в очереди: {}\nПропущено в ожидании ключевого кадра: {}\nОшибок декодирования: {}\nЗаменено до показа: {}",
+                meter.packet_rate,
+                meter.frames_per_second,
+                meter.draw_rate,
                 self.frames.load(Ordering::Relaxed),
                 self.bytes.load(Ordering::Relaxed),
                 self.queue_skipped.load(Ordering::Relaxed),
@@ -166,6 +228,29 @@ impl StreamStatistics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stage_rates_separate_packet_arrival_decoding_and_distinct_draws() {
+        let mut meter = RateMeter::default();
+        let start = meter.started;
+        for packet in 1..=60 {
+            let now = start + Duration::from_millis(packet * 15);
+            meter.record(u64::from(packet <= 37), 100, now);
+            if packet <= 30 {
+                meter.draw(packet, now);
+                meter.draw(packet, now);
+            }
+        }
+        meter.record(0, 0, start + Duration::from_secs(1));
+        assert_eq!(
+            (meter.packet_rate, meter.frames_per_second, meter.draw_rate),
+            (60, 37, 30)
+        );
+        meter.record(0, 0, start + Duration::from_secs(4));
+        assert_eq!(
+            (meter.packet_rate, meter.frames_per_second, meter.draw_rate),
+            (0, 0, 0)
+        );
+    }
     #[test]
     fn rates_use_elapsed_time_and_clear_after_an_idle_stream() {
         let mut meter = RateMeter::default();

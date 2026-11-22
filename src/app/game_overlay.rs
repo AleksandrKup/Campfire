@@ -201,10 +201,11 @@ impl Campfire {
                     .map(|layout| layout.origin)
             })
             .unwrap_or_else(|| default_origin(context));
-        let height = 105.0
-            + f32::from(preferences.visible_members).min(snapshot.participants.len() as f32)
-                * (preferences.font_size.max(24.0) + 6.0)
-            + if editing { 65.0 } else { 0.0 };
+        let height = crate::ui::game_overlay::window_height(
+            &preferences,
+            snapshot.participants.len(),
+            editing,
+        );
         let layout = WindowLayout {
             visible,
             editing,

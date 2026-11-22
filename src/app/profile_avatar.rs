@@ -16,6 +16,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn speaking_images_and_initials_stay_inside_rows_without_moving_neighbors() {
+        for scale in [1.0, 1.25, 2.0] {
+            for size in [21.0, 32.0] {
+                let context = egui::Context::default();
+                context.set_pixels_per_point(scale);
+                crate::ui::theme::apply_theme(&context);
+                let mut cache = AvatarCache::default();
+                cache.set_local(
+                    "image",
+                    Some(ProfileAvatar::solid_for_test([40, 80, 120, 255])),
+                );
+                let mut silent_rows = Vec::new();
+                for speaking in [false, true] {
+                    let mut rows = Vec::new();
+                    let mut labels = Vec::new();
+                    let mut header = egui::Rect::NOTHING;
+                    let mut output = context.run_ui(egui::RawInput::default(), |interface| {
+                        interface.set_width(220.0);
+                        header =
+                            crate::ui::controls::navigation_row(interface, "Общий (2)", None, true)
+                                .rect;
+                        for id in ["image", "initial"] {
+                            let row = interface.horizontal(|interface| {
+                                cache.show(interface, "Участник", id, size, speaking);
+                                labels.push(interface.label("Участник").rect);
+                            });
+                            rows.push(row.response.rect);
+                        }
+                    });
+                    if speaking {
+                        assert_eq!(rows, silent_rows, "Speaking must not shift the layout");
+                        let rings = output
+                            .shapes
+                            .iter()
+                            .filter_map(|shape| {
+                                if let egui::Shape::Circle(circle) = &shape.shape
+                                    && circle.stroke.color == crate::ui::theme::success_color()
+                                {
+                                    Some(egui::Rect::from_center_size(
+                                        circle.center,
+                                        egui::Vec2::splat(
+                                            2.0 * circle.radius + circle.stroke.width,
+                                        ),
+                                    ))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        assert_eq!(rings.len(), 2);
+                        for (index, ring) in rings.iter().enumerate() {
+                            assert!(rows[index].contains_rect(*ring));
+                            assert!(!ring.intersects(header));
+                            assert!(!ring.intersects(labels[index]));
+                            assert!(!ring.intersects(rows[1 - index]));
+                        }
+                    } else {
+                        silent_rows = rows;
+                    }
+                    output.textures_delta.clear();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn duplicate_avatar_requests_and_late_images_do_not_override_current_membership() {
         let mut cache = AvatarCache::default();
         let former = ProfileAvatar::solid_for_test([20, 40, 80, 255]);
@@ -124,8 +190,7 @@ impl AvatarCache {
         size: f32,
         speaking: bool,
     ) {
-        let (rectangle, _) =
-            interface.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+        let (rectangle, _) = crate::ui::controls::allocate_avatar(interface, size);
         self.paint_at(interface.painter(), rectangle, name, id, speaking);
     }
 

@@ -195,10 +195,68 @@ pub(crate) fn draw(
     result
 }
 
+pub(crate) fn participant_row_height(font_size: f32) -> f32 {
+    controls::avatar_extent(24.0).max(font_size * 1.5) + 6.0
+}
+
+pub(crate) fn window_height(preferences: &Preferences, participants: usize, editing: bool) -> f32 {
+    let visible = usize::from(preferences.visible_members).min(participants);
+    // Reserve the two heading lines at the chosen font size as well as the rows.
+    let heading = 105.0 + (preferences.font_size - 14.0).max(0.0) * 3.0;
+    heading
+        + visible as f32 * participant_row_height(preferences.font_size)
+        + if participants > visible { 22.0 } else { 0.0 }
+        + if editing { 65.0 } else { 0.0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use iroh::{EndpointAddr, SecretKey};
+
+    #[test]
+    fn all_rows_fit_the_overlay_height_with_eight_and_twenty_speakers() {
+        for count in [8, 20] {
+            for font_size in [14.0, 24.0] {
+                let context = egui::Context::default();
+                theme::apply_theme(&context);
+                let preferences = Preferences {
+                    visible_members: count,
+                    font_size,
+                    ..Default::default()
+                };
+                let members = (1..=count)
+                    .map(|index| member(index, &format!("Участник {index}"), true, true, false))
+                    .collect::<Vec<_>>();
+                let snapshot = Snapshot {
+                    room: "Комната".into(),
+                    participants: participants(&members),
+                    muted: false,
+                    deafened: false,
+                };
+                let height = window_height(&preferences, snapshot.participants.len(), false);
+                let mut used = egui::Rect::NOTHING;
+                let mut output = context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(284.0, height),
+                        )),
+                        ..Default::default()
+                    },
+                    |interface| {
+                        draw(interface, &snapshot, &preferences, false);
+                        used = interface.min_rect();
+                    },
+                );
+                output.textures_delta.clear();
+                assert!(
+                    used.bottom() <= height,
+                    "{count} speakers exceed overlay: {used:?}, height={height}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn defaults_do_not_enable_overlay_and_preferences_round_trip_without_moving_negative_monitors()

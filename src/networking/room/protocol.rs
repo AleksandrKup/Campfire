@@ -93,6 +93,22 @@ pub struct Member {
     pub contact: Option<EndpointAddr>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct StreamPressure {
+    pub(crate) blocked_writes: u64,
+    pub(crate) delay_samples: u64,
+    pub(crate) loss_samples: u64,
+}
+
+impl StreamPressure {
+    pub(crate) fn label(&self) -> String {
+        format!(
+            "Счётчики у источника · Блокировки отправки {} · Рост задержки {} · Окна с потерями {}",
+            self.blocked_writes, self.delay_samples, self.loss_samples,
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Presence {
     pub profile: crate::profile_presence::ProfilePresence,
@@ -106,6 +122,14 @@ pub struct Presence {
     pub muted: bool,
     pub deafened: bool,
     pub sharing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stream_target_bps: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stream_encoded_bps: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stream_encoded_fps: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stream_pressure: Option<StreamPressure>,
     pub speaking: bool,
     pub system_audio: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]

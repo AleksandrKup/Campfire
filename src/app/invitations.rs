@@ -3,6 +3,8 @@ use crate::networking::room::{Command, InvitationLifetime, Invite};
 use crate::ui::{message_time, theme::danger_color};
 use eframe::egui;
 
+pub(super) const INVITATION_PROGRESS: &str = "Создаём приглашение…";
+
 impl Campfire {
     pub(super) fn draw_invitation_dialog(&mut self, context: &egui::Context) {
         let mut open = true;
@@ -94,7 +96,7 @@ impl Campfire {
                     .is_ok()
             });
             self.status = if queued {
-                "Создаём приглашение…"
+                INVITATION_PROGRESS
             } else {
                 "Не удалось создать приглашение. Попробуйте ещё раз"
             }

@@ -78,6 +78,7 @@ fn notification_mute_preserves_voice_and_screen_output() {
     let mixer: Mixer = Arc::new(Mutex::new(HashMap::from(channels)));
     set_notification_gains(&mut mixer.lock().unwrap(), 0);
     let mut playback = OutputMixer {
+        limiter: Default::default(),
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
         voice_inbox: Default::default(),
@@ -134,6 +135,7 @@ fn output_mixer_drains_voice_buffer_in_order_and_mute_clears_it() {
         },
     )])));
     let mut playback = OutputMixer {
+        limiter: Default::default(),
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
         voice_inbox: Default::default(),
@@ -293,6 +295,7 @@ fn friends_can_be_amplified_independently_and_muted_immediately() {
         mixer.lock().unwrap().insert(peer.into(), channel);
     }
     let mut output = OutputMixer {
+        limiter: Default::default(),
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
         voice_inbox: Default::default(),
@@ -324,6 +327,7 @@ fn voice_activation_filters_packets_and_mute_clears_the_release_tail() {
         release_milliseconds: 40,
     };
     let mut capture = MicrophonePacketizer {
+        limiter: Default::default(),
         phase: 0,
         rate: VOICE_SAMPLE_RATE,
         channels: 1,
@@ -388,6 +392,7 @@ fn capture_resampling_gain_clipping_and_mute_preserve_packet_format() {
     let (sender, mut receiver) = mpsc::channel(8);
     let muted = Arc::new(AtomicBool::new(false));
     let mut capture = MicrophonePacketizer {
+        limiter: Default::default(),
         phase: 0,
         rate: 48_000,
         channels: 2,
@@ -463,6 +468,7 @@ fn stream_volume_is_independent_of_voice() {
     }
     let deafened = Arc::new(AtomicBool::new(false));
     let mut playback = OutputMixer {
+        limiter: Default::default(),
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
         voice_inbox: Default::default(),
@@ -478,9 +484,57 @@ fn stream_volume_is_independent_of_voice() {
     assert_eq!(output[1], 0.5);
     mixer.lock().unwrap().get_mut("screen:friend").unwrap().gain = 1.0;
     playback.render_output(&mut output, 0, |sample| sample);
-    assert_eq!(output[0], 0.5);
-    assert_eq!(output[1], 1.0);
+    assert!((output[0] - 0.49).abs() < 0.0001);
+    assert!((output[1] - 0.98).abs() < 0.0001);
     deafened.store(true, Ordering::Relaxed);
     playback.render_output(&mut output, 0, |sample| sample);
     assert!(output.iter().all(|&sample| sample == 0.0));
+}
+
+#[test]
+fn a_loud_friend_at_two_hundred_percent_is_limited_after_mixing() {
+    let rate = VOICE_SAMPLE_RATE;
+    let input = (0..rate)
+        .map(|index| {
+            let sample = (std::f32::consts::TAU * 1000.0 * index as f32 / rate as f32).sin() * 0.9;
+            [sample, sample * 0.5]
+        })
+        .collect();
+    let mixer: Mixer = Arc::new(Mutex::new(HashMap::from([(
+        "friend".into(),
+        PlaybackChannel {
+            samples: input,
+            gain: 2.0,
+            rate,
+            ..Default::default()
+        },
+    )])));
+    let mut output = OutputMixer {
+        limiter: super::limiter::PeakLimiter::new(rate),
+        enabled: Arc::new(AtomicBool::new(true)),
+        mixer,
+        voice_inbox: Default::default(),
+        pending_voice_batch: Default::default(),
+        deafened: Arc::new(AtomicBool::new(false)),
+        output_rate: rate,
+        channels: 2,
+        echo_render: None,
+    };
+    let mut samples = vec![0.0; rate as usize * 2];
+    output.render_output(&mut samples, 0, |sample| sample);
+    assert!(
+        samples
+            .iter()
+            .all(|sample| sample.is_finite() && sample.abs() <= 0.980_001)
+    );
+    for frame in samples.as_chunks::<2>().0 {
+        assert!(
+            (frame[0] - frame[1] * 2.0).abs() < 0.0001,
+            "Limiter must preserve stereo balance"
+        );
+    }
+    assert!(
+        samples.iter().any(|sample| *sample > 0.97),
+        "Protection must not mute amplified speech"
+    );
 }
