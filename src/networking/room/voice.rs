@@ -10,6 +10,7 @@ use tokio::sync::{mpsc, watch};
 
 const MAGIC: &[u8; 4] = b"CFVC";
 const HEADER_BYTES: usize = 22;
+#[cfg(test)]
 const MAX_DISCARDED_PER_POLL: usize = 128;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -291,6 +292,10 @@ impl ReceivedVoice {
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.matches_routes(local, &peer)
+    }
+
+    fn matches_routes(&self, local: VoiceRoute, peer: &PeerVoiceState) -> bool {
         peer.active
             && local.channel == Some(self.channel)
             && peer.route.channel == Some(self.channel)
@@ -301,19 +306,113 @@ impl ReceivedVoice {
     }
 }
 
+type VoiceCallback = Arc<dyn Fn(String, Bytes) + Send + Sync>;
+type PlaybackDestination = Arc<Mutex<Option<VoiceCallback>>>;
+
+/// The callback only queues encoded audio; it must not mutate room routes.
+/// Holding this lease keeps playback attached to the current audio output.
+pub(crate) struct VoiceSubscription {
+    destination: PlaybackDestination,
+    callback: VoiceCallback,
+}
+
+impl Drop for VoiceSubscription {
+    fn drop(&mut self) {
+        let mut destination = self
+            .destination
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if destination
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &self.callback))
+        {
+            destination.take();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct VoiceDelivery {
+    queue: standard_channel::SyncSender<ReceivedVoice>,
+    route: LocalVoiceRoute,
+    destination: PlaybackDestination,
+}
+
+impl VoiceDelivery {
+    pub(super) fn send(&self, received: ReceivedVoice) {
+        let destination = self
+            .destination
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(callback) = destination.as_ref() {
+            // Route changes and peer invalidation must finish before the UI
+            // clears playback. Keep both guards until the short inbox enqueue
+            // completes, so an old route cannot refill a cleared output.
+            let local = self.route.0.borrow();
+            let peer = received
+                .gate
+                .0
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if received.matches_routes(*local, &peer) {
+                callback(received.peer.clone(), received.packet.clone());
+            }
+        } else {
+            let _ = self.queue.try_send(received);
+        }
+    }
+}
+
 pub struct VoiceEvents {
     queue: standard_channel::Receiver<ReceivedVoice>,
+    #[cfg(test)]
     route: LocalVoiceRoute,
+    destination: PlaybackDestination,
 }
 
 impl VoiceEvents {
-    pub(super) fn new(
-        queue: standard_channel::Receiver<ReceivedVoice>,
-        route: LocalVoiceRoute,
-    ) -> Self {
-        Self { queue, route }
+    pub(super) fn channel(route: LocalVoiceRoute) -> (VoiceDelivery, Self) {
+        Self::channel_with_capacity(route, 128)
     }
 
+    fn channel_with_capacity(route: LocalVoiceRoute, capacity: usize) -> (VoiceDelivery, Self) {
+        let (sender, queue) = standard_channel::sync_channel(capacity);
+        let destination = PlaybackDestination::default();
+        (
+            VoiceDelivery {
+                queue: sender,
+                route: route.clone(),
+                destination: destination.clone(),
+            },
+            Self {
+                queue,
+                #[cfg(test)]
+                route,
+                destination,
+            },
+        )
+    }
+
+    pub(crate) fn subscribe(
+        &self,
+        callback: impl Fn(String, Bytes) + Send + Sync + 'static,
+    ) -> VoiceSubscription {
+        let callback: VoiceCallback = Arc::new(callback);
+        let mut destination = self
+            .destination
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Producers hold the same lock, so this drain is bounded and cannot be
+        // refilled until the new destination is installed.
+        while self.queue.try_recv().is_ok() {}
+        *destination = Some(callback.clone());
+        VoiceSubscription {
+            destination: self.destination.clone(),
+            callback,
+        }
+    }
+
+    #[cfg(test)]
     pub fn try_recv(&self) -> Result<(String, Bytes), standard_channel::TryRecvError> {
         // A producer can refill a bounded queue while we drain it. Keep a bad or
         // obsolete producer from monopolizing the GUI's polling thread.

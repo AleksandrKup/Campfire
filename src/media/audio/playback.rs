@@ -224,6 +224,7 @@ impl OutputMixer {
     }
 }
 impl Audio {
+    #[cfg(test)]
     pub fn receive(&self, peer: String, packet: &Bytes) {
         self.receive_with_volume(peer, packet, 100);
     }
@@ -251,6 +252,11 @@ impl Audio {
         self.set_channel_volume(&format!("screen:{peer}"), volume);
     }
     pub fn voice_volume(&self, peer: &str, volume_percent: u16) {
+        let mut volumes = self
+            .voice_volumes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        volumes.insert(peer.to_owned(), volume_percent.min(200));
         self.set_channel_volume(peer, f32::from(volume_percent.min(200)) / 100.0);
     }
     fn set_channel_volume(&self, key: &str, volume: f32) {

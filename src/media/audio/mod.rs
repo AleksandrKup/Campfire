@@ -34,6 +34,8 @@ use playback::{OutputMixer, PlaybackChannel, VoicePlayback};
 pub(crate) const MAX_MICROPHONE_GAIN_PERCENT: u16 = 1000;
 
 pub struct Audio {
+    voice_subscription: Option<crate::networking::room::VoiceSubscription>,
+    voice_volumes: Arc<Mutex<HashMap<String, u16>>>,
     input: Option<Stream>,
     input_device_id: Option<String>,
     output: PreparedOutput,
@@ -71,6 +73,8 @@ impl Audio {
         )?;
         output.start()?;
         Ok(Self {
+            voice_subscription: None,
+            voice_volumes: Arc::default(),
             input: None,
             input_device_id: None,
             output,
@@ -94,6 +98,47 @@ impl Audio {
     }
     pub fn output_device_id(&self) -> &str {
         &self.output_device_id
+    }
+
+    pub(crate) fn receive_voice_from(
+        &mut self,
+        events: &crate::networking::room::VoiceEvents,
+        volumes: &HashMap<String, u16>,
+    ) {
+        self.voice_subscription.take();
+        *self
+            .voice_volumes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = volumes.clone();
+        let inbox = self.voice_inbox.clone();
+        let deafened = self.deafened.clone();
+        let volumes = self.voice_volumes.clone();
+        self.voice_subscription = Some(events.subscribe(move |peer, packet| {
+            if deafened.load(Ordering::Relaxed) {
+                return;
+            }
+            // Keep a volume change ordered with its pending-inbox reset.
+            let volumes = volumes.lock().unwrap_or_else(|error| error.into_inner());
+            inbox.receive(
+                peer.clone(),
+                &packet,
+                volumes.get(&peer).copied().unwrap_or(100),
+            );
+        }));
+    }
+
+    pub(crate) fn stop_receiving_voice(&mut self) {
+        self.voice_subscription.take();
+        self.clear_voice_playback();
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn has_voice_playback(&self, peer: &str, session: u64, volume_percent: u16) -> bool {
+        self.mixer.lock().unwrap().get(peer).is_some_and(|channel| {
+            channel.session == Some(session)
+                && channel.voice_playback.is_some()
+                && (channel.gain - f32::from(volume_percent) / 100.0).abs() < 0.001
+        })
     }
     pub fn input_device_id(&self) -> Option<&str> {
         self.input_device_id.as_deref()

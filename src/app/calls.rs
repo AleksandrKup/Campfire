@@ -160,6 +160,17 @@ impl Campfire {
             .handle
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?;
+        self.call
+            .audio
+            .as_ref()
+            .unwrap()
+            .deafened
+            .store(self.call.deafened, std::sync::atomic::Ordering::Relaxed);
+        self.call
+            .audio
+            .as_mut()
+            .unwrap()
+            .receive_voice_from(&handle.audio_events, &self.settings.voice_volumes);
         handle.audio.select_channel(Some(self.call.voice_channel));
         let sender = handle.audio.capture_sender();
         if let Err(error) = self.call.audio.as_mut().unwrap().microphone(
@@ -168,6 +179,7 @@ impl Campfire {
             !self.call.muted,
         ) {
             handle.audio.select_channel(None);
+            self.call.audio.as_mut().unwrap().stop_receiving_voice();
             return Err(error);
         }
         self.call.in_voice = true;

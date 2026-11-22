@@ -85,6 +85,133 @@ fn check_muted_join(app: &mut Campfire, unavailable_input: &str) -> Result<()> {
 #[test]
 #[ignore = "Requires Windows audio output and isolated native UI; invalid input, no microphone capture"]
 fn muted_voice_join_and_failed_unmute_keep_listening_without_an_input_device() -> Result<()> {
+    run_voice_fixture(|app, _| {
+        [
+            "wasapi:{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}",
+            "invalid-device-id",
+        ]
+        .into_iter()
+        .try_for_each(|input| check_muted_join(app, input))
+    })
+}
+
+#[test]
+#[ignore = "Requires Windows output and isolated UI; synthetic silent Opus, no microphone capture"]
+fn voice_reaches_native_output_while_the_interface_is_not_polled() -> Result<()> {
+    run_voice_fixture(|app, context| {
+        use crate::media::voice_codec::{FRAME_SAMPLES, VoiceEncoder, VoiceHeader};
+        use crate::networking::room::{self, Event};
+        use std::time::{Duration, Instant};
+
+        let directory = app
+            .paths
+            .settings
+            .join("Diagnostics")
+            .join(format!("background-voice-{}", room::random_id()));
+        std::fs::create_dir_all(&directory)?;
+        let source = room::start_automatically_approved_fixture(
+            directory,
+            "Synthetic voice source".into(),
+            None,
+            true,
+        );
+        let result = (|| -> Result<()> {
+            let started = Instant::now();
+            let (invite, source_id) = loop {
+                ensure!(
+                    started.elapsed() < Duration::from_secs(20),
+                    "Source did not start"
+                );
+                if let Ok(Event::Ready { invite, own_id }) =
+                    source.events.recv_timeout(Duration::from_millis(20))
+                {
+                    break (invite, own_id);
+                }
+            };
+            source
+                .audio
+                .select_channel(Some(crate::voice_channels::VoiceChannel::General));
+            app.call.muted = true;
+            app.settings.voice_volumes.insert(source_id.clone(), 175);
+            app.connect(Some(invite), None);
+            while app.room.members.len() != 2 {
+                ensure!(
+                    started.elapsed() < Duration::from_secs(25),
+                    "Two peers did not converge"
+                );
+                app.poll_events(context);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            app.join_voice_channel()?;
+            // Allow route/presence setup to complete before deliberately stopping
+            // the UI pump. The actual playback assertion never polls the UI.
+            for _ in 0..30 {
+                app.poll_events(context);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            ensure!(app.call.audio.as_ref().unwrap().input_device_id().is_none());
+            let mut encoder = VoiceEncoder::new()?;
+            let mut send_session = |session| -> Result<()> {
+                for sequence in 0..25 {
+                    source.audio.blocking_send(
+                        encoder.encode(VoiceHeader { session, sequence }, &[0; FRAME_SAMPLES])?,
+                    )?;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                Ok(())
+            };
+            send_session(44114)?;
+            let audio = app.call.audio.as_ref().unwrap();
+            ensure!(
+                audio.has_voice_playback(&source_id, 44114, 175),
+                "Voice remained outside the native output while the interface was not polled"
+            );
+            audio.voice_volume(&source_id, 200);
+            send_session(44115)?;
+            ensure!(
+                audio.has_voice_playback(&source_id, 44115, 200),
+                "Live volume change was lost"
+            );
+            audio
+                .deafened
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            send_session(44116)?;
+            ensure!(
+                !audio.has_voice_playback(&source_id, 44116, 200),
+                "Deafened audio was queued"
+            );
+            audio.clear_voice_playback();
+            audio.voice_volume(&source_id, 0);
+            audio
+                .deafened
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            send_session(44117)?;
+            ensure!(
+                !audio.has_voice_playback(&source_id, 44117, 0),
+                "Muted peer was decoded"
+            );
+            audio.voice_volume(&source_id, 35);
+            send_session(44118)?;
+            ensure!(
+                audio.has_voice_playback(&source_id, 44118, 35),
+                "Voice did not recover after deafen and peer mute"
+            );
+            println!(
+                "Native output received Opus without interface polling; saved175%, live200%/35%, deafen and peer mute passed"
+            );
+            Ok(())
+        })();
+        app.end_call();
+        if let Some(handle) = app.room.handle.take() {
+            handle.stop_and_wait()?;
+        }
+        source.stop_and_wait()?;
+        result
+    })
+}
+
+fn run_voice_fixture(check: fn(&mut Campfire, &egui::Context) -> Result<()>) -> Result<()> {
     crate::validate_ui_fixture_directory()?;
     let paths = DataPaths::initialize()?;
     let mut settings = load_settings(&paths.settings)?;
@@ -108,14 +235,7 @@ fn muted_voice_join_and_failed_unmute_keep_listening_without_an_input_device() -
         },
         Box::new(move |creation| {
             let mut app = Campfire::new(creation, paths, settings, preferences);
-            *report.lock().unwrap() = Some(
-                [
-                    "wasapi:{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}",
-                    "invalid-device-id",
-                ]
-                .into_iter()
-                .try_for_each(|input| check_muted_join(&mut app, input)),
-            );
+            *report.lock().unwrap() = Some(check(&mut app, &creation.egui_ctx));
             Ok(Box::new(MutedVoiceFixture { app }))
         }),
     )
