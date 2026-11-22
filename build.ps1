@@ -16,6 +16,7 @@ if ($SigningKeyFile) {
 Push-Location -LiteralPath $PSScriptRoot
 $buildLock = $null
 $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+$previousCompilerOptions = $env:CL
 try {
     . (Join-Path $PSScriptRoot 'tools/build-verification.ps1')
     $metadataText = @(cargo metadata --locked --no-deps --format-version=1)
@@ -32,10 +33,17 @@ try {
             "--remap-path-prefix=$PSScriptRoot=/campfire", "--remap-path-prefix=$cargoHomePath=/cargo",
             "--remap-path-prefix=$rustupPath=/rustup")
         $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+        $env:CL = ($previousCompilerOptions + ' /experimental:deterministic /pathmap:"' + $cargoHomePath + '=/cargo"').Trim()
     }
     if ($buildTarget.TrimEnd('\', '/') -eq [IO.Path]::GetPathRoot($buildTarget).TrimEnd('\', '/')) { throw 'A drive root cannot be used as Cargo target' }
     New-Item -ItemType Directory -Path $buildTarget -Force | Out-Null
     $buildLock = [IO.File]::Open((Join-Path $buildTarget 'campfire-test-build.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    if ($PublicRelease) {
+        # The bundled Opus CMake project embeds __FILE__ and can reuse old MSVC
+        # objects when only the compiler environment changes in a shared target.
+        cargo clean --package opus-codec --release --target-dir $buildTarget
+        if ($LASTEXITCODE) { throw 'Could not prepare the native Opus release build' }
+    }
     . (Join-Path $PSScriptRoot 'tools/test-runner-build.ps1')
     $expectedSource = Get-CampfireBuildSource $PSScriptRoot
     if ($SigningKeyFile -and (-not $expectedSource.Revision -or $expectedSource.Modified)) {
@@ -148,7 +156,10 @@ try {
         & (Join-Path $PSScriptRoot 'install.ps1')
     }
 } finally {
-    if ($PublicRelease) { $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags }
+    if ($PublicRelease) {
+        $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
+        $env:CL = $previousCompilerOptions
+    }
     if ($buildLock) { $buildLock.Dispose() }
     Pop-Location
 }
