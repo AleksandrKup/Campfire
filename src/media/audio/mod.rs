@@ -12,6 +12,7 @@ mod capture;
 mod capture_processing;
 mod devices;
 mod echo;
+mod limiter;
 mod packet_sender;
 mod playback;
 #[cfg(all(test, windows))]

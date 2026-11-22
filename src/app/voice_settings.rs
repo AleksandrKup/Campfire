@@ -49,7 +49,7 @@ impl Campfire {
             .last_microphone_clip
             .is_some_and(|time| time.elapsed() < Duration::from_millis(700))
         {
-            interface.colored_label(danger_color(), "Перегрузка микрофона — уменьшите усиление");
+            interface.colored_label(danger_color(), "Ограничитель сдерживает пики микрофона");
         }
     }
 
