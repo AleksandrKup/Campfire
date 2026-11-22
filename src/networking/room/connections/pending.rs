@@ -29,6 +29,10 @@ impl AttemptId {
     pub(in crate::networking::room) fn enter(&self, phase: SetupPhase) {
         *self.0.phase.lock().unwrap() = phase;
     }
+
+    pub(super) fn phase(&self) -> SetupPhase {
+        *self.0.phase.lock().unwrap()
+    }
 }
 
 struct Pending {
@@ -109,7 +113,7 @@ impl PendingConnections {
         let mut phases: Vec<_> = self
             .active
             .values()
-            .map(|pending| *pending.identity.0.phase.lock().unwrap())
+            .map(|pending| pending.identity.phase())
             .collect();
         phases.sort_by_key(|phase| *phase as u8);
         phases

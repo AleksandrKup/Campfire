@@ -1004,6 +1004,8 @@ pub(super) async fn run_room_service(
                     if !acknowledge_candidate(&connection, peers.get(&id).map(|(_, current, _)| current), accepted) {
                         continue;
                     }
+                    #[cfg(test)]
+                    crate::networking::reconnect_fixture::record_room_link(endpoint.id(), &connection);
                     if let Some(permit) = authorization { active_authorizations.insert(id.clone(), permit); }
                     else { active_authorizations.remove(&id); }
                     access_recovery.confirmed();
@@ -1268,6 +1270,8 @@ pub(super) async fn run_room_service(
                     video_links.remove(&id);
                     if peers.remove(&id).is_some() {
                         #[cfg(test)]
+                        crate::networking::reconnect_fixture::record_room_link_lost(endpoint.id(), &id);
+                        #[cfg(test)]
                         voice_trace_routes.remove(&connection_id);
                         active_authorizations.remove(&id);
                         voice_gates.remove(&id);
@@ -1325,6 +1329,8 @@ pub(super) async fn run_room_service(
                     broadcast_roster(&peers, &members);
                 }
                 for (member, connection, _) in peers.values() {
+                    #[cfg(test)]
+                    crate::networking::reconnect_fixture::sample_room_path(endpoint.id(), connection);
                     directory.remember_connection(&member.address, connection);
                 }
                 if let Err(error) = directory.flush() { eprintln!("room discovery cache: {error}"); }

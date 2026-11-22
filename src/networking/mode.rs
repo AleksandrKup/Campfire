@@ -64,11 +64,18 @@ impl EndpointMode {
                 // Preserve the N0 transport configuration and publisher. Only
                 // bound resolver lifetimes so one stuck service cannot prevent
                 // subsequent lookups after a remote endpoint changes address.
+                let pkarr = BoundedLookupBuilder::new(PkarrResolver::n0_dns());
+                let dns = BoundedLookupBuilder::new(DnsAddressLookup::n0_dns());
+                #[cfg(test)]
+                let (pkarr, dns) = (
+                    pkarr.trace_resolver(super::reconnect_fixture::Resolver::Pkarr),
+                    dns.trace_resolver(super::reconnect_fixture::Resolver::Dns),
+                );
                 Ok(Endpoint::builder(presets::N0)
                     .clear_address_lookup()
                     .address_lookup(PkarrPublisher::n0_dns())
-                    .address_lookup(BoundedLookupBuilder::new(PkarrResolver::n0_dns()))
-                    .address_lookup(BoundedLookupBuilder::new(DnsAddressLookup::n0_dns())))
+                    .address_lookup(pkarr)
+                    .address_lookup(dns))
             }
             Self::LocalNetwork => Ok(Endpoint::builder(presets::Minimal)
                 .clear_address_lookup()
