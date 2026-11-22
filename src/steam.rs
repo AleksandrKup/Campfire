@@ -6,6 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(windows)]
+pub(crate) mod library;
+
 pub(crate) struct SteamProfile {
     pub(crate) nickname: String,
     pub(crate) avatar: Option<ProfileAvatar>,
@@ -32,9 +35,9 @@ pub(crate) fn local_profile(include_avatar: bool) -> Option<SteamProfile> {
     read_profile(&root.join("config"), include_avatar)
 }
 
-fn read_profile(config: &Path, include_avatar: bool) -> Option<SteamProfile> {
+fn read_vdf(path: &Path) -> Option<String> {
     const MAX_VDF_BYTES: u64 = 1024 * 1024;
-    let file = File::open(config.join("loginusers.vdf")).ok()?;
+    let file = File::open(path).ok()?;
     let mut text = String::new();
     if file
         .take(MAX_VDF_BYTES + 1)
@@ -44,7 +47,11 @@ fn read_profile(config: &Path, include_avatar: bool) -> Option<SteamProfile> {
     {
         return None;
     }
-    let (account_id, nickname) = from_vdf(&text)?;
+    Some(text)
+}
+
+fn read_profile(config: &Path, include_avatar: bool) -> Option<SteamProfile> {
+    let (account_id, nickname) = from_vdf(&read_vdf(&config.join("loginusers.vdf"))?)?;
     let avatar = if include_avatar
         && account_id.len() == 17
         && account_id.bytes().all(|byte| byte.is_ascii_digit())

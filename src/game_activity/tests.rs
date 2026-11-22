@@ -3,6 +3,7 @@ use super::*;
 fn selected() -> Preferences {
     Preferences {
         enabled: true,
+        steam_auto: false,
         executable: Some(std::env::current_exe().unwrap()),
         name: "Synthetic game".into(),
     }
@@ -32,7 +33,7 @@ fn disabling_hiding_changing_or_stale_probe_results_cannot_publish_the_old_game(
     let selection = preferences.selection().unwrap().unwrap();
     let mut activity = Activity {
         selection: Some(selection.clone()),
-        running: true,
+        detected_name: Some(preferences.name.clone()),
         ..Default::default()
     };
     assert_eq!(
@@ -47,16 +48,16 @@ fn disabling_hiding_changing_or_stale_probe_results_cannot_publish_the_old_game(
     changed.name = "Different game".into();
     assert!(activity.public_name(&changed, true).is_none());
     activity.selection = changed.selection().unwrap();
-    activity.running = false;
-    activity.accept_result(&selection, Ok(true));
+    activity.detected_name = None;
+    activity.accept_result(&selection, Ok(Some(preferences.name.clone())));
     assert!(activity.public_name(&changed, true).is_none());
     let current = activity.selection.clone().unwrap();
-    activity.accept_result(&current, Ok(true));
+    activity.accept_result(&current, Ok(Some(changed.name.clone())));
     assert_eq!(
         activity.public_name(&changed, true).as_deref(),
         Some("Different game")
     );
-    activity.accept_result(&current, Ok(false));
+    activity.accept_result(&current, Ok(None));
     assert!(activity.public_name(&changed, true).is_none());
 }
 
@@ -64,6 +65,14 @@ fn disabling_hiding_changing_or_stale_probe_results_cannot_publish_the_old_game(
 fn native_detection_matches_only_the_selected_image_in_the_current_session() {
     let executable = std::env::current_exe().unwrap();
     assert!(process::is_running(&executable, &AtomicBool::new(false)).unwrap());
+    #[cfg(windows)]
+    {
+        assert!(process::is_current_session_image(
+            std::process::id(),
+            &executable
+        ));
+        assert!(!process::is_current_session_image(0, &executable));
+    }
     assert!(process::is_running(&executable, &AtomicBool::new(true)).is_err());
     assert!(
         process::is_running(
@@ -93,6 +102,46 @@ fn disabled_or_hidden_activity_does_not_start_a_process_probe() {
     assert!(activity.probe.is_none());
     assert!(!activity.poll(&selected(), false));
     assert!(activity.probe.is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn steam_needs_no_executable_and_never_republishes_a_cancelled_probe() {
+    let manual = selected();
+    let mut legacy = serde_json::to_value(&manual).unwrap();
+    legacy.as_object_mut().unwrap().remove("steam_auto");
+    let restored: Preferences = serde_json::from_value(legacy).unwrap();
+    assert!(matches!(
+        restored.selection().unwrap(),
+        Some(Selection::Manual { .. })
+    ));
+    let steam = Preferences {
+        enabled: true,
+        steam_auto: true,
+        ..Default::default()
+    };
+    let mut activity = Activity {
+        selection: steam.selection().unwrap(),
+        ..Default::default()
+    };
+    activity.accept_result(&Selection::Steam, Ok(Some("Steam game".into())));
+    assert_eq!(
+        activity.public_name(&steam, true).as_deref(),
+        Some("Steam game")
+    );
+    assert!(activity.public_name(&manual, true).is_none());
+    assert!(activity.public_name(&steam, false).is_none());
+    let (sender, receiver) = mpsc::channel();
+    activity.probe = Some(Probe {
+        selection: Selection::Steam,
+        cancelled: Arc::new(AtomicBool::new(false)),
+        receiver,
+    });
+    activity.poll(&steam, false);
+    activity.poll(&steam, true);
+    sender.send(Ok(Some("Old session".into()))).unwrap();
+    activity.poll(&steam, true);
+    assert!(activity.public_name(&steam, true).is_none());
 }
 
 #[test]
@@ -127,11 +176,11 @@ fn closing_activity_does_not_wait_for_a_blocked_filesystem_probe() {
     let (entered, waiting) = mpsc::channel();
     let (release, released) = mpsc::channel();
     let (finished, completed) = mpsc::channel();
-    let probe = Probe::start_with(selection, move |_executable, cancelled| {
+    let probe = Probe::start_with(selection, move |_selection, cancelled| {
         let _ = entered.send(());
         let _ = released.recv();
         let _ = finished.send(cancelled.load(Ordering::Relaxed));
-        Ok(false)
+        Ok(None)
     })
     .unwrap();
     waiting.recv_timeout(Duration::from_secs(2)).unwrap();

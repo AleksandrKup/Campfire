@@ -69,6 +69,15 @@ pub(super) fn is_running(executable: &Path, cancelled: &AtomicBool) -> Result<bo
     anyhow::bail!("Слишком много процессов для одной проверки")
 }
 
+pub(super) fn is_current_session_image(id: u32, executable: &Path) -> bool {
+    let mut session = 0;
+    let Ok(selected) = executable.canonicalize() else {
+        return false;
+    };
+    unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }.is_ok()
+        && matches_process(id, session, &selected)
+}
+
 fn matches_process(id: u32, own_session: u32, selected: &Path) -> bool {
     let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) }) else {
         return false;
