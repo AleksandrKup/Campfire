@@ -274,8 +274,15 @@ pub(crate) fn joined_video_room(
     host_settings: std::path::PathBuf,
     viewer_settings: std::path::PathBuf,
 ) -> Result<(RoomHandle, RoomHandle)> {
+    let (host, _, mut viewers) = subscribed_viewers(host_settings, [viewer_settings])?;
+    Ok((host, viewers.pop().context("Missing fixture viewer")?))
+}
+
+fn subscribed_viewers(
+    host_settings: std::path::PathBuf,
+    settings: impl IntoIterator<Item = std::path::PathBuf>,
+) -> Result<(RoomHandle, String, Vec<RoomHandle>)> {
     fs::create_dir_all(&host_settings)?;
-    fs::create_dir_all(&viewer_settings)?;
     let host =
         room::start_automatically_approved_fixture(host_settings, "Video host".into(), None, true);
     let deadline = Instant::now() + SETUP_TIMEOUT;
@@ -289,35 +296,113 @@ pub(crate) fn joined_video_room(
         }
     };
     let host_id = invite.host.id.to_string();
-    let viewer = room::start_automatically_approved_fixture(
-        viewer_settings,
-        "Video viewer".into(),
-        Some(invite),
-        true,
-    );
-    let deadline = Instant::now() + SETUP_TIMEOUT;
-    loop {
-        let event = viewer
-            .events
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .context("Video viewer did not join the fixture room")?;
-        if let Event::Members(members) = event
-            && members.len() == 2
-        {
-            break;
+    let mut viewers = Vec::new();
+    for viewer_settings in settings {
+        fs::create_dir_all(&viewer_settings)?;
+        let viewer = room::start_automatically_approved_fixture(
+            viewer_settings,
+            "Video viewer".into(),
+            Some(invite.clone()),
+            true,
+        );
+        let deadline = Instant::now() + SETUP_TIMEOUT;
+        loop {
+            let event = viewer
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .context("Video viewer did not join the fixture room")?;
+            if let Event::Members(members) = event
+                && members
+                    .iter()
+                    .any(|member| member.address.id == invite.host.id)
+            {
+                break;
+            }
+        }
+        viewer.commands.blocking_send(Command::Watch {
+            peer: host_id.clone(),
+            enabled: true,
+        })?;
+        let deadline = Instant::now() + SETUP_TIMEOUT;
+        viewers.push(viewer);
+        while host.video_send_pressure.feedback().viewers != viewers.len() {
+            ensure!(
+                Instant::now() < deadline,
+                "The host did not accept the viewer's subscription"
+            );
+            thread::sleep(Duration::from_millis(5));
         }
     }
-    viewer.commands.blocking_send(Command::Watch {
-        peer: host_id,
-        enabled: true,
-    })?;
-    let deadline = Instant::now() + SETUP_TIMEOUT;
-    while host.video_send_pressure.feedback().viewers != 1 {
-        ensure!(
-            Instant::now() < deadline,
-            "The host did not accept the viewer's subscription"
-        );
-        thread::sleep(Duration::from_millis(5));
+    Ok((host, host_id, viewers))
+}
+
+#[test]
+#[ignore = "One hardware 4K source, two real QUIC viewers and two isolated decoder processes"]
+fn two_viewers_decode_without_polling_either_window() -> Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    let parent = crate::storage::test_fixture_root();
+    let root = parent.join(format!("video-fanout-{}", room::random_id()));
+    let (host, source, viewers) = subscribed_viewers(
+        root.join("Host/DataCampfire/Settings"),
+        [
+            root.join("First/DataCampfire/Settings"),
+            root.join("Second/DataCampfire/Settings"),
+        ],
+    )?;
+    let players: Vec<_> = viewers
+        .iter()
+        .map(|viewer| {
+            let player = Player::new();
+            viewer.screen_delivery.watch(&source, player.input());
+            player
+        })
+        .collect();
+    let checked = (|| -> Result<()> {
+        // Launch both private codec processes on a single real IDR. Start the
+        // motion measurement only after it was decoded by both recipients.
+        send_video(&host, 1)?;
+        let ready_by = Instant::now() + SETUP_TIMEOUT;
+        while players
+            .iter()
+            .any(|p| p.stats.frames.load(Ordering::Relaxed) == 0)
+        {
+            ensure!(
+                Instant::now() < ready_by,
+                "A viewer did not decode the warmup IDR"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        send_video(&host, 180)?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while players
+            .iter()
+            .any(|p| p.stats.frames.load(Ordering::Relaxed) < 181)
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+        for (index, player) in players.iter().enumerate() {
+            let decoded = player.stats.frames.load(Ordering::Relaxed) - 1;
+            println!(
+                "QUIC viewer {} decoded {decoded}/180 before its first UI poll",
+                index + 1
+            );
+            ensure!(decoded >= 175 && player.stats.decode_errors.load(Ordering::Relaxed) == 0);
+            ensure!(
+                player
+                    .take_latest()
+                    .is_some_and(|frame| frame.size() == Size::new(WIDTH, HEIGHT))
+            );
+        }
+        Ok(())
+    })();
+    drop(players);
+    for viewer in viewers {
+        viewer.stop_and_wait()?;
     }
-    Ok((host, viewer))
+    host.stop_and_wait()?;
+    let root = root.canonicalize()?;
+    ensure!(root.parent() == Some(parent.canonicalize()?.as_path()));
+    fs::remove_dir_all(root)?;
+    checked
 }

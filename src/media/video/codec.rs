@@ -207,15 +207,24 @@ impl VideoEncoder {
 
 pub struct DecodedVideoFrame {
     pub id: u64,
+    pub(crate) session: u64,
+    pub(crate) timestamp_us: u64,
     pub surface: super::Picture,
     cpu_presentation: Arc<AtomicBool>,
 }
 
 impl DecodedVideoFrame {
-    pub(crate) fn picture(surface: super::Picture, cpu_presentation: Arc<AtomicBool>) -> Arc<Self> {
+    pub(crate) fn picture(
+        surface: super::Picture,
+        cpu_presentation: Arc<AtomicBool>,
+        session: u64,
+        timestamp_us: u64,
+    ) -> Arc<Self> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Arc::new(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            session,
+            timestamp_us,
             surface,
             cpu_presentation,
         })
@@ -409,6 +418,8 @@ impl VideoDecoder {
                 Ok(DecodedVideoFrame::picture(
                     super::Picture::Local(surface),
                     self.cpu_presentation.clone(),
+                    packet.session,
+                    frame.timestamp.as_micros().try_into()?,
                 ))
             })
             .collect()

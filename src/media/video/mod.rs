@@ -11,7 +11,7 @@ pub(crate) use picture::Picture;
 mod tests;
 pub use codec::{DecodedVideoFrame, VideoDecoder, VideoEncoder};
 pub use player::Player;
-pub(crate) use player::PlayerWorkers;
+pub(crate) use player::{PlayerInput, PlayerWorkers};
 #[cfg(all(test, windows))]
 pub(crate) use tests::joined_video_room;
 pub const MAX_VIDEO_PACKET_BYTES: usize = 16 * 1024 * 1024;

@@ -18,6 +18,7 @@ mod invitations;
 mod key_protection;
 mod layout;
 mod lifecycle;
+mod live_quality;
 mod mentions;
 mod message_changes;
 mod navigation;

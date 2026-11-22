@@ -468,7 +468,7 @@ impl Campfire {
                     if own {
                         statistics.label()
                     } else {
-                        statistics.viewer_label()
+                        statistics.viewer_label(member.presence.stream_target_bps)
                     },
                     egui::FontId::proportional(10.0),
                     text_color(),
@@ -486,6 +486,16 @@ impl Campfire {
                     )
                 });
                 let statistics_button = statistics_button.on_hover_ui(|interface| {
+                    if !own {
+                        interface.label(crate::media::video::StreamStatistics::source_rates_label(
+                            member.presence.stream_target_bps,
+                            member.presence.stream_encoded_bps,
+                            member.presence.stream_encoded_fps,
+                        ));
+                    }
+                    if !own && let Some(pressure) = &member.presence.stream_pressure {
+                        interface.label(pressure.label());
+                    }
                     interface.label(statistics.details(own));
                 });
                 keyboard::focus_outline(interface, &statistics_button, 4.0, accent_color());
@@ -497,6 +507,18 @@ impl Campfire {
                     |interface| {
                         interface.label(egui::RichText::new("Статистика трансляции").strong());
                         interface.separator();
+                        if !own {
+                            interface.label(
+                                crate::media::video::StreamStatistics::source_rates_label(
+                                    member.presence.stream_target_bps,
+                                    member.presence.stream_encoded_bps,
+                                    member.presence.stream_encoded_fps,
+                                ),
+                            );
+                        }
+                        if !own && let Some(pressure) = &member.presence.stream_pressure {
+                            interface.label(pressure.label());
+                        }
                         interface.label(statistics.details(own));
                         if interface.button("Закрыть").clicked() {
                             interface.close();

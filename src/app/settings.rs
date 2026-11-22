@@ -181,6 +181,7 @@ impl Campfire {
         );
         settings_ui::section(interface, "Диагностика", |interface| {
             interface.label("Версия приложения, настройки медиа и счётчики текущего сеанса.");
+            self.draw_live_quality(interface);
             if interface.button("Сохранить отчёт").clicked() {
                 self.actions.push(Action::ExportDiagnostics);
             }

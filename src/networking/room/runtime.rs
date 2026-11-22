@@ -499,7 +499,7 @@ pub(super) async fn run_room_service(
                             tokio::sync::broadcast::Sender::<Bytes>::send(sender, frame.clone());
                     }
                 }
-                let _ = screen_events.try_send((own_id.clone(), frame));
+                screen_events.deliver(&own_id, frame);
             }
             Some(packet) = audio.recv() => {
                 #[cfg(test)]
@@ -1037,10 +1037,11 @@ pub(super) async fn run_room_service(
                         video_receiver,
                         video_send_pressure.clone(),
                     );
+                    let incoming_screen = screen_events.clone();
                     crate::media::video_wire::receive(
                         connection.clone(),
                         id.clone(),
-                        screen_events.clone(),
+                        move |peer, packet| incoming_screen.deliver(peer, packet),
                     );
                     video_links.insert(id.clone(), video_sender);
                     let audio_connection = connection.clone();

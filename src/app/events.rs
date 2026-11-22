@@ -59,15 +59,14 @@ impl Campfire {
                     audio.receive_system(&id, &packet);
                 }
             }
-            while let Ok((id, packet)) = handle.screen_events.try_recv() {
-                if let Some(player) = self.players.get(&id) {
-                    player.submit(packet);
-                }
-            }
         }
         for (id, player) in &self.players {
-            if let Some(frame) = player.take_latest() {
+            let (frame, next) = player.take_due(Instant::now());
+            if let Some(frame) = frame {
                 self.frames.insert(id.clone(), frame);
+            }
+            if let Some(delay) = next {
+                context.request_repaint_after_for(delay, eframe::egui::ViewportId::ROOT);
             }
             while let Ok(error) = player.errors.try_recv() {
                 self.status = error;
@@ -401,6 +400,28 @@ impl Campfire {
                 muted: self.call.muted,
                 deafened: self.call.deafened,
                 sharing: self.sharing.is_some(),
+                stream_target_bps: self.sharing.as_ref().and_then(|share| {
+                    let target = share.stats.target_bits_per_second.load(Ordering::Relaxed);
+                    (target > 0).then_some(target)
+                }),
+                stream_encoded_bps: self.sharing.as_ref().map(|share| {
+                    // Avoid broadcasting minor rate-meter fluctuations.
+                    share.stats.measured_bits_per_second() / 50_000 * 50_000
+                }),
+                stream_encoded_fps: self
+                    .sharing
+                    .as_ref()
+                    .map(|share| share.stats.measured_frames_per_second()),
+                stream_pressure: self.sharing.as_ref().and(self.room.handle.as_ref()).map(
+                    |handle| {
+                        let feedback = handle.video_send_pressure.feedback();
+                        crate::networking::room::StreamPressure {
+                            blocked_writes: feedback.blocked_writes,
+                            delay_samples: feedback.delay_samples,
+                            loss_samples: feedback.loss_samples,
+                        }
+                    },
+                ),
                 speaking: self.call.in_voice
                     && !self.call.muted
                     && !self.call.deafened

@@ -77,6 +77,7 @@ pub(crate) enum Reply {
     Video(CaptureStatus),
     Picture {
         image: Option<Image>,
+        timing: Option<(u64, u64)>,
         color: Option<u8>,
         frames: usize,
         skipped: u64,
@@ -203,6 +204,7 @@ fn serve_requests(mut input: impl Read, mut output: impl Write) -> Result<()> {
                     };
                     let mut bytes = Bytes::new();
                     let mut image = None;
+                    let timing = decoded_frame.as_ref().map(|f| (f.session, f.timestamp_us));
                     let color = decoded_frame
                         .as_ref()
                         .and_then(|f| wire_color(f.surface.color()));
@@ -215,6 +217,7 @@ fn serve_requests(mut input: impl Read, mut output: impl Write) -> Result<()> {
                             return Ok((
                                 Reply::Picture {
                                     image: Some(Image::Native(info)),
+                                    timing,
                                     color,
                                     frames: count,
                                     skipped,
@@ -236,6 +239,7 @@ fn serve_requests(mut input: impl Read, mut output: impl Write) -> Result<()> {
                     Ok((
                         Reply::Picture {
                             image,
+                            timing,
                             color,
                             frames: count,
                             skipped,
@@ -254,6 +258,7 @@ fn serve_requests(mut input: impl Read, mut output: impl Write) -> Result<()> {
                                 width: pixels.width(),
                                 height: pixels.height(),
                             }),
+                            timing: Some((frame.session, frame.timestamp_us)),
                             color: wire_color(frame.surface.color()),
                             frames: 1,
                             skipped: 0,
@@ -314,6 +319,7 @@ impl RemoteDecoder {
         )?;
         let Reply::Picture {
             image,
+            timing,
             color,
             frames,
             skipped,
@@ -351,7 +357,14 @@ impl RemoteDecoder {
                         }
                     },
                 };
-                Some(DecodedVideoFrame::picture(picture, self.cpu.clone()))
+                let (session, timestamp_us) =
+                    timing.context("Нет времени декодированного кадра")?;
+                Some(DecodedVideoFrame::picture(
+                    picture,
+                    self.cpu.clone(),
+                    session,
+                    timestamp_us,
+                ))
             }
         };
         Ok(Output {

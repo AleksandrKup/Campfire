@@ -14,6 +14,8 @@ use super::DecodedVideoFrame;
 #[cfg(windows)]
 use crate::media::codec_process::PresentationDevices;
 use crate::media::codec_process::{Control, RemoteDecoder};
+mod playout;
+use playout::Playout;
 
 #[derive(Default)]
 pub(crate) struct PlayerWorkers {
@@ -29,13 +31,27 @@ impl PlayerWorkers {
 }
 
 pub struct Player {
-    sender: Option<mpsc::SyncSender<(Bytes, Instant)>>,
-    latest: Arc<Mutex<Option<Arc<DecodedVideoFrame>>>>,
+    input: Option<Arc<PlayerInput>>,
+    playout: Arc<Mutex<Playout<Arc<DecodedVideoFrame>>>>,
     pub stats: Arc<StreamStatistics>,
     pub errors: mpsc::Receiver<String>,
     stopped: Arc<AtomicBool>,
     process: Control,
     task: Option<CodecTask<()>>,
+}
+
+pub(crate) struct PlayerInput {
+    sender: mpsc::SyncSender<(Bytes, Instant)>,
+    stats: Arc<StreamStatistics>,
+}
+
+impl PlayerInput {
+    pub(crate) fn submit(&self, bytes: Bytes) {
+        self.stats.record_packet(bytes.len());
+        if let Err(mpsc::TrySendError::Full(_)) = self.sender.try_send((bytes, Instant::now())) {
+            self.stats.queue_skipped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 impl Player {
     #[cfg(test)]
@@ -43,10 +59,18 @@ impl Player {
         Self::with_workers(&PlayerWorkers::default())
     }
 
+    #[cfg(test)]
     pub(crate) fn with_workers(workers: &PlayerWorkers) -> Self {
+        Self::with_frame_notification(workers, |_| {})
+    }
+
+    pub(crate) fn with_frame_notification(
+        workers: &PlayerWorkers,
+        notify_frame_ready: impl Fn(Duration) + Send + 'static,
+    ) -> Self {
         let (sender, receiver) = mpsc::sync_channel::<(Bytes, Instant)>(16);
-        let latest = Arc::new(Mutex::new(None));
-        let output = latest.clone();
+        let playout = Arc::new(Mutex::new(Playout::new()));
+        let output = playout.clone();
         let stats = Arc::new(StreamStatistics::default());
         let counters = stats.clone();
         let (error_sender, errors) = mpsc::channel();
@@ -113,11 +137,19 @@ impl Player {
                                 counters
                                     .record_frame(frame.surface.width(), frame.surface.height());
                             }
-                            let replaced = output.lock().unwrap().replace(frame).is_some();
+                            let (skipped, wake) = output.lock().unwrap().push(
+                                frame.session,
+                                frame.timestamp_us,
+                                Instant::now(),
+                                frame,
+                            );
                             counters.presentation_skipped.fetch_add(
-                                decoded.frames.saturating_sub(1) as u64 + u64::from(replaced),
+                                (decoded.frames.saturating_sub(1) + skipped) as u64,
                                 Ordering::Relaxed,
                             );
+                            if let Some(delay) = wake {
+                                notify_frame_ready(delay);
+                            }
                         }
                     }
                     Err(_) if stop_requested.load(Ordering::Acquire) => break,
@@ -132,11 +164,13 @@ impl Player {
                     }
                 }
             }
-            output.lock().unwrap().take();
         });
         Self {
-            sender: Some(sender),
-            latest,
+            input: Some(Arc::new(PlayerInput {
+                sender,
+                stats: stats.clone(),
+            })),
+            playout,
             stats,
             errors,
             stopped,
@@ -148,25 +182,33 @@ impl Player {
     pub(crate) fn interrupt_decoder_fixture(&self) {
         self.process.interrupt_fixture();
     }
-    pub fn submit(&self, bytes: Bytes) {
-        self.stats.record_packet(bytes.len());
-        if let Some(sender) = &self.sender
-            && matches!(
-                sender.try_send((bytes, Instant::now())),
-                Err(mpsc::TrySendError::Full(_))
-            )
-        {
-            self.stats.queue_skipped.fetch_add(1, Ordering::Relaxed);
-        }
+    pub(crate) fn input(&self) -> std::sync::Weak<PlayerInput> {
+        Arc::downgrade(self.input.as_ref().unwrap())
     }
+    #[cfg(test)]
+    pub fn submit(&self, bytes: Bytes) {
+        self.input.as_ref().unwrap().submit(bytes);
+    }
+    pub(crate) fn take_due(
+        &self,
+        now: Instant,
+    ) -> (Option<Arc<DecodedVideoFrame>>, Option<Duration>) {
+        let (frame, skipped, next) = self.playout.lock().unwrap().take_due(now);
+        self.stats
+            .presentation_skipped
+            .fetch_add(skipped as u64, Ordering::Relaxed);
+        (frame, next)
+    }
+
+    #[cfg(test)]
     pub fn take_latest(&self) -> Option<Arc<DecodedVideoFrame>> {
-        self.latest.lock().unwrap().take()
+        self.take_due(Instant::now()).0
     }
 }
 impl Drop for Player {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
-        self.sender.take();
+        self.input.take();
         self.process.stop();
         self.task.take();
     }
@@ -179,10 +221,14 @@ mod tests {
     fn full_decoder_queue_counts_only_rejected_packets() {
         let (sender, receiver) = mpsc::sync_channel(1);
         let (_, errors) = mpsc::channel();
+        let stats = Arc::new(StreamStatistics::default());
         let player = Player {
-            sender: Some(sender),
-            latest: Arc::new(Mutex::new(None)),
-            stats: Arc::new(StreamStatistics::default()),
+            input: Some(Arc::new(PlayerInput {
+                sender,
+                stats: stats.clone(),
+            })),
+            playout: Arc::new(Mutex::new(Playout::new())),
+            stats,
             errors,
             stopped: Arc::new(AtomicBool::new(false)),
             process: Control::default(),
