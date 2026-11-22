@@ -99,7 +99,10 @@ impl Campfire {
                             self.status = error.to_string();
                         } else {
                             self.save_settings();
-                            self.status = "Приглашение комнаты обновлено".into();
+                            // Route/address refreshes are background maintenance, not notices.
+                            if self.status == super::invitations::INVITATION_PROGRESS {
+                                self.status.clear();
+                            }
                         }
                     }
                 }
