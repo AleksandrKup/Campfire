@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 pub(super) const EXECUTABLE_NAME: &str = "Campfire.exe";
 #[cfg(target_os = "linux")]
 pub(super) const EXECUTABLE_NAME: &str = "Campfire";
-const MANIFEST_NAME: &str = "Campfire.update.json";
+pub(super) const MANIFEST_NAME: &str = "Campfire.update.json";
 const SIGNATURE_DOMAIN: &[u8] = b"Campfire portable update v1\0";
 #[cfg(windows)]
 const RELEASE_FORMAT: &str = "campfire-windows-x64-v1";
@@ -29,7 +29,7 @@ const MAX_EXECUTABLE_BYTES: u64 = 512 * 1024 * 1024;
 pub struct UpdateRelease {
     format: String,
     pub sequence: u64,
-    executable_bytes: u64,
+    pub(super) executable_bytes: u64,
     executable_sha256: [u8; 32],
 }
 
@@ -103,8 +103,15 @@ pub(super) fn verified_manifest(
 ) -> anyhow::Result<UpdateRelease> {
     let manifest =
         read_small_file(path, 4096).context("Не удалось прочитать манифест обновления")?;
+    verified_manifest_bytes(&manifest, publisher)
+}
+
+pub(super) fn verified_manifest_bytes(
+    manifest: &[u8],
+    publisher: PublicKey,
+) -> anyhow::Result<UpdateRelease> {
     let signed: SignedRelease =
-        serde_json::from_slice(&manifest).context("Некорректный манифест обновления")?;
+        serde_json::from_slice(manifest).context("Некорректный манифест обновления")?;
     let signature = STANDARD
         .decode(signed.signature)
         .context("Некорректная подпись обновления")?
@@ -120,14 +127,40 @@ pub(super) fn verified_manifest(
     Ok(signed.release)
 }
 
+#[cfg(test)]
 pub(super) fn sign_distribution(
     directory: &Path,
     sequence: u64,
     key_file: &Path,
 ) -> anyhow::Result<()> {
+    sign_package(directory, sequence, key_file, false)
+}
+
+pub(super) fn sign_package(
+    directory: &Path,
+    sequence: u64,
+    key_file: &Path,
+    official: bool,
+) -> anyhow::Result<()> {
     let private_bytes = Zeroizing::new(read_small_file(key_file, 32)?);
     let key =
         SecretKey::try_from(private_bytes.as_slice()).context("Некорректный закрытый ключ")?;
+    #[cfg(windows)]
+    if official {
+        ensure!(
+            key.public() == super::github::publisher()?,
+            "Ключ подписи не принадлежит официальному издателю"
+        );
+    }
+    #[cfg(not(windows))]
+    ensure!(!official, "Публичный канал выпускает только Windows x64");
+    #[cfg(windows)]
+    if key.public() == super::github::publisher()? {
+        ensure!(
+            sequence == super::github::BUILTIN_SEQUENCE,
+            "Номер официального выпуска должен совпадать с номером в клиенте"
+        );
+    }
     let mut executable = File::open(directory.join(EXECUTABLE_NAME))?;
     check_executable(&mut executable)?;
     let (executable_bytes, executable_sha256) = copy_and_hash(

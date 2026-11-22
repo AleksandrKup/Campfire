@@ -39,8 +39,16 @@ struct UpdateTrust {
 
 impl UpdateTrust {
     fn read(directory: &Path) -> anyhow::Result<Self> {
-        let bytes = read_small_file(&directory.join(TRUST_STATE_NAME), 4096)
-            .context("Не удалось прочитать доверенный ключ обновлений")?;
+        let bytes = match read_small_file(&directory.join(TRUST_STATE_NAME), 4096) {
+            #[cfg(windows)]
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Ok(Self {
+                    publisher: super::github::publisher()?,
+                    accepted_release: None,
+                });
+            }
+            result => result.context("Не удалось прочитать доверенный ключ обновлений")?,
+        };
         serde_json::from_slice(&bytes).context("Повреждены данные доверия к обновлениям")
     }
 
@@ -53,14 +61,38 @@ impl UpdateTrust {
 
     fn verify(&self, manifest: &Path) -> anyhow::Result<UpdateRelease> {
         let release = verified_manifest(manifest, self.publisher)?;
+        self.check_sequence(&release)?;
+        Ok(release)
+    }
+
+    fn check_sequence(&self, release: &UpdateRelease) -> anyhow::Result<()> {
+        #[cfg(windows)]
+        if self.publisher == super::github::publisher()? {
+            ensure!(
+                release.sequence >= super::github::BUILTIN_SEQUENCE,
+                "Этот выпуск старее установленной версии"
+            );
+        }
         if let Some(accepted) = &self.accepted_release {
             ensure!(
-                release.sequence > accepted.sequence || &release == accepted,
+                release.sequence > accepted.sequence || release == accepted,
                 "Нельзя установить выпуск старее сохранённого или заменить выпуск с тем же номером"
             );
         }
-        Ok(release)
+        Ok(())
     }
+}
+
+#[cfg(windows)]
+pub(super) fn github_manifest(data: &Path, bytes: &[u8]) -> anyhow::Result<UpdateRelease> {
+    let trust = UpdateTrust::read(&data.join(UPDATE_DIRECTORY))?;
+    ensure!(
+        trust.publisher == super::github::publisher()?,
+        "В профиле выбран другой издатель. Используйте его локальный пакет обновления"
+    );
+    let release = super::package::verified_manifest_bytes(bytes, trust.publisher)?;
+    trust.check_sequence(&release)?;
+    Ok(release)
 }
 
 pub fn publisher_is_pinned(data: &Path) -> bool {

@@ -1,10 +1,12 @@
 param(
     [switch]$SkipInstall,
+    [switch]$PublicRelease,
     [string]$SigningKeyFile,
     [UInt64]$UpdateSequence
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PublicRelease -and -not $SigningKeyFile) { throw 'A public release needs -SigningKeyFile and -UpdateSequence' }
 if ([bool]$SigningKeyFile -ne ($UpdateSequence -gt 0)) {
     throw 'Pass -SigningKeyFile and a positive -UpdateSequence together'
 }
@@ -13,12 +15,24 @@ if ($SigningKeyFile) {
 }
 Push-Location -LiteralPath $PSScriptRoot
 $buildLock = $null
+$previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
     . (Join-Path $PSScriptRoot 'tools/build-verification.ps1')
     $metadataText = @(cargo metadata --locked --no-deps --format-version=1)
     if ($LASTEXITCODE) { throw 'Cannot resolve the Cargo target directory' }
     $metadata = ($metadataText -join "`n") | ConvertFrom-Json
     $buildTarget = [IO.Path]::GetFullPath($metadata.target_directory)
+    if ($PublicRelease) {
+        $flags = @('-C', 'target-feature=+crt-static')
+        if ($previousFlags) { $flags = $previousFlags.Split([char]31) }
+        elseif ($env:RUSTFLAGS) { $flags = $env:RUSTFLAGS.Split(' ', [StringSplitOptions]::RemoveEmptyEntries) }
+        $cargoHomePath = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+        $rustupPath = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+        $flags += @("--remap-path-prefix=$env:USERPROFILE=/builder", "--remap-path-prefix=$buildTarget=/target",
+            "--remap-path-prefix=$PSScriptRoot=/campfire", "--remap-path-prefix=$cargoHomePath=/cargo",
+            "--remap-path-prefix=$rustupPath=/rustup")
+        $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+    }
     if ($buildTarget.TrimEnd('\', '/') -eq [IO.Path]::GetPathRoot($buildTarget).TrimEnd('\', '/')) { throw 'A drive root cannot be used as Cargo target' }
     New-Item -ItemType Directory -Path $buildTarget -Force | Out-Null
     $buildLock = [IO.File]::Open((Join-Path $buildTarget 'campfire-test-build.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
@@ -108,7 +122,20 @@ try {
         Remove-Item -LiteralPath $updateManifest -Force
     }
     if ($SigningKeyFile) {
-        $arguments = '--sign-portable-update "{0}" {1} "{2}"' -f $distribution, $UpdateSequence, $SigningKeyFile
+        $command = if ($PublicRelease) { '--sign-official-update' } else { '--sign-portable-update' }
+        if ($PublicRelease) {
+            $bytes = [IO.File]::ReadAllBytes($applicationArtifacts[0])
+            $ascii = [Text.Encoding]::ASCII.GetString($bytes)
+            $wide = [Text.Encoding]::Unicode.GetString($bytes)
+            foreach ($path in @($env:USERPROFILE, $PSScriptRoot, $buildTarget, $cargoHomePath, $rustupPath)) {
+                foreach ($prefix in @($path, $path.Replace('\', '/'))) {
+                    if ($ascii.Contains($prefix, [StringComparison]::OrdinalIgnoreCase) -or $wide.Contains($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+                        throw 'The public executable still contains an absolute build path'
+                    }
+                }
+            }
+        }
+        $arguments = '{0} "{1}" {2} "{3}"' -f $command, $distribution, $UpdateSequence, $SigningKeyFile
         $signer = Start-Process -FilePath (Join-Path $distribution 'Campfire.exe')  -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
         if ($signer.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $updateManifest -PathType Leaf)) {
             throw 'Could not sign the portable update'
@@ -121,6 +148,7 @@ try {
         & (Join-Path $PSScriptRoot 'install.ps1')
     }
 } finally {
+    if ($PublicRelease) { $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags }
     if ($buildLock) { $buildLock.Dispose() }
     Pop-Location
 }

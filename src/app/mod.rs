@@ -91,6 +91,8 @@ impl Default for StreamVolume {
 #[serde(default)]
 pub(crate) struct Settings {
     network_mode: crate::networking::mode::NetworkMode,
+    #[cfg(windows)]
+    check_github_updates_at_startup: bool,
     schema_version: u32,
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
@@ -159,6 +161,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             network_mode: crate::networking::mode::NetworkMode::default(),
+            #[cfg(windows)]
+            check_github_updates_at_startup: true,
             schema_version: SETTINGS_SCHEMA_VERSION,
             extra: HashMap::new(),
             close_to_tray: false,
