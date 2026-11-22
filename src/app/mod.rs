@@ -107,6 +107,7 @@ pub(crate) struct Settings {
     profile_presence: crate::profile_presence::ProfilePresence,
     #[serde(skip_serializing_if = "Option::is_none")]
     avatar: Option<crate::profile_avatar::ProfileAvatar>,
+    steam_avatar_dismissed: bool,
     game_activity: crate::game_activity::Preferences,
     room_nicknames: HashMap<String, String>,
     output_device: String,
@@ -171,6 +172,7 @@ impl Default for Settings {
             input_device: String::new(),
             profile_presence: crate::profile_presence::ProfilePresence::default(),
             avatar: None,
+            steam_avatar_dismissed: false,
             game_activity: Default::default(),
             room_nicknames: HashMap::new(),
             output_device: String::new(),
@@ -216,6 +218,31 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    fn fill_missing_steam_profile(
+        &mut self,
+        lookup: impl FnOnce(bool) -> Option<crate::steam::SteamProfile>,
+    ) -> bool {
+        let needs_name = self.name.trim().is_empty();
+        let needs_avatar = self.avatar.is_none() && !self.steam_avatar_dismissed;
+        if !needs_name && !needs_avatar {
+            return false;
+        }
+        let Some(profile) = lookup(needs_avatar) else {
+            if needs_name {
+                self.name = "Друг".into();
+            }
+            return false;
+        };
+        let imported_avatar = needs_avatar && profile.avatar.is_some();
+        if imported_avatar {
+            self.avatar = profile.avatar;
+        }
+        if needs_name {
+            self.name = profile.nickname;
+        }
+        needs_name || imported_avatar
+    }
+
     fn screen_bitrate_limit(&self) -> Option<u32> {
         (self.screen_automatic_bitrate == Some(false)).then_some(self.screen_megabits_per_second)
     }
@@ -550,9 +577,8 @@ impl Campfire {
         settings.panel_widths.normalize();
         settings.notification_sounds.volume_percent =
             settings.notification_sounds.volume_percent.min(100);
-        if settings.name.trim().is_empty() {
-            settings.name = crate::steam::nickname().unwrap_or_else(|| "Друг".into());
-        }
+        let imported_steam_profile =
+            settings.fill_missing_steam_profile(crate::steam::local_profile);
         if ![30, 60].contains(&settings.screen_frames_per_second) {
             settings.screen_frames_per_second = 60;
         }
@@ -694,7 +720,7 @@ impl Campfire {
             contact_profile_dirty: false,
             friends_page: false,
             missed_calls_dialog: false,
-            settings_changed_at: None,
+            settings_changed_at: imported_steam_profile.then(Instant::now),
             window_preferences,
             friend_search: String::new(),
         }

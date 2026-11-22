@@ -1,6 +1,37 @@
 use super::{Settings, load_settings};
 
 #[test]
+fn steam_startup_fills_missing_fields_and_respects_an_explicit_avatar_removal() {
+    let avatar = crate::profile_avatar::ProfileAvatar::solid_for_test([7, 11, 13, 255]);
+    let lookup = |include_avatar: bool| {
+        Some(crate::steam::SteamProfile {
+            nickname: "Steam".into(),
+            avatar: include_avatar.then(|| avatar.clone()),
+        })
+    };
+    let mut named: Settings = serde_json::from_str(r#"{"name":"Campfire"}"#).unwrap();
+    assert!(named.fill_missing_steam_profile(lookup));
+    assert_eq!(named.name, "Campfire");
+    let mut restored: Settings =
+        serde_json::from_slice(&serde_json::to_vec(&named).unwrap()).unwrap();
+    assert_eq!(restored.avatar.as_ref(), Some(&avatar));
+    assert!(!restored.fill_missing_steam_profile(|_| panic!("profile is complete")));
+
+    restored.name.clear();
+    assert!(restored.fill_missing_steam_profile(|include_avatar| {
+        assert!(!include_avatar);
+        lookup(false)
+    }));
+    assert_eq!(restored.name, "Steam");
+    assert_eq!(restored.avatar.as_ref(), Some(&avatar));
+
+    let mut removed: Settings =
+        serde_json::from_str(r#"{"name":"Campfire","steam_avatar_dismissed":true}"#).unwrap();
+    assert!(!removed.fill_missing_steam_profile(|_| panic!("avatar was explicitly removed")));
+    assert!(removed.avatar.is_none());
+}
+
+#[test]
 fn channel_selection_and_drafts_survive_settings_reload_without_mixing_rooms() {
     use crate::chat::channels::TextChannel;
     let mut settings = Settings::default();
