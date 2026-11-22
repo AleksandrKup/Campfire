@@ -8,6 +8,8 @@ use tokio::sync::mpsc;
 mod pending;
 mod transport;
 #[cfg(test)]
+use crate::networking::reconnect_fixture;
+#[cfg(test)]
 use pending::SetupPhase;
 pub(super) use pending::{AttemptId, PendingConnections};
 #[derive(Clone)]
@@ -33,10 +35,20 @@ fn connect_to_member(
     tokio::spawn(async move {
         let id = address.id.to_string();
         let lifetime = Duration::from_secs(140);
+        #[cfg(test)]
+        let reconnect = reconnect_fixture::Dial::start(endpoint.id(), &address);
         let result = tokio::time::timeout(lifetime, async {
             #[cfg(test)]
             let observation = super::fixture_activity::handshakes::Attempt::start(true);
             let transport = transport::connect(&endpoint, address).await;
+            #[cfg(test)]
+            if let Some(trace) = &reconnect {
+                match &transport {
+                    Ok(connection) => trace.transport_connected(connection),
+                    Err(error) => trace
+                        .transport_failed(super::fixture_activity::handshakes::outgoing(error).0),
+                }
+            }
             #[cfg(test)]
             if let Some(observation) = observation {
                 observation.finish(
@@ -58,6 +70,15 @@ fn connect_to_member(
             .await
         })
         .await;
+        #[cfg(test)]
+        if let Some(trace) = reconnect {
+            let outcome = match &result {
+                Ok(Ok(())) => "completed",
+                Ok(Err(_)) => "failed",
+                Err(_) => "timed_out",
+            };
+            trace.finish(format!("{:?}", attempt.phase()), outcome);
+        }
         let error = match result {
             Ok(Ok(())) => return,
             Ok(Err(error)) => format!(

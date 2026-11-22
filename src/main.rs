@@ -165,12 +165,16 @@ fn isolated_portable_ui_fixture() -> anyhow::Result<()> {
     let timing_origin = std::time::Instant::now();
     let voice_timing = voice_timing_fixture::start(&paths, timing_origin)?;
     let render_timing = media::video_gl::timing_fixture::start(&paths, timing_origin)?;
+    let reconnect_trace = networking::reconnect_fixture::start(&paths, timing_origin)?;
     let result = run_interface(paths);
     let voice_export = voice_timing.map_or(Ok(()), voice_timing_fixture::Recording::finish);
     let render_export =
         render_timing.map_or(Ok(()), media::video_gl::timing_fixture::Recording::finish);
+    let reconnect_export =
+        reconnect_trace.map_or(Ok(()), networking::reconnect_fixture::Recording::finish);
     voice_export?;
     render_export?;
+    reconnect_export?;
     result
 }
 #[cfg(test)]

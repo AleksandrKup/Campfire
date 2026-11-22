@@ -1,3 +1,5 @@
+#[cfg(test)]
+use super::reconnect_fixture;
 use iroh::{
     Endpoint, EndpointId,
     address_lookup::{
@@ -20,11 +22,23 @@ pub(crate) const RESOLVE_DEADLINE: Duration = Duration::from_secs(10);
 #[derive(Debug)]
 pub(crate) struct BoundedLookupBuilder<Builder> {
     inner: Builder,
+    #[cfg(test)]
+    resolver: Option<reconnect_fixture::Resolver>,
 }
 
 impl<Builder> BoundedLookupBuilder<Builder> {
     pub(crate) fn new(inner: Builder) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            #[cfg(test)]
+            resolver: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn trace_resolver(mut self, resolver: reconnect_fixture::Resolver) -> Self {
+        self.resolver = Some(resolver);
+        self
     }
 }
 
@@ -33,10 +47,14 @@ impl<Builder: AddressLookupBuilder> AddressLookupBuilder for BoundedLookupBuilde
         self,
         endpoint: &Endpoint,
     ) -> Result<impl AddressLookup, AddressLookupBuilderError> {
-        Ok(BoundedLookup::new(
-            self.inner.into_address_lookup(endpoint)?,
-            RESOLVE_DEADLINE,
-        ))
+        let lookup =
+            BoundedLookup::new(self.inner.into_address_lookup(endpoint)?, RESOLVE_DEADLINE);
+        #[cfg(test)]
+        let lookup = BoundedLookup {
+            trace: self.resolver.map(|resolver| (endpoint.id(), resolver)),
+            ..lookup
+        };
+        Ok(lookup)
     }
 }
 
@@ -44,11 +62,18 @@ impl<Builder: AddressLookupBuilder> AddressLookupBuilder for BoundedLookupBuilde
 pub(crate) struct BoundedLookup<Lookup> {
     inner: Lookup,
     deadline: Duration,
+    #[cfg(test)]
+    trace: Option<(EndpointId, reconnect_fixture::Resolver)>,
 }
 
 impl<Lookup> BoundedLookup<Lookup> {
     pub(crate) fn new(inner: Lookup, deadline: Duration) -> Self {
-        Self { inner, deadline }
+        Self {
+            inner,
+            deadline,
+            #[cfg(test)]
+            trace: None,
+        }
     }
 }
 
@@ -58,9 +83,14 @@ impl<Lookup: AddressLookup> AddressLookup for BoundedLookup<Lookup> {
     }
 
     fn resolve(&self, endpoint: EndpointId) -> Option<BoxStream<Result<Item, Error>>> {
+        let inner = self.inner.resolve(endpoint)?;
         Some(Box::pin(ResolveStream {
-            inner: Some(self.inner.resolve(endpoint)?),
+            inner: Some(inner),
             deadline: Box::pin(tokio::time::sleep(self.deadline)),
+            #[cfg(test)]
+            trace: self.trace.and_then(|(local, resolver)| {
+                reconnect_fixture::Lookup::start(local, endpoint, resolver)
+            }),
         }))
     }
 }
@@ -68,6 +98,8 @@ impl<Lookup: AddressLookup> AddressLookup for BoundedLookup<Lookup> {
 struct ResolveStream {
     inner: Option<BoxStream<Result<Item, Error>>>,
     deadline: Pin<Box<tokio::time::Sleep>>,
+    #[cfg(test)]
+    trace: Option<reconnect_fixture::Lookup<'static>>,
 }
 
 impl Stream for ResolveStream {
@@ -81,6 +113,10 @@ impl Stream for ResolveStream {
             // Drop the pending HTTP/DNS work before emitting the terminal
             // error. Ending this service allows iroh's merged lookup to finish.
             self.inner.take();
+            #[cfg(test)]
+            if let Some(trace) = self.trace.take() {
+                trace.finish(true);
+            }
             return Poll::Ready(Some(Err(Error::from_err(
                 "campfire-lookup-deadline",
                 std::io::Error::new(
@@ -92,9 +128,22 @@ impl Stream for ResolveStream {
         match self.inner.as_mut().unwrap().as_mut().poll_next(context) {
             Poll::Ready(None) => {
                 self.inner.take();
+                #[cfg(test)]
+                if let Some(trace) = self.trace.take() {
+                    trace.finish(false);
+                }
                 Poll::Ready(None)
             }
-            result => result,
+            result => {
+                #[cfg(test)]
+                if let (Some(trace), Poll::Ready(Some(item))) = (&self.trace, &result) {
+                    match item {
+                        Ok(item) => trace.result(&item.to_endpoint_addr()),
+                        Err(_) => trace.error(),
+                    }
+                }
+                result
+            }
         }
     }
 }
