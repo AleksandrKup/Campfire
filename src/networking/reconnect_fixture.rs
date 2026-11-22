@@ -110,7 +110,10 @@ impl Trace {
             active: AtomicBool::new(true),
             next_operation: AtomicU64::new(1),
             dropped: AtomicU64::new(0),
-            buffer: Mutex::default(),
+            buffer: Mutex::new(Buffer {
+                events: Vec::with_capacity(MAX_EVENTS),
+                ..Default::default()
+            }),
         }
     }
 
@@ -157,7 +160,10 @@ impl Operation<'_> {
             return;
         }
         let elapsed_us = self.trace.started.elapsed().as_micros();
-        if let Ok(mut buffer) = self.trace.buffer.try_lock()
+        // Lookup and handshake lifecycle events are infrequent and never run
+        // in an audio callback. Keep this short metadata section ordered so a
+        // parallel resolver cannot silently lose its start or terminal event.
+        if let Ok(mut buffer) = self.trace.buffer.lock()
             && buffer.events.len() < MAX_EVENTS
         {
             if !self.trace.active.load(Ordering::Relaxed) {
@@ -280,9 +286,10 @@ impl<'a> Dial<'a> {
     }
 
     pub(super) fn transport_connected(&self, connection: &iroh::endpoint::Connection) {
+        let selected = selected_address(connection);
         self.operation
             .record(|buffer| Stage::DialTransportConnected {
-                path: selected_path(buffer, connection),
+                path: buffer.path(selected.as_ref()),
             });
     }
 
@@ -306,13 +313,12 @@ impl Drop for Dial<'_> {
     }
 }
 
-fn selected_path(buffer: &mut Buffer, connection: &iroh::endpoint::Connection) -> Path {
+fn selected_address(connection: &iroh::endpoint::Connection) -> Option<TransportAddr> {
     let paths = connection.paths();
     paths
         .iter()
         .find(|path| path.is_selected())
-        .map(|path| buffer.path(Some(path.remote_addr())))
-        .unwrap_or(Path::Unknown)
+        .map(|path| path.remote_addr().clone())
 }
 
 pub(super) fn record_room_link(local: EndpointId, connection: &iroh::endpoint::Connection) {
@@ -337,9 +343,11 @@ fn record_connection(
     stage: impl FnOnce(Path) -> Stage,
 ) {
     if let Some(trace) = active() {
+        // Take the library snapshot before entering our metadata lock.
+        let selected = selected_address(connection);
         trace
             .operation(local, connection.remote_id())
-            .record(|buffer| stage(selected_path(buffer, connection)));
+            .record(|buffer| stage(buffer.path(selected.as_ref())));
     }
 }
 
