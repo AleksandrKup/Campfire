@@ -16,34 +16,29 @@ if ($SigningKeyFile) {
 Push-Location -LiteralPath $PSScriptRoot
 $buildLock = $null
 $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
-$previousCompilerOptions = $env:CL
+$previousCppTargets = $env:ForceImportBeforeCppTargets
+$previousInheritedTargets = $env:CampfirePreviousCppTargets
 try {
     . (Join-Path $PSScriptRoot 'tools/build-verification.ps1')
     $metadataText = @(cargo metadata --locked --no-deps --format-version=1)
     if ($LASTEXITCODE) { throw 'Cannot resolve the Cargo target directory' }
     $metadata = ($metadataText -join "`n") | ConvertFrom-Json
     $buildTarget = [IO.Path]::GetFullPath($metadata.target_directory)
-    if ($PublicRelease) {
-        $flags = @('-C', 'target-feature=+crt-static')
-        if ($previousFlags) { $flags = $previousFlags.Split([char]31) }
-        elseif ($env:RUSTFLAGS) { $flags = $env:RUSTFLAGS.Split(' ', [StringSplitOptions]::RemoveEmptyEntries) }
-        $cargoHomePath = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-        $rustupPath = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
-        $flags += @("--remap-path-prefix=$env:USERPROFILE=/builder", "--remap-path-prefix=$buildTarget=/target",
-            "--remap-path-prefix=$PSScriptRoot=/campfire", "--remap-path-prefix=$cargoHomePath=/cargo",
-            "--remap-path-prefix=$rustupPath=/rustup")
-        $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
-        $env:CL = ($previousCompilerOptions + ' /experimental:deterministic /pathmap:"' + $cargoHomePath + '=/cargo"').Trim()
-    }
+    $flags = @('-C', 'target-feature=+crt-static')
+    if ($previousFlags) { $flags = $previousFlags.Split([char]31) }
+    elseif ($env:RUSTFLAGS) { $flags = $env:RUSTFLAGS.Split(' ', [StringSplitOptions]::RemoveEmptyEntries) }
+    $cargoHomePath = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+    $rustupPath = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+    $flags += @("--remap-path-prefix=$env:USERPROFILE=/builder", "--remap-path-prefix=$buildTarget=/target",
+        "--remap-path-prefix=$PSScriptRoot=/campfire", "--remap-path-prefix=$cargoHomePath=/cargo",
+        "--remap-path-prefix=$rustupPath=/rustup")
+    $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+    $env:CampfirePreviousCppTargets = $previousCppTargets
+    $env:ForceImportBeforeCppTargets = Join-Path $PSScriptRoot 'build_support/opus-diagnostics.targets'
     if ($buildTarget.TrimEnd('\', '/') -eq [IO.Path]::GetPathRoot($buildTarget).TrimEnd('\', '/')) { throw 'A drive root cannot be used as Cargo target' }
     New-Item -ItemType Directory -Path $buildTarget -Force | Out-Null
     $buildLock = [IO.File]::Open((Join-Path $buildTarget 'campfire-test-build.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-    if ($PublicRelease) {
-        # The bundled Opus CMake project embeds __FILE__ and can reuse old MSVC
-        # objects when only the compiler environment changes in a shared target.
-        cargo clean --package opus-codec --release --target-dir $buildTarget
-        if ($LASTEXITCODE) { throw 'Could not prepare the native Opus release build' }
-    }
+    $retriedOpus = $false
     . (Join-Path $PSScriptRoot 'tools/test-runner-build.ps1')
     $expectedSource = Get-CampfireBuildSource $PSScriptRoot
     if ($SigningKeyFile -and (-not $expectedSource.Revision -or $expectedSource.Modified)) {
@@ -106,6 +101,24 @@ try {
             $rebuilt = $true
             continue
         }
+        $bytes = [IO.File]::ReadAllBytes($applicationArtifacts[0])
+        $ascii = [Text.Encoding]::ASCII.GetString($bytes)
+        # An older worktree may have left a CMake build of Opus in the shared target.
+        if ($ascii -match 'opus[\\/](?:celt|silk|src)[\\/][\w.\\/-]+\.[ch]\x00') {
+            if ($retriedOpus) { throw 'Opus source paths remain after rebuilding the native library' }
+            cargo clean --package opus-codec --release --target-dir $buildTarget
+            if ($LASTEXITCODE) { throw 'Could not refresh the native Opus release build' }
+            $retriedOpus = $true
+            continue
+        }
+        $wide = [Text.Encoding]::Unicode.GetString($bytes)
+        foreach ($path in @($env:USERPROFILE, $PSScriptRoot, $buildTarget, $cargoHomePath, $rustupPath)) {
+            foreach ($prefix in @($path, $path.Replace('\', '/'))) {
+                if ($ascii.IndexOf($prefix, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $wide.IndexOf($prefix, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    throw 'The Windows executable still contains an absolute build path'
+                }
+            }
+        }
         break
     }
     $distribution = Join-Path $PSScriptRoot 'dist'
@@ -131,18 +144,6 @@ try {
     }
     if ($SigningKeyFile) {
         $command = if ($PublicRelease) { '--sign-official-update' } else { '--sign-portable-update' }
-        if ($PublicRelease) {
-            $bytes = [IO.File]::ReadAllBytes($applicationArtifacts[0])
-            $ascii = [Text.Encoding]::ASCII.GetString($bytes)
-            $wide = [Text.Encoding]::Unicode.GetString($bytes)
-            foreach ($path in @($env:USERPROFILE, $PSScriptRoot, $buildTarget, $cargoHomePath, $rustupPath)) {
-                foreach ($prefix in @($path, $path.Replace('\', '/'))) {
-                    if ($ascii.Contains($prefix, [StringComparison]::OrdinalIgnoreCase) -or $wide.Contains($prefix, [StringComparison]::OrdinalIgnoreCase)) {
-                        throw 'The public executable still contains an absolute build path'
-                    }
-                }
-            }
-        }
         $arguments = '{0} "{1}" {2} "{3}"' -f $command, $distribution, $UpdateSequence, $SigningKeyFile
         $signer = Start-Process -FilePath (Join-Path $distribution 'Campfire.exe')  -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
         if ($signer.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $updateManifest -PathType Leaf)) {
@@ -156,10 +157,9 @@ try {
         & (Join-Path $PSScriptRoot 'install.ps1')
     }
 } finally {
-    if ($PublicRelease) {
-        $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
-        $env:CL = $previousCompilerOptions
-    }
+    $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
+    $env:ForceImportBeforeCppTargets = $previousCppTargets
+    $env:CampfirePreviousCppTargets = $previousInheritedTargets
     if ($buildLock) { $buildLock.Dispose() }
     Pop-Location
 }
