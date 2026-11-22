@@ -142,7 +142,13 @@ impl Viewer {
         )?;
         let (video_events, packets) = mpsc::sync_channel(64);
         video_wire::send_stream(sending.clone(), video.subscribe(), pressure);
-        video_wire::receive(receiving.clone(), "fixture-publisher".into(), video_events);
+        video_wire::receive(
+            receiving.clone(),
+            "fixture-publisher".into(),
+            move |peer, packet| {
+                let _ = video_events.try_send((peer.to_owned(), packet));
+            },
+        );
         let video = tokio::task::spawn_blocking(move || packets.iter().count());
         let voice = {
             let receiving = receiving.clone();

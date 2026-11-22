@@ -120,6 +120,7 @@ const QUEUE_DELAY_THRESHOLD: Duration = Duration::from_millis(12);
 #[derive(Default)]
 pub(super) struct VideoPathDelay {
     previous_sample: Option<(Instant, Duration)>,
+    elevated_since: Option<Instant>,
 }
 
 impl VideoPathDelay {
@@ -129,13 +130,22 @@ impl VideoPathDelay {
     }
 
     pub(super) fn observe(&mut self, now: Instant, round_trip: Duration) -> bool {
-        let baseline = self
+        let previous = self
             .previous_sample
-            .filter(|(sampled, _)| now.saturating_duration_since(*sampled) < RTT_BASELINE_IDLE)
-            .map_or(round_trip, |(_, minimum)| minimum.min(round_trip));
+            .filter(|(sampled, _)| now.saturating_duration_since(*sampled) < RTT_BASELINE_IDLE);
+        if previous.is_none() {
+            self.elevated_since = None;
+        }
+        let baseline = previous.map_or(round_trip, |(_, minimum)| minimum.min(round_trip));
         self.previous_sample = Some((now, baseline));
         let threshold = QUEUE_DELAY_THRESHOLD.max(baseline / 5);
-        round_trip.saturating_sub(baseline) >= threshold
+        if round_trip.saturating_sub(baseline) < threshold {
+            self.elevated_since = None;
+            return false;
+        }
+        // A brief RTT excursion is not evidence of sustained sender queueing.
+        let elevated_since = *self.elevated_since.get_or_insert(now);
+        now.saturating_duration_since(elevated_since) >= 2 * RTT_SAMPLE_PERIOD
     }
 }
 
@@ -203,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn rising_rtt_reports_queue_pressure_without_waiting_for_a_blocked_write() {
+    fn sustained_rtt_growth_reports_pressure_but_isolated_spikes_do_not() {
         let now = Instant::now();
         let ms = Duration::from_millis;
         let mut delay = VideoPathDelay::default();
@@ -212,10 +222,16 @@ mod tests {
         assert!(!delay.needs_sample(now + ms(124)));
         assert!(delay.needs_sample(now + ms(125)));
         assert!(!delay.observe(now + ms(125), ms(46)));
-        assert!(delay.observe(now + ms(250), ms(47)));
-        assert!(!delay.observe(now + ms(2700), ms(125)));
-        assert!(!delay.observe(now + ms(3000), ms(149)));
-        assert!(delay.observe(now + ms(3250), ms(150)));
+        assert!(!delay.observe(now + ms(250), ms(47)));
+        assert!(!delay.observe(now + ms(375), ms(40)));
+        assert!(!delay.observe(now + ms(500), ms(53)));
+        assert!(!delay.observe(now + ms(625), ms(51)));
+        assert!(delay.observe(now + ms(750), ms(49)));
+        assert!(!delay.observe(now + ms(2800), ms(125)));
+        assert!(!delay.observe(now + ms(3100), ms(149)));
+        assert!(!delay.observe(now + ms(3350), ms(150)));
+        assert!(!delay.observe(now + ms(3475), ms(151)));
+        assert!(delay.observe(now + ms(3600), ms(151)));
     }
 
     #[test]
