@@ -24,8 +24,7 @@ impl AvatarTexture {
         size: f32,
         speaking: bool,
     ) {
-        let (rectangle, _) =
-            interface.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+        let (rectangle, _) = controls::allocate_avatar(interface, size);
         self.paint_at(interface.painter(), rectangle, avatar, name, key, speaking);
     }
 

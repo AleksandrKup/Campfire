@@ -141,7 +141,7 @@ impl Campfire {
                     for member in &self.room.members {
                         let id = member.address.id.to_string();
                         let pending_friend = self.has_pending_friend(&id);
-                        let member_row = interface.horizontal(|interface| {
+                        let member_row = interface.horizontal_top(|interface| {
                             self.room.avatars.show(
                                 interface,
                                 &member.name,

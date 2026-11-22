@@ -146,9 +146,15 @@ fn responsive_interface_layout_ui_fixture() -> Result<()> {
             structured_calls: true,
             name: format!("Участник {index} с очень длинным именем"),
             address: iroh::EndpointAddr::new(iroh::SecretKey::from_bytes(&[index; 32]).public()),
-            presence: Presence { voice: true, voice_channel: Some(crate::voice_channels::VoiceChannel::General), voice_epoch: u64::from(index), sharing: index <= 3, speaking: index == 4, ..Default::default() },
+            presence: Presence { voice: true, voice_channel: Some(crate::voice_channels::VoiceChannel::General), voice_epoch: u64::from(index), sharing: index <= 3, speaking: index <= 4, ..Default::default() },
             contact: None,
         }).collect();
+        for member in app.room.members.iter().take(2) {
+            let id = member.address.id.to_string();
+            let avatar = crate::profile_avatar::ProfileAvatar::solid_for_test([92, 120, 164, 255]);
+            app.room.avatars.observe(&id, Some(avatar.digest()), |_| true);
+            app.room.avatars.receive(&id, avatar);
+        }
         app.chat.messages = (0..12).map(|index| ChatMessage {
             channel: Default::default(), id: format!("layout-message-{index}"),
             author: app.room.members[index % 10].address.id.to_string(),
