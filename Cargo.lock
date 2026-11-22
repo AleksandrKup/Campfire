@@ -636,6 +636,7 @@ dependencies = [
  "moq-net",
  "moq-video",
  "mslnk",
+ "n0-future",
  "n0-watcher",
  "noq-udp",
  "opus-codec",

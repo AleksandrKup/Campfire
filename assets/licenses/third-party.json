@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargo_lock_sha256": "4d8513513adedf3aab14ba67df36e90ea938553a6786d5986f62bc583e126cfe",
+  "cargo_lock_sha256": "172f6a69dc6063c717e9556751fc4b3a2923df90772f56c30fcf23c5940f24db",
   "scope": "Resolved Windows default-feature dependencies including build and dev tools; packaged notices for registry packages and the local noq-udp 1.4.1 patch",
   "packages": [
     {
