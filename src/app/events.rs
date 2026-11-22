@@ -51,21 +51,6 @@ impl Campfire {
             }
         }
         if let Some(handle) = &self.room.handle {
-            for _ in 0..128 {
-                let Ok((id, packet)) = handle.audio_events.try_recv() else {
-                    break;
-                };
-                if self.call.in_voice
-                    && let Some(audio) = &self.call.audio
-                {
-                    let volume = self.settings.voice_volumes.get(&id).copied().unwrap_or(100);
-                    if volume == 100 {
-                        audio.receive(id, &packet);
-                    } else {
-                        audio.receive_with_volume(id, &packet, volume);
-                    }
-                }
-            }
             while let Ok((id, packet)) = handle.system_audio_events.try_recv() {
                 if self.players.contains_key(&id)
                     && id != self.room.own_id

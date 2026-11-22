@@ -52,6 +52,7 @@ pub use invitations::InvitationLifetime;
 use protocol::RoomMessage;
 pub(crate) use protocol::normalized_display_name;
 pub use protocol::{ChatMessage, Invite, Member, Presence, default_room_name};
+pub(crate) use voice::VoiceSubscription;
 pub use voice::{VoiceEvents, VoiceSender};
 const ALPN: &[u8] = b"campfire/room/17";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
@@ -310,7 +311,7 @@ struct RoomChannels {
     contact_address: tokio::sync::watch::Receiver<Option<EndpointAddr>>,
     events: standard_channel::Sender<Event>,
     audio: mpsc::Receiver<voice::QueuedVoice>,
-    audio_events: standard_channel::SyncSender<voice::ReceivedVoice>,
+    audio_events: voice::VoiceDelivery,
     voice_route: voice::LocalVoiceRoute,
     system_audio: mpsc::Receiver<Bytes>,
     system_audio_events: standard_channel::SyncSender<(String, Bytes)>,
@@ -369,7 +370,7 @@ fn start_with_private_members(
     let (audio, audio_receiver) = VoiceSender::channel(8);
     let voice_route = audio.local_route();
     let event_route = voice_route.clone();
-    let (audio_events, audio_event_receiver) = standard_channel::sync_channel(128);
+    let (audio_events, audio_event_receiver) = VoiceEvents::channel(event_route);
     let (system_audio, system_audio_receiver) = mpsc::channel(16);
     let (system_audio_events, system_audio_event_receiver) = standard_channel::sync_channel(256);
     let (screen, screen_receiver) = mpsc::channel(8);
@@ -424,7 +425,7 @@ fn start_with_private_members(
         contact_address,
         events: event_receiver,
         audio,
-        audio_events: VoiceEvents::new(audio_event_receiver, event_route),
+        audio_events: audio_event_receiver,
         system_audio,
         system_audio_events: system_audio_event_receiver,
         screen,

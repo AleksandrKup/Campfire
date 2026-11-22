@@ -1032,7 +1032,7 @@ pub(super) async fn run_room_service(
                     tokio::spawn(async move {
                         while let Ok(packet) = audio_connection.read_datagram().await {
                             if let Some(received) = voice::ReceivedVoice::parse(&audio_id, packet.clone(), &peer_gate, receiver_route.current()) {
-                                let _ = audio_sender.try_send(received);
+                                audio_sender.send(received);
                             } else if packet.len() == 980 && &packet[..4] == b"CFA2" {
                                 let _ = system_audio_sender.try_send((audio_id.clone(), packet));
                             }

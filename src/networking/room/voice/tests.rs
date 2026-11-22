@@ -210,11 +210,11 @@ fn returning_to_a_channel_discards_its_old_listener_queue_without_blocking_the_g
         packet: packet(),
     };
     let old_bytes = encode(&queued, before).unwrap();
-    let (incoming, receiver) = standard_channel::sync_channel(256);
-    let events = VoiceEvents::new(receiver, local.clone());
+    let (incoming, events) = VoiceEvents::channel_with_capacity(local.clone(), 256);
     for _ in 0..MAX_DISCARDED_PER_POLL {
         assert!(
             incoming
+                .queue
                 .try_send(ReceivedVoice::parse("peer", old_bytes.clone(), &gate, before).unwrap())
                 .is_ok()
         );
@@ -225,6 +225,7 @@ fn returning_to_a_channel_discards_its_old_listener_queue_without_blocking_the_g
     let fresh = encode(&queued, now).unwrap();
     assert!(
         incoming
+            .queue
             .try_send(ReceivedVoice::parse("peer", fresh, &gate, now).unwrap())
             .is_ok()
     );
@@ -300,4 +301,171 @@ fn voice_envelopes_reject_legacy_frames_unknown_channels_and_wrong_routes() {
     };
     assert!(ReceivedVoice::parse("peer", bytes, &gate, other).is_none());
     assert!(encode(&queued, other).is_none());
+}
+
+fn received_for_delivery(local: VoiceRoute, gate: &PeerVoiceGate) -> ReceivedVoice {
+    let bytes = encode(
+        &QueuedVoice {
+            route: remote_route(),
+            packet: packet(),
+        },
+        local,
+    )
+    .unwrap();
+    ReceivedVoice::parse("peer", bytes, gate, local).unwrap()
+}
+
+#[test]
+fn subscribed_voice_bypasses_an_unpolled_event_queue_and_returns_to_polling_on_drop() {
+    let local = LocalVoiceRoute::new();
+    local.select(Some(VoiceChannel::General));
+    let gate = PeerVoiceGate::new(remote_route());
+    let (delivery, events) = VoiceEvents::channel(local.clone());
+    // A full fallback queue must not prevent current live playback.
+    for _ in 0..128 {
+        delivery.send(received_for_delivery(local.current(), &gate));
+    }
+    let (played, received) = standard_channel::channel();
+    let subscription = events.subscribe(move |peer, packet| {
+        played.send((peer, packet)).unwrap();
+    });
+    delivery.send(received_for_delivery(local.current(), &gate));
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ("peer".into(), packet())
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Err(standard_channel::TryRecvError::Empty)
+    ));
+    drop(subscription);
+    delivery.send(received_for_delivery(local.current(), &gate));
+    assert_eq!(events.try_recv().unwrap(), ("peer".into(), packet()));
+}
+
+#[test]
+fn replacing_a_voice_subscription_survives_the_previous_lease_being_dropped() {
+    let local = LocalVoiceRoute::new();
+    local.select(Some(VoiceChannel::General));
+    let gate = PeerVoiceGate::new(remote_route());
+    let (delivery, events) = VoiceEvents::channel(local.clone());
+    let first = events.subscribe(|_, _| panic!("Old destination was used"));
+    let (played, received) = standard_channel::channel();
+    let second = events.subscribe(move |_, packet| {
+        played.send(packet).unwrap();
+    });
+    drop(first);
+    delivery.send(received_for_delivery(local.current(), &gate));
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(1)).unwrap(),
+        packet()
+    );
+    drop(second);
+}
+
+#[test]
+fn subscribed_playback_rechecks_listener_epochs_and_peer_lifetime() {
+    let local = LocalVoiceRoute::new();
+    local.select(Some(VoiceChannel::General));
+    let gate = PeerVoiceGate::new(remote_route());
+    let (delivery, events) = VoiceEvents::channel(local.clone());
+    let (played, received) = standard_channel::channel();
+    let _subscription = events.subscribe(move |_, packet| {
+        played.send(packet).unwrap();
+    });
+    let old_listener = received_for_delivery(local.current(), &gate);
+    local.select(Some(VoiceChannel::Games));
+    local.select(Some(VoiceChannel::General));
+    delivery.send(old_listener);
+    let closed_peer = received_for_delivery(local.current(), &gate);
+    gate.close();
+    delivery.send(closed_peer);
+    assert!(matches!(
+        received.try_recv(),
+        Err(standard_channel::TryRecvError::Empty)
+    ));
+    let fresh_gate = PeerVoiceGate::new(remote_route());
+    delivery.send(received_for_delivery(local.current(), &fresh_gate));
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(1)).unwrap(),
+        packet()
+    );
+}
+
+#[test]
+fn leaving_voice_waits_for_an_in_progress_inbox_enqueue_before_playback_is_cleared() {
+    let local = LocalVoiceRoute::new();
+    local.select(Some(VoiceChannel::General));
+    let gate = PeerVoiceGate::new(remote_route());
+    let (delivery, events) = VoiceEvents::channel(local.clone());
+    let (entered, entered_receiver) = standard_channel::channel();
+    let (release, release_receiver) = standard_channel::channel();
+    let release_receiver = Mutex::new(release_receiver);
+    let _subscription = events.subscribe(move |_, _| {
+        entered.send(()).unwrap();
+        release_receiver
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+    });
+    let packet = received_for_delivery(local.current(), &gate);
+    let producer = std::thread::spawn(move || delivery.send(packet));
+    entered_receiver
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+    let (finished, finished_receiver) = standard_channel::channel();
+    let leave = std::thread::spawn(move || {
+        local.select(None);
+        finished.send(()).unwrap();
+    });
+    assert!(matches!(
+        finished_receiver.recv_timeout(Duration::from_millis(30)),
+        Err(standard_channel::RecvTimeoutError::Timeout)
+    ));
+    release.send(()).unwrap();
+    finished_receiver
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+    producer.join().unwrap();
+    leave.join().unwrap();
+}
+
+#[test]
+fn detaching_output_waits_until_its_last_in_progress_delivery_finishes() {
+    let local = LocalVoiceRoute::new();
+    local.select(Some(VoiceChannel::General));
+    let gate = PeerVoiceGate::new(remote_route());
+    let (delivery, events) = VoiceEvents::channel(local.clone());
+    let (entered, entered_receiver) = standard_channel::channel();
+    let (release, release_receiver) = standard_channel::channel();
+    let release_receiver = Mutex::new(release_receiver);
+    let subscription = events.subscribe(move |_, _| {
+        entered.send(()).unwrap();
+        release_receiver
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+    });
+    let packet = received_for_delivery(local.current(), &gate);
+    let producer = std::thread::spawn(move || delivery.send(packet));
+    entered_receiver
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+    let (finished, finished_receiver) = standard_channel::channel();
+    let detach = std::thread::spawn(move || {
+        drop(subscription);
+        finished.send(()).unwrap();
+    });
+    assert!(matches!(
+        finished_receiver.recv_timeout(Duration::from_millis(30)),
+        Err(standard_channel::RecvTimeoutError::Timeout)
+    ));
+    release.send(()).unwrap();
+    finished_receiver
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+    producer.join().unwrap();
+    detach.join().unwrap();
 }
