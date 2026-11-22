@@ -73,8 +73,10 @@ pub(crate) async fn bind_profile_endpoint(
     service: ServiceKind,
 ) -> Result<Endpoint> {
     if mode != EndpointMode::LocalNetwork {
-        return Ok(mode
-            .builder()?
+        let builder = mode.builder()?;
+        #[cfg(test)]
+        let builder = super::relay_fixture::configure_gui_room(builder, mode, service);
+        return Ok(builder
             .secret_key(identity)
             .alpns(vec![protocol.to_vec()])
             .bind()

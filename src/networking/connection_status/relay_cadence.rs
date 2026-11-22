@@ -1,11 +1,11 @@
 //! Same-PC relay control. This does not establish voice quality between two PCs.
 use super::{ConnectionStatus, Route};
+use crate::networking::relay_fixture::{RelaySelection, home_relay_region, relay_region};
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use iroh::{
-    Endpoint, RelayMode, RelayUrl, TransportAddr,
-    defaults::prod,
-    endpoint::{Connection, default_relay_mode, presets},
+    Endpoint, TransportAddr,
+    endpoint::{Connection, presets},
 };
 use std::time::{Duration, Instant};
 
@@ -21,47 +21,7 @@ struct TransportSample {
     delivered_relay_bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RelaySelection {
-    Auto,
-    Europe,
-    NorthAmericaEast,
-}
-
 impl RelaySelection {
-    fn from_environment() -> Result<Self> {
-        match std::env::var("CAMPFIRE_TEST_RELAY_REGION") {
-            Ok(value) => Self::parse(&value),
-            Err(std::env::VarError::NotPresent) => Ok(Self::Auto),
-            Err(error) => Err(error).context("Invalid CAMPFIRE_TEST_RELAY_REGION"),
-        }
-    }
-
-    fn parse(value: &str) -> Result<Self> {
-        match value {
-            "auto" => Ok(Self::Auto),
-            "eu" => Ok(Self::Europe),
-            "na_east" => Ok(Self::NorthAmericaEast),
-            _ => anyhow::bail!("CAMPFIRE_TEST_RELAY_REGION must be auto, eu or na_east"),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Europe => "eu",
-            Self::NorthAmericaEast => "na_east",
-        }
-    }
-
-    fn mode(self) -> RelayMode {
-        match self {
-            Self::Auto => default_relay_mode(),
-            Self::Europe => RelayMode::Custom(prod::default_eu_relay().into()),
-            Self::NorthAmericaEast => RelayMode::Custom(prod::default_na_east_relay().into()),
-        }
-    }
-
     fn check_paths(
         self,
         source: &Connection,
@@ -79,28 +39,6 @@ impl RelaySelection {
     }
 }
 
-fn relay_region(relay: &RelayUrl) -> &'static str {
-    let host = relay.host_str().map(|host| host.trim_end_matches('.'));
-    [
-        (prod::EU_RELAY_HOSTNAME, "eu"),
-        (prod::NA_EAST_RELAY_HOSTNAME, "na_east"),
-        (prod::NA_WEST_RELAY_HOSTNAME, "na_west"),
-        (prod::AP_RELAY_HOSTNAME, "asia_pacific"),
-    ]
-    .into_iter()
-    .find_map(|(hostname, region)| (host == Some(hostname.trim_end_matches('.'))).then_some(region))
-    .unwrap_or("none_or_other")
-}
-
-fn home_relay_region(endpoint: &Endpoint) -> &'static str {
-    endpoint
-        .addr()
-        .relay_urls()
-        .map(relay_region)
-        .find(|region| *region != "none_or_other")
-        .unwrap_or("none_or_other")
-}
-
 fn selected_relay_region(connection: &Connection) -> &'static str {
     connection
         .paths()
@@ -110,20 +48,6 @@ fn selected_relay_region(connection: &Connection) -> &'static str {
             TransportAddr::Relay(relay) => relay_region(relay),
             _ => "none_or_other",
         })
-}
-
-#[test]
-fn relay_selection_uses_only_the_requested_official_region() -> Result<()> {
-    assert_eq!(RelaySelection::parse("auto")?, RelaySelection::Auto);
-    for region in ["eu", "na_east"] {
-        let selection = RelaySelection::parse(region)?;
-        let relays: Vec<_> = selection.mode().relay_map().urls();
-        assert_eq!(relays.len(), 1);
-        assert_eq!(relay_region(&relays[0]), region);
-    }
-    assert!(RelaySelection::parse("").is_err());
-    assert!(RelaySelection::parse("https://example.com").is_err());
-    Ok(())
 }
 
 fn progress_gap(samples: &[TransportSample], counter: impl Fn(&TransportSample) -> u64) -> f64 {

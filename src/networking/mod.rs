@@ -9,6 +9,8 @@ mod framing;
 pub(crate) mod mode;
 #[cfg(test)]
 pub(crate) mod reconnect_fixture;
+#[cfg(test)]
+pub(crate) mod relay_fixture;
 pub(crate) mod room;
 #[cfg(test)]
 pub(crate) mod udp_fixture;
