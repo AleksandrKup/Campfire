@@ -858,6 +858,10 @@ pub(super) async fn run_room_service(
             },
             Some(incoming_connection) = endpoint.accept() => {
                 #[cfg(test)]
+                let mut incoming_trace = crate::networking::reconnect_fixture::IncomingHandshake::start(
+                    endpoint.id(), incoming_connection.remote_addr().into(),
+                );
+                #[cfg(test)]
                 let fixture_sample = {
                     fixture_incoming += 1;
                     let sample = super::fixture_activity::IncomingSample::new(&incoming_connection);
@@ -873,6 +877,13 @@ pub(super) async fn run_room_service(
                         #[cfg(test)]
                         let observation = super::fixture_activity::handshakes::Attempt::start(false);
                         let handshake = incoming_connection.await;
+                        #[cfg(test)]
+                        if let Some(trace) = incoming_trace.take() {
+                            match &handshake {
+                                Ok(connection) => trace.connected(connection),
+                                Err(error) => trace.failed(super::fixture_activity::handshakes::incoming(error).0),
+                            }
+                        }
                         #[cfg(test)]
                         if let Some(observation) = observation {
                             observation.finish(handshake.as_ref().err().map(super::fixture_activity::handshakes::incoming));
@@ -893,7 +904,12 @@ pub(super) async fn run_room_service(
                                 ))
                                 .await;
                         }
-                        Err(_) => {}
+                        Err(_) => {
+                            #[cfg(test)]
+                            if let Some(trace) = incoming_trace.take() {
+                                trace.failed("campfire-incoming-deadline");
+                            }
+                        }
                     }
                 });
             }

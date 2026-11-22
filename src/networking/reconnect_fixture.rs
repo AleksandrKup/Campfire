@@ -61,6 +61,10 @@ enum Stage {
     DialTransportFailed { reason: &'static str },
     DialSetupFinished { phase: String, result: &'static str },
     DialCancelled,
+    IncomingStarted { path: Path },
+    IncomingTransportConnected { path: Path },
+    IncomingTransportFailed { reason: &'static str },
+    IncomingCancelled,
     RoomLinkAccepted { path: Path },
     RoomLinkPath { path: Path },
     RoomLinkLost,
@@ -121,7 +125,16 @@ impl Trace {
         Operation {
             trace: self,
             local,
-            peer,
+            peer: Some(peer),
+            ordinal: self.next_operation.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    fn incoming_operation(&self, local: EndpointId) -> Operation<'_> {
+        Operation {
+            trace: self,
+            local,
+            peer: None,
             ordinal: self.next_operation.fetch_add(1, Ordering::Relaxed),
         }
     }
@@ -139,7 +152,7 @@ impl Trace {
             .lock()
             .map_err(|_| io::Error::other("Reconnect trace lock poisoned"))?;
         Ok(serde_json::to_vec(&Report {
-            schema_version: 1,
+            schema_version: 2,
             dropped_events: self.dropped.load(Ordering::Relaxed),
             events: &buffer.events,
         })?)
@@ -150,7 +163,7 @@ impl Trace {
 struct Operation<'a> {
     trace: &'a Trace,
     local: EndpointId,
-    peer: EndpointId,
+    peer: Option<EndpointId>,
     ordinal: u64,
 }
 
@@ -170,7 +183,11 @@ impl Operation<'_> {
                 return;
             }
             let local = ordinal(&mut buffer.endpoints, &self.local);
-            let peer = ordinal(&mut buffer.endpoints, &self.peer);
+            // Until Iroh returns a ready connection, do not promote address
+            // hints to a verified peer identity. Zero means unresolved here.
+            let peer = self
+                .peer
+                .map_or(0, |peer| ordinal(&mut buffer.endpoints, &peer));
             let stage = stage(&mut buffer);
             buffer.events.push(Event {
                 elapsed_us,
@@ -309,6 +326,53 @@ impl Drop for Dial<'_> {
     fn drop(&mut self) {
         if !self.finished {
             self.operation.record(|_| Stage::DialCancelled);
+        }
+    }
+}
+
+pub(super) struct IncomingHandshake<'a> {
+    operation: Operation<'a>,
+    finished: bool,
+}
+
+impl IncomingHandshake<'static> {
+    pub(super) fn start(local: EndpointId, address: TransportAddr) -> Option<Self> {
+        Some(Self::begin(active()?.incoming_operation(local), &address))
+    }
+}
+
+impl<'a> IncomingHandshake<'a> {
+    fn begin(operation: Operation<'a>, address: &TransportAddr) -> Self {
+        operation.record(|buffer| Stage::IncomingStarted {
+            path: buffer.path(Some(address)),
+        });
+        Self {
+            operation,
+            finished: false,
+        }
+    }
+
+    pub(super) fn connected(mut self, connection: &iroh::endpoint::Connection) {
+        self.finished = true;
+        self.operation.peer = Some(connection.remote_id());
+        let selected = selected_address(connection);
+        self.operation
+            .record(|buffer| Stage::IncomingTransportConnected {
+                path: buffer.path(selected.as_ref()),
+            });
+    }
+
+    pub(super) fn failed(mut self, reason: &'static str) {
+        self.finished = true;
+        self.operation
+            .record(|_| Stage::IncomingTransportFailed { reason });
+    }
+}
+
+impl Drop for IncomingHandshake<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.operation.record(|_| Stage::IncomingCancelled);
         }
     }
 }
