@@ -20,6 +20,9 @@ async fn connect_with_budget(
 mod one_way_fixture;
 
 #[cfg(test)]
+mod lookup_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use anyhow::Context;

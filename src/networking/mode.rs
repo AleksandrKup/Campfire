@@ -58,7 +58,18 @@ impl EndpointMode {
 
     pub(crate) fn builder(self) -> Result<iroh::endpoint::Builder> {
         match self {
-            Self::Internet => Ok(Endpoint::builder(presets::N0)),
+            Self::Internet => {
+                use super::address_lookup::BoundedLookupBuilder;
+                use iroh::address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver};
+                // Preserve the N0 transport configuration and publisher. Only
+                // bound resolver lifetimes so one stuck service cannot prevent
+                // subsequent lookups after a remote endpoint changes address.
+                Ok(Endpoint::builder(presets::N0)
+                    .clear_address_lookup()
+                    .address_lookup(PkarrPublisher::n0_dns())
+                    .address_lookup(BoundedLookupBuilder::new(PkarrResolver::n0_dns()))
+                    .address_lookup(BoundedLookupBuilder::new(DnsAddressLookup::n0_dns())))
+            }
             Self::LocalNetwork => Ok(Endpoint::builder(presets::Minimal)
                 .clear_address_lookup()
                 .relay_mode(RelayMode::Disabled)),
