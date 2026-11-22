@@ -1,6 +1,47 @@
 use super::*;
 
 #[test]
+fn simultaneous_lookup_lifecycles_are_retained_below_the_event_limit() {
+    let trace = Trace::new(Instant::now());
+    let local = iroh::SecretKey::generate().public();
+    let peer = iroh::SecretKey::generate().public();
+    let barrier = std::sync::Barrier::new(8);
+    std::thread::scope(|threads| {
+        for _ in 0..8 {
+            let trace = &trace;
+            let barrier = &barrier;
+            threads.spawn(move || {
+                barrier.wait();
+                for _ in 0..200 {
+                    Lookup::begin(trace.operation(local, peer), Resolver::Dns).finish(false);
+                }
+            });
+        }
+    });
+    assert_eq!(trace.dropped.load(Ordering::Relaxed), 0);
+    let buffer = trace.buffer.lock().unwrap();
+    assert_eq!(buffer.events.len(), 3200);
+    let mut operations = HashMap::<u64, usize>::new();
+    for event in &buffer.events {
+        *operations.entry(event.operation).or_default() += 1;
+    }
+    assert_eq!(operations.len(), 1600);
+    assert!(operations.values().all(|count| *count == 2));
+}
+
+#[test]
+fn a_full_reconnect_report_stays_bounded_and_counts_omitted_events() {
+    let trace = Trace::new(Instant::now());
+    let local = iroh::SecretKey::generate().public();
+    let peer = iroh::SecretKey::generate().public();
+    for _ in 0..MAX_EVENTS + 1 {
+        trace.operation(local, peer).record(|_| Stage::LookupError);
+    }
+    assert_eq!(trace.buffer.lock().unwrap().events.len(), MAX_EVENTS);
+    assert_eq!(trace.dropped.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn reconnect_report_correlates_old_and_new_relay_hints_without_addresses_or_keys() {
     let trace = Trace::new(Instant::now());
     let local = iroh::SecretKey::generate().public();
