@@ -169,6 +169,23 @@ mod tests {
             crate::portable_update::checked_release(&data, &manifest)?,
             release.release
         );
+        // Exercise the same replacement and backup paths as the installer,
+        // entirely inside the test profile. The staged EXE is never launched.
+        let installed = data.join(EXECUTABLE_NAME);
+        let previous = b"previous fixture executable";
+        fs::write(&installed, previous)?;
+        let updates = data.join("Updates");
+        crate::portable_update::install::apply(
+            &updates,
+            &installed,
+            &manifest,
+            &release.release.approval()?,
+        )?;
+        assert!(release.release.matches_installed(&installed)?);
+        assert_eq!(
+            fs::read(updates.join(crate::portable_update::install::PREVIOUS_EXECUTABLE))?,
+            previous
+        );
         println!(
             "Verified public release {} ({} bytes)",
             release.release.sequence, release.release.executable_bytes
