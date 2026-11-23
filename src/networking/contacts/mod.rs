@@ -98,7 +98,7 @@ pub struct AdvertisedContact {
 }
 pub enum Event {
     Ready(EndpointAddr),
-    WifiTransportStatus(super::wifi_bypass::TransportStatus),
+    WifiTransportStatus(super::happ_bypass::TransportStatus),
     Online {
         id: String,
         online: bool,
@@ -226,9 +226,9 @@ async fn run_contact_service(
         && tokio::time::timeout(Duration::from_secs(5), endpoint.online())
             .await
             .is_err()
-        && super::wifi_bypass::enabled()
+        && super::happ_bypass::enabled()
     {
-        let _ = events.send(Event::Status(super::wifi_bypass::RELAY_ERROR.into()));
+        let _ = events.send(Event::Status(super::happ_bypass::RELAY_ERROR.into()));
     }
     let _ = events.send(Event::Ready(endpoint.addr()));
     let friends = Arc::new(RwLock::new(friends));
@@ -250,7 +250,7 @@ async fn run_contact_service(
         Duration::from_secs(15)
     };
     let mut tick = tokio::time::interval(period);
-    let track_wifi = mode.uses_external_services() && super::wifi_bypass::enabled();
+    let track_wifi = mode.uses_external_services() && super::happ_bypass::enabled();
     let mut last_wifi_status = None;
     let mut last_address = endpoint.addr();
     loop {
@@ -488,7 +488,7 @@ async fn run_contact_service(
             }
             _=tick.tick() => {
                 if track_wifi {
-                    let status = super::wifi_bypass::TransportStatus::check(&endpoint);
+                    let status = super::happ_bypass::TransportStatus::check(&endpoint);
                     if last_wifi_status.replace(status) != Some(status) {
                         let _ = events.send(Event::WifiTransportStatus(status));
                     }

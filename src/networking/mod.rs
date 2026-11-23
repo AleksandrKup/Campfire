@@ -18,4 +18,4 @@ pub(crate) mod udp_fixture;
 mod udp_source_retry_tests;
 
 pub(crate) mod connection_status;
-pub(crate) mod wifi_bypass;
+pub(crate) mod happ_bypass;
