@@ -175,6 +175,18 @@ impl PeerDirectory {
                 && (self.advertised.contains_key(&address.id)
                     || self.advertised.len() < MAX_DISCOVERED_ROUTES)
             {
+                // A genuinely new candidate can unblock an old failed route.
+                // Keep the last attempt time so repeated rosters cannot bypass
+                // the minimum retry interval.
+                let previous = self
+                    .advertised
+                    .get(&address.id)
+                    .or_else(|| self.confirmed.get(&address.id).map(|route| &route.address));
+                if previous.is_none_or(|previous| !address.addrs.is_subset(&previous.addrs))
+                    && let Some(attempt) = self.attempts.get_mut(&address.id)
+                {
+                    attempt.count = 1;
+                }
                 self.advertised.insert(address.id, address);
             }
         }
@@ -223,7 +235,12 @@ impl PeerDirectory {
                 })
             })
             .collect();
-        candidates.sort_by_key(|(key, _)| self.attempts.get(key).map(|attempt| attempt.last));
+        candidates.sort_by_key(|(key, _)| {
+            (
+                matches!(source, DialRoutes::Known) && !self.advertised.contains_key(key),
+                self.attempts.get(key).map(|attempt| attempt.last),
+            )
+        });
         candidates
             .into_iter()
             .take(slots)

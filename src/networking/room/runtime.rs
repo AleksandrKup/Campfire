@@ -199,6 +199,7 @@ impl DiscoveryConnector<'_> {
         peers: &ConnectedPeers,
         connecting: &mut PendingConnections,
         rejected: &HashSet<String>,
+        failed_peer: Option<&str>,
     ) {
         let host = self.admission.invitation().host.id;
         let creator = self.endpoint.id() == host;
@@ -215,6 +216,7 @@ impl DiscoveryConnector<'_> {
             |key| {
                 let id = key.to_string();
                 id != host_id
+                    && failed_peer != Some(id.as_str())
                     && (recovering || own_id > id)
                     && !peers.contains_key(&id)
                     && !connecting.contains(&id)
@@ -415,7 +417,7 @@ pub(super) async fn run_room_service(
         admission: &admission,
         recovering_creator,
     }
-    .connect_missing(&mut directory, &peers, &mut connecting, &rejected);
+    .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
     let _ = events.send(Event::Ready {
         invite: invite.clone(),
         own_id: own_id.clone(),
@@ -1080,6 +1082,8 @@ pub(super) async fn run_room_service(
                         voice_trace_routes.insert(connection.stable_id(), (route, sampler));
                     }
                     peers.insert(id, (member, connection, sender));
+                    DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
+                        .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
                     if !is_host {
                         let _ = events.send(Event::Status(String::new()));
                     }
@@ -1262,7 +1266,7 @@ pub(super) async fn run_room_service(
                 {
                     directory.observe_roster(members.into_iter().map(|member| member.address));
                     DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
-                        .connect_missing(&mut directory, &peers, &mut connecting, &rejected);
+                        .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
                 }
                 InternalRoomEvent::Disconnected(id, connection_id, access_decision, delegation) => {
                     if let Some(decision) = delegation
@@ -1309,6 +1313,8 @@ pub(super) async fn run_room_service(
                         InternalRoomEvent::Failed(id, error) => (id, error),
                         InternalRoomEvent::DialFailed { id, attempt, error } => {
                             if !connecting.complete(&id, &attempt) { continue; }
+                            DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
+                                .connect_missing(&mut directory, &peers, &mut connecting, &rejected, Some(&id));
                             (id, error)
                         }
                         _ => unreachable!(),
@@ -1370,7 +1376,7 @@ pub(super) async fn run_room_service(
                     );
                 }
                 DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
-                    .connect_missing(&mut directory, &peers, &mut connecting, &rejected);
+                    .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
             }
         }
     }

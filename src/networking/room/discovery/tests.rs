@@ -225,6 +225,36 @@ fn retries_use_backoff_and_give_untried_candidates_a_turn_without_dialing_self()
 }
 
 #[test]
+fn fresh_roster_routes_shorten_backoff_without_retrying_an_unchanged_address() {
+    let fixture = Fixture::new();
+    let mut directory = fixture.directory();
+    let original = route();
+    directory.observe_roster([original.clone()]);
+    let start = Instant::now();
+    let dial = |directory: &mut PeerDirectory, seconds| {
+        directory.pending_at(
+            DialRoutes::Known,
+            |_| true,
+            1,
+            start + Duration::from_secs(seconds),
+        )
+    };
+    for seconds in [0, 4, 12] {
+        assert_eq!(
+            dial(&mut directory, seconds),
+            std::slice::from_ref(&original)
+        );
+    }
+    directory.observe_roster([original.clone()]);
+    assert!(dial(&mut directory, 16).is_empty());
+
+    let refreshed = EndpointAddr::new(original.id).with_ip_addr("127.0.0.1:53241".parse().unwrap());
+    directory.observe_roster([refreshed.clone()]);
+    assert!(dial(&mut directory, 15).is_empty());
+    assert_eq!(dial(&mut directory, 16), [refreshed]);
+}
+
+#[test]
 fn stale_and_oversized_caches_are_bounded_and_do_not_replace_future_data() {
     let fixture = Fixture::new();
     let mut directory = fixture.directory();
