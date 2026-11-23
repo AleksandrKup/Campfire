@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargo_lock_sha256": "2bba6a6f6d2e34e0e33dcde21dfabab0bb342d54726ad986a20cb21921f07833",
+  "cargo_lock_sha256": "90919aacff3450583a1984d59114aeaa9e9e429a88a88432cdd8949fff1b665b",
   "scope": "Resolved Windows default-feature dependencies including build and dev tools; packaged notices for registry packages and the local noq-udp 1.4.1 and iroh-relay 1.4.2 patches",
   "packages": [
     {
