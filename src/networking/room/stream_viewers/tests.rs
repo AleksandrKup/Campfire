@@ -41,6 +41,62 @@ fn viewer_lists_follow_each_publisher_and_clear_on_unwatch_disconnect_and_stop()
     });
     assert_eq!(host.video_send_pressure.feedback().viewers, 2);
     assert_eq!(alice.video_send_pressure.feedback().viewers, 1);
+    let sample = crate::networking::room::ViewerStreamSample {
+        publisher: host_id,
+        received_fps: 60,
+        decoded_fps: 59,
+        presented_fps: 25,
+        received_kbps: 12_000,
+        rtt_ms: Some(6),
+        outbound_loss_basis_points: Some(20),
+        route: Some(crate::networking::connection_status::Route::Direct),
+        dropped: crate::networking::room::ViewerStreamDrops {
+            before_present: 34,
+            ..Default::default()
+        },
+    };
+    let voice_sample = crate::networking::room::VoiceLinkSample {
+        speaker: alice_id,
+        playout: crate::media::voice_buffer::VoicePlayoutStatistics {
+            jitter_ms: 5,
+            target_buffer_ms: 60,
+            queued_ms: 40,
+            late_packets: 2,
+            concealed_frames: 1,
+            trimmed_packets: 0,
+        },
+        rtt_ms: Some(9),
+    };
+    bob.commands
+        .blocking_send(Command::Presence(Presence {
+            media_sample_id: Some(1),
+            viewer_stream_samples: vec![sample.clone()],
+            voice_link_samples: vec![voice_sample.clone()],
+            ..Presence::default()
+        }))
+        .unwrap();
+    for observer in [&host, &alice] {
+        wait_for_members(observer, |members| {
+            members.iter().any(|member| {
+                member.address.id == bob_id
+                    && member.presence.media_sample_id == Some(1)
+                    && member.presence.viewer_stream_samples.as_slice()
+                        == std::slice::from_ref(&sample)
+                    && member.presence.voice_link_samples.as_slice()
+                        == std::slice::from_ref(&voice_sample)
+            })
+        });
+    }
+    bob.commands
+        .blocking_send(Command::Presence(Presence::default()))
+        .unwrap();
+    wait_for_members(&host, |members| {
+        members.iter().any(|member| {
+            member.address.id == bob_id
+                && member.presence.viewer_stream_samples.is_empty()
+                && member.presence.voice_link_samples.is_empty()
+        })
+    });
     watch(&alice, host_id, false);
     wait_for_viewers(&host, host_id, true, &[bob_id]);
     assert_eq!(host.video_send_pressure.feedback().viewers, 1);

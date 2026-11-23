@@ -173,13 +173,13 @@ mod tests {
                         admission_delegations: Vec::new(),
                         access_decisions: Vec::new(),
                         invitation: Box::new(invite.clone()),
-                        member: Member {
+                        member: Box::new(Member {
                             structured_calls: true,
                             name: "Guest".into(),
                             address: outsider.addr(),
                             presence: Presence::default(),
                             contact: None,
-                        },
+                        }),
                         permit: None,
                         grant: None,
                     },

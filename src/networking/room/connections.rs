@@ -177,7 +177,7 @@ async fn establish_handshake(
             admission_delegations: admission.delegations.for_members(&members),
             access_decisions: admission.access.for_members(&members),
             invitation: Box::new(admission.invitation()),
-            member: own.clone(),
+            member: Box::new(own.clone()),
             permit,
             grant: grant.map(Box::new),
         }
@@ -237,7 +237,7 @@ async fn establish_handshake(
                 admission_delegations,
             } => (
                 invitation,
-                member,
+                *member,
                 permit,
                 grant.map(|permit| *permit),
                 access_decisions,

@@ -207,6 +207,7 @@ impl Campfire {
                     self.fetch_room_avatars();
                 }
                 Event::Members(members) => {
+                    self.observe_media_samples(&members);
                     let removed = self
                         .room
                         .members
@@ -443,7 +444,15 @@ impl Campfire {
                     && self.call.last_spoke.elapsed() < Duration::from_millis(180),
                 system_audio: self.desktop_audio.is_some(),
                 stream_viewers: Vec::new(),
+                stream_capture_target_fps: self
+                    .sharing
+                    .as_ref()
+                    .map(|_| self.settings.screen_frames_per_second),
+                media_sample_id: None,
+                viewer_stream_samples: Vec::new(),
+                voice_link_samples: Vec::new(),
             };
+            self.refresh_media_samples(&mut presence);
             if let Some(handle) = &self.room.handle {
                 handle.audio.apply_presence(&mut presence);
             }

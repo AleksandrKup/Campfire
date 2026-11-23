@@ -1,5 +1,6 @@
 use super::Campfire;
 use crate::networking::connection_status::Route;
+use crate::networking::room::VoiceLinkSample;
 use eframe::egui;
 use std::time::{Duration, Instant};
 
@@ -9,6 +10,14 @@ impl Campfire {
             "Качество связи по участникам",
             |interface| {
                 let now = Instant::now();
+                if !self.room.last_presence.voice_link_samples.is_empty() {
+                    interface.strong("Голос у тебя");
+                    self.draw_voice_link_samples(
+                        interface,
+                        &self.room.last_presence.voice_link_samples,
+                    );
+                    interface.separator();
+                }
                 let mut has_peers = false;
                 for member in &self.room.members {
                     let id = member.address.id.to_string();
@@ -52,6 +61,15 @@ impl Campfire {
                     if let Some(player) = self.players.get(&id) {
                         interface.label(player.stats.details(false));
                     }
+                    if self.media_sample_is_current(member.address.id)
+                        && !member.presence.voice_link_samples.is_empty()
+                    {
+                        interface.weak("Как участник получает голос");
+                        self.draw_voice_link_samples(
+                            interface,
+                            &member.presence.voice_link_samples,
+                        );
+                    }
                     interface.separator();
                 }
                 if !has_peers {
@@ -59,5 +77,30 @@ impl Campfire {
                 }
             },
         );
+    }
+
+    fn draw_voice_link_samples(&self, interface: &mut egui::Ui, links: &[VoiceLinkSample]) {
+        for link in links {
+            let Some(speaker) = self
+                .room
+                .members
+                .iter()
+                .find(|member| member.address.id == link.speaker)
+            else {
+                continue;
+            };
+            let playout = link.playout;
+            let rtt = link
+                .rtt_ms
+                .map_or_else(|| "—".into(), |value| format!("{value} мс"));
+            interface.label(format!(
+                "{} · RTT {rtt} · разброс прихода {} мс · буфер: {} мс в очереди / {} мс цель",
+                speaker.name, playout.jitter_ms, playout.queued_ms, playout.target_buffer_ms,
+            ));
+            interface.small(format!(
+                "За текущий голосовой поток: опоздали {} · восстановлено кадров {} · сброшено из очереди {}",
+                playout.late_packets, playout.concealed_frames, playout.trimmed_packets,
+            ));
+        }
     }
 }

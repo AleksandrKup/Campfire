@@ -4,10 +4,12 @@ mod loss;
 mod relay_cadence;
 use loss::LossWindow;
 pub use loss::TransportLoss;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Route {
     Direct,
     Relay,
+    #[serde(other)]
     Unknown,
 }
 

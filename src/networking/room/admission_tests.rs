@@ -234,13 +234,13 @@ fn signed_admission_forms_a_mesh_and_cannot_be_bypassed_via_a_neighbor() {
                     admission_delegations: Vec::new(),
                     access_decisions: Vec::new(),
                     invitation: Box::new(invite.clone()),
-                    member: Member {
+                    member: Box::new(Member {
                         structured_calls: true,
                         name: "First".into(),
                         address: attacker.addr(),
                         presence: Presence::default(),
                         contact: None,
-                    },
+                    }),
                     permit,
                     grant: None,
                 },

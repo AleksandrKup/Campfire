@@ -502,7 +502,7 @@ impl Campfire {
                 menu::button(
                     &statistics_button,
                     egui::Popup::menu(&statistics_button)
-                        .width(420.0)
+                        .width(600.0)
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
                     |interface| {
                         interface.label(egui::RichText::new("Статистика трансляции").strong());
@@ -520,6 +520,7 @@ impl Campfire {
                             interface.label(pressure.label());
                         }
                         interface.label(statistics.details(own));
+                        self.draw_viewer_stream_stats(interface, &member, own);
                         if interface.button("Закрыть").clicked() {
                             interface.close();
                         }

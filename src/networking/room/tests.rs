@@ -999,7 +999,7 @@ async fn discarded_link_does_not_emit_room_events() {
             admission_delegations: Vec::new(),
             access_decisions: Vec::new(),
             invitation: Box::new(invite),
-            member: guest_hello.member,
+            member: Box::new(guest_hello.member),
             permit: None,
             grant: None,
         },

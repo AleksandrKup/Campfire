@@ -34,6 +34,9 @@ pub(super) struct RoomSession {
     pub(super) last_presence: Presence,
     pub(super) pending_unwatches: HashSet<String>,
     pub(super) presence_tick: Instant,
+    pub(super) media_sample_tick: Instant,
+    pub(super) media_sample_received: HashMap<iroh::EndpointId, (u64, Instant)>,
+    pub(super) viewer_drop_totals: HashMap<iroh::EndpointId, room::ViewerStreamDrops>,
 }
 
 impl RoomSession {
@@ -63,6 +66,9 @@ impl RoomSession {
             last_presence: Presence::default(),
             pending_unwatches: HashSet::new(),
             presence_tick: Instant::now(),
+            media_sample_tick: Instant::now(),
+            media_sample_received: HashMap::new(),
+            viewer_drop_totals: HashMap::new(),
         }
     }
 
@@ -86,6 +92,8 @@ impl RoomSession {
         self.name.clear();
         self.invite_output.clear();
         self.last_presence = Presence::default();
+        self.media_sample_received.clear();
+        self.viewer_drop_totals.clear();
         self.pending_unwatches.clear();
     }
 }
