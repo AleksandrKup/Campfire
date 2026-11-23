@@ -94,6 +94,7 @@ async fn a_long_outgoing_snapshot_survives_restart_and_keeps_older_downloads_vis
     assert!(
         prepare_batch(
             vec![source, fixture.root.join("missing")],
+            Vec::new(),
             root.clone(),
             restored
         )

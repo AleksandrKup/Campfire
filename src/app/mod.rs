@@ -394,6 +394,8 @@ enum Action {
     ToggleFull,
     ToggleCallChat,
     Attach,
+    #[cfg(windows)]
+    PasteRoomImage,
     Send,
     MarkRoomRead(String),
     MarkChannelRead {

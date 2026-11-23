@@ -3,6 +3,13 @@ use crate::{chat::channels::TextChannel, networking::room::Command};
 use eframe::egui;
 use std::{path::PathBuf, sync::mpsc};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PickedAttachment {
+    Files(Vec<PathBuf>),
+    #[cfg(windows)]
+    Image(std::sync::Arc<[u8]>),
+}
+
 #[derive(Default)]
 pub(super) struct AttachmentPicker {
     pending: Option<PendingPicker>,
@@ -11,7 +18,7 @@ struct PendingPicker {
     room_id: String,
     channel: TextChannel,
     commands: tokio::sync::mpsc::WeakSender<Command>,
-    receiver: mpsc::Receiver<Option<Vec<PathBuf>>>,
+    receiver: mpsc::Receiver<anyhow::Result<Option<PickedAttachment>>>,
     invalidated: bool,
 }
 impl AttachmentPicker {
@@ -21,7 +28,7 @@ impl AttachmentPicker {
         channel: TextChannel,
         commands: &tokio::sync::mpsc::Sender<Command>,
         context: egui::Context,
-        pick: impl FnOnce() -> Option<Vec<PathBuf>> + Send + 'static,
+        pick: impl FnOnce() -> anyhow::Result<Option<PickedAttachment>> + Send + 'static,
     ) -> std::io::Result<()> {
         if self.pending.is_some() {
             return Ok(());
@@ -46,7 +53,7 @@ impl AttachmentPicker {
     fn poll(
         &mut self,
         destination: Option<(&str, TextChannel, &tokio::sync::mpsc::Sender<Command>)>,
-    ) -> Result<Option<Vec<PathBuf>>, &'static str> {
+    ) -> anyhow::Result<Option<PickedAttachment>> {
         let Some(pending) = self.pending.as_mut() else {
             return Ok(None);
         };
@@ -62,8 +69,9 @@ impl AttachmentPicker {
             Ok(paths) => {
                 let invalidated = pending.invalidated;
                 self.pending = None;
+                let paths = paths?;
                 if invalidated && paths.is_some() {
-                    Err("Комната или канал изменились. Выбранные файлы не будут отправлены")
+                    anyhow::bail!("Комната или канал изменились. Вложения не будут отправлены");
                 } else {
                     Ok(paths)
                 }
@@ -71,13 +79,39 @@ impl AttachmentPicker {
             Err(mpsc::TryRecvError::Empty) => Ok(None),
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.pending = None;
-                Err("Не удалось завершить выбор файлов")
+                anyhow::bail!("Не удалось подготовить вложение")
             }
         }
     }
 }
 impl Campfire {
     pub(super) fn choose_attachments(&mut self, context: &egui::Context) -> anyhow::Result<()> {
+        self.start_attachment_picker(context, || {
+            Ok(rfd::FileDialog::new()
+                .set_title("Выбрать файлы для сообщения")
+                .pick_files()
+                .map(PickedAttachment::Files))
+        })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn paste_room_image(&mut self, context: &egui::Context) -> anyhow::Result<()> {
+        self.start_attachment_picker(context, || {
+            let mut clipboard = arboard::Clipboard::new()?;
+            match clipboard.get_image() {
+                Ok(image) => encode_clipboard_image(image)
+                    .map(|encoded| Some(PickedAttachment::Image(encoded))),
+                Err(arboard::Error::ContentNotAvailable) => Ok(None),
+                Err(error) => Err(error.into()),
+            }
+        })
+    }
+
+    fn start_attachment_picker(
+        &mut self,
+        context: &egui::Context,
+        pick: impl FnOnce() -> anyhow::Result<Option<PickedAttachment>> + Send + 'static,
+    ) -> anyhow::Result<()> {
         let room_id = self
             .room
             .id
@@ -93,11 +127,7 @@ impl Campfire {
             self.chat.channel,
             &handle.commands,
             context.clone(),
-            || {
-                rfd::FileDialog::new()
-                    .set_title("Выбрать файлы для сообщения")
-                    .pick_files()
-            },
+            pick,
         )?;
         Ok(())
     }
@@ -109,24 +139,69 @@ impl Campfire {
             .zip(self.room.handle.as_ref())
             .map(|(room_id, handle)| (room_id, self.chat.channel, &handle.commands));
         match self.attachment_picker.poll(destination) {
-            Ok(Some(paths)) => {
-                if let Some(room_id) = &self.room.id
-                    && let Err(error) = self
-                        .file_drop
-                        .select(paths, (room_id, &self.room.name, self.chat.channel))
-                {
-                    self.status = error;
+            Ok(Some(attachment)) => {
+                if let Some(room_id) = &self.room.id {
+                    let destination =
+                        (room_id.as_str(), self.room.name.as_str(), self.chat.channel);
+                    let result = match attachment {
+                        PickedAttachment::Files(paths) => self.file_drop.select(paths, destination),
+                        #[cfg(windows)]
+                        PickedAttachment::Image(image) => {
+                            self.file_drop.select_clipboard_image(image, destination)
+                        }
+                    };
+                    if let Err(error) = result {
+                        self.status = error;
+                    }
                 }
             }
             Ok(None) => {}
-            Err(error) => self.status = error.into(),
+            Err(error) => self.status = error.to_string(),
         }
     }
+}
+
+#[cfg(windows)]
+fn encode_clipboard_image(image: arboard::ImageData<'_>) -> anyhow::Result<std::sync::Arc<[u8]>> {
+    use image::ImageEncoder;
+    const MAX_PIXELS: usize = 4096 * 4096;
+    let pixels = image
+        .width
+        .checked_mul(image.height)
+        .filter(|pixels| (1..=MAX_PIXELS).contains(pixels))
+        .ok_or_else(|| anyhow::anyhow!("Изображение из буфера превышает 16 мегапикселей"))?;
+    anyhow::ensure!(
+        image.bytes.len() == pixels * 4,
+        "Некорректное изображение из буфера"
+    );
+    let mut encoded = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut encoded).write_image(
+        &image.bytes,
+        image.width as u32,
+        image.height as u32,
+        image::ExtendedColorType::Rgba8,
+    )?;
+    Ok(encoded.into())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+    #[cfg(windows)]
+    #[test]
+    fn clipboard_rgba_round_trips_through_png_without_a_source_file() -> anyhow::Result<()> {
+        let rgba = [1, 2, 3, 255, 8, 5, 3, 150];
+        let encoded = encode_clipboard_image(arboard::ImageData {
+            width: 2,
+            height: 1,
+            bytes: std::borrow::Cow::Borrowed(&rgba),
+        })?;
+        let decoded =
+            image::load_from_memory_with_format(&encoded, image::ImageFormat::Png)?.into_rgba8();
+        assert_eq!(decoded.dimensions(), (2, 1));
+        assert_eq!(decoded.as_raw(), &rgba);
+        Ok(())
+    }
     #[test]
     fn waiting_picker_keeps_polling_free_and_rejects_an_abandoned_destination() {
         let context = egui::Context::default();
@@ -141,7 +216,9 @@ mod tests {
                 context.clone(),
                 move || {
                     waiting.recv_timeout(Duration::from_secs(5)).unwrap();
-                    Some(vec!["C:/synthetic/file.txt".into()])
+                    Ok(Some(PickedAttachment::Files(vec![
+                        "C:/synthetic/file.txt".into(),
+                    ])))
                 },
             )
             .unwrap();
@@ -189,7 +266,7 @@ mod tests {
                 egui::Context::default(),
                 move || {
                     waiting.recv_timeout(Duration::from_secs(5)).unwrap();
-                    None
+                    Ok(None)
                 },
             )
             .unwrap();
@@ -205,10 +282,10 @@ mod tests {
         let (commands, _receiver) = tokio::sync::mpsc::channel(1);
         let mut picker = AttachmentPicker::default();
         for result in [
-            Some(vec![
+            Some(PickedAttachment::Files(vec![
                 PathBuf::from("C:/synthetic/first.txt"),
                 PathBuf::from("C:/synthetic/second.txt"),
-            ]),
+            ])),
             None,
         ] {
             let expected = result.clone();
@@ -218,7 +295,7 @@ mod tests {
                     TextChannel::Games,
                     &commands,
                     egui::Context::default(),
-                    move || result,
+                    move || Ok(result),
                 )
                 .unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);

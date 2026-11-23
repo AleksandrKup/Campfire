@@ -95,6 +95,7 @@ fn run_attachment_fixture(gallery: bool) -> Result<()> {
                     sent = host
                         .commands
                         .blocking_send(Command::OfferFiles {
+                            clipboard_images: Vec::new(),
                             paths: if gallery {
                                 vec![source.clone(), picture.clone()]
                             } else {

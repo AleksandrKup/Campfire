@@ -95,6 +95,15 @@ pub async fn prepare(path: PathBuf, root: PathBuf, registry: Registry) -> Result
             .to_string_lossy()
             .as_ref(),
     );
+    prepare_snapshot(name, tokio::fs::File::open(path), root, registry).await
+}
+
+pub(super) async fn prepare_snapshot(
+    name: String,
+    source: impl std::future::Future<Output = std::io::Result<impl tokio::io::AsyncRead + Unpin>>,
+    root: PathBuf,
+    registry: Registry,
+) -> Result<Attachment> {
     let id = crate::networking::room::random_id();
     let outgoing = root.join("Outgoing");
     tokio::fs::create_dir_all(&outgoing).await?;
@@ -103,7 +112,7 @@ pub async fn prepare(path: PathBuf, root: PathBuf, registry: Registry) -> Result
     let destination = directory.join(native_filename(name.clone()));
     let result = async {
         // Keep a private snapshot: the original can be changed or moved after sending.
-        let mut source = tokio::fs::File::open(path).await?;
+        let mut source = source.await?;
         let mut output = tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)

@@ -319,6 +319,8 @@ impl Campfire {
                         self.save_settings();
                     }
                     Action::Attach => self.choose_attachments(context)?,
+                    #[cfg(windows)]
+                    Action::PasteRoomImage => self.paste_room_image(context)?,
                     Action::Send => self.send_message(),
                     Action::MarkRoomRead(room_id) => self.mark_room_read(&room_id),
                     Action::MarkChannelRead { room_id, channel } => {
