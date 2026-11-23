@@ -530,6 +530,33 @@ fn readable_setting_names_preserve_existing_profile_keys() {
 }
 
 #[test]
+fn screen_bitrate_floor_defaults_to_forty_and_preserves_lower_legacy_manual_caps() {
+    for (profile, floor, ceiling) in [
+        (serde_json::json!({}), 40, None),
+        (serde_json::json!({"screen_mbps": 12}), 40, None),
+        (
+            serde_json::json!({"screen_automatic_bitrate": false, "screen_mbps": 12}),
+            12,
+            Some(12),
+        ),
+        (serde_json::json!({"screen_minimum_mbps": 0}), 0, None),
+        (serde_json::json!({"screen_minimum_mbps": 300}), 100, None),
+        (
+            serde_json::json!({"screen_minimum_mbps": 25, "screen_mbps": 70, "screen_automatic_bitrate": false}),
+            25,
+            Some(70),
+        ),
+    ] {
+        let mut settings: Settings = serde_json::from_value(profile).unwrap();
+        settings.normalize_screen_bitrate();
+        let restored: Settings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert_eq!(restored.screen_minimum_mbps, floor);
+        assert_eq!(restored.screen_bitrate_limit(), ceiling);
+    }
+}
+
+#[test]
 fn manual_screen_bitrate_requires_an_explicit_choice() {
     assert_eq!(Settings::default().screen_bitrate_limit(), None);
     for (profile, expected) in [

@@ -101,6 +101,7 @@ impl Campfire {
                                 configured_megabits_per_second: self
                                     .settings
                                     .screen_bitrate_limit(),
+                                configured_minimum_mbps: self.settings.screen_minimum_mbps,
                             },
                         );
                         self.diagnostic_report = Some(report.save(&self.paths.settings)?);

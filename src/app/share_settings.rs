@@ -208,14 +208,20 @@ impl Campfire {
             {
                 self.settings.screen_automatic_bitrate = Some(automatic);
             }
-            if automatic {
-                interface.small("Битрейт зависит от нагрузки на сеть и числа зрителей.");
-            } else {
+            interface.add(
+                egui::Slider::new(&mut self.settings.screen_minimum_mbps, 0..=100)
+                    .text("Нижний предел, Мбит/с"),
+            );
+            if !automatic {
+                let minimum = self.settings.screen_minimum_mbps.max(5);
+                self.settings.screen_megabits_per_second =
+                    self.settings.screen_megabits_per_second.max(minimum);
                 interface.add(
-                    egui::Slider::new(&mut self.settings.screen_megabits_per_second, 5..=100)
-                        .text("Суммарный лимит, Мбит/с"),
+                    egui::Slider::new(&mut self.settings.screen_megabits_per_second, minimum..=100)
+                        .text("Верхний предел, Мбит/с"),
                 );
             }
+            interface.small("Пределы задают суммарный целевой битрейт видео и делятся между зрителями. Нижний предел 0 отключает минимум. На неподвижном изображении фактический трафик может быть ниже.");
             interface.checkbox(
                 &mut self.settings.share_audio,
                 "Передавать звук демонстрации",
