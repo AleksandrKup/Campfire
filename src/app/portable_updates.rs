@@ -11,6 +11,8 @@ pub(super) struct PortableUpdateJob {
     startup_checked: bool,
     #[cfg(windows)]
     github_result: GithubStatus,
+    #[cfg(windows)]
+    automatic_package: Option<std::path::PathBuf>,
 }
 
 #[cfg(windows)]
@@ -19,13 +21,17 @@ enum GithubStatus {
     #[default]
     Unchecked,
     Current,
-    Available(portable_update::GithubRelease),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum UpdateOutcome {
     #[cfg(windows)]
-    Github(Option<portable_update::GithubRelease>),
+    GithubPrepared {
+        manifest: std::path::PathBuf,
+        automatic: bool,
+    },
+    #[cfg(windows)]
+    GithubCurrent,
     Cancelled,
     PublisherSaved,
     InstallerStarted,
@@ -80,13 +86,21 @@ impl PortableUpdateJob {
 
 impl Campfire {
     #[cfg(windows)]
-    fn check_github_update(&mut self) {
+    fn prepare_github_update(&mut self, automatic: bool) {
         let data = self.paths.root.clone();
+        self.portable_update_job.automatic_package = None;
         self.portable_update_job.github_result = GithubStatus::Unchecked;
         if let Err(error) = self
             .portable_update_job
             .start(self.context.clone(), move || {
-                portable_update::check_latest(&data).map(UpdateOutcome::Github)
+                let Some(release) = portable_update::check_latest(&data, automatic)? else {
+                    return Ok(UpdateOutcome::GithubCurrent);
+                };
+                let manifest = portable_update::download(&data, &release)?;
+                Ok(UpdateOutcome::GithubPrepared {
+                    manifest,
+                    automatic,
+                })
             })
         {
             self.portable_update_job.error = Some(error.to_string());
@@ -99,42 +113,26 @@ impl Campfire {
         if interface
             .checkbox(
                 &mut self.settings.check_github_updates_at_startup,
-                "Проверять обновления при запуске в режиме «Интернет»",
+                "Автоматически обновлять при запуске в режиме «Интернет»",
             )
             .changed()
         {
             self.save_settings();
         }
         if interface
-            .add_enabled(!busy, egui::Button::new("Проверить на GitHub"))
+            .add_enabled(!busy, egui::Button::new("Обновить и перезапустить"))
             .clicked()
         {
-            self.check_github_update();
+            self.prepare_github_update(false);
         }
         match &self.portable_update_job.github_result {
-            GithubStatus::Available(selected) => {
-                let label = format!("Скачать и установить выпуск №{}", selected.release.sequence);
-                if interface
-                    .add_enabled(!busy, egui::Button::new(label))
-                    .clicked()
-                {
-                    let data = self.paths.root.clone();
-                    let selected = selected.clone();
-                    if let Err(error) =
-                        self.portable_update_job
-                            .start(interface.ctx().clone(), move || {
-                                let manifest = portable_update::download(&data, &selected)?;
-                                confirm_update(&data, &manifest)
-                            })
-                    {
-                        self.portable_update_job.error = Some(error.to_string());
-                    }
-                }
-            }
             GithubStatus::Current => {
                 interface.label("Установлен последний выпуск");
             }
             GithubStatus::Unchecked => {}
+        }
+        if self.portable_update_job.automatic_package.is_some() {
+            interface.label("Обновление скачано. Campfire перезапустится после звонка, трансляции или загрузки файлов.");
         }
         interface.separator();
     }
@@ -148,7 +146,7 @@ impl Campfire {
             let button = if pinned {
                 interface
                     .label("Выберите подписанный манифест из папки рядом с новым Campfire.exe.");
-                "Выбрать обновление"
+                "Выбрать пакет и перезапустить"
             } else {
                 interface
                     .label("Для установки локального пакета добавьте открытый ключ его издателя.");
@@ -186,26 +184,28 @@ impl Campfire {
     }
 
     pub(super) fn poll_portable_update(&mut self) {
-        #[cfg(windows)]
+        #[cfg(all(windows, not(test)))]
         if self.portable_update_job.take_startup_check(
             self.settings.check_github_updates_at_startup,
             self.active_network_mode,
         ) {
-            self.check_github_update();
+            self.prepare_github_update(true);
         }
         match self.portable_update_job.poll() {
             #[cfg(windows)]
-            Some(Ok(UpdateOutcome::Github(available))) => {
-                if let Some(selected) = &available {
-                    self.status = format!(
-                        "Доступен выпуск №{} · Настройки → Обновления",
-                        selected.release.sequence
-                    );
+            Some(Ok(UpdateOutcome::GithubCurrent)) => {
+                self.portable_update_job.github_result = GithubStatus::Current;
+            }
+            #[cfg(windows)]
+            Some(Ok(UpdateOutcome::GithubPrepared {
+                manifest,
+                automatic,
+            })) => {
+                if automatic {
+                    self.portable_update_job.automatic_package = Some(manifest);
+                } else {
+                    self.install_github_update(&manifest);
                 }
-                self.portable_update_job.github_result = match available {
-                    Some(release) => GithubStatus::Available(release),
-                    None => GithubStatus::Current,
-                };
             }
             Some(Ok(UpdateOutcome::PublisherSaved)) => {
                 self.status = "Ключ издателя сохранён".into();
@@ -216,6 +216,36 @@ impl Campfire {
             }
             Some(Err(error)) => self.portable_update_job.error = Some(format!("{error:#}")),
             Some(Ok(UpdateOutcome::Cancelled)) | None => {}
+        }
+        #[cfg(windows)]
+        if self.settings.check_github_updates_at_startup
+            && self.active_network_mode == crate::networking::mode::NetworkMode::Internet
+            && self.portable_update_job.pending.is_none()
+            && !self.exiting
+            && !self.call.busy_for_incoming(false)
+            && self.call.pending_voice_channel.is_none()
+            && self.sharing.is_none()
+            && self.pending_share.is_none()
+            && self.players.is_empty()
+            && !self
+                .chat
+                .downloads
+                .values()
+                .any(|progress| progress.snapshot().phase.active())
+            && let Some(manifest) = self.portable_update_job.automatic_package.take()
+        {
+            self.install_github_update(&manifest);
+        }
+    }
+
+    #[cfg(windows)]
+    fn install_github_update(&mut self, manifest: &Path) {
+        match install_update(&self.paths.root, manifest) {
+            Ok(_) => {
+                self.exiting = true;
+                self.context.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(error) => self.portable_update_job.error = Some(format!("{error:#}")),
         }
     }
 }
@@ -238,22 +268,11 @@ fn choose_portable_update(data: &Path) -> anyhow::Result<UpdateOutcome> {
     else {
         return Ok(UpdateOutcome::Cancelled);
     };
-    confirm_update(data, &manifest)
+    install_update(data, &manifest)
 }
 
-fn confirm_update(data: &Path, manifest: &Path) -> anyhow::Result<UpdateOutcome> {
+fn install_update(data: &Path, manifest: &Path) -> anyhow::Result<UpdateOutcome> {
     let release = portable_update::checked_release(data, manifest)?;
-    let response = rfd::MessageDialog::new()
-        .set_title("Обновление Campfire")
-        .set_description(format!(
-            "Подпись выпуска №{} проверена. Campfire закроется для установки.",
-            release.sequence
-        ))
-        .set_buttons(rfd::MessageButtons::OkCancel)
-        .show();
-    if response != rfd::MessageDialogResult::Ok {
-        return Ok(UpdateOutcome::Cancelled);
-    }
     portable_update::launch_installer(data, manifest, &release)?;
     Ok(UpdateOutcome::InstallerStarted)
 }

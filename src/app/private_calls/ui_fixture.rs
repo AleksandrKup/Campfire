@@ -70,6 +70,70 @@ impl Fixture {
                 && restored.value.rooms[0].id == public.room_id(),
             "Private call was restored as a saved room"
         );
+        let public_id = public.room_id();
+        self.application
+            .settings
+            .favorite_rooms
+            .insert(public_id.clone());
+        self.application.room.connecting_id = Some(public_id.clone());
+        self.application
+            .actions
+            .push(Action::RemoveSavedRoom(public_id));
+        self.application.apply_actions(context);
+        let restored = load_settings(&self.application.paths.settings)?;
+        ensure!(
+            self.application.room.connecting_id.is_none()
+                && restored.value.last_invite.is_empty()
+                && restored.value.rooms.is_empty()
+                && restored.value.favorite_rooms.is_empty(),
+            "Removed room remained saved or kept connecting"
+        );
+
+        self.application.settings.approve_room_invites_automatically = true;
+        self.application.room.handle = Some(room::start(
+            self.application.paths.settings.clone(),
+            "Проверка входа по ссылке".into(),
+            None,
+            true,
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.application.room.invite_output.is_empty() {
+            self.application.poll_events(context);
+            ensure!(Instant::now() < deadline, "Public fixture did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let invitation = Invite::parse(&self.application.room.invite_output)?;
+        let public_id = invitation.room_id();
+        let guest_directory = self.application.paths.settings.join(room::random_id());
+        std::fs::create_dir_all(&guest_directory)?;
+        let guest = room::start(guest_directory, "Гость".into(), Some(invitation), true);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut guest_status = String::new();
+        while self.application.room.members.len() < 2 {
+            self.application.poll_events(context);
+            while let Ok(event) = guest.events.try_recv() {
+                if let Event::Status(status) = event {
+                    guest_status = status;
+                }
+            }
+            ensure!(
+                self.application.room.admission_requests.is_empty(),
+                "Unexpected manual approval"
+            );
+            ensure!(
+                Instant::now() < deadline,
+                "Invite was not automatically admitted: {guest_status}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.application
+            .actions
+            .push(Action::RemoveSavedRoom(public_id));
+        self.application.apply_actions(context);
+        ensure!(
+            self.application.room.handle.is_none() && self.application.settings.rooms.is_empty(),
+            "Removing an active room left the connection or saved entry in place"
+        );
         Ok(())
     }
 }

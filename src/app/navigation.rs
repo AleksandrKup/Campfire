@@ -136,6 +136,11 @@ impl Campfire {
                                 .push(Action::ToggleFavoriteRoom(room.id.into()));
                             interface.close();
                         }
+                        if interface.button("Убрать комнату из списка").clicked()
+                        {
+                            self.actions.push(Action::RemoveSavedRoom(room.id.into()));
+                            interface.close();
+                        }
                     });
                     let tooltip = if unread > 0 {
                         format!("{} · непрочитанных: {unread}", room.name)
@@ -469,13 +474,28 @@ impl Campfire {
                     self.room_entry = RoomEntry::Create;
                     interface.close();
                 }
-                if self.room.handle.is_some()
-                    && interface
-                        .button(RichText::new("Выйти из комнаты").color(danger_color()))
+                if self.room.handle.is_some() {
+                    let saved_room = self
+                        .room
+                        .id
+                        .as_ref()
+                        .filter(|id| self.settings.rooms.iter().any(|room| &room.id == *id));
+                    let label = if saved_room.is_some() {
+                        "Выйти и убрать из списка"
+                    } else {
+                        "Выйти из комнаты"
+                    };
+                    if interface
+                        .button(RichText::new(label).color(danger_color()))
                         .clicked()
-                {
-                    self.actions.push(Action::LeaveRoom);
-                    interface.close();
+                    {
+                        self.actions.push(
+                            saved_room
+                                .cloned()
+                                .map_or(Action::LeaveRoom, Action::RemoveSavedRoom),
+                        );
+                        interface.close();
+                    }
                 }
             },
         );

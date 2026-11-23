@@ -387,6 +387,7 @@ fn run_admission_fixture(require_new_invitation: bool) -> anyhow::Result<()> {
     let mut loaded = load_settings(&paths.settings)?;
     loaded.value.last_invite.clear();
     loaded.value.close_to_tray = false;
+    loaded.value.approve_room_invites_automatically = false;
     let preferences = crate::ui::window_preferences::WindowPreferences::load(&paths.settings)?;
     let options = eframe::NativeOptions {
         persist_window: false,

@@ -127,6 +127,7 @@ impl Campfire {
                             self.connect(Some(invite), None);
                         }
                     }
+                    Action::RemoveSavedRoom(room_id) => self.remove_saved_room(&room_id),
                     Action::PrepareOrganizerInvitation => {
                         self.room
                             .handle

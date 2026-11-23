@@ -103,10 +103,16 @@ impl Campfire {
             {
                 self.actions.push(Action::ToggleOwnStream);
             }
-            if controls::icon_button(interface, Icon::Hangup, true, "Отключиться от звонка")
-                .clicked()
+            if self.call.in_voice || sharing_or_preparing {
+                if controls::icon_button(interface, Icon::Hangup, true, "Отключиться от звонка")
+                    .clicked()
+                {
+                    self.actions.push(Action::EndCall);
+                }
+            } else if self.room.handle.is_some()
+                && interface.button("Подключиться к голосовой").clicked()
             {
-                self.actions.push(Action::EndCall);
+                self.actions.push(Action::JoinVoice);
             }
             interface.separator();
             if interface
@@ -179,12 +185,6 @@ impl Campfire {
                         })
                         .size(21.0),
                     );
-                    if !self.call.in_voice
-                        && self.room.handle.is_some()
-                        && interface.button("Подключиться к голосовой").clicked()
-                    {
-                        self.actions.push(Action::JoinVoice);
-                    }
                     interface.label(
                         RichText::new("Можно общаться, играть и показывать экран друзьям")
                             .color(muted_text_color()),
