@@ -100,6 +100,7 @@ impl VoiceInbox {
             voice.voice_playback = Some(VoicePlayback {
                 buffer: Default::default(),
                 decoder,
+                history: Default::default(),
             });
         }
         if let Some(playback) = &mut voice.voice_playback {

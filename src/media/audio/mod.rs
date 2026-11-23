@@ -18,6 +18,7 @@ mod playback;
 #[cfg(all(test, windows))]
 mod resource_soak;
 mod voice_inbox;
+mod voice_output;
 mod voice_resampler;
 pub(crate) use packet_sender::AudioPacketSender;
 #[cfg(test)]

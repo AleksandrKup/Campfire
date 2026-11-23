@@ -1,3 +1,4 @@
+use super::voice_output::VoiceOutputRate;
 use crate::media::voice_codec::{
     self, FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET, SAMPLE_RATE as VOICE_SAMPLE_RATE,
 };
@@ -84,7 +85,7 @@ fn notification_mute_preserves_voice_and_screen_output() {
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
         deafened: Arc::new(AtomicBool::new(false)),
-        output_rate: VOICE_SAMPLE_RATE,
+        output_rate: VoiceOutputRate::new(VOICE_SAMPLE_RATE),
         channels: 2,
         echo_render: None,
     };
@@ -130,6 +131,7 @@ fn output_mixer_drains_voice_buffer_in_order_and_mute_clears_it() {
             voice_playback: Some(VoicePlayback {
                 buffer,
                 decoder: voice_codec::VoiceDecoder::new().unwrap(),
+                history: Default::default(),
             }),
             ..Default::default()
         },
@@ -141,7 +143,7 @@ fn output_mixer_drains_voice_buffer_in_order_and_mute_clears_it() {
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
         deafened: Arc::new(AtomicBool::new(false)),
-        output_rate: VOICE_SAMPLE_RATE,
+        output_rate: VoiceOutputRate::new(VOICE_SAMPLE_RATE),
         channels: 2,
         echo_render: None,
     };
@@ -301,7 +303,7 @@ fn friends_can_be_amplified_independently_and_muted_immediately() {
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
         deafened: Arc::new(AtomicBool::new(false)),
-        output_rate: VOICE_SAMPLE_RATE,
+        output_rate: VoiceOutputRate::new(VOICE_SAMPLE_RATE),
         channels: 2,
         echo_render: None,
     };
@@ -427,7 +429,7 @@ fn stream_volume_is_independent_of_voice() {
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
         deafened: deafened.clone(),
-        output_rate: 16_000,
+        output_rate: VoiceOutputRate::new(16_000),
         channels: 2,
         echo_render: None,
     };
@@ -469,7 +471,7 @@ fn a_loud_friend_at_two_hundred_percent_is_limited_after_mixing() {
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
         deafened: Arc::new(AtomicBool::new(false)),
-        output_rate: rate,
+        output_rate: VoiceOutputRate::new(rate),
         channels: 2,
         echo_render: None,
     };
