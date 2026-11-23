@@ -1,15 +1,17 @@
 use super::{Attachment, Registry};
 use anyhow::{Result, ensure};
-use std::{collections::HashSet, path::PathBuf};
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
 /// Publish all snapshots together. A failed source never sends a partial message.
 pub(crate) async fn prepare_batch(
     paths: Vec<PathBuf>,
+    clipboard_images: Vec<Arc<[u8]>>,
     root: PathBuf,
     registry: Registry,
 ) -> Result<Vec<Attachment>> {
+    let count = paths.len() + clipboard_images.len();
     ensure!(
-        !paths.is_empty() && paths.len() <= crate::chat::attachments::MAX_ATTACHMENTS,
+        (1..=crate::chat::attachments::MAX_ATTACHMENTS).contains(&count),
         "Выберите от 1 до {} файлов",
         crate::chat::attachments::MAX_ATTACHMENTS
     );
@@ -20,8 +22,26 @@ pub(crate) async fn prepare_batch(
     );
     let staged = Registry::default();
     let mut attachments = Vec::new();
-    for path in paths {
-        match super::prepare(path, root.clone(), staged.clone()).await {
+    enum Source {
+        File(PathBuf),
+        Image(Arc<[u8]>),
+    }
+    let paths = paths.into_iter().map(Source::File);
+    let images = clipboard_images.into_iter().map(Source::Image);
+    for source in paths.chain(images) {
+        let prepared = match source {
+            Source::File(path) => super::prepare(path, root.clone(), staged.clone()).await,
+            Source::Image(image) => {
+                super::local::prepare_snapshot(
+                    "Изображение.png".into(),
+                    std::future::ready(Ok(image.as_ref())),
+                    root.clone(),
+                    staged.clone(),
+                )
+                .await
+            }
+        };
+        match prepared {
             Ok(attachment) => attachments.push(attachment),
             Err(error) => {
                 // Only fresh random IDs returned by our own prepare belong to
@@ -65,6 +85,7 @@ mod tests {
             .unwrap();
         let result = prepare_batch(
             vec![source.clone(), root.join("missing")],
+            Vec::new(),
             root.clone(),
             registry.clone(),
         )
@@ -91,10 +112,19 @@ mod tests {
         super::super::restore(&root, &restored).await.unwrap();
         assert_eq!(restored.read().await.len(), 1);
         assert!(
-            prepare_batch(vec![source.clone(), source], root.clone(), registry.clone())
+            prepare_batch(
+                vec![source.clone(), source],
+                Vec::new(),
+                root.clone(),
+                registry.clone()
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            prepare_batch(Vec::new(), Vec::new(), root, registry)
                 .await
                 .is_err()
         );
-        assert!(prepare_batch(Vec::new(), root, registry).await.is_err());
     }
 }

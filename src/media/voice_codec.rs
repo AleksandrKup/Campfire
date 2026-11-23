@@ -5,7 +5,7 @@ use std::time::Duration;
 pub const SAMPLE_RATE: u32 = 16_000;
 pub const FRAME_DURATION: Duration = Duration::from_millis(20);
 pub const FRAME_SAMPLES: usize = (SAMPLE_RATE / 50) as usize;
-const TARGET_BITRATE: i32 = 24_000;
+const TARGET_BITRATE: i32 = 32_000;
 const CODEC_SAMPLE_RATE: SampleRate = SampleRate::Hz16000;
 const MAGIC: &[u8; 4] = b"CFO1";
 const HEADER_BYTES: usize = 20;

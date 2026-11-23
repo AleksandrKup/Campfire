@@ -6,11 +6,11 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::{
         Input::KeyboardAndMouse::{
-            HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
-            UnregisterHotKey,
+            GetKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+            RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_MENU, VK_V,
         },
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-        WindowsAndMessaging::WM_HOTKEY,
+        WindowsAndMessaging::{WM_HOTKEY, WM_KEYDOWN},
     },
 };
 
@@ -21,6 +21,7 @@ struct State {
     active: Cell<[Option<Binding>; ACTION_COUNT]>,
     sender: mpsc::Sender<Action>,
     context: eframe::egui::Context,
+    paste_pressed: Cell<bool>,
 }
 
 pub(crate) struct Registration {
@@ -72,6 +73,7 @@ impl Registration {
             active: Cell::new([None; ACTION_COUNT]),
             sender,
             context: context.clone(),
+            paste_pressed: Cell::new(false),
         });
         let reference = (&*state as *const State) as usize;
         anyhow::ensure!(
@@ -152,6 +154,9 @@ impl Registration {
         });
         self.receiver.try_iter().collect()
     }
+    pub(crate) fn take_paste_press(&self) -> bool {
+        self.state.paste_pressed.replace(false)
+    }
 }
 impl Drop for Registration {
     fn drop(&mut self) {
@@ -183,6 +188,17 @@ unsafe extern "system" fn callback(
     reference: usize,
 ) -> LRESULT {
     let state = unsafe { &*(reference as *const State) };
+    if message == WM_KEYDOWN
+        && word.0 == usize::from(VK_V.0)
+        && parameter.0 & (1 << 30) == 0
+        && unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0
+        && unsafe { GetKeyState(i32::from(VK_MENU.0)) } >= 0
+    {
+        // egui-winit only emits a paste event when clipboard text exists.
+        // Keep the native text path intact and let the focused composer handle images.
+        state.paste_pressed.set(true);
+        state.context.request_repaint();
+    }
     if message == WM_HOTKEY
         && let Some(index) = word
             .0

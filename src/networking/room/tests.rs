@@ -37,6 +37,7 @@ pub(super) fn join_fixture_voice(handles: &[&RoomHandle]) {
 #[test]
 fn real_quic_delivers_one_message_with_all_files_and_downloads_each_snapshot() {
     use crate::chat::channels::TextChannel;
+    use image::ImageEncoder;
     let root = crate::storage::DataPaths::initialize()
         .unwrap()
         .settings
@@ -67,15 +68,21 @@ fn real_quic_delivers_one_message_with_all_files_and_downloads_each_snapshot() {
         root.join("second/Одинаковое.txt"),
         root.join("empty.bin"),
     ];
-    let payloads = [vec![42_u8; 32768], b"other contents".to_vec(), Vec::new()];
+    let mut payloads = vec![vec![42_u8; 32768], b"other contents".to_vec(), Vec::new()];
     for (path, bytes) in paths.iter().zip(&payloads) {
         std::fs::write(path, bytes).unwrap();
     }
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&[40, 70, 90, 255], 1, 1, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    payloads.push(png.clone());
     host.commands
         .blocking_send(Command::OfferFiles {
+            clipboard_images: vec![png.into()],
             paths: paths.clone(),
             channel: TextChannel::Media,
-            text: "Три файла вместе".into(),
+            text: "Файлы и изображение вместе".into(),
         })
         .unwrap();
     host.commands
@@ -88,11 +95,12 @@ fn real_quic_delivers_one_message_with_all_files_and_downloads_each_snapshot() {
         unreachable!()
     };
     assert_eq!(message.channel, TextChannel::Media);
-    assert_eq!(message.text, "Три файла вместе");
+    assert_eq!(message.text, "Файлы и изображение вместе");
     assert_eq!(message.author, host_id);
-    assert_eq!(message.files().count(), 3);
+    assert_eq!(message.files().count(), 4);
     assert!(message.valid_files());
     assert_eq!(message.attachments[0].name, message.attachments[1].name);
+    assert!(message.attachments[3].name.ends_with(".png"));
     // Later source changes cannot alter an already offered snapshot.
     std::fs::write(&paths[0], b"changed original").unwrap();
     for (attachment, expected) in message.files().zip(&payloads) {
@@ -274,6 +282,7 @@ fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected_channel() 
     std::fs::write(&source, vec![42_u8; 32_768]).unwrap();
     host.commands
         .blocking_send(Command::OfferFiles {
+            clipboard_images: Vec::new(),
             paths: vec![source],
             text: String::new(),
             channel: TextChannel::Media,

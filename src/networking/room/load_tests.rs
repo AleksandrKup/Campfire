@@ -193,6 +193,7 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
     handles[0]
         .commands
         .blocking_send(Command::OfferFiles {
+            clipboard_images: Vec::new(),
             paths: vec![original.clone()],
             text: String::new(),
             channel: Default::default(),

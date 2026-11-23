@@ -274,6 +274,15 @@ impl Campfire {
                                     })
                                     .inner;
                             let response = editor.response.clone();
+                            #[cfg(windows)]
+                            if room_ready
+                                && response.has_focus()
+                                && interface.input(|input| input.events.iter().any(|event| matches!(
+                                    event, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.alt
+                                )))
+                            {
+                                self.actions.push(Action::PasteRoomImage);
+                            }
                             if response.changed() {
                                 self.remember_draft();
                             }

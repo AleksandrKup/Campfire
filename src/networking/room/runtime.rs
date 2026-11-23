@@ -591,7 +591,7 @@ pub(super) async fn run_room_service(
                     }
                     let _ = events.send(Event::Reaction { actor: own_id.clone(), change });
                 }
-                Some(Command::OfferFiles { paths, channel, text }) => {
+                Some(Command::OfferFiles { paths, clipboard_images, channel, text }) => {
                     if text.len() > MAX_CHAT_MESSAGE_BYTES {
                         let _ = events.send(Event::Status("Сообщение слишком длинное".into()));
                         continue;
@@ -601,7 +601,7 @@ pub(super) async fn run_room_service(
                     let sender = internal.clone();
                     let events = events.clone();
                     tokio::spawn(async move {
-                        match crate::networking::files::prepare_batch(paths, root, registry).await {
+                        match crate::networking::files::prepare_batch(paths, clipboard_images, root, registry).await {
                             Ok(attachments) => {
                                 let _ = sender.send(InternalRoomEvent::PreparedFiles { attachments, channel, text }).await;
                             }

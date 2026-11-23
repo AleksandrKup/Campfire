@@ -5,6 +5,31 @@ use eframe::egui::{self, Color32, Vec2};
 use std::time::{Duration, Instant};
 
 impl eframe::App for Campfire {
+    #[cfg(windows)]
+    fn raw_input_hook(&mut self, _context: &egui::Context, input: &mut egui::RawInput) {
+        if self
+            .global_shortcuts
+            .as_ref()
+            .is_ok_and(|registration| registration.take_paste_press())
+            && !input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Paste(_)))
+        {
+            input.events.push(egui::Event::Key {
+                key: egui::Key::V,
+                physical_key: Some(egui::Key::V),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    ..Default::default()
+                },
+            });
+        }
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         // Main panels paint their own background; transparent child viewports
         // need an empty surface so the overlay opacity stays meaningful.

@@ -379,6 +379,7 @@ fn run_child(
         if matches!(round, 1 | 2) && state.members.len() == 2 && state.voice_members == 2 {
             if sent_round != round {
                 handle.commands.blocking_send(Command::OfferFiles {
+                    clipboard_images: Vec::new(),
                     paths: vec![local_file.clone()],
                     channel: crate::chat::channels::TextChannel::General,
                     text: format!("{role}/{round}"),

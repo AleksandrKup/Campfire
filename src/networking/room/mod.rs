@@ -102,6 +102,7 @@ pub enum Command {
     },
     OfferFiles {
         paths: Vec<PathBuf>,
+        clipboard_images: Vec<std::sync::Arc<[u8]>>,
         channel: crate::chat::channels::TextChannel,
         text: String,
     },
