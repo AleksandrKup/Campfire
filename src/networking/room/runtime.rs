@@ -1013,9 +1013,12 @@ pub(super) async fn run_room_service(
                         continue;
                     }
                     // Queue bootstrap routes before snapshots can fill this new control queue.
-                    let mut initial_roster = room_members(&own, &peers);
-                    initial_roster.retain(|entry| entry.address.id != member.address.id);
-                    initial_roster.push(member.clone());
+                    let initial_roster = super::connections::discovery_roster(
+                        std::iter::once(&own)
+                            .chain(peers.values().map(|(entry, _, _)| entry))
+                            .filter(|entry| entry.address.id != member.address.id)
+                            .chain(std::iter::once(&member)),
+                    );
                     if sender.try_send(RoomMessage::Roster(initial_roster)).is_err() {
                         connection.close(0u32.into(), b"bootstrap cancelled");
                         continue;

@@ -255,6 +255,45 @@ fn fresh_roster_routes_shorten_backoff_without_retrying_an_unchanged_address() {
 }
 
 #[test]
+fn discovery_roster_fits_the_control_frame_with_fifty_active_voice_listeners() {
+    use crate::networking::room::{Member, Presence, VoiceLinkSample, protocol::RoomMessage};
+    let addresses: Vec<_> = (0..50).map(|_| route()).collect();
+    let members: Vec<_> = addresses
+        .iter()
+        .map(|address| Member {
+            address: address.clone(),
+            name: "Active listener".into(),
+            structured_calls: true,
+            presence: Presence {
+                voice: true,
+                media_sample_id: Some(1),
+                voice_link_samples: addresses
+                    .iter()
+                    .filter(|speaker| speaker.id != address.id)
+                    .map(|speaker| VoiceLinkSample {
+                        speaker: speaker.id,
+                        playout: Default::default(),
+                        rtt_ms: Some(10),
+                    })
+                    .collect(),
+                ..Presence::default()
+            },
+            contact: None,
+        })
+        .collect();
+    let encode = |roster| serde_json::to_vec(&RoomMessage::Roster(roster)).unwrap();
+    assert!(encode(members.clone()).len() > super::super::MAX_CONTROL_PACKET_BYTES);
+    let compact = super::super::connections::discovery_roster(&members);
+    assert!(encode(compact.clone()).len() < super::super::MAX_CONTROL_PACKET_BYTES);
+    assert!(compact.iter().map(|member| &member.address).eq(&addresses));
+    assert!(
+        compact
+            .iter()
+            .all(|member| member.presence.voice_link_samples.is_empty())
+    );
+}
+
+#[test]
 fn stale_and_oversized_caches_are_bounded_and_do_not_replace_future_data() {
     let fixture = Fixture::new();
     let mut directory = fixture.directory();

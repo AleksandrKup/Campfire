@@ -16,12 +16,29 @@ pub(super) use pending::{AttemptId, PendingConnections};
 pub(super) struct Handshake {
     pub(super) member: Member,
 }
+
+pub(super) fn discovery_roster<'a>(members: impl IntoIterator<Item = &'a Member>) -> Vec<Member> {
+    members
+        .into_iter()
+        .map(|member| Member {
+            address: member.address.clone(),
+            name: member.name.clone(),
+            structured_calls: member.structured_calls,
+            presence: Default::default(),
+            contact: None,
+        })
+        .collect()
+}
+
 pub(super) fn broadcast_roster(
     peers: &BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)>,
     members: &[Member],
 ) {
+    // Discovery only uses endpoint addresses. Live reports already travel
+    // directly from their authors and can outgrow the roster frame in a mesh.
+    let routes = discovery_roster(members);
     for (_, _, sender) in peers.values() {
-        let _ = sender.try_send(RoomMessage::Roster(members.to_vec()));
+        let _ = sender.try_send(RoomMessage::Roster(routes.clone()));
     }
 }
 fn connect_to_member(
