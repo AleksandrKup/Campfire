@@ -1,3 +1,4 @@
+#[cfg(test)]
 mod address_lookup;
 pub(crate) mod binding;
 #[cfg(test)]

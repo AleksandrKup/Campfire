@@ -11,28 +11,18 @@ pub(crate) enum NetworkMode {
     LocalNetwork,
 }
 
-impl NetworkMode {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Internet => "Интернет: прямое соединение и relay",
-            Self::LocalNetwork => "Локальная сеть / VPN: только прямое соединение",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EndpointMode {
+    #[cfg(test)]
     Internet,
     LocalNetwork,
     Loopback,
 }
 
 impl From<NetworkMode> for EndpointMode {
-    fn from(mode: NetworkMode) -> Self {
-        match mode {
-            NetworkMode::Internet => Self::Internet,
-            NetworkMode::LocalNetwork => Self::LocalNetwork,
-        }
+    fn from(_: NetworkMode) -> Self {
+        // Both stored settings predate direct-only room and contact transport.
+        Self::LocalNetwork
     }
 }
 
@@ -42,12 +32,13 @@ impl From<bool> for EndpointMode {
         if loopback {
             Self::Loopback
         } else {
-            Self::Internet
+            Self::LocalNetwork
         }
     }
 }
 
 impl EndpointMode {
+    #[cfg(test)]
     pub(crate) fn uses_external_services(self) -> bool {
         self == Self::Internet
     }
@@ -58,6 +49,7 @@ impl EndpointMode {
 
     pub(crate) fn builder(self) -> Result<iroh::endpoint::Builder> {
         match self {
+            #[cfg(test)]
             Self::Internet => {
                 use super::address_lookup::BoundedLookupBuilder;
                 use iroh::address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver};
@@ -79,6 +71,8 @@ impl EndpointMode {
             }
             Self::LocalNetwork => Ok(Endpoint::builder(presets::Minimal)
                 .clear_address_lookup()
+                .net_report_config(iroh::endpoint::NetReportConfig::minimal())
+                .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
                 .relay_mode(RelayMode::Disabled)),
             Self::Loopback => super::room::loopback_endpoint_builder(),
         }
@@ -92,12 +86,15 @@ mod tests {
     #[tokio::test]
     async fn direct_mode_has_no_external_lookup_or_relay_and_can_connect_by_ip() -> Result<()> {
         const PROTOCOL: &[u8] = b"campfire/direct-mode-test";
-        let first = EndpointMode::LocalNetwork
+        let first = EndpointMode::from(NetworkMode::Internet)
             .builder()?
             .alpns(vec![PROTOCOL.to_vec()])
             .bind()
             .await?;
-        let second = EndpointMode::LocalNetwork.builder()?.bind().await?;
+        let second = EndpointMode::from(NetworkMode::LocalNetwork)
+            .builder()?
+            .bind()
+            .await?;
         assert!(first.address_lookup()?.is_empty());
         assert!(second.address_lookup()?.is_empty());
         assert_eq!(first.addr().relay_urls().count(), 0);

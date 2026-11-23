@@ -5,29 +5,6 @@ use std::{
     sync::OnceLock,
 };
 
-pub(crate) const RELAY_ERROR: &str =
-    "Relay недоступен через выбранный адаптер. Проверьте подключение.";
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct TransportStatus {
-    pub(crate) public_quic: Option<bool>,
-    pub(crate) relay_connected: bool,
-}
-
-impl TransportStatus {
-    pub(crate) fn check(endpoint: &iroh::Endpoint) -> Self {
-        use iroh::Watcher as _;
-        Self {
-            public_quic: endpoint.net_report().get().map(|report| report.has_udp()),
-            relay_connected: endpoint
-                .home_relay_status()
-                .get()
-                .iter()
-                .any(iroh::endpoint::RelayStatus::is_connected),
-        }
-    }
-}
-
 pub(crate) struct PhysicalInterface {
     #[cfg(windows)]
     index: NonZeroU32,
@@ -44,11 +21,7 @@ pub(crate) fn configure(selected: Option<&AdapterChoice>) {
     noq_udp::outbound_interface::configure(
         interface
             .as_ref()
-            .map(|adapter| noq_udp::outbound_interface::Interface {
-                index: adapter.index,
-                ipv4: adapter.ipv4,
-                ipv6: adapter.ipv6,
-            })
+            .map(|adapter| adapter.index)
             .map_err(Clone::clone),
     );
     #[cfg(not(windows))]
@@ -266,10 +239,10 @@ fn old_settings_keep_vpn_bypass_enabled_but_require_manual_choice() -> anyhow::R
 #[cfg(all(test, windows))]
 #[tokio::test]
 #[ignore = "Sets a process-wide invalid physical adapter policy; run this test alone"]
-async fn unavailable_physical_adapter_blocks_quic_and_relay() -> anyhow::Result<()> {
+async fn unavailable_physical_adapter_blocks_direct_quic() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
-    use iroh::{Endpoint, SecretKey, endpoint::presets};
-    use std::{net::UdpSocket, path::Path, time::Duration};
+    use iroh::SecretKey;
+    use std::{net::UdpSocket, path::Path};
 
     let missing = AdapterChoice {
         id: "missing".into(),
@@ -280,7 +253,7 @@ async fn unavailable_physical_adapter_blocks_quic_and_relay() -> anyhow::Result<
         Path::new("."),
         SecretKey::generate(),
         b"campfire/adapter-unavailable-test",
-        super::mode::EndpointMode::Internet,
+        super::mode::EndpointMode::LocalNetwork,
         super::binding::ServiceKind::Contacts,
     )
     .await;
@@ -293,22 +266,5 @@ async fn unavailable_physical_adapter_blocks_quic_and_relay() -> anyhow::Result<
     );
     let ordinary_udp = UdpSocket::bind("127.0.0.1:0")?;
     ensure!(noq_udp::UdpSocketState::new((&ordinary_udp).into()).is_err());
-    ensure!(noq_udp::outbound_interface::source_address(true).is_err());
-
-    // Verify that the actual relay client cannot connect even when the endpoint
-    // has no direct sockets and would otherwise use the default Windows route.
-    let relay_only = Endpoint::builder(presets::N0)
-        .clear_address_lookup()
-        .clear_ip_transports()
-        .bind()
-        .await?;
-    let relay_blocked = tokio::time::timeout(Duration::from_secs(8), relay_only.online())
-        .await
-        .is_err();
-    relay_only.close().await;
-    ensure!(
-        relay_blocked,
-        "Relay used the default Windows route with the physical adapter unavailable"
-    );
     Ok(())
 }

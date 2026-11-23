@@ -81,9 +81,6 @@ impl Campfire {
                         handle.publish_contact(address);
                     }
                 }
-                crate::networking::contacts::Event::VpnTransportStatus(status) => {
-                    self.vpn_transport_status = Some(status);
-                }
                 crate::networking::contacts::Event::Online {
                     id,
                     online,

@@ -302,18 +302,9 @@ pub(super) async fn run_room_service(
     #[cfg(test)]
     let _transport_endpoint_sampler =
         crate::voice_timing_fixture::transport::watch_endpoint(endpoint.clone());
+    #[cfg(test)]
     if mode.uses_external_services() {
-        let _ = events.send(Event::Status("Поиск маршрута подключения…".into()));
-        if tokio::time::timeout(Duration::from_secs(5), endpoint.online())
-            .await
-            .is_err()
-            && crate::networking::vpn_bypass::enabled()
-        {
-            let _ = events.send(Event::Status(
-                crate::networking::vpn_bypass::RELAY_ERROR.into(),
-            ));
-        }
-        #[cfg(test)]
+        let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
         crate::networking::relay_fixture::report_gui_room_home_relay(&endpoint);
     }
     let mut own = Member {

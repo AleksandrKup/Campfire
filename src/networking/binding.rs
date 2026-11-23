@@ -78,7 +78,7 @@ pub(crate) async fn bind_profile_endpoint(
         #[cfg(test)]
         let builder = super::relay_fixture::configure_gui_room(builder, mode, service);
         let builder = if let Some(adapter) = adapter {
-            bind_wifi(builder, adapter, 0, None)?
+            bind_adapter(builder, adapter, 0, None)?
         } else {
             builder
         };
@@ -107,7 +107,7 @@ pub(crate) async fn bind_profile_endpoint(
     let binding = loop {
         let builder = mode.builder()?;
         let builder = if let Some(adapter) = adapter {
-            bind_wifi(builder, adapter, ipv4_port, ipv6_port)?
+            bind_adapter(builder, adapter, ipv4_port, ipv6_port)?
         } else {
             builder
                 .clear_ip_transports()
@@ -162,7 +162,7 @@ pub(crate) async fn bind_profile_endpoint(
     Ok(endpoint)
 }
 
-fn bind_wifi(
+fn bind_adapter(
     builder: iroh::endpoint::Builder,
     adapter: &super::vpn_bypass::PhysicalInterface,
     ipv4_port: u16,
@@ -186,10 +186,8 @@ mod tests;
 
 #[cfg(all(test, windows))]
 #[tokio::test]
-#[ignore = "Requires physical Wi-Fi or Ethernet, an active Happ tunnel, and public relay access"]
-async fn selected_physical_adapter_transports_carry_iroh_data() -> Result<()> {
-    use iroh::{EndpointAddr, RelayMode, endpoint::presets};
-
+#[ignore = "Requires a connected physical adapter for the direct QUIC check"]
+async fn selected_physical_adapter_carries_direct_quic() -> Result<()> {
     const ALPN: &[u8] = b"campfire/adapter-transport-test/1";
     let choice = super::vpn_bypass::connected_test_adapter()?;
     super::vpn_bypass::configure(Some(&choice));
@@ -197,76 +195,50 @@ async fn selected_physical_adapter_transports_carry_iroh_data() -> Result<()> {
         .map_err(anyhow::Error::msg)?
         .context("VPN bypass inactive")?;
     println!("Pinned to physical adapter: {}", adapter.name);
-    tokio::time::timeout(Duration::from_secs(45), async {
-        for relay in [false, true] {
-            let builder = || {
-                let builder = Endpoint::builder(presets::N0).clear_address_lookup();
-                if relay {
-                    Ok(builder.clear_ip_transports().relay_mode(RelayMode::Custom(
-                        iroh::defaults::prod::default_eu_relay().into(),
-                    )))
-                } else {
-                    bind_wifi(builder.relay_mode(RelayMode::Disabled), adapter, 0, None)
-                }
-            };
-            let receiver = builder()?.alpns(vec![ALPN.to_vec()]).bind().await?;
-            let sender = builder()?.bind().await?;
-            let destination = if relay {
-                tokio::join!(receiver.online(), sender.online());
-                EndpointAddr::from_parts(
-                    receiver.id(),
-                    receiver
-                        .addr()
-                        .relay_urls()
-                        .cloned()
-                        .map(iroh::TransportAddr::Relay),
-                )
-            } else {
-                ensure!(
-                    receiver
-                        .bound_sockets()
-                        .iter()
-                        .any(|address| address.ip() == adapter.ipv4)
-                );
-                EndpointAddr::from_parts(
-                    receiver.id(),
-                    receiver
-                        .bound_sockets()
-                        .into_iter()
-                        .map(iroh::TransportAddr::Ip),
-                )
-            };
-            let accepting = async {
-                let connection = receiver
-                    .accept()
-                    .await
-                    .context("No incoming connection")?
-                    .await?;
-                let mut stream = connection.accept_uni().await?;
-                ensure!(stream.read_to_end(32).await? == b"Campfire");
-                Ok::<_, anyhow::Error>(connection)
-            };
-            let sending = async {
-                let connection = sender.connect(destination, ALPN).await?;
-                let mut stream = connection.open_uni().await?;
-                stream.write_all(b"Campfire").await?;
-                stream.finish()?;
-                Ok::<_, anyhow::Error>(connection)
-            };
-            let (received, sent) = tokio::try_join!(accepting, sending)?;
-            for connection in [received, sent] {
-                use crate::networking::connection_status::{ConnectionStatus, Route};
-                let expected = if relay { Route::Relay } else { Route::Direct };
-                ensure!(ConnectionStatus::sample(&connection).route == expected);
-            }
-            println!(
-                "{}: payload delivered",
-                if relay { "Public relay" } else { "Direct QUIC" }
-            );
-            tokio::join!(sender.close(), receiver.close());
+
+    let builder = || bind_adapter(EndpointMode::LocalNetwork.builder()?, adapter, 0, None);
+    let receiver = builder()?.alpns(vec![ALPN.to_vec()]).bind().await?;
+    let sender = builder()?.bind().await?;
+    ensure!(receiver.addr().relay_urls().next().is_none());
+    ensure!(
+        receiver
+            .bound_sockets()
+            .iter()
+            .any(|address| address.ip() == adapter.ipv4)
+    );
+    let address = iroh::EndpointAddr::from_parts(
+        receiver.id(),
+        receiver
+            .bound_sockets()
+            .into_iter()
+            .map(iroh::TransportAddr::Ip),
+    );
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let accepting = async {
+            let connection = receiver
+                .accept()
+                .await
+                .context("No incoming connection")?
+                .await?;
+            let mut stream = connection.accept_uni().await?;
+            ensure!(stream.read_to_end(32).await? == b"Campfire");
+            Ok::<_, anyhow::Error>(connection)
+        };
+        let sending = async {
+            let connection = sender.connect(address, ALPN).await?;
+            let mut stream = connection.open_uni().await?;
+            stream.write_all(b"Campfire").await?;
+            stream.finish()?;
+            Ok::<_, anyhow::Error>(connection)
+        };
+        let (received, sent) = tokio::try_join!(accepting, sending)?;
+        for connection in [received, sent] {
+            use crate::networking::connection_status::{ConnectionStatus, Route};
+            ensure!(ConnectionStatus::sample(&connection).route == Route::Direct);
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await
-    .context("Physical adapter transport test timed out")?
+    .await??;
+    tokio::join!(sender.close(), receiver.close());
+    Ok(())
 }

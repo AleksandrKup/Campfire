@@ -63,6 +63,9 @@ pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
 pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
     Ok(Endpoint::builder(presets::Minimal)
+        .relay_mode(iroh::RelayMode::Disabled)
+        .net_report_config(iroh::endpoint::NetReportConfig::minimal())
+        .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
         .clear_ip_transports()
         .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))?)
 }

@@ -98,7 +98,6 @@ pub struct AdvertisedContact {
 }
 pub enum Event {
     Ready(EndpointAddr),
-    VpnTransportStatus(super::vpn_bypass::TransportStatus),
     Online {
         id: String,
         online: bool,
@@ -222,14 +221,6 @@ async fn run_contact_service(
         super::binding::ServiceKind::Contacts,
     )
     .await?;
-    if mode.uses_external_services()
-        && tokio::time::timeout(Duration::from_secs(5), endpoint.online())
-            .await
-            .is_err()
-        && super::vpn_bypass::enabled()
-    {
-        let _ = events.send(Event::Status(super::vpn_bypass::RELAY_ERROR.into()));
-    }
     let _ = events.send(Event::Ready(endpoint.addr()));
     let friends = Arc::new(RwLock::new(friends));
     let profile = Arc::new(RwLock::new(profile.normalized()));
@@ -250,8 +241,6 @@ async fn run_contact_service(
         Duration::from_secs(15)
     };
     let mut tick = tokio::time::interval(period);
-    let track_wifi = mode.uses_external_services() && super::vpn_bypass::enabled();
-    let mut last_wifi_status = None;
     let mut last_address = endpoint.addr();
     loop {
         tokio::select! {
@@ -487,16 +476,10 @@ async fn run_contact_service(
                 }
             }
             _=tick.tick() => {
-                if track_wifi {
-                    let status = super::vpn_bypass::TransportStatus::check(&endpoint);
-                    if last_wifi_status.replace(status) != Some(status) {
-                        let _ = events.send(Event::VpnTransportStatus(status));
-                    }
-                    let address = endpoint.addr();
-                    if address != last_address {
-                        last_address = address.clone();
-                        let _ = events.send(Event::Ready(address));
-                    }
+                let address = endpoint.addr();
+                if address != last_address {
+                    last_address = address.clone();
+                    let _ = events.send(Event::Ready(address));
                 }
                 for friend in friends.read().await.iter().cloned() {
                     let id = friend.address.id.to_string();

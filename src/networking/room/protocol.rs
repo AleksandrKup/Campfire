@@ -56,9 +56,11 @@ impl Invite {
     }
     pub fn encode(&self) -> Result<String> {
         self.validate()?;
+        let mut direct = self.clone();
+        direct.keep_direct_routes();
         Ok(format!(
             "{INVITATION_PREFIX}{}",
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?)
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&direct)?)
         ))
     }
     pub fn parse(text: &str) -> Result<Self> {
@@ -70,11 +72,23 @@ impl Invite {
         let bytes = URL_SAFE_NO_PAD
             .decode(raw)
             .map_err(|_| anyhow::anyhow!("Приглашение повреждено. Скопируйте его целиком"))?;
-        let invite: Self = serde_json::from_slice(&bytes).map_err(|_| {
+        let mut invite: Self = serde_json::from_slice(&bytes).map_err(|_| {
             anyhow::anyhow!("Приглашение устарело или повреждено. Попросите новое приглашение")
         })?;
         invite.validate()?;
+        invite.keep_direct_routes();
         Ok(invite)
+    }
+    fn keep_direct_routes(&mut self) {
+        // Address hints are mutable. The room ID and signature stay unchanged.
+        for address in std::iter::once(&mut self.host)
+            .chain(self.admission_seed.iter_mut())
+            .chain(self.participant_routes.iter_mut())
+        {
+            address
+                .addrs
+                .retain(|route| matches!(route, iroh::TransportAddr::Ip(_)));
+        }
     }
     pub fn room_id(&self) -> String {
         use sha2::{Digest, Sha256};
@@ -348,6 +362,23 @@ mod mutation_tests {
             )
             .unwrap();
         invite
+    }
+    #[test]
+    fn legacy_invitation_keeps_room_identity_and_drops_relay_routes() -> Result<()> {
+        let mut invite = invitation();
+        let relay = iroh::TransportAddr::Relay("https://relay.example.org/".parse()?);
+        let direct = iroh::TransportAddr::Ip("192.0.2.10:12345".parse()?);
+        invite.host.addrs.extend([relay, direct.clone()]);
+        let old_code = format!(
+            "{INVITATION_PREFIX}{}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&invite)?)
+        );
+        let parsed = Invite::parse(&old_code)?;
+        assert_eq!(invite.room_id(), parsed.room_id());
+        assert_eq!(parsed.validity, invite.validity);
+        assert_eq!(parsed.host.addrs, [direct].into_iter().collect());
+        assert_eq!(invite.encode()?, parsed.encode()?);
+        Ok(())
     }
     async fn exercise(cases: usize) {
         use crate::chat::revisions::{MessageChange, MessageOperation, MessageVersion};

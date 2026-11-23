@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargo_lock_sha256": "166936a8d77b2e245de356d787eba6e5c85f935860cc90cd21dc2f1ed520e9f4",
-  "scope": "Resolved Windows default-feature dependencies including build and dev tools; packaged notices for registry packages and the local noq-udp 1.4.1 and iroh-relay 1.4.2 patches",
+  "cargo_lock_sha256": "024d0f748bb6fcce555accd3f21e889e5c34ff27b845f4f2641de3db2e75699b",
+  "scope": "Resolved Windows default-feature dependencies including build and dev tools; packaged notices for registry packages and the local noq-udp 1.4.1 patch",
   "packages": [
     {
       "name": "accesskit",
