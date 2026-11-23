@@ -1432,6 +1432,50 @@ fn room_identity_persists_across_rejoins_and_is_independent_of_nickname() {
 fn eleven_peers_form_mesh_and_exchange_messages() {
     super::load_tests::run_mesh_scenario(11);
 }
+
+#[test]
+fn configured_external_address_is_immediately_in_the_direct_room_invitation() {
+    use crate::networking::mode::NetworkMode::LocalNetwork;
+    let root = crate::storage::test_fixture_root().join(format!("direct-address-{}", random_id()));
+    let settings = root.join("DataCampfire/Settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let external = "192.0.2.20:50000".parse().unwrap();
+    let host = super::start_with_external_address(
+        settings.clone(),
+        "Host".into(),
+        None,
+        LocalNetwork,
+        Some(external),
+    );
+    let (invitation, _) = super::admission_tests::ready(&host);
+    let encoded = Invite::parse(&invitation.encode().unwrap()).unwrap();
+    assert!(encoded.host.ip_addrs().any(|address| *address == external));
+    assert!(encoded.host.relay_urls().next().is_none());
+    let Event::BoundUdpPort(port) =
+        event_matching(&host, |event| matches!(event, Event::BoundUdpPort(_)))
+    else {
+        unreachable!();
+    };
+    assert_ne!(port, 0);
+    host.stop_and_wait().unwrap();
+
+    let changed = "192.0.2.20:50001".parse().unwrap();
+    let restarted = super::start_with_external_address(
+        settings,
+        "Host".into(),
+        Some(invitation.clone()),
+        LocalNetwork,
+        Some(changed),
+    );
+    let (renewed, _) = super::admission_tests::ready(&restarted);
+    assert_eq!(renewed.room_id(), invitation.room_id());
+    assert!(renewed.host.ip_addrs().any(|address| *address == changed));
+    assert!(!renewed.host.ip_addrs().any(|address| *address == external));
+    assert!(
+        matches!(event_matching(&restarted, |event| matches!(event, Event::BoundUdpPort(_))), Event::BoundUdpPort(bound) if bound == port)
+    );
+    restarted.stop_and_wait().unwrap();
+}
 #[test]
 #[ignore = "Explicit 20-node loopback stress; no media devices or Internet"]
 fn twenty_peers_form_mesh_and_exchange_messages() {

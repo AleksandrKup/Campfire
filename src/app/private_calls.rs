@@ -37,6 +37,7 @@ impl Campfire {
             self.settings.name.clone(),
             members,
             self.active_network_mode,
+            self.settings.external_room_address,
         ));
         self.call.pending_voice_channel = Some(VoiceChannel::General);
         for (id, name) in friends {

@@ -131,6 +131,7 @@ impl Campfire {
                         .admission_requests
                         .retain(|(request_id, _)| request_id != &id);
                 }
+                Event::BoundUdpPort(port) => self.room.udp_port = Some(port),
                 Event::Ready { mut invite, own_id } => {
                     self.room.connecting_id = None;
                     self.room.own_id = own_id;

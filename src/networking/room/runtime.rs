@@ -271,6 +271,7 @@ pub(super) async fn run_room_service(
     channels: RoomChannels,
 ) -> Result<()> {
     let RoomChannels {
+        advertised_address,
         #[cfg(test)]
         fixture_listen_only,
         private_call_members,
@@ -297,6 +298,9 @@ pub(super) async fn run_room_service(
         crate::networking::binding::ServiceKind::Room,
     )
     .await?;
+    if let Some(address) = advertised_address {
+        endpoint.add_external_addr(address).await;
+    }
     #[cfg(test)]
     crate::load_profile::register_endpoint(&endpoint);
     #[cfg(test)]
@@ -314,6 +318,9 @@ pub(super) async fn run_room_service(
         presence: Presence::default(),
         contact: None,
     };
+    if let Some(address) = advertised_address {
+        own.address.addrs.insert(iroh::TransportAddr::Ip(address));
+    }
     own.presence.set_voice_route(voice_route.current());
     let own_id = endpoint.id().to_string();
     let is_host = initial
@@ -340,7 +347,7 @@ pub(super) async fn run_room_service(
         },
     };
     if is_host {
-        invite.host = endpoint.addr();
+        invite.host = own.address.clone();
     }
     invite.ensure_private_call_member(endpoint.id())?;
     let admission = std::sync::Arc::new(super::admission::Admission::load(
@@ -440,6 +447,14 @@ pub(super) async fn run_room_service(
         invite: invite.clone(),
         own_id: own_id.clone(),
     });
+    if mode == crate::networking::mode::EndpointMode::LocalNetwork
+        && let Some(socket) = endpoint
+            .bound_sockets()
+            .into_iter()
+            .find(|socket| socket.is_ipv4())
+    {
+        let _ = events.send(Event::BoundUdpPort(socket.port()));
+    }
     let _ = events.send(Event::Members(vec![own.clone()]));
     let _ = events.send(Event::AdmissionDelegations(admission.delegations.all()));
     let _ = events.send(Event::SharedPins(shared_pins.all()));

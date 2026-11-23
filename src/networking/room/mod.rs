@@ -173,6 +173,7 @@ pub enum Event {
         member: Member,
     },
     AdmissionFinished(String),
+    BoundUdpPort(u16),
     Ready {
         invite: Invite,
         own_id: String,
@@ -314,6 +315,7 @@ enum InternalRoomEvent {
     },
 }
 struct RoomChannels {
+    advertised_address: Option<std::net::SocketAddr>,
     #[cfg(test)]
     fixture_listen_only: bool,
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
@@ -330,11 +332,22 @@ struct RoomChannels {
     uploads: crate::networking::files::uploads::Uploads,
     video_send_pressure: Arc<VideoSendPressure>,
 }
+#[cfg(test)]
 pub fn start(
     settings: PathBuf,
     name: String,
     invite: Option<Invite>,
     mode: impl Into<crate::networking::mode::EndpointMode>,
+) -> RoomHandle {
+    start_with_external_address(settings, name, invite, mode, None)
+}
+
+pub(crate) fn start_with_external_address(
+    settings: PathBuf,
+    name: String,
+    invite: Option<Invite>,
+    mode: impl Into<crate::networking::mode::EndpointMode>,
+    advertised_address: Option<std::net::SocketAddr>,
 ) -> RoomHandle {
     start_with_private_members(
         settings,
@@ -342,6 +355,7 @@ pub fn start(
         invite,
         mode.into(),
         None,
+        advertised_address,
         #[cfg(test)]
         false,
     )
@@ -352,6 +366,7 @@ pub(crate) fn start_private_call(
     name: String,
     members: std::collections::BTreeSet<iroh::PublicKey>,
     mode: impl Into<crate::networking::mode::EndpointMode>,
+    advertised_address: Option<std::net::SocketAddr>,
 ) -> RoomHandle {
     start_with_private_members(
         settings,
@@ -359,6 +374,7 @@ pub(crate) fn start_private_call(
         None,
         mode.into(),
         Some(members),
+        advertised_address,
         #[cfg(test)]
         false,
     )
@@ -370,6 +386,7 @@ fn start_with_private_members(
     invite: Option<Invite>,
     mode: crate::networking::mode::EndpointMode,
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
+    advertised_address: Option<std::net::SocketAddr>,
     #[cfg(test)] fixture_listen_only: bool,
 ) -> RoomHandle {
     #[cfg(test)]
@@ -407,6 +424,7 @@ fn start_with_private_members(
                 invite,
                 mode,
                 RoomChannels {
+                    advertised_address,
                     #[cfg(test)]
                     fixture_listen_only,
                     private_call_members,

@@ -95,6 +95,7 @@ pub(crate) struct Settings {
     #[serde(alias = "bypass_happ", alias = "bypass_happ_over_wifi")]
     bypass_vpn: bool,
     vpn_adapter: Option<crate::networking::vpn_bypass::AdapterChoice>,
+    external_room_address: Option<std::net::SocketAddr>,
     #[cfg(windows)]
     check_github_updates_at_startup: bool,
     #[cfg(test)]
@@ -171,6 +172,7 @@ impl Default for Settings {
             network_mode: crate::networking::mode::NetworkMode::default(),
             bypass_vpn: false,
             vpn_adapter: None,
+            external_room_address: None,
             #[cfg(windows)]
             check_github_updates_at_startup: true,
             #[cfg(test)]
@@ -495,6 +497,8 @@ pub struct Campfire {
     desktop_notifications: crate::desktop_notifications::Notifications,
     active_network_mode: crate::networking::mode::NetworkMode,
     active_vpn_adapter: Option<String>,
+    external_room_address_input: String,
+    external_room_address_error: Option<&'static str>,
     paths: DataPaths,
     history_storage: crate::history::HistoryStorage,
     history_retention: history_retention::HistoryRetentionState,
@@ -637,6 +641,10 @@ impl Campfire {
         }
         let (input_devices, output_devices) = crate::media::audio::devices();
         let active_network_mode = settings.network_mode;
+        let external_room_address_input = settings
+            .external_room_address
+            .map(|address| address.to_string())
+            .unwrap_or_default();
         let active_vpn_adapter = settings
             .vpn_adapter
             .as_ref()
@@ -705,6 +713,8 @@ impl Campfire {
             key_protection: Default::default(),
             active_network_mode,
             active_vpn_adapter,
+            external_room_address_input,
+            external_room_address_error: None,
             room: rooms::RoomSession::new(),
             chat,
             call: calls::CallState::new(),

@@ -170,6 +170,7 @@ fn private_call_lifecycle_ui_fixture() -> Result<()> {
         "Native private call".into(),
         std::collections::BTreeSet::from([guest]),
         true,
+        None,
     );
     let Event::Ready { invite, .. } = host.events.recv_timeout(Duration::from_secs(10))? else {
         anyhow::bail!("Private host did not start");

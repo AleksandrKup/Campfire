@@ -526,6 +526,7 @@ fn run_guest_recovery(
         Some(obsolete),
         NetworkMode::LocalNetwork.into(),
         None,
+        None,
         listen_only,
     );
     assert_eq!(ready(&guest).1, guest_id);
