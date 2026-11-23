@@ -35,6 +35,8 @@ pub struct ShareQuality {
     pub encoder: crate::media::video::encoder_options::EncoderMode,
     pub resolution: ShareResolution,
     pub frames_per_second: u32,
+    #[serde(default)]
+    pub minimum_bitrate_mbps: u32,
     #[serde(rename = "megabits_per_second")]
     pub bitrate_limit_mbps: Option<u32>,
 }

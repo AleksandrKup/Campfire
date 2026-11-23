@@ -262,6 +262,7 @@ async fn send_video(
     clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let fixed_bitrate = u64::from(config.maximum_video_mbps) * 1_000_000 / config.viewers as u64;
     let mut adaptive = AdaptiveBitrate::new(
+        0,
         (!matches!(scenario, Scenario::AutomaticVideo)).then_some(config.maximum_video_mbps),
         Instant::now(),
         pressure.feedback(),

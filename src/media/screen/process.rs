@@ -201,9 +201,12 @@ impl CaptureServer {
     ) -> Result<Self> {
         anyhow::ensure!(
             [30, 60].contains(&quality.frames_per_second)
-                && quality
-                    .bitrate_limit_mbps
-                    .is_none_or(|limit| (5..=100).contains(&limit)),
+                && quality.minimum_bitrate_mbps <= 100
+                && quality.bitrate_limit_mbps.is_none_or(|limit| (quality
+                    .minimum_bitrate_mbps
+                    .max(5)
+                    ..=100)
+                    .contains(&limit)),
             "Неверное качество трансляции"
         );
         #[cfg(windows)]

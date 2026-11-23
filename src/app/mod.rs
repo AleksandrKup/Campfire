@@ -131,6 +131,7 @@ pub(crate) struct Settings {
     screen_frames_per_second: u32,
     #[serde(rename = "screen_mbps")]
     screen_megabits_per_second: u32,
+    screen_minimum_mbps: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     screen_automatic_bitrate: Option<bool>,
     share_audio: bool,
@@ -196,6 +197,7 @@ impl Default for Settings {
             screen_encoder: crate::media::video::encoder_options::EncoderMode::default(),
             screen_frames_per_second: 60,
             screen_megabits_per_second: 40,
+            screen_minimum_mbps: 40,
             screen_automatic_bitrate: None,
             share_audio: true,
             share_audio_source: Default::default(),
@@ -250,6 +252,22 @@ impl Settings {
 
     fn screen_bitrate_limit(&self) -> Option<u32> {
         (self.screen_automatic_bitrate == Some(false)).then_some(self.screen_megabits_per_second)
+    }
+
+    fn screen_floor_range(&self) -> std::ops::RangeInclusive<u32> {
+        0..=self.screen_bitrate_limit().unwrap_or(100)
+    }
+
+    fn screen_ceiling_range(&self) -> std::ops::RangeInclusive<u32> {
+        self.screen_minimum_mbps.max(5)..=100
+    }
+
+    fn normalize_screen_bitrate(&mut self) {
+        self.screen_megabits_per_second = self.screen_megabits_per_second.clamp(5, 100);
+        // Preserve an existing profile's explicitly chosen manual ceiling below 40.
+        self.screen_minimum_mbps = self
+            .screen_minimum_mbps
+            .min(*self.screen_floor_range().end());
     }
 
     fn contact_profile(&self) -> crate::networking::contacts::Profile {
@@ -587,7 +605,7 @@ impl Campfire {
         if ![30, 60].contains(&settings.screen_frames_per_second) {
             settings.screen_frames_per_second = 60;
         }
-        settings.screen_megabits_per_second = settings.screen_megabits_per_second.clamp(5, 100);
+        settings.normalize_screen_bitrate();
         settings.profile_presence.activity = None;
         for volume in settings.voice_volumes.values_mut() {
             *volume = (*volume).min(200);

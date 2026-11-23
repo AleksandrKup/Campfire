@@ -141,6 +141,7 @@ impl Sharing {
                     config.source = source;
                     config.framerate = Some(moq_video::Rate::new(quality.frames_per_second, 1)?);
                     let mut adaptive = AdaptiveBitrate::new(
+                        quality.minimum_bitrate_mbps,
                         quality.bitrate_limit_mbps,
                         Instant::now(),
                         send_pressure.feedback(),
