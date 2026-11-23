@@ -72,7 +72,7 @@ pub(crate) async fn bind_profile_endpoint(
     mode: EndpointMode,
     service: ServiceKind,
 ) -> Result<Endpoint> {
-    let adapter = super::happ_bypass::active().map_err(|error| service.error(error))?;
+    let adapter = super::vpn_bypass::active().map_err(|error| service.error(error))?;
     if mode != EndpointMode::LocalNetwork {
         let builder = mode.builder()?;
         #[cfg(test)]
@@ -164,7 +164,7 @@ pub(crate) async fn bind_profile_endpoint(
 
 fn bind_wifi(
     builder: iroh::endpoint::Builder,
-    adapter: &super::happ_bypass::PhysicalInterface,
+    adapter: &super::vpn_bypass::PhysicalInterface,
     ipv4_port: u16,
     ipv6_port: Option<u16>,
 ) -> Result<iroh::endpoint::Builder> {
@@ -187,14 +187,15 @@ mod tests;
 #[cfg(all(test, windows))]
 #[tokio::test]
 #[ignore = "Requires physical Wi-Fi or Ethernet, an active Happ tunnel, and public relay access"]
-async fn happ_physical_adapter_transports_carry_iroh_data() -> Result<()> {
+async fn selected_physical_adapter_transports_carry_iroh_data() -> Result<()> {
     use iroh::{EndpointAddr, RelayMode, endpoint::presets};
 
     const ALPN: &[u8] = b"campfire/adapter-transport-test/1";
-    super::happ_bypass::configure();
-    let adapter = super::happ_bypass::active()
+    let choice = super::vpn_bypass::connected_test_adapter()?;
+    super::vpn_bypass::configure(Some(&choice));
+    let adapter = super::vpn_bypass::active()
         .map_err(anyhow::Error::msg)?
-        .context("Happ bypass inactive")?;
+        .context("VPN bypass inactive")?;
     println!("Pinned to physical adapter: {}", adapter.name);
     tokio::time::timeout(Duration::from_secs(45), async {
         for relay in [false, true] {

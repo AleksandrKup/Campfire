@@ -12,7 +12,7 @@ use std::{
 };
 
 const RELEASES: &str = "https://github.com/AleksandrKup/Campfire-Releases/releases";
-pub(super) const BUILTIN_SEQUENCE: u64 = 10;
+pub(super) const BUILTIN_SEQUENCE: u64 = 11;
 
 pub(super) fn publisher() -> anyhow::Result<iroh::PublicKey> {
     include_str!("publisher.pub")

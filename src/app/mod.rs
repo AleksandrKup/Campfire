@@ -92,8 +92,9 @@ impl Default for StreamVolume {
 #[serde(default)]
 pub(crate) struct Settings {
     network_mode: crate::networking::mode::NetworkMode,
-    #[serde(default, alias = "bypass_happ_over_wifi")]
-    bypass_happ: bool,
+    #[serde(alias = "bypass_happ", alias = "bypass_happ_over_wifi")]
+    bypass_vpn: bool,
+    vpn_adapter: Option<crate::networking::vpn_bypass::AdapterChoice>,
     #[cfg(windows)]
     check_github_updates_at_startup: bool,
     #[cfg(test)]
@@ -168,7 +169,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             network_mode: crate::networking::mode::NetworkMode::default(),
-            bypass_happ: false,
+            bypass_vpn: false,
+            vpn_adapter: None,
             #[cfg(windows)]
             check_github_updates_at_startup: true,
             #[cfg(test)]
@@ -492,7 +494,8 @@ pub struct Campfire {
     storage_state: storage_settings::StorageState,
     desktop_notifications: crate::desktop_notifications::Notifications,
     active_network_mode: crate::networking::mode::NetworkMode,
-    wifi_transport_status: Option<crate::networking::happ_bypass::TransportStatus>,
+    active_vpn_adapter: Option<String>,
+    vpn_transport_status: Option<crate::networking::vpn_bypass::TransportStatus>,
     paths: DataPaths,
     history_storage: crate::history::HistoryStorage,
     history_retention: history_retention::HistoryRetentionState,
@@ -635,8 +638,13 @@ impl Campfire {
         }
         let (input_devices, output_devices) = crate::media::audio::devices();
         let active_network_mode = settings.network_mode;
-        if settings.bypass_happ {
-            crate::networking::happ_bypass::configure();
+        let active_vpn_adapter = settings
+            .vpn_adapter
+            .as_ref()
+            .filter(|_| settings.bypass_vpn)
+            .map(|adapter| adapter.id.clone());
+        if settings.bypass_vpn {
+            crate::networking::vpn_bypass::configure(settings.vpn_adapter.as_ref());
         }
         let contacts = crate::networking::contacts::start(
             paths.settings.clone(),
@@ -697,7 +705,8 @@ impl Campfire {
             #[cfg(windows)]
             key_protection: Default::default(),
             active_network_mode,
-            wifi_transport_status: None,
+            active_vpn_adapter,
+            vpn_transport_status: None,
             room: rooms::RoomSession::new(),
             chat,
             call: calls::CallState::new(),
