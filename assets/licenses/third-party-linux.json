@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "target": "x86_64-unknown-linux-gnu",
-  "cargo_lock_sha256": "56e1292ecc7ca0d92f1854f149e501cf2ebbb137768cf537b695b384b79f8383",
+  "cargo_lock_sha256": "2bba6a6f6d2e34e0e33dcde21dfabab0bb342d54726ad986a20cb21921f07833",
   "scope": "Resolved Linux default-feature dependencies including build and dev tools; packaged notices for registry packages and the local noq-udp 1.4.1 and iroh-relay 1.4.2 patches",
   "packages": [
     {
