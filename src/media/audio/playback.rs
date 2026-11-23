@@ -252,7 +252,12 @@ impl Audio {
             .enqueue_screen_audio(session, sequence, &bytes[20..]);
     }
     pub fn stream_volume(&self, peer: &str, volume: f32) {
-        self.set_channel_volume(&format!("screen:{peer}"), volume);
+        if let Ok(mut channels) = self.mixer.lock() {
+            channels
+                .entry(format!("screen:{peer}"))
+                .or_default()
+                .set_gain(volume);
+        }
     }
     pub fn voice_volume(&self, peer: &str, volume_percent: u16) {
         let mut volumes = self
@@ -260,13 +265,9 @@ impl Audio {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         volumes.insert(peer.to_owned(), volume_percent.min(200));
-        self.set_channel_volume(peer, f32::from(volume_percent.min(200)) / 100.0);
-    }
-    fn set_channel_volume(&self, key: &str, volume: f32) {
-        if let Ok(mut mixer) = self.mixer.lock() {
-            self.voice_inbox.remove_peer(key);
-            let voice = mixer.entry(key.to_owned()).or_default();
-            voice.set_gain(volume);
+        if let Ok(mut channels) = self.mixer.lock() {
+            self.voice_inbox
+                .set_peer_volume(&mut channels, peer, volume_percent);
         }
     }
     pub fn remove_peer(&self, peer: &str) {

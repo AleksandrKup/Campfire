@@ -120,6 +120,36 @@ impl VoiceInbox {
         }
     }
 
+    pub(super) fn set_peer_volume(
+        &self,
+        channels: &mut HashMap<String, PlaybackChannel>,
+        peer: &str,
+        volume_percent: u16,
+    ) {
+        let volume_percent = volume_percent.min(200);
+        // The mixer lock excludes a batch already being drained. New packets
+        // use the updated setting under Audio's per-peer volume lock.
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        pending.retain_mut(|received| {
+            if received.peer != peer {
+                return true;
+            }
+            if volume_percent == 0 || received.volume_percent == 0 {
+                return false;
+            }
+            received.volume_percent = volume_percent;
+            true
+        });
+        drop(pending);
+        channels
+            .entry(peer.to_owned())
+            .or_default()
+            .set_gain(f32::from(volume_percent) / 100.0);
+    }
+
     pub(super) fn remove_peer(&self, peer: &str) {
         if let Ok(mut pending) = self.pending.lock() {
             pending.retain(|packet| packet.peer != peer);
