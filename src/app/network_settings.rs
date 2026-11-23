@@ -34,31 +34,33 @@ impl Campfire {
             interface.add_enabled(
                 cfg!(windows),
                 egui::Checkbox::new(
-                    &mut self.settings.bypass_happ_over_wifi,
-                    "Обходить Happ через Wi-Fi",
+                    &mut self.settings.bypass_happ,
+                    "Обходить Happ (Wi-Fi и Ethernet)",
                 ),
             );
-            interface.small("Campfire направляет прямые соединения QUIC и relay через физический Wi-Fi. Если маршрут недоступен, соединение через VPN не используется.");
-            if self.settings.bypass_happ_over_wifi != crate::networking::wifi_bypass::enabled() {
+            interface.small("Campfire направляет прямые соединения QUIC и relay через активный физический адаптер Wi-Fi или Ethernet. Если маршрут недоступен, соединение через VPN не используется.");
+            if self.settings.bypass_happ != crate::networking::happ_bypass::enabled() {
                 interface.colored_label(
                     crate::ui::theme::accent_color(),
                     "Изменение вступит в силу после полного перезапуска Campfire.",
                 );
             }
-            match crate::networking::wifi_bypass::active() {
-                Ok(Some(wifi)) => {
-                    interface.small(format!("Активный адаптер: {}", wifi.name));
+            match crate::networking::happ_bypass::active() {
+                Ok(Some(adapter)) => {
+                    interface.small(format!("Активный адаптер: {}", adapter.name));
                     if self.active_network_mode == NetworkMode::LocalNetwork {
                         interface.small("Relay отключён в режиме локальной сети.");
                     } else if let Some(status) = self.wifi_transport_status {
                         match status.public_quic {
                             Some(true) => {
-                                interface.small("Прямой QUIC: внешний UDP отвечает через Wi-Fi.");
+                                interface.small(
+                                    "Прямой QUIC: внешний UDP отвечает через выбранный адаптер.",
+                                );
                             }
                             Some(false) => {
                                 interface.colored_label(
                                     crate::ui::theme::accent_color(),
-                                    "Прямой QUIC: внешний UDP не ответил через Wi-Fi.",
+                                    "Прямой QUIC: внешний UDP не ответил через выбранный адаптер.",
                                 );
                             }
                             None => {
@@ -66,11 +68,11 @@ impl Campfire {
                             }
                         }
                         if status.relay_connected {
-                            interface.small("Relay подключён через Wi-Fi.");
+                            interface.small("Relay подключён через выбранный адаптер.");
                         } else {
                             interface.colored_label(
                                 crate::ui::theme::accent_color(),
-                                crate::networking::wifi_bypass::RELAY_ERROR,
+                                crate::networking::happ_bypass::RELAY_ERROR,
                             );
                         }
                     }
@@ -87,7 +89,7 @@ impl Campfire {
 #[cfg(all(test, windows))]
 #[test]
 #[ignore = "Opens an isolated Campfire window and connects to the public relay with Happ active"]
-fn happ_wifi_settings_start_real_campfire() -> anyhow::Result<()> {
+fn happ_physical_adapter_settings_start_real_campfire() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use std::{
         sync::{Arc, Mutex},
@@ -97,7 +99,7 @@ fn happ_wifi_settings_start_real_campfire() -> anyhow::Result<()> {
     struct WifiWindow {
         app: Campfire,
         deadline: Instant,
-        result: Arc<Mutex<Option<crate::networking::wifi_bypass::TransportStatus>>>,
+        result: Arc<Mutex<Option<crate::networking::happ_bypass::TransportStatus>>>,
     }
 
     impl eframe::App for WifiWindow {
@@ -130,7 +132,7 @@ fn happ_wifi_settings_start_real_campfire() -> anyhow::Result<()> {
     crate::validate_ui_fixture_directory()?;
     let paths = crate::storage::DataPaths::initialize()?;
     let mut settings = super::load_settings(&paths.settings)?;
-    settings.value.bypass_happ_over_wifi = true;
+    settings.value.bypass_happ = true;
     settings.value.close_to_tray = false;
     settings.value.network_mode = NetworkMode::Internet;
     let preferences = crate::ui::window_preferences::WindowPreferences::load(&paths.settings)?;
@@ -155,9 +157,9 @@ fn happ_wifi_settings_start_real_campfire() -> anyhow::Result<()> {
         }),
     )
     .map_err(|error| anyhow::anyhow!("{error}"))?;
-    let wifi = crate::networking::wifi_bypass::active()
+    let adapter = crate::networking::happ_bypass::active()
         .map_err(anyhow::Error::msg)?
-        .context("Wi-Fi setting was not activated on start")?;
+        .context("Happ bypass setting was not activated on start")?;
     let status = result
         .lock()
         .unwrap()
@@ -165,11 +167,11 @@ fn happ_wifi_settings_start_real_campfire() -> anyhow::Result<()> {
     ensure!(
         status.relay_connected,
         "Friends service did not reach the public relay via {}",
-        wifi.name
+        adapter.name
     );
     println!(
         "Campfire via {}: public relay connected, external QUIC response: {:?}",
-        wifi.name, status.public_quic
+        adapter.name, status.public_quic
     );
     Ok(())
 }

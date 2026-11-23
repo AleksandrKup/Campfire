@@ -72,13 +72,13 @@ pub(crate) async fn bind_profile_endpoint(
     mode: EndpointMode,
     service: ServiceKind,
 ) -> Result<Endpoint> {
-    let wifi = super::wifi_bypass::active().map_err(|error| service.error(error))?;
+    let adapter = super::happ_bypass::active().map_err(|error| service.error(error))?;
     if mode != EndpointMode::LocalNetwork {
         let builder = mode.builder()?;
         #[cfg(test)]
         let builder = super::relay_fixture::configure_gui_room(builder, mode, service);
-        let builder = if let Some(wifi) = wifi {
-            bind_wifi(builder, wifi, 0, None)?
+        let builder = if let Some(adapter) = adapter {
+            bind_wifi(builder, adapter, 0, None)?
         } else {
             builder
         };
@@ -88,8 +88,8 @@ pub(crate) async fn bind_profile_endpoint(
             .bind()
             .await
             .with_context(|| {
-                if wifi.is_some() {
-                    service.error("QUIC недоступен через Wi-Fi")
+                if adapter.is_some() {
+                    service.error("QUIC недоступен через выбранный адаптер")
                 } else {
                     service.error("не удалось запустить сетевое подключение")
                 }
@@ -106,8 +106,8 @@ pub(crate) async fn bind_profile_endpoint(
     let mut attempt = 0;
     let binding = loop {
         let builder = mode.builder()?;
-        let builder = if let Some(wifi) = wifi {
-            bind_wifi(builder, wifi, ipv4_port, ipv6_port)?
+        let builder = if let Some(adapter) = adapter {
+            bind_wifi(builder, adapter, ipv4_port, ipv6_port)?
         } else {
             builder
                 .clear_ip_transports()
@@ -132,8 +132,8 @@ pub(crate) async fn bind_profile_endpoint(
         }
     };
     let endpoint = binding.with_context(|| {
-        if wifi.is_some() {
-            service.error("QUIC недоступен через Wi-Fi. Проверьте адаптер и сохранённые UDP-порты.")
+        if adapter.is_some() {
+            service.error("QUIC недоступен через выбранный адаптер. Проверьте адаптер и сохранённые UDP-порты.")
         } else {
             service.error("сохранённые UDP-порты заняты или недоступны. Освободите их и перезапустите Campfire; прежние порты сохранены.")
         }
@@ -164,15 +164,15 @@ pub(crate) async fn bind_profile_endpoint(
 
 fn bind_wifi(
     builder: iroh::endpoint::Builder,
-    wifi: &super::wifi_bypass::WifiInterface,
+    adapter: &super::happ_bypass::PhysicalInterface,
     ipv4_port: u16,
     ipv6_port: Option<u16>,
 ) -> Result<iroh::endpoint::Builder> {
     let builder = builder.clear_ip_transports().bind_addr_with_opts(
-        (wifi.ipv4, ipv4_port),
+        (adapter.ipv4, ipv4_port),
         BindOpts::default().set_is_required(true),
     )?;
-    match wifi.ipv6 {
+    match adapter.ipv6 {
         Some(ip) => Ok(builder.bind_addr_with_opts(
             (ip, ipv6_port.unwrap_or(0)),
             BindOpts::default().set_is_required(ipv6_port.is_some()),
@@ -186,16 +186,16 @@ mod tests;
 
 #[cfg(all(test, windows))]
 #[tokio::test]
-#[ignore = "Requires physical Wi-Fi, an active Happ tunnel, and public relay access"]
-async fn happ_wifi_transports_carry_iroh_data() -> Result<()> {
+#[ignore = "Requires physical Wi-Fi or Ethernet, an active Happ tunnel, and public relay access"]
+async fn happ_physical_adapter_transports_carry_iroh_data() -> Result<()> {
     use iroh::{EndpointAddr, RelayMode, endpoint::presets};
 
-    const ALPN: &[u8] = b"campfire/wifi-transport-test/1";
-    super::wifi_bypass::configure();
-    let wifi = super::wifi_bypass::active()
+    const ALPN: &[u8] = b"campfire/adapter-transport-test/1";
+    super::happ_bypass::configure();
+    let adapter = super::happ_bypass::active()
         .map_err(anyhow::Error::msg)?
-        .context("Wi-Fi bypass inactive")?;
-    println!("Pinned to Wi-Fi: {}", wifi.name);
+        .context("Happ bypass inactive")?;
+    println!("Pinned to physical adapter: {}", adapter.name);
     tokio::time::timeout(Duration::from_secs(45), async {
         for relay in [false, true] {
             let builder = || {
@@ -205,7 +205,7 @@ async fn happ_wifi_transports_carry_iroh_data() -> Result<()> {
                         iroh::defaults::prod::default_eu_relay().into(),
                     )))
                 } else {
-                    bind_wifi(builder.relay_mode(RelayMode::Disabled), wifi, 0, None)
+                    bind_wifi(builder.relay_mode(RelayMode::Disabled), adapter, 0, None)
                 }
             };
             let receiver = builder()?.alpns(vec![ALPN.to_vec()]).bind().await?;
@@ -225,7 +225,7 @@ async fn happ_wifi_transports_carry_iroh_data() -> Result<()> {
                     receiver
                         .bound_sockets()
                         .iter()
-                        .any(|address| address.ip() == wifi.ipv4)
+                        .any(|address| address.ip() == adapter.ipv4)
                 );
                 EndpointAddr::from_parts(
                     receiver.id(),
@@ -267,5 +267,5 @@ async fn happ_wifi_transports_carry_iroh_data() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .context("Wi-Fi transport test timed out")?
+    .context("Physical adapter transport test timed out")?
 }

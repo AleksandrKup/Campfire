@@ -41,7 +41,7 @@ pub fn source_address(is_ipv4: bool) -> io::Result<Option<IpAddr>> {
         let ipv6 = interface.ipv6.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::AddrNotAvailable,
-                "Wi-Fi has no eligible IPv6 address",
+                "The selected physical adapter has no eligible IPv6 address",
             )
         })?;
         Ok(Some(ipv6.into()))

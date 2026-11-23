@@ -92,8 +92,8 @@ impl Default for StreamVolume {
 #[serde(default)]
 pub(crate) struct Settings {
     network_mode: crate::networking::mode::NetworkMode,
-    #[serde(default)]
-    bypass_happ_over_wifi: bool,
+    #[serde(default, alias = "bypass_happ_over_wifi")]
+    bypass_happ: bool,
     #[cfg(windows)]
     check_github_updates_at_startup: bool,
     #[cfg(test)]
@@ -168,7 +168,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             network_mode: crate::networking::mode::NetworkMode::default(),
-            bypass_happ_over_wifi: false,
+            bypass_happ: false,
             #[cfg(windows)]
             check_github_updates_at_startup: true,
             #[cfg(test)]
@@ -492,7 +492,7 @@ pub struct Campfire {
     storage_state: storage_settings::StorageState,
     desktop_notifications: crate::desktop_notifications::Notifications,
     active_network_mode: crate::networking::mode::NetworkMode,
-    wifi_transport_status: Option<crate::networking::wifi_bypass::TransportStatus>,
+    wifi_transport_status: Option<crate::networking::happ_bypass::TransportStatus>,
     paths: DataPaths,
     history_storage: crate::history::HistoryStorage,
     history_retention: history_retention::HistoryRetentionState,
@@ -635,8 +635,8 @@ impl Campfire {
         }
         let (input_devices, output_devices) = crate::media::audio::devices();
         let active_network_mode = settings.network_mode;
-        if settings.bypass_happ_over_wifi {
-            crate::networking::wifi_bypass::configure();
+        if settings.bypass_happ {
+            crate::networking::happ_bypass::configure();
         }
         let contacts = crate::networking::contacts::start(
             paths.settings.clone(),
