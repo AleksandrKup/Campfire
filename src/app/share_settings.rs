@@ -207,17 +207,17 @@ impl Campfire {
                 .changed()
             {
                 self.settings.screen_automatic_bitrate = Some(automatic);
+                self.settings.normalize_screen_bitrate();
             }
+            let floor_range = self.settings.screen_floor_range();
             interface.add(
-                egui::Slider::new(&mut self.settings.screen_minimum_mbps, 0..=100)
+                egui::Slider::new(&mut self.settings.screen_minimum_mbps, floor_range)
                     .text("Нижний предел, Мбит/с"),
             );
             if !automatic {
-                let minimum = self.settings.screen_minimum_mbps.max(5);
-                self.settings.screen_megabits_per_second =
-                    self.settings.screen_megabits_per_second.max(minimum);
+                let ceiling_range = self.settings.screen_ceiling_range();
                 interface.add(
-                    egui::Slider::new(&mut self.settings.screen_megabits_per_second, minimum..=100)
+                    egui::Slider::new(&mut self.settings.screen_megabits_per_second, ceiling_range)
                         .text("Верхний предел, Мбит/с"),
                 );
             }
