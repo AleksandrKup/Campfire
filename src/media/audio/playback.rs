@@ -9,10 +9,14 @@ use std::{
     },
 };
 
-use super::Audio;
+use super::{
+    Audio,
+    voice_output::{VoiceHistory, VoiceOutputRate},
+};
 pub(super) struct VoicePlayback {
     pub(super) buffer: crate::media::voice_buffer::VoiceBuffer,
     pub(super) decoder: voice_codec::VoiceDecoder,
+    pub(super) history: VoiceHistory,
 }
 
 pub(super) struct PlaybackChannel {
@@ -132,7 +136,7 @@ pub(super) struct OutputMixer {
     pub(super) voice_inbox: super::voice_inbox::VoiceInbox,
     pub(super) pending_voice_batch: VecDeque<super::voice_inbox::ReceivedVoice>,
     pub(super) deafened: Arc<AtomicBool>,
-    pub(super) output_rate: u32,
+    pub(super) output_rate: VoiceOutputRate,
     pub(super) channels: usize,
     pub(super) echo_render: Option<super::echo::EchoRender>,
 }
@@ -169,7 +173,7 @@ impl OutputMixer {
         for frame in data.chunks_exact_mut(self.channels) {
             let mut mixed = [0.0f32; 2];
             for voice in voices.values_mut() {
-                voice.phase += voice.rate as f64 / self.output_rate as f64;
+                voice.phase += f64::from(voice.rate) / f64::from(self.output_rate.hertz);
                 while voice.phase >= 1.0 {
                     voice.phase -= 1.0;
                     if voice.samples.is_empty()
@@ -198,9 +202,20 @@ impl OutputMixer {
                             .extend(samples.into_iter().map(|value| [value; 2]));
                     }
                     voice.current = voice.samples.pop_front().unwrap_or([0.0; 2]);
+                    if let Some(playback) = &mut voice.voice_playback {
+                        playback.history.push(voice.current[0]);
+                    }
                 }
-                mixed[0] += voice.current[0] * voice.gain;
-                mixed[1] += voice.current[1] * voice.gain;
+                let current = match &voice.voice_playback {
+                    Some(playback) => {
+                        [self.output_rate
+                            .sample(&playback.history, voice.current[0], voice.phase);
+                            2]
+                    }
+                    None => voice.current,
+                };
+                mixed[0] += current[0] * voice.gain;
+                mixed[1] += current[1] * voice.gain;
             }
             if deafened {
                 mixed = [0.0; 2];

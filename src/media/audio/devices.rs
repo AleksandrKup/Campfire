@@ -1,3 +1,4 @@
+use super::voice_output::VoiceOutputRate;
 use anyhow::{Context, Result, bail};
 use cpal::{
     InputCallbackInfo, OutputCallbackInfo, SampleFormat, Stream,
@@ -42,7 +43,7 @@ impl PreparedOutput {
             voice_inbox,
             pending_voice_batch: Default::default(),
             deafened: deafened.clone(),
-            output_rate: config.sample_rate(),
+            output_rate: VoiceOutputRate::new(config.sample_rate()),
             channels: config.channels() as usize,
             echo_render: Some(EchoRender::new(echo_reference, config.sample_rate())),
         };

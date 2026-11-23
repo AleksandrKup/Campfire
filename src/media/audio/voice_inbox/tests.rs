@@ -1,4 +1,5 @@
 use super::*;
+use crate::media::audio::voice_output::VoiceOutputRate;
 use crate::media::{
     audio::playback::{Mixer, OutputMixer},
     voice_codec::FRAME_SAMPLES,
@@ -15,7 +16,7 @@ fn fixture() -> (VoiceInbox, Mixer, OutputMixer) {
         voice_inbox: inbox.clone(),
         pending_voice_batch: Default::default(),
         deafened: Arc::new(AtomicBool::new(false)),
-        output_rate: voice_codec::SAMPLE_RATE,
+        output_rate: VoiceOutputRate::new(voice_codec::SAMPLE_RATE),
         channels: 2,
         echo_render: None,
     };
@@ -201,4 +202,93 @@ fn unmuting_does_not_replay_speech_queued_before_or_during_mute() {
     let mut pcm = vec![-1.0; FRAME_SAMPLES * 2 * loud.len()];
     output.render_output(&mut pcm, 0, |sample| sample);
     assert!(pcm.iter().all(|sample| *sample == 0.0));
+}
+
+#[test]
+fn playback_preserves_voice_tones_without_audible_resampling_images() {
+    use std::f64::consts::TAU;
+    let mut encoder = voice_codec::VoiceEncoder::new().unwrap();
+    let packets: Vec<_> = (0..52)
+        .map(|sequence| {
+            let pcm: [i16; FRAME_SAMPLES] = std::array::from_fn(|index| {
+                let t =
+                    (sequence * FRAME_SAMPLES + index) as f64 / f64::from(voice_codec::SAMPLE_RATE);
+                (5000.0 * ((TAU * 3000.0 * t).sin() + (TAU * 5000.0 * t).sin())) as i16
+            });
+            encoder
+                .encode(
+                    VoiceHeader {
+                        session: 19,
+                        sequence: sequence as u64,
+                    },
+                    &pcm,
+                )
+                .unwrap()
+        })
+        .collect();
+    let mut reference = voice_codec::VoiceDecoder::new().unwrap();
+    let decoded: Vec<_> = packets
+        .iter()
+        .take(50)
+        .enumerate()
+        .flat_map(|(sequence, packet)| {
+            let (_, payload) = voice_codec::parse_packet(packet).unwrap();
+            reference.decode(sequence as u64, Some(&payload))
+        })
+        .collect();
+    let amplitude = |samples: &[f32], rate: u32, frequency: f64| {
+        let (mut real, mut imaginary) = (0.0, 0.0);
+        for (i, &sample) in samples.iter().enumerate() {
+            let phase = TAU * frequency * i as f64 / f64::from(rate);
+            real += f64::from(sample) * phase.cos();
+            imaginary += f64::from(sample) * phase.sin();
+        }
+        real.hypot(imaginary) * 2.0 / samples.len() as f64
+    };
+    let mut failures = Vec::new();
+    for rate in [44_100u32, 48_000, 96_000] {
+        let (inbox, _, mut output) = fixture();
+        output.output_rate = VoiceOutputRate::new(rate);
+        output.channels = 1;
+        // Use a regular arrival schedule independent of the test runner's speed.
+        let epoch = Instant::now() - Duration::from_secs(2);
+        let receive = |sequence: usize| {
+            inbox.receive("friend".into(), &packets[sequence], 100);
+            inbox.pending.lock().unwrap().back_mut().unwrap().arrived_at =
+                epoch + voice_codec::FRAME_DURATION * sequence as u32;
+        };
+        receive(0);
+        receive(1);
+        let mut rendered = vec![0.0; rate as usize];
+        for (index, block) in rendered.chunks_exact_mut(rate as usize / 50).enumerate() {
+            receive(index + 2);
+            // Device callbacks need not end on an Opus packet boundary.
+            for callback in block.chunks_mut(193) {
+                output.render_output(callback, 0, |sample| sample);
+            }
+        }
+        let stable = &rendered[rate as usize / 2..];
+        for original in [3000.0, 5000.0] {
+            let wanted = amplitude(stable, rate, original);
+            let direct = amplitude(
+                &decoded[voice_codec::SAMPLE_RATE as usize / 2..],
+                voice_codec::SAMPLE_RATE,
+                original,
+            );
+            assert!(direct > 0.025, "Missing original tone at {original} Hz");
+            let image = amplitude(stable, rate, f64::from(voice_codec::SAMPLE_RATE) - original);
+            let image_db = 20.0 * (image / wanted).log10();
+            let level_db = 20.0 * (wanted / direct).log10();
+            println!(
+                "output {rate} Hz, tone {original} Hz: image {image_db:.1} dBc, level {level_db:.2} dB"
+            );
+            if image_db > -45.0 || level_db.abs() > 0.5 || !wanted.is_finite() || wanted <= 0.0 {
+                failures.push((rate, original, image_db, level_db));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "Unexpected voice output spectrum: {failures:?}"
+    );
 }
