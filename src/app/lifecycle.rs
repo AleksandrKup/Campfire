@@ -15,7 +15,6 @@ impl eframe::App for Campfire {
         self.poll_network_resume();
         self.poll_global_shortcuts(context);
         self.poll_avatar_selection();
-        self.poll_portable_update();
         if !self.settings_dialog
             || self.call.in_voice
             || context.input(|input| input.viewport().close_requested())
@@ -96,6 +95,7 @@ impl eframe::App for Campfire {
         self.dismiss_suppressed_notification();
         self.poll_game_activity();
         self.poll_events(context);
+        self.poll_portable_update();
         self.poll_message_changes();
         self.poll_friend_requests();
         self.update_game_overlay(context);

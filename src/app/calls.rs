@@ -210,6 +210,11 @@ impl Campfire {
         }
         self.call.audio.take();
         self.focus = None;
+        if self.fullscreen {
+            self.fullscreen = false;
+            self.context
+                .send_viewport_cmd(eframe::egui::ViewportCommand::Fullscreen(false));
+        }
         self.voice_page = false;
     }
 

@@ -178,16 +178,19 @@ pub(super) fn run_installer(
         "Некорректный путь обновления"
     );
     wait_for_exit(running_pid)?;
-    let _session_instance = crate::desktop_integration::InstanceGuard::acquire_for_update()?
+    let session_instance = crate::desktop_integration::InstanceGuard::acquire_for_update()?
         .context("Закройте Campfire перед обновлением")?;
     let paths = crate::storage::DataPaths::in_directory(install_directory)?;
-    let _profile_instance = paths.lock_instance()?;
-    apply(
-        updates,
-        &install_directory.join(executable_name),
-        manifest,
-        approval,
-    )
+    let profile_instance = paths.lock_instance()?;
+    let executable = install_directory.join(executable_name);
+    apply(updates, &executable, manifest, approval)?;
+    drop(profile_instance);
+    drop(session_instance);
+    Command::new(executable)
+        .current_dir(install_directory)
+        .spawn()
+        .context("Обновление установлено, но не удалось перезапустить Campfire")?;
+    Ok(())
 }
 
 #[cfg(windows)]

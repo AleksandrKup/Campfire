@@ -27,6 +27,7 @@ pub(super) struct RoomSession {
         HashMap<String, crate::networking::connection_status::ConnectionStatus>,
     pub(super) own_id: String,
     pub(super) id: Option<String>,
+    pub(super) connecting_id: Option<String>,
     pub(super) name: String,
     pub(super) pending_name: Option<String>,
     pub(super) invite_output: String,
@@ -55,6 +56,7 @@ impl RoomSession {
             connection_status: HashMap::new(),
             own_id: String::new(),
             id: None,
+            connecting_id: None,
             name: String::new(),
             pending_name: None,
             invite_output: String::new(),
@@ -80,6 +82,7 @@ impl RoomSession {
         self.published_avatar = None;
         self.connection_status.clear();
         self.id = None;
+        self.connecting_id = None;
         self.name.clear();
         self.invite_output.clear();
         self.last_presence = Presence::default();
@@ -184,6 +187,7 @@ impl Campfire {
         self.chat.clear_history();
         self.save_settings();
         let room_id = invite.as_ref().map(Invite::room_id);
+        self.room.connecting_id = room_id.clone();
         self.room.handle = Some(room::start(
             self.paths.settings.clone(),
             self.settings.room_display_name(room_id.as_deref()),
@@ -193,6 +197,25 @@ impl Campfire {
         self.status = "Подключение к комнате…".into();
         self.room_dialog = false;
         self.friends_page = false;
+    }
+
+    pub(super) fn remove_saved_room(&mut self, room_id: &str) {
+        if !self.settings.rooms.iter().any(|room| room.id == room_id) {
+            return;
+        }
+        if self.room.id.as_deref() == Some(room_id)
+            || self.room.connecting_id.as_deref() == Some(room_id)
+        {
+            self.leave_room();
+        }
+        self.settings.rooms.retain(|room| room.id != room_id);
+        self.settings.favorite_rooms.remove(room_id);
+        if Invite::parse(&self.settings.last_invite).is_ok_and(|invite| invite.room_id() == room_id)
+        {
+            self.settings.last_invite.clear();
+        }
+        self.save_settings();
+        self.status = "Комната убрана из списка".into();
     }
 
     pub(super) fn leave_room(&mut self) {

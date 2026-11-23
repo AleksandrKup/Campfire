@@ -27,7 +27,13 @@ impl Campfire {
                 interface.with_layout(
                     egui::Layout::right_to_left(egui::Align::Center),
                     |interface| {
-                        if controls::icon_button(interface, Icon::Hangup, true, "Выйти из звонка")
+                        if (self.call.in_voice || self.sharing.is_some())
+                            && controls::icon_button(
+                                interface,
+                                Icon::Hangup,
+                                true,
+                                "Выйти из звонка",
+                            )
                             .clicked()
                         {
                             self.actions.push(Action::EndCall);

@@ -4,7 +4,7 @@ mod install;
 mod package;
 
 #[cfg(windows)]
-pub(crate) use github::{GithubRelease, check_latest, download};
+pub(crate) use github::{check_latest, download};
 #[cfg(not(test))]
 pub use install::remove_installer;
 pub use install::{checked_release, launch_installer, pin_publisher, publisher_is_pinned};
@@ -45,10 +45,6 @@ pub fn run_command() -> anyhow::Result<bool> {
                 approval,
                 running_pid,
             )?;
-            rfd::MessageDialog::new()
-                .set_title("Обновление Campfire")
-                .set_description("Обновление установлено. Откройте Campfire снова.")
-                .show();
         }
         Some("--create-update-key") => {
             let (Some(key_file), None) = (arguments.next(), arguments.next()) else {

@@ -91,8 +91,11 @@ fn latest(data: &Path) -> anyhow::Result<GithubRelease> {
     Ok(GithubRelease { release, manifest })
 }
 
-pub(crate) fn check_latest(data: &Path) -> anyhow::Result<Option<GithubRelease>> {
+pub(crate) fn check_latest(data: &Path, automatic: bool) -> anyhow::Result<Option<GithubRelease>> {
     let latest = latest(data)?;
+    if automatic && latest.release.sequence <= BUILTIN_SEQUENCE {
+        return Ok(None);
+    }
     // A manually copied official EXE may have no saved sequence yet.
     let current = latest
         .release

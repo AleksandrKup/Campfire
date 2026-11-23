@@ -93,6 +93,7 @@ pub(crate) struct Settings {
     network_mode: crate::networking::mode::NetworkMode,
     #[cfg(windows)]
     check_github_updates_at_startup: bool,
+    approve_room_invites_automatically: bool,
     schema_version: u32,
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
@@ -164,6 +165,7 @@ impl Default for Settings {
             network_mode: crate::networking::mode::NetworkMode::default(),
             #[cfg(windows)]
             check_github_updates_at_startup: true,
+            approve_room_invites_automatically: true,
             schema_version: SETTINGS_SCHEMA_VERSION,
             extra: HashMap::new(),
             close_to_tray: false,
@@ -368,6 +370,7 @@ enum Action {
     Create,
     Join,
     SelectRoom(usize),
+    RemoveSavedRoom(String),
     LeaveRoom,
     JoinVoice,
     EndCall,

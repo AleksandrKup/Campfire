@@ -106,7 +106,21 @@ impl Campfire {
                     }
                 }
                 Event::AdmissionRequested { id, member } => {
-                    self.room.admission_requests.push((id, member));
+                    // The room runtime emits this only after validating the invite,
+                    // authenticated member and organizer authority.
+                    let admitted = self.settings.approve_room_invites_automatically
+                        && self.room.handle.as_ref().is_some_and(|handle| {
+                            handle
+                                .commands
+                                .try_send(Command::AdmissionDecision {
+                                    id: id.clone(),
+                                    allow: true,
+                                })
+                                .is_ok()
+                        });
+                    if !admitted {
+                        self.room.admission_requests.push((id, member));
+                    }
                 }
                 Event::AdmissionFinished(id) => {
                     self.room
@@ -114,6 +128,7 @@ impl Campfire {
                         .retain(|(request_id, _)| request_id != &id);
                 }
                 Event::Ready { mut invite, own_id } => {
+                    self.room.connecting_id = None;
                     self.room.own_id = own_id;
                     self.room.private_call = invite.private_call_members.is_some();
                     self.room.private_idle_since = self.room.private_call.then(Instant::now);
