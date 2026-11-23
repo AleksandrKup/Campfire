@@ -81,6 +81,9 @@ impl Campfire {
                         handle.publish_contact(address);
                     }
                 }
+                crate::networking::contacts::Event::WifiTransportStatus(status) => {
+                    self.wifi_transport_status = Some(status);
+                }
                 crate::networking::contacts::Event::Online {
                     id,
                     online,

@@ -291,7 +291,15 @@ pub(super) async fn run_room_service(
         crate::voice_timing_fixture::transport::watch_endpoint(endpoint.clone());
     if mode.uses_external_services() {
         let _ = events.send(Event::Status("Поиск маршрута подключения…".into()));
-        let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
+        if tokio::time::timeout(Duration::from_secs(5), endpoint.online())
+            .await
+            .is_err()
+            && crate::networking::wifi_bypass::enabled()
+        {
+            let _ = events.send(Event::Status(
+                crate::networking::wifi_bypass::RELAY_ERROR.into(),
+            ));
+        }
         #[cfg(test)]
         crate::networking::relay_fixture::report_gui_room_home_relay(&endpoint);
     }
