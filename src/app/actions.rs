@@ -201,7 +201,10 @@ impl Campfire {
                             })?;
                         self.status = "Изменяем доступ к комнате…".into();
                     }
-                    Action::LeaveRoom => self.leave_room(),
+                    Action::LeaveRoom => {
+                        self.cancel_pending_room();
+                        self.leave_room();
+                    }
                     Action::JoinVoice => self.join_voice_channel()?,
                     Action::EndCall => {
                         if self.room.private_call {

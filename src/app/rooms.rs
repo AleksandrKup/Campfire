@@ -99,6 +99,30 @@ impl RoomSession {
 }
 
 impl Campfire {
+    pub(super) fn resume_pending_room(&mut self) {
+        let Some(room_id) = &self.settings.pending_room_admission else {
+            return;
+        };
+        if let Some(invite) = self
+            .settings
+            .rooms
+            .iter()
+            .find(|room| &room.id == room_id)
+            .and_then(|room| Invite::parse(&room.invite).ok())
+            .filter(|invite| invite.validity.automatic_admission && !invite.is_expired())
+        {
+            self.connect(Some(invite), None);
+        } else {
+            self.cancel_pending_room();
+        }
+    }
+
+    pub(super) fn cancel_pending_room(&mut self) {
+        if self.settings.pending_room_admission.take().is_some() {
+            self.save_settings();
+        }
+    }
+
     pub(super) fn remember_invitation(&mut self, invite: &Invite) -> anyhow::Result<()> {
         let code = invite.encode()?;
         self.room.invite_output = code.clone();
@@ -185,6 +209,19 @@ impl Campfire {
     }
     pub(super) fn connect(&mut self, invite: Option<Invite>, name: Option<String>) {
         self.leave_room();
+        self.settings.pending_room_admission = invite
+            .as_ref()
+            .filter(|invite| invite.validity.automatic_admission && !invite.is_expired())
+            .map(Invite::room_id);
+        if let Some(invite) = &invite
+            && self.settings.pending_room_admission.is_some()
+        {
+            self.room.name = invite.name.clone();
+            if let Err(error) = self.remember_invitation(invite) {
+                self.status = error.to_string();
+                return;
+            }
+        }
         self.room.private_call = invite
             .as_ref()
             .is_some_and(|invite| invite.private_call_members.is_some());
@@ -221,6 +258,9 @@ impl Campfire {
         if Invite::parse(&self.settings.last_invite).is_ok_and(|invite| invite.room_id() == room_id)
         {
             self.settings.last_invite.clear();
+        }
+        if self.settings.pending_room_admission.as_deref() == Some(room_id) {
+            self.settings.pending_room_admission = None;
         }
         self.save_settings();
         self.status = "Комната убрана из списка".into();
@@ -283,7 +323,7 @@ impl Campfire {
                                 .margin(egui::Margin::symmetric(12, 10))
                                 .hint_text("Например, Вечер у костра"),
                         );
-                        interface.label("Вход новых участников подтверждает создатель или назначенный организатор. Одобренные ключи запоминаются.");
+                        interface.label("По действующему приглашению участники входят автоматически.");
                         (
                             field,
                             "Создать комнату",
@@ -299,7 +339,7 @@ impl Campfire {
                                 .margin(egui::Margin::symmetric(12, 10))
                                 .hint_text("Вставьте приглашение из Campfire"),
                         );
-                        interface.label("Первый вход подтверждает создатель или назначенный организатор.");
+                        interface.label("Если участники недоступны, Campfire сохранит комнату и продолжит попытки подключения.");
                         if Invite::parse(&self.invite_input).is_ok_and(|invite| invite.is_expired()) {
                             interface.colored_label(danger_color(), "Приглашение истекло. Вернуться смогут только ранее одобренные участники.");
                         }

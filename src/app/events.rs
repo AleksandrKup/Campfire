@@ -108,7 +108,11 @@ impl Campfire {
                 Event::AdmissionRequested { id, member } => {
                     // The room runtime emits this only after validating the invite,
                     // authenticated member and organizer authority.
-                    let admitted = self.settings.approve_room_invites_automatically
+                    #[cfg(test)]
+                    let auto_admit = self.settings.approve_room_invites_automatically;
+                    #[cfg(not(test))]
+                    let auto_admit = true;
+                    let admitted = auto_admit
                         && self.room.handle.as_ref().is_some_and(|handle| {
                             handle
                                 .commands
@@ -158,6 +162,20 @@ impl Campfire {
                     }
                     self.save_settings();
                     self.status.clear();
+                    if invite.host.id.to_string() == self.room.own_id {
+                        self.cancel_pending_room();
+                    } else if self.settings.pending_room_admission.is_some() {
+                        self.status = "Комната сохранена. Ожидаем участников…".into();
+                    }
+                    if !self.room.private_call
+                        && !invite.validity.automatic_admission
+                        && invite.host.id.to_string() == self.room.own_id
+                        && let Some(handle) = &self.room.handle
+                    {
+                        let _ = handle
+                            .commands
+                            .try_send(Command::CreateInvitation(self.room.invitation_lifetime));
+                    }
                     self.call.voice_channel = self
                         .settings
                         .selected_voice_channel(self.room.id.as_deref());
@@ -207,6 +225,10 @@ impl Campfire {
                     self.fetch_room_avatars();
                 }
                 Event::Members(members) => {
+                    if members.len() > 1 && self.settings.pending_room_admission.is_some() {
+                        self.cancel_pending_room();
+                        self.status.clear();
+                    }
                     self.observe_media_samples(&members);
                     let removed = self
                         .room

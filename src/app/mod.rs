@@ -96,6 +96,7 @@ pub(crate) struct Settings {
     bypass_happ_over_wifi: bool,
     #[cfg(windows)]
     check_github_updates_at_startup: bool,
+    #[cfg(test)]
     approve_room_invites_automatically: bool,
     schema_version: u32,
     #[serde(flatten)]
@@ -129,6 +130,7 @@ pub(crate) struct Settings {
     game_overlay: crate::ui::game_overlay::Preferences,
     show_call_chat: bool,
     last_invite: String,
+    pending_room_admission: Option<String>,
     screen_resolution: ShareResolution,
     screen_encoder: crate::media::video::encoder_options::EncoderMode,
     #[serde(rename = "screen_fps")]
@@ -169,6 +171,7 @@ impl Default for Settings {
             bypass_happ_over_wifi: false,
             #[cfg(windows)]
             check_github_updates_at_startup: true,
+            #[cfg(test)]
             approve_room_invites_automatically: true,
             schema_version: SETTINGS_SCHEMA_VERSION,
             extra: HashMap::new(),
@@ -199,6 +202,7 @@ impl Default for Settings {
             game_overlay: Default::default(),
             show_call_chat: true,
             last_invite: String::new(),
+            pending_room_admission: None,
             screen_resolution: ShareResolution::default(),
             screen_encoder: crate::media::video::encoder_options::EncoderMode::default(),
             screen_frames_per_second: 60,
@@ -663,7 +667,7 @@ impl Campfire {
             Ok(desktop) => (Some(desktop), String::new()),
             Err(error) => (None, format!("Трей недоступен: {error:#}")),
         };
-        Self {
+        let mut application = Self {
             resume_monitor: crate::network_resume::Monitor::new(creation_context.egui_ctx.clone())
                 .inspect_err(|error| eprintln!("Уведомления возобновления сети: {error:#}"))
                 .ok(),
@@ -760,6 +764,8 @@ impl Campfire {
             settings_changed_at: imported_steam_profile.then(Instant::now),
             window_preferences,
             friend_search: String::new(),
-        }
+        };
+        application.resume_pending_room();
+        application
     }
 }

@@ -191,15 +191,6 @@ impl Campfire {
                 self.actions.push(Action::Reveal(path.clone()));
             }
         });
-        if interface
-            .checkbox(
-                &mut self.settings.approve_room_invites_automatically,
-                "Пускать в комнаты по действующему приглашению автоматически",
-            )
-            .changed()
-        {
-            self.save_settings();
-        }
         self.draw_portable_updates(interface);
         self.draw_history_retention_settings(interface);
         settings_ui::section(

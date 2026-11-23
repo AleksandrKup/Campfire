@@ -44,6 +44,10 @@ try {
     if ($SigningKeyFile -and (-not $expectedSource.Revision -or $expectedSource.Modified)) {
         throw 'Sign only builds from a clean Git revision'
     }
+    if ($PublicRelease) {
+        $applicationVersion = ($metadata.packages | Where-Object name -ceq 'campfire').version
+        Assert-CampfireReleaseTag $PSScriptRoot $applicationVersion $expectedSource.Revision
+    }
     $stampPath = Join-Path $buildTarget 'campfire-release-source.json'
     $stamp = $null
     if (Test-Path -LiteralPath $stampPath) {

@@ -270,7 +270,7 @@ fn friends_presence_is_authenticated_and_survives_outside_rooms() {
         .blocking_send(Command::Call {
             channel: crate::voice_channels::VoiceChannel::General,
             friend: bob_address.id.to_string(),
-            invite: invite.clone(),
+            invite: Box::new(invite.clone()),
             call_id: None,
         })
         .unwrap();
@@ -301,7 +301,7 @@ fn friends_presence_is_authenticated_and_survives_outside_rooms() {
             .blocking_send(Command::Call {
                 channel,
                 friend: bob_address.id.to_string(),
-                invite: invite.clone(),
+                invite: Box::new(invite.clone()),
                 call_id: Some(call_id.clone()),
             })
             .unwrap();
