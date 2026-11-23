@@ -285,6 +285,7 @@ enum InternalRoomEvent {
     Connected {
         attempt: Option<connections::AttemptId>,
         authorization: Option<admission::Permit>,
+        automatic_admission_deadline: Option<u64>,
         member: Member,
         connection: Connection,
         sender: mpsc::Sender<RoomMessage>,

@@ -72,7 +72,7 @@ pub enum Command {
     Call {
         channel: crate::voice_channels::VoiceChannel,
         friend: String,
-        invite: crate::networking::room::Invite,
+        invite: Box<crate::networking::room::Invite>,
         call_id: Option<String>,
     },
     Answer {
@@ -279,7 +279,7 @@ async fn run_contact_service(
                                 outcome: CallOutcome::Ringing,
                             });
                             match exchange_contact_message_with_profile(
-                                &endpoint, &friend, ContactMessage::CallInChannel { invite, channel }, signal, presence,
+                                &endpoint, &friend, ContactMessage::CallInChannel { invite: *invite, channel }, signal, presence,
                             ).await {
                                 Ok(reply) => {
                                     if let Some(call_id) = call_id {

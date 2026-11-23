@@ -341,11 +341,23 @@ async fn establish_handshake(
                 return Err(error);
             }
         };
+        if !outgoing
+            && invitation.validity.automatic_admission
+            && own.address.id != invitation.host.id
+        {
+            // The incoming peer may have a newer owner-signed invitation.
+            // Use it in our response so it can also verify this side.
+            let _ = admission.remember_invitation((*invitation).clone());
+        }
         if let Some(grant) = grant {
             admission.remember_permit(grant)?;
         }
         granted
     };
+    let automatic_admission_deadline = invitation
+        .validity
+        .automatic_admission
+        .then_some(invitation.validity.expires_at);
     if member.address.id == invitation.host.id
         && admission
             .remember_invitation((*invitation).clone())
@@ -376,6 +388,7 @@ async fn establish_handshake(
         .send(InternalRoomEvent::Connected {
             attempt,
             authorization,
+            automatic_admission_deadline,
             member,
             connection: connection.clone(),
             sender,

@@ -18,6 +18,8 @@ pub struct Invite {
     pub host: EndpointAddr,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) admission_seed: Option<EndpointAddr>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) participant_routes: Vec<EndpointAddr>,
     pub secret: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
@@ -40,6 +42,16 @@ impl Invite {
             "Некорректный маршрут через организатора"
         );
         self.validate_private_call_members()?;
+        ensure!(
+            self.participant_routes.len() <= 8
+                && self
+                    .participant_routes
+                    .iter()
+                    .all(|route| route.addrs.len() <= 4)
+                && (self.participant_routes.is_empty()
+                    || (self.validity.automatic_admission && self.private_call_members.is_none())),
+            "Некорректные маршруты участников"
+        );
         self.validate_signature()
     }
     pub fn encode(&self) -> Result<String> {

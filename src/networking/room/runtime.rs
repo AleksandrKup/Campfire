@@ -204,7 +204,12 @@ impl DiscoveryConnector<'_> {
         let creator = self.endpoint.id() == host;
         let routes = match creator {
             true if self.recovering_creator => DialRoutes::Confirmed,
-            false if self.admission.own_permit().is_some() => DialRoutes::Known,
+            false
+                if self.admission.own_permit().is_some()
+                    || self.admission.invitation().validity.automatic_admission =>
+            {
+                DialRoutes::Known
+            }
             _ => return,
         };
         let own_id = self.endpoint.id().to_string();
@@ -236,6 +241,14 @@ impl DiscoveryConnector<'_> {
             );
         }
     }
+}
+
+fn attach_participant_routes(invitation: &mut Invite, own: &Member, peers: &ConnectedPeers) {
+    invitation.include_participants(
+        std::iter::once(own)
+            .chain(peers.values().map(|(member, _, _)| member))
+            .map(|member| &member.address),
+    );
 }
 
 fn prefer_replacement(own_id: &str, remote_id: &str, current: Side, candidate: Side) -> bool {
@@ -402,7 +415,15 @@ pub(super) async fn run_room_service(
             admission.clone(),
         );
     }
-    if let Some(seed) = &invite.admission_seed
+    if invite.validity.automatic_admission {
+        directory.observe_roster(
+            invite
+                .admission_seed
+                .iter()
+                .chain(&invite.participant_routes)
+                .cloned(),
+        );
+    } else if let Some(seed) = &invite.admission_seed
         && seed.id != endpoint.id()
         && seed.id != invite.host.id
     {
@@ -436,7 +457,9 @@ pub(super) async fn run_room_service(
         let _ = events.send(Event::MemberAccess(access_decisions));
     }
     if !is_host {
-        let status = if admission.own_permit().is_some() {
+        let status = if invite.validity.automatic_admission && admission.own_permit().is_none() {
+            "Комната сохранена. Ожидаем участников…"
+        } else if admission.own_permit().is_some() {
             "Восстанавливаем связи с участниками комнаты…"
         } else {
             "Подключение: первый вход требует подтверждения организатора комнаты…"
@@ -531,7 +554,9 @@ pub(super) async fn run_room_service(
             command = commands.recv() => match command {
                 Some(Command::CreateInvitation(lifetime)) => {
                     match admission.create_invitation(lifetime, endpoint.addr()) {
-                        Ok(updated) => {
+                        Ok(mut updated) => {
+                            attach_participant_routes(&mut updated, &own, &peers);
+                            admission.remember_invitation(updated.clone())?;
                             invite = updated;
                             for (_, _, sender) in peers.values() { let _ = sender.try_send(RoomMessage::InvitationUpdated(invite.clone())); }
                             let _ = events.send(Event::InvitationUpdated(invite.clone()));
@@ -790,11 +815,16 @@ pub(super) async fn run_room_service(
                 }
                 Some(Command::PrepareOrganizerInvitation) => {
                     let result = (|| -> Result<Invite> {
-                        anyhow::ensure!(admission.can_approve() && !invite.private_call_members.is_some(), "Приглашение через этот ПК готовит организатор общей комнаты");
+                        anyhow::ensure!(
+                            invite.private_call_members.is_none()
+                                && (invite.validity.automatic_admission || admission.can_approve()),
+                            "На этом ПК нельзя подготовить приглашение"
+                        );
                         let mut invitation = admission.invitation();
                         invitation.ensure_unexpired_at(timestamp())?;
                         if invitation.host.id == endpoint.id() { invitation.host = endpoint.addr(); invitation.admission_seed = None; }
                         else { invitation.admission_seed = Some(endpoint.addr()); }
+                        attach_participant_routes(&mut invitation, &own, &peers);
                         invitation.validate()?;
                         Ok(invitation)
                     })();
@@ -983,6 +1013,7 @@ pub(super) async fn run_room_service(
                 InternalRoomEvent::Connected {
                     attempt,
                     authorization,
+                    automatic_admission_deadline,
                     mut member,
                     connection,
                     sender,
@@ -1014,7 +1045,8 @@ pub(super) async fn run_room_service(
                         continue;
                     }
                     if authorization.is_none() && member.address.id != invite.host.id
-                        && admission.delegations.active(member.address.id).is_none() {
+                        && admission.delegations.active(member.address.id).is_none()
+                        && !automatic_admission_deadline.is_some_and(|deadline| deadline > timestamp()) {
                         connection.close(0u32.into(), b"organizer lease expired before admission");
                         continue;
                     }

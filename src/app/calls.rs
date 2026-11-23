@@ -451,7 +451,7 @@ impl Campfire {
                 .commands
                 .try_send(crate::networking::contacts::Command::Call {
                     friend: friend.into(),
-                    invite,
+                    invite: Box::new(invite),
                     channel: self.call.voice_channel,
                     call_id: Some(call_id.clone()),
                 })
