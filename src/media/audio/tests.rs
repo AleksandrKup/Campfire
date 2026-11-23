@@ -320,36 +320,15 @@ fn friends_can_be_amplified_independently_and_muted_immediately() {
 }
 #[test]
 fn voice_activation_filters_packets_and_mute_clears_the_release_tail() {
-    let (sender, mut receiver) = mpsc::channel(8);
+    let (mut capture, mut receiver) = test_microphone(VOICE_SAMPLE_RATE, 1);
     let preferences = crate::media::voice_activation::VoiceActivation {
         enabled: true,
         threshold_decibels: -20,
         release_milliseconds: 40,
     };
-    let mut capture = MicrophonePacketizer {
-        limiter: Default::default(),
-        phase: 0,
-        rate: VOICE_SAMPLE_RATE,
-        channels: 1,
-        pending: Vec::new(),
-        sequence: 0,
-        session: 123,
-        encoder: voice_codec::VoiceEncoder::new().unwrap(),
-        sender: Box::new(sender),
-        muted: Arc::new(AtomicBool::new(false)),
-        deafened: Arc::new(AtomicBool::new(false)),
-        level: Arc::new(AtomicU32::new(0)),
-        input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
-        voice_activation: Arc::new(AtomicU32::new(preferences.encode())),
-        activation_gate: crate::media::voice_activation::ActivationGate::default(),
-        transmitting: Arc::new(AtomicBool::new(false)),
-        input_clipped: Arc::new(AtomicBool::new(false)),
-        capture_effects: Arc::new(AtomicU8::default()),
-        processing: capture_processing::CaptureProcessing::new(
-            Default::default(),
-            CaptureEffects::default(),
-        ),
-    };
+    capture
+        .voice_activation
+        .store(preferences.encode(), Ordering::Relaxed);
     capture.packetize_input(&[0.01; 320], 0, |sample| sample);
     assert!(receiver.try_recv().is_err());
     assert!(!capture.transmitting.load(Ordering::Relaxed));
@@ -389,34 +368,8 @@ fn voice_activation_filters_packets_and_mute_clears_the_release_tail() {
 
 #[test]
 fn capture_resampling_gain_clipping_and_mute_preserve_packet_format() {
-    let (sender, mut receiver) = mpsc::channel(8);
-    let muted = Arc::new(AtomicBool::new(false));
-    let mut capture = MicrophonePacketizer {
-        limiter: Default::default(),
-        phase: 0,
-        rate: 48_000,
-        channels: 2,
-        pending: vec![],
-        sequence: 0,
-        session: 123,
-        encoder: voice_codec::VoiceEncoder::new().unwrap(),
-        sender: Box::new(sender),
-        muted: muted.clone(),
-        deafened: Arc::new(AtomicBool::new(false)),
-        level: Arc::new(AtomicU32::new(0)),
-        input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
-        voice_activation: Arc::new(AtomicU32::new(
-            crate::media::voice_activation::VoiceActivation::default().encode(),
-        )),
-        activation_gate: crate::media::voice_activation::ActivationGate::default(),
-        transmitting: Arc::new(AtomicBool::new(false)),
-        input_clipped: Arc::new(AtomicBool::new(false)),
-        capture_effects: Arc::new(AtomicU8::default()),
-        processing: capture_processing::CaptureProcessing::new(
-            Default::default(),
-            CaptureEffects::default(),
-        ),
-    };
+    let (mut capture, mut receiver) = test_microphone(48_000, 2);
+    let muted = capture.muted.clone();
     capture.packetize_input(&vec![0.5f32; 1920], 0, |sample| sample);
     let packet = receiver.try_recv().unwrap();
     let (header, payload) = voice_codec::parse_packet(&packet).unwrap();
@@ -537,4 +490,66 @@ fn a_loud_friend_at_two_hundred_percent_is_limited_after_mixing() {
         samples.iter().any(|sample| *sample > 0.97),
         "Protection must not mute amplified speech"
     );
+}
+
+fn test_microphone(rate: u32, channels: usize) -> (MicrophonePacketizer, mpsc::Receiver<Bytes>) {
+    let (sender, receiver) = mpsc::channel(8);
+    let capture = MicrophonePacketizer {
+        limiter: Default::default(),
+        resampler: super::voice_resampler::VoiceResampler::new(rate),
+        channels,
+        pending: vec![],
+        sequence: 0,
+        session: 123,
+        encoder: voice_codec::VoiceEncoder::new().unwrap(),
+        sender: Box::new(sender),
+        muted: Arc::new(AtomicBool::new(false)),
+        deafened: Arc::new(AtomicBool::new(false)),
+        level: Arc::new(AtomicU32::new(0)),
+        input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+        voice_activation: Arc::new(AtomicU32::new(
+            crate::media::voice_activation::VoiceActivation::default().encode(),
+        )),
+        activation_gate: crate::media::voice_activation::ActivationGate::default(),
+        transmitting: Arc::new(AtomicBool::new(false)),
+        input_clipped: Arc::new(AtomicBool::new(false)),
+        capture_effects: Arc::new(AtomicU8::default()),
+        processing: capture_processing::CaptureProcessing::new(
+            Default::default(),
+            CaptureEffects::default(),
+        ),
+    };
+    (capture, receiver)
+}
+
+#[test]
+fn microphone_conversion_rejects_out_of_band_sound_before_opus() {
+    for rate in [48_000u32, 44_100, 96_000] {
+        let (mut capture, _) = test_microphone(rate, 1);
+        let input: Vec<_> = (0..rate * 15 / 1000)
+            .map(|index| {
+                let phase = std::f64::consts::TAU * f64::from(index) / f64::from(rate);
+                (0.2 * (phase * 1000.0).sin() + 0.2 * (phase * 12000.0).sin()) as f32
+            })
+            .collect();
+        for chunk in input.chunks(37) {
+            capture.packetize_input(chunk, 0, |sample| sample);
+        }
+        // The first 20 ms Opus packet is still accumulating.
+        let samples = &capture.pending[capture.pending.len() - 160..];
+        let amplitude = |frequency: f64| {
+            let (mut real, mut imag) = (0.0, 0.0);
+            for (index, sample) in samples.iter().enumerate() {
+                let phase =
+                    std::f64::consts::TAU * frequency * index as f64 / f64::from(VOICE_SAMPLE_RATE);
+                real += f64::from(*sample) * phase.cos();
+                imag += f64::from(*sample) * phase.sin();
+            }
+            2.0 * real.hypot(imag) / (samples.len() as f64 * 32767.0)
+        };
+        let voice = amplitude(1000.0);
+        let alias = amplitude(4000.0);
+        println!("{rate} Hz: wanted 1 kHz {voice:.5}, false 4 kHz {alias:.5}");
+        assert!((0.19..0.21).contains(&voice) && alias < 0.002);
+    }
 }
