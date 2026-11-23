@@ -1,7 +1,7 @@
 use super::{Audio, AudioPacketSender, CaptureEffects, capture_processing::CaptureProcessing};
-use crate::media::voice_codec::{
-    self, FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET, SAMPLE_RATE as VOICE_SAMPLE_RATE,
-};
+#[cfg(all(test, windows))]
+use crate::media::voice_codec::SAMPLE_RATE as VOICE_SAMPLE_RATE;
+use crate::media::voice_codec::{self, FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET};
 use anyhow::{Context, Result};
 #[cfg(all(test, windows))]
 use bytes::Bytes;
@@ -13,8 +13,7 @@ use std::sync::{
 use tokio::sync::mpsc;
 
 pub(super) struct MicrophonePacketizer {
-    pub(super) phase: u32,
-    pub(super) rate: u32,
+    pub(super) resampler: super::voice_resampler::VoiceResampler,
     pub(super) channels: usize,
     pub(super) pending: Vec<i16>,
     pub(super) sequence: u64,
@@ -41,8 +40,7 @@ impl MicrophonePacketizer {
         channels: usize,
     ) -> Result<Self> {
         Ok(Self {
-            phase: 0,
-            rate,
+            resampler: super::voice_resampler::VoiceResampler::new(rate),
             channels,
             pending: Vec::with_capacity(VOICE_SAMPLES_PER_PACKET),
             sequence: 0,
@@ -74,6 +72,7 @@ impl MicrophonePacketizer {
     ) {
         if self.muted.load(Ordering::Relaxed) || self.deafened.load(Ordering::Relaxed) {
             self.pending.clear();
+            self.resampler.reset();
             self.limiter.reset();
             self.activation_gate.reset();
             self.transmitting.store(false, Ordering::Relaxed);
@@ -91,9 +90,7 @@ impl MicrophonePacketizer {
                 * gain;
             peak = peak.max(mono.abs());
             let mono = self.limiter.mono(mono);
-            self.phase += VOICE_SAMPLE_RATE;
-            while self.phase >= self.rate {
-                self.phase -= self.rate;
+            for mono in self.resampler.push(mono) {
                 self.pending.push((mono.clamp(-1.0, 1.0) * 32767.0) as i16);
                 if self.pending.len() == VOICE_SAMPLES_PER_PACKET {
                     self.processing.process(
@@ -138,8 +135,7 @@ impl MicrophonePacketizer {
 pub(crate) fn probe_tone_packets() -> Vec<Bytes> {
     let (sender, mut receiver) = mpsc::channel(128);
     let mut capture = MicrophonePacketizer {
-        phase: 0,
-        rate: VOICE_SAMPLE_RATE,
+        resampler: super::voice_resampler::VoiceResampler::new(VOICE_SAMPLE_RATE),
         channels: 1,
         pending: Vec::new(),
         sequence: 0,

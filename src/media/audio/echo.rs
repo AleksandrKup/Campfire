@@ -65,8 +65,7 @@ impl EchoReference {
 
 pub(super) struct EchoRender {
     reference: Arc<EchoReference>,
-    output_rate: u32,
-    phase: u32,
+    resampler: super::voice_resampler::VoiceResampler,
     samples: Frame,
     length: usize,
     generation: u64,
@@ -76,8 +75,7 @@ impl EchoRender {
     pub(super) fn new(reference: Arc<EchoReference>, output_rate: u32) -> Self {
         Self {
             reference,
-            output_rate,
-            phase: 0,
+            resampler: super::voice_resampler::VoiceResampler::new(output_rate),
             samples: [0.0; FRAME_SAMPLES],
             length: 0,
             generation: 0,
@@ -87,7 +85,7 @@ impl EchoRender {
     pub(super) fn active(&mut self) -> bool {
         let generation = self.reference.generation();
         if generation != self.generation {
-            self.phase = 0;
+            self.resampler.reset();
             self.length = 0;
             self.generation = generation;
         }
@@ -95,9 +93,7 @@ impl EchoRender {
     }
 
     pub(super) fn push(&mut self, sample: f32, playback_delay_ms: i32) {
-        self.phase += SAMPLE_RATE;
-        while self.phase >= self.output_rate {
-            self.phase -= self.output_rate;
+        for sample in self.resampler.push(sample) {
             self.samples[self.length] = sample;
             self.length += 1;
             if self.length == FRAME_SAMPLES {

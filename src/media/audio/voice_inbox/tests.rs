@@ -23,12 +23,16 @@ fn fixture() -> (VoiceInbox, Mixer, OutputMixer) {
 }
 
 fn packets(count: usize) -> Vec<Bytes> {
+    tone_packets(count, 12_000.0)
+}
+
+fn tone_packets(count: usize, amplitude: f32) -> Vec<Bytes> {
     let mut encoder = voice_codec::VoiceEncoder::new().unwrap();
     (0..count)
         .map(|sequence| {
             let samples: [i16; FRAME_SAMPLES] = std::array::from_fn(|index| {
                 let position = sequence * FRAME_SAMPLES + index;
-                (12_000.0
+                (amplitude
                     * (std::f32::consts::TAU * 997.0 * position as f32
                         / voice_codec::SAMPLE_RATE as f32)
                         .sin()) as i16
@@ -124,4 +128,77 @@ fn an_overloaded_inbox_recovers_recent_audio_without_seconds_of_backlog() {
             .iter()
             .all(|sample| *sample == 0.0)
     );
+}
+
+#[test]
+fn volume_edits_preserve_pending_speech_and_apply_gain_at_playout() {
+    let packets = packets(3);
+    for percent in [50, 100, 200] {
+        let (inbox, mixer, mut output) = fixture();
+        for packet in &packets {
+            inbox.receive("friend".into(), packet, 100);
+        }
+        inbox.set_peer_volume(&mut mixer.lock().unwrap(), "friend", percent);
+        let mut decoder = voice_codec::VoiceDecoder::new().unwrap();
+        let expected: Vec<_> = packets
+            .iter()
+            .flat_map(|packet| {
+                let (header, payload) = voice_codec::parse_packet(packet).unwrap();
+                decoder.decode(header.sequence, Some(&payload))
+            })
+            .collect();
+        let mut pcm = vec![0.0; expected.len() * 2];
+        output.render_output(&mut pcm, 0, |sample| sample);
+        let amplitude_ratio = (pcm
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|stereo| stereo[0].powi(2))
+            .sum::<f32>()
+            / expected.iter().map(|sample| sample.powi(2)).sum::<f32>())
+        .sqrt();
+        println!("volume {percent}%: output/reference RMS = {amplitude_ratio:.4}");
+        assert!((amplitude_ratio - f32::from(percent) / 100.0).abs() < 0.001);
+        for (stereo, original) in pcm.as_chunks::<2>().0.iter().zip(expected) {
+            let scaled = original * f32::from(percent) / 100.0;
+            assert!((stereo[0] - scaled).abs() < 0.00001 && stereo[0] == stereo[1]);
+        }
+    }
+}
+
+#[test]
+fn peak_protection_limits_boost_on_already_loud_voice() {
+    let loud = tone_packets(3, 30_000.0);
+    let render = |percent| {
+        let (inbox, mixer, mut output) = fixture();
+        for packet in &loud {
+            inbox.receive("friend".into(), packet, 100);
+        }
+        inbox.set_peer_volume(&mut mixer.lock().unwrap(), "friend", percent);
+        let mut pcm = vec![0.0; FRAME_SAMPLES * 2 * loud.len()];
+        output.render_output(&mut pcm, 0, |sample| sample);
+        assert!(pcm.iter().all(|sample| sample.abs() <= 0.980_001));
+        let steady = &pcm[FRAME_SAMPLES * 2..];
+        (steady.iter().map(|x| x * x).sum::<f32>() / steady.len() as f32).sqrt()
+    };
+    let gain_db = 20.0 * (render(200) / render(100)).log10();
+    println!("Loud 997 Hz tone, 100% to 200%: {gain_db:.2} dB after peak protection");
+    assert!((0.0..3.0).contains(&gain_db));
+}
+
+#[test]
+fn unmuting_does_not_replay_speech_queued_before_or_during_mute() {
+    let loud = packets(3);
+    let (inbox, mixer, mut output) = fixture();
+    for packet in &loud {
+        inbox.receive("friend".into(), packet, 100);
+    }
+    inbox.set_peer_volume(&mut mixer.lock().unwrap(), "friend", 0);
+    for packet in &loud {
+        inbox.receive("friend".into(), packet, 0);
+    }
+    inbox.set_peer_volume(&mut mixer.lock().unwrap(), "friend", 200);
+    let mut pcm = vec![-1.0; FRAME_SAMPLES * 2 * loud.len()];
+    output.render_output(&mut pcm, 0, |sample| sample);
+    assert!(pcm.iter().all(|sample| *sample == 0.0));
 }

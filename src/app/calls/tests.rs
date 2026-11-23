@@ -167,7 +167,11 @@ fn voice_reaches_native_output_while_the_interface_is_not_polled() -> Result<()>
                 audio.has_voice_playback(&source_id, 44114, 175),
                 "Voice remained outside the native output while the interface was not polled"
             );
-            audio.voice_volume(&source_id, 200);
+            app.settings.voice_volumes.insert(source_id.clone(), 200);
+            app.actions
+                .push(crate::app::Action::VoiceVolume(source_id.clone()));
+            app.apply_actions(context);
+            let audio = app.call.audio.as_ref().unwrap();
             send_session(44115)?;
             ensure!(
                 audio.has_voice_playback(&source_id, 44115, 200),
