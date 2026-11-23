@@ -209,11 +209,6 @@ impl Campfire {
                 self.settings.screen_automatic_bitrate = Some(automatic);
                 self.settings.normalize_screen_bitrate();
             }
-            let floor_range = self.settings.screen_floor_range();
-            interface.add(
-                egui::Slider::new(&mut self.settings.screen_minimum_mbps, floor_range)
-                    .text("Нижний предел, Мбит/с"),
-            );
             if !automatic {
                 let ceiling_range = self.settings.screen_ceiling_range();
                 interface.add(
@@ -221,6 +216,11 @@ impl Campfire {
                         .text("Верхний предел, Мбит/с"),
                 );
             }
+            let floor_range = self.settings.screen_floor_range();
+            interface.add(
+                egui::Slider::new(&mut self.settings.screen_minimum_mbps, floor_range)
+                    .text("Нижний предел, Мбит/с"),
+            );
             interface.small("Пределы задают суммарный целевой битрейт видео и делятся между зрителями. Нижний предел 0 отключает минимум. На неподвижном изображении фактический трафик может быть ниже.");
             interface.checkbox(
                 &mut self.settings.share_audio,
