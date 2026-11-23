@@ -72,15 +72,28 @@ pub(crate) async fn bind_profile_endpoint(
     mode: EndpointMode,
     service: ServiceKind,
 ) -> Result<Endpoint> {
+    let wifi = super::wifi_bypass::active().map_err(|error| service.error(error))?;
     if mode != EndpointMode::LocalNetwork {
         let builder = mode.builder()?;
         #[cfg(test)]
         let builder = super::relay_fixture::configure_gui_room(builder, mode, service);
-        return Ok(builder
+        let builder = if let Some(wifi) = wifi {
+            bind_wifi(builder, wifi, 0, None)?
+        } else {
+            builder
+        };
+        return builder
             .secret_key(identity)
             .alpns(vec![protocol.to_vec()])
             .bind()
-            .await?);
+            .await
+            .with_context(|| {
+                if wifi.is_some() {
+                    service.error("QUIC недоступен через Wi-Fi")
+                } else {
+                    service.error("не удалось запустить сетевое подключение")
+                }
+            });
     }
     let path = directory.join(service.filename());
     let saved = load(&path).context(
@@ -92,14 +105,19 @@ pub(crate) async fn bind_profile_endpoint(
     let ipv6_port = saved.as_ref().and_then(|ports| ports.ipv6_port);
     let mut attempt = 0;
     let binding = loop {
-        let builder = mode
-            .builder()?
-            .clear_ip_transports()
-            .bind_addr((Ipv4Addr::UNSPECIFIED, ipv4_port))?
-            .bind_addr_with_opts(
-                (Ipv6Addr::UNSPECIFIED, ipv6_port.unwrap_or(0)),
-                BindOpts::default().set_is_required(ipv6_port.is_some()),
-            )?
+        let builder = mode.builder()?;
+        let builder = if let Some(wifi) = wifi {
+            bind_wifi(builder, wifi, ipv4_port, ipv6_port)?
+        } else {
+            builder
+                .clear_ip_transports()
+                .bind_addr((Ipv4Addr::UNSPECIFIED, ipv4_port))?
+                .bind_addr_with_opts(
+                    (Ipv6Addr::UNSPECIFIED, ipv6_port.unwrap_or(0)),
+                    BindOpts::default().set_is_required(ipv6_port.is_some()),
+                )?
+        };
+        let builder = builder
             .secret_key(identity.clone())
             .alpns(vec![protocol.to_vec()]);
         match builder.bind().await {
@@ -113,7 +131,13 @@ pub(crate) async fn bind_profile_endpoint(
             }
         }
     };
-    let endpoint = binding.context(service.error("сохранённые UDP-порты заняты или недоступны. Освободите их и перезапустите Campfire; прежние порты сохранены."))?;
+    let endpoint = binding.with_context(|| {
+        if wifi.is_some() {
+            service.error("QUIC недоступен через Wi-Fi. Проверьте адаптер и сохранённые UDP-порты.")
+        } else {
+            service.error("сохранённые UDP-порты заняты или недоступны. Освободите их и перезапустите Campfire; прежние порты сохранены.")
+        }
+    })?;
     let sockets = endpoint.bound_sockets();
     let ports = SavedPorts {
         schema_version: 1,
@@ -125,7 +149,8 @@ pub(crate) async fn bind_profile_endpoint(
         ipv6_port: sockets
             .iter()
             .find(|address| address.is_ipv6())
-            .map(|address| address.port()),
+            .map(|address| address.port())
+            .or(ipv6_port),
     };
     if saved.as_ref() != Some(&ports) {
         let result = crate::storage::write_atomically(&path, &serde_json::to_vec_pretty(&ports)?);
@@ -137,5 +162,110 @@ pub(crate) async fn bind_profile_endpoint(
     Ok(endpoint)
 }
 
+fn bind_wifi(
+    builder: iroh::endpoint::Builder,
+    wifi: &super::wifi_bypass::WifiInterface,
+    ipv4_port: u16,
+    ipv6_port: Option<u16>,
+) -> Result<iroh::endpoint::Builder> {
+    let builder = builder.clear_ip_transports().bind_addr_with_opts(
+        (wifi.ipv4, ipv4_port),
+        BindOpts::default().set_is_required(true),
+    )?;
+    match wifi.ipv6 {
+        Some(ip) => Ok(builder.bind_addr_with_opts(
+            (ip, ipv6_port.unwrap_or(0)),
+            BindOpts::default().set_is_required(ipv6_port.is_some()),
+        )?),
+        None => Ok(builder),
+    }
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+#[ignore = "Requires physical Wi-Fi, an active Happ tunnel, and public relay access"]
+async fn happ_wifi_transports_carry_iroh_data() -> Result<()> {
+    use iroh::{EndpointAddr, RelayMode, endpoint::presets};
+
+    const ALPN: &[u8] = b"campfire/wifi-transport-test/1";
+    super::wifi_bypass::configure();
+    let wifi = super::wifi_bypass::active()
+        .map_err(anyhow::Error::msg)?
+        .context("Wi-Fi bypass inactive")?;
+    println!("Pinned to Wi-Fi: {}", wifi.name);
+    tokio::time::timeout(Duration::from_secs(45), async {
+        for relay in [false, true] {
+            let builder = || {
+                let builder = Endpoint::builder(presets::N0).clear_address_lookup();
+                if relay {
+                    Ok(builder.clear_ip_transports().relay_mode(RelayMode::Custom(
+                        iroh::defaults::prod::default_eu_relay().into(),
+                    )))
+                } else {
+                    bind_wifi(builder.relay_mode(RelayMode::Disabled), wifi, 0, None)
+                }
+            };
+            let receiver = builder()?.alpns(vec![ALPN.to_vec()]).bind().await?;
+            let sender = builder()?.bind().await?;
+            let destination = if relay {
+                tokio::join!(receiver.online(), sender.online());
+                EndpointAddr::from_parts(
+                    receiver.id(),
+                    receiver
+                        .addr()
+                        .relay_urls()
+                        .cloned()
+                        .map(iroh::TransportAddr::Relay),
+                )
+            } else {
+                ensure!(
+                    receiver
+                        .bound_sockets()
+                        .iter()
+                        .any(|address| address.ip() == wifi.ipv4)
+                );
+                EndpointAddr::from_parts(
+                    receiver.id(),
+                    receiver
+                        .bound_sockets()
+                        .into_iter()
+                        .map(iroh::TransportAddr::Ip),
+                )
+            };
+            let accepting = async {
+                let connection = receiver
+                    .accept()
+                    .await
+                    .context("No incoming connection")?
+                    .await?;
+                let mut stream = connection.accept_uni().await?;
+                ensure!(stream.read_to_end(32).await? == b"Campfire");
+                Ok::<_, anyhow::Error>(connection)
+            };
+            let sending = async {
+                let connection = sender.connect(destination, ALPN).await?;
+                let mut stream = connection.open_uni().await?;
+                stream.write_all(b"Campfire").await?;
+                stream.finish()?;
+                Ok::<_, anyhow::Error>(connection)
+            };
+            let (received, sent) = tokio::try_join!(accepting, sending)?;
+            for connection in [received, sent] {
+                use crate::networking::connection_status::{ConnectionStatus, Route};
+                let expected = if relay { Route::Relay } else { Route::Direct };
+                ensure!(ConnectionStatus::sample(&connection).route == expected);
+            }
+            println!(
+                "{}: payload delivered",
+                if relay { "Public relay" } else { "Direct QUIC" }
+            );
+            tokio::join!(sender.close(), receiver.close());
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("Wi-Fi transport test timed out")?
+}

@@ -92,6 +92,8 @@ impl Default for StreamVolume {
 #[serde(default)]
 pub(crate) struct Settings {
     network_mode: crate::networking::mode::NetworkMode,
+    #[serde(default)]
+    bypass_happ_over_wifi: bool,
     #[cfg(windows)]
     check_github_updates_at_startup: bool,
     approve_room_invites_automatically: bool,
@@ -164,6 +166,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             network_mode: crate::networking::mode::NetworkMode::default(),
+            bypass_happ_over_wifi: false,
             #[cfg(windows)]
             check_github_updates_at_startup: true,
             approve_room_invites_automatically: true,
@@ -485,6 +488,7 @@ pub struct Campfire {
     storage_state: storage_settings::StorageState,
     desktop_notifications: crate::desktop_notifications::Notifications,
     active_network_mode: crate::networking::mode::NetworkMode,
+    wifi_transport_status: Option<crate::networking::wifi_bypass::TransportStatus>,
     paths: DataPaths,
     history_storage: crate::history::HistoryStorage,
     history_retention: history_retention::HistoryRetentionState,
@@ -627,6 +631,9 @@ impl Campfire {
         }
         let (input_devices, output_devices) = crate::media::audio::devices();
         let active_network_mode = settings.network_mode;
+        if settings.bypass_happ_over_wifi {
+            crate::networking::wifi_bypass::configure();
+        }
         let contacts = crate::networking::contacts::start(
             paths.settings.clone(),
             settings.contact_profile(),
@@ -686,6 +693,7 @@ impl Campfire {
             #[cfg(windows)]
             key_protection: Default::default(),
             active_network_mode,
+            wifi_transport_status: None,
             room: rooms::RoomSession::new(),
             chat,
             call: calls::CallState::new(),

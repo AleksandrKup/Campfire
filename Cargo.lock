@@ -2991,8 +2991,6 @@ dependencies = [
 [[package]]
 name = "iroh-relay"
 version = "1.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ffa03fd9a865148bd5d2f4a617232bcb77cf23956da50ef4f8204d6772f72c79"
 dependencies = [
  "blake3",
  "bytes",
@@ -3012,6 +3010,7 @@ dependencies = [
  "n0-future",
  "noq",
  "noq-proto",
+ "noq-udp",
  "num_enum",
  "percent-encoding",
  "pin-project",
