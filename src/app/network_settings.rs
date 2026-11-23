@@ -1,5 +1,6 @@
 use super::Campfire;
 use crate::networking::mode::NetworkMode;
+use crate::networking::vpn_bypass;
 use crate::ui::settings;
 use eframe::egui;
 
@@ -31,26 +32,67 @@ impl Campfire {
             }
             interface.small(format!("Сейчас: {}", self.active_network_mode.label()));
             interface.separator();
-            interface.add_enabled(
-                cfg!(windows),
-                egui::Checkbox::new(
-                    &mut self.settings.bypass_happ,
-                    "Обходить Happ (Wi-Fi и Ethernet)",
-                ),
-            );
-            interface.small("Campfire направляет прямые соединения QUIC и relay через активный физический адаптер Wi-Fi или Ethernet. Если маршрут недоступен, соединение через VPN не используется.");
-            if self.settings.bypass_happ != crate::networking::happ_bypass::enabled() {
+            let mut bypass_changed = interface
+                .add_enabled(
+                    cfg!(windows),
+                    egui::Checkbox::new(&mut self.settings.bypass_vpn, "Обход VPN"),
+                )
+                .changed();
+            if self.settings.bypass_vpn && cfg!(windows) {
+                let selected_name = self.settings.vpn_adapter.as_ref().map_or(
+                    "Выберите физический адаптер",
+                    |adapter| adapter.name.as_str(),
+                );
+                egui::ComboBox::from_id_salt("vpn_physical_adapter")
+                    .selected_text(selected_name)
+                    .show_ui(interface, |interface| match vpn_bypass::adapters() {
+                        Ok(adapters) if adapters.is_empty() => {
+                            interface.small("Физические адаптеры Wi-Fi и Ethernet не найдены.");
+                        }
+                        Ok(adapters) => {
+                            for adapter in adapters {
+                                let selected = self
+                                    .settings
+                                    .vpn_adapter
+                                    .as_ref()
+                                    .is_some_and(|current| current.id == adapter.id);
+                                if interface
+                                    .selectable_label(selected, &adapter.name)
+                                    .clicked()
+                                {
+                                    self.settings.vpn_adapter = Some(adapter);
+                                    bypass_changed = true;
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            interface.small(error);
+                        }
+                    });
+            }
+            if bypass_changed {
+                self.save_settings();
+            }
+            interface.small("Прямой QUIC и relay используют только выбранный физический адаптер Wi-Fi или Ethernet. Если маршрут недоступен, соединение через VPN не используется.");
+            let selected_id = self
+                .settings
+                .vpn_adapter
+                .as_ref()
+                .map(|adapter| adapter.id.as_str());
+            if self.settings.bypass_vpn != vpn_bypass::enabled()
+                || (self.settings.bypass_vpn && selected_id != self.active_vpn_adapter.as_deref())
+            {
                 interface.colored_label(
                     crate::ui::theme::accent_color(),
                     "Изменение вступит в силу после полного перезапуска Campfire.",
                 );
             }
-            match crate::networking::happ_bypass::active() {
+            match crate::networking::vpn_bypass::active() {
                 Ok(Some(adapter)) => {
                     interface.small(format!("Активный адаптер: {}", adapter.name));
                     if self.active_network_mode == NetworkMode::LocalNetwork {
                         interface.small("Relay отключён в режиме локальной сети.");
-                    } else if let Some(status) = self.wifi_transport_status {
+                    } else if let Some(status) = self.vpn_transport_status {
                         match status.public_quic {
                             Some(true) => {
                                 interface.small(
@@ -72,7 +114,7 @@ impl Campfire {
                         } else {
                             interface.colored_label(
                                 crate::ui::theme::accent_color(),
-                                crate::networking::happ_bypass::RELAY_ERROR,
+                                crate::networking::vpn_bypass::RELAY_ERROR,
                             );
                         }
                     }
@@ -89,27 +131,27 @@ impl Campfire {
 #[cfg(all(test, windows))]
 #[test]
 #[ignore = "Opens an isolated Campfire window and connects to the public relay with Happ active"]
-fn happ_physical_adapter_settings_start_real_campfire() -> anyhow::Result<()> {
+fn selected_physical_adapter_settings_start_real_campfire() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use std::{
         sync::{Arc, Mutex},
         time::{Duration, Instant},
     };
 
-    struct WifiWindow {
+    struct VpnSettingsWindow {
         app: Campfire,
         deadline: Instant,
-        result: Arc<Mutex<Option<crate::networking::happ_bypass::TransportStatus>>>,
+        result: Arc<Mutex<Option<crate::networking::vpn_bypass::TransportStatus>>>,
     }
 
-    impl eframe::App for WifiWindow {
+    impl eframe::App for VpnSettingsWindow {
         fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
             self.app.logic(context, frame);
         }
 
         fn ui(&mut self, interface: &mut egui::Ui, frame: &mut eframe::Frame) {
             self.app.ui(interface, frame);
-            let status = self.app.wifi_transport_status;
+            let status = self.app.vpn_transport_status;
             if status.is_some_and(|status| status.relay_connected && status.public_quic.is_some())
                 || Instant::now() >= self.deadline
             {
@@ -132,7 +174,8 @@ fn happ_physical_adapter_settings_start_real_campfire() -> anyhow::Result<()> {
     crate::validate_ui_fixture_directory()?;
     let paths = crate::storage::DataPaths::initialize()?;
     let mut settings = super::load_settings(&paths.settings)?;
-    settings.value.bypass_happ = true;
+    settings.value.bypass_vpn = true;
+    settings.value.vpn_adapter = Some(vpn_bypass::connected_test_adapter()?);
     settings.value.close_to_tray = false;
     settings.value.network_mode = NetworkMode::Internet;
     let preferences = crate::ui::window_preferences::WindowPreferences::load(&paths.settings)?;
@@ -143,13 +186,13 @@ fn happ_physical_adapter_settings_start_real_campfire() -> anyhow::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Campfire — обход Happ",
+        "Campfire — обход VPN",
         options,
         Box::new(move |creation| {
             let mut app = Campfire::new(creation, paths, settings, preferences);
             app.settings_dialog = true;
             app.settings_page = crate::ui::settings::SettingsPage::Application;
-            Ok(Box::new(WifiWindow {
+            Ok(Box::new(VpnSettingsWindow {
                 app,
                 deadline: Instant::now() + Duration::from_secs(20),
                 result: result_in_window,
@@ -157,9 +200,9 @@ fn happ_physical_adapter_settings_start_real_campfire() -> anyhow::Result<()> {
         }),
     )
     .map_err(|error| anyhow::anyhow!("{error}"))?;
-    let adapter = crate::networking::happ_bypass::active()
+    let adapter = crate::networking::vpn_bypass::active()
         .map_err(anyhow::Error::msg)?
-        .context("Happ bypass setting was not activated on start")?;
+        .context("VPN bypass setting was not activated on start")?;
     let status = result
         .lock()
         .unwrap()

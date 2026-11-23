@@ -307,10 +307,10 @@ pub(super) async fn run_room_service(
         if tokio::time::timeout(Duration::from_secs(5), endpoint.online())
             .await
             .is_err()
-            && crate::networking::happ_bypass::enabled()
+            && crate::networking::vpn_bypass::enabled()
         {
             let _ = events.send(Event::Status(
-                crate::networking::happ_bypass::RELAY_ERROR.into(),
+                crate::networking::vpn_bypass::RELAY_ERROR.into(),
             ));
         }
         #[cfg(test)]
