@@ -58,6 +58,22 @@ pub struct Audio {
     error_sender: std::sync::mpsc::Sender<String>,
 }
 impl Audio {
+    pub(crate) fn voice_playout_statistics(
+        &self,
+        now: std::time::Instant,
+    ) -> Option<HashMap<String, crate::media::voice_buffer::VoicePlayoutStatistics>> {
+        let voices = self.mixer.try_lock().ok()?;
+        Some(
+            voices
+                .iter()
+                .filter_map(|(peer, channel)| {
+                    let statistics = channel.voice_playback.as_ref()?.buffer.statistics(now)?;
+                    Some((peer.clone(), statistics))
+                })
+                .collect(),
+        )
+    }
+
     pub fn open(output_id: &str) -> Result<Self> {
         let mixer: Mixer = Arc::new(Mutex::new(HashMap::new()));
         let voice_inbox = voice_inbox::VoiceInbox::default();

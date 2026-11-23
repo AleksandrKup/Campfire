@@ -108,6 +108,17 @@ pub struct StreamStatistics {
     encoder: Mutex<Option<String>>,
 }
 impl StreamStatistics {
+    pub(crate) fn viewer_rates(&self) -> (u16, u16, u16, u32) {
+        let mut meter = self.meter.lock().unwrap();
+        meter.record(0, 0, Instant::now());
+        (
+            meter.packet_rate.min(u16::MAX.into()) as u16,
+            meter.frames_per_second.min(u16::MAX.into()) as u16,
+            meter.draw_rate.min(u16::MAX.into()) as u16,
+            (meter.bits_per_second / 1_000).min(u32::MAX.into()) as u32,
+        )
+    }
+
     pub(crate) fn record_draw(&self, id: u64) {
         self.meter.lock().unwrap().draw(id, Instant::now());
     }

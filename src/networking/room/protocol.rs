@@ -108,6 +108,52 @@ impl StreamPressure {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ViewerStreamSample {
+    pub publisher: iroh::EndpointId,
+    pub received_fps: u16,
+    pub decoded_fps: u16,
+    pub presented_fps: u16,
+    pub received_kbps: u32,
+    pub rtt_ms: Option<u32>,
+    pub outbound_loss_basis_points: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<crate::networking::connection_status::Route>,
+    #[serde(default)]
+    pub dropped: ViewerStreamDrops,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct VoiceLinkSample {
+    pub speaker: iroh::EndpointId,
+    pub playout: crate::media::voice_buffer::VoicePlayoutStatistics,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ViewerStreamDrops {
+    pub queue_full: u64,
+    pub late: u64,
+    pub waiting_keyframe: u64,
+    pub decode_errors: u64,
+    pub before_present: u64,
+}
+
+impl ViewerStreamDrops {
+    pub(crate) fn since(self, previous: Self) -> Self {
+        Self {
+            queue_full: self.queue_full.saturating_sub(previous.queue_full),
+            late: self.late.saturating_sub(previous.late),
+            waiting_keyframe: self
+                .waiting_keyframe
+                .saturating_sub(previous.waiting_keyframe),
+            decode_errors: self.decode_errors.saturating_sub(previous.decode_errors),
+            before_present: self.before_present.saturating_sub(previous.before_present),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Presence {
@@ -134,6 +180,14 @@ pub struct Presence {
     pub system_audio: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) stream_viewers: Vec<iroh::EndpointId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stream_capture_target_fps: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) viewer_stream_samples: Vec<ViewerStreamSample>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) media_sample_id: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) voice_link_samples: Vec<VoiceLinkSample>,
 }
 
 impl Presence {
@@ -222,7 +276,7 @@ pub(super) enum RoomMessage {
         #[serde(default)]
         access_decisions: Vec<super::AccessDecision>,
         invitation: Box<Invite>,
-        member: Member,
+        member: Box<Member>,
         permit: Option<super::admission::Permit>,
         grant: Option<Box<super::admission::Permit>>,
     },

@@ -411,13 +411,13 @@ fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale_address() 
         invitation: Box::new(invitation.clone()),
         permit,
         grant: None,
-        member: Member {
+        member: Box::new(Member {
             name: "Guest".into(),
             structured_calls: true,
             address: advertised.clone(),
             presence: Default::default(),
             contact: None,
-        },
+        }),
     };
     let (connection, send, mut receive) = runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(5), async {

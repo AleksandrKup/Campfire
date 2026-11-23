@@ -22,12 +22,41 @@ pub struct VoiceBuffer {
     buffering_since: Option<Instant>,
     last_arrival: Option<(u64, Instant)>,
     jitter_seconds: f64,
+    late_packets: u64,
+    concealed_frames: u64,
+    trimmed_packets: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct VoicePlayoutStatistics {
+    pub jitter_ms: u16,
+    pub target_buffer_ms: u16,
+    pub queued_ms: u16,
+    pub late_packets: u64,
+    pub concealed_frames: u64,
+    pub trimmed_packets: u64,
 }
 pub struct Playout {
     pub sequence: u64,
     pub payload: Option<Bytes>,
 }
 impl VoiceBuffer {
+    pub(crate) fn statistics(&self, now: Instant) -> Option<VoicePlayoutStatistics> {
+        let (_, last_arrival) = self.last_arrival?;
+        if now.saturating_duration_since(last_arrival) > std::time::Duration::from_secs(2) {
+            return None;
+        }
+        let duration_ms = PACKET_DURATION.as_millis() as u16;
+        Some(VoicePlayoutStatistics {
+            jitter_ms: (self.jitter_seconds * 1_000.0).round() as u16,
+            target_buffer_ms: self.target_packets() as u16 * duration_ms,
+            queued_ms: self.packets.len() as u16 * duration_ms,
+            late_packets: self.late_packets,
+            concealed_frames: self.concealed_frames,
+            trimmed_packets: self.trimmed_packets,
+        })
+    }
+
     fn target_packets(&self) -> usize {
         let minimum = f64::from(MIN_BUFFER_PACKETS);
         (minimum + (4.0 * self.jitter_seconds / PACKET_DURATION.as_secs_f64()).round())
@@ -53,6 +82,7 @@ impl VoiceBuffer {
         if let Some(expected) = self.next_sequence {
             if sequence < expected {
                 if self.has_played || expected - sequence > MAX_SEQUENCE_GAP {
+                    self.late_packets = self.late_packets.saturating_add(1);
                     return;
                 }
                 self.next_sequence = Some(sequence);
@@ -100,12 +130,17 @@ impl VoiceBuffer {
             let oldest_allowed = newest.saturating_sub(maximum_packets as u64 - 1);
             if self.next_sequence.is_some_and(|next| next < oldest_allowed) {
                 self.next_sequence = Some(oldest_allowed);
+                let before = self.packets.len();
                 self.packets
                     .retain(|sequence, _| *sequence >= oldest_allowed);
+                self.trimmed_packets = self
+                    .trimmed_packets
+                    .saturating_add((before - self.packets.len()) as u64);
             }
         }
         while self.packets.len() > maximum_packets {
             self.packets.pop_first();
+            self.trimmed_packets = self.trimmed_packets.saturating_add(1);
             self.next_sequence = self
                 .packets
                 .first_key_value()
@@ -140,6 +175,9 @@ impl VoiceBuffer {
         let expected = self.next_sequence?;
         self.has_played = true;
         let payload = self.packets.remove(&expected);
+        if payload.is_none() {
+            self.concealed_frames = self.concealed_frames.saturating_add(1);
+        }
         self.next_sequence = expected.checked_add(1);
         self.exhausted = self.next_sequence.is_none();
         Some(Playout {
@@ -163,6 +201,35 @@ mod tests {
             })
         })
     }
+    #[test]
+    fn playout_statistics_separate_concealment_and_packets_arriving_too_late() {
+        let start = Instant::now();
+        let mut buffer = VoiceBuffer::default();
+        for sequence in [0, 2, 3] {
+            buffer.insert(
+                sequence,
+                packet(0.25),
+                start + PACKET_DURATION * sequence as u32,
+            );
+        }
+        assert_eq!(
+            play(&mut buffer, start + Duration::from_millis(60)),
+            Some(0.25)
+        );
+        assert_eq!(
+            play(&mut buffer, start + Duration::from_millis(80)),
+            Some(0.0)
+        );
+        buffer.insert(1, packet(0.25), start + Duration::from_millis(90));
+        let statistics = buffer
+            .statistics(start + Duration::from_millis(100))
+            .unwrap();
+        assert_eq!(statistics.concealed_frames, 1);
+        assert_eq!(statistics.late_packets, 1);
+        assert_eq!(statistics.queued_ms, 40);
+        assert!(buffer.statistics(start + Duration::from_secs(3)).is_none());
+    }
+
     #[test]
     fn ready_preroll_plays_a_buffered_burst_without_another_wait() {
         let start = Instant::now();

@@ -43,6 +43,7 @@ mod stream_viewers;
 mod stream_window;
 mod text_channels;
 mod unread_messages;
+mod viewer_stream_stats;
 mod voice_channels;
 mod voice_settings;
 
