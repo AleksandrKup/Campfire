@@ -120,6 +120,9 @@ impl Campfire {
         if let Some(room) = &self.room.handle {
             room.screen_delivery.unwatch(id);
         }
+        if let Some(audio) = &self.call.audio {
+            audio.unwatch_screen_audio(id);
+        }
         if self.is_stream_in_window(id) {
             self.stream_window = None;
         }
@@ -143,9 +146,6 @@ impl Campfire {
             && unwatch_needs_retry(&handle.commands, id)
         {
             self.room.pending_unwatches.insert(id.to_owned());
-        }
-        if let Some(audio) = &self.call.audio {
-            audio.stream_volume(id, 0.0);
         }
     }
 
@@ -188,8 +188,14 @@ impl Campfire {
             enabled: true,
         })?;
         self.room.pending_unwatches.remove(&id);
-        self.ensure_stream_player(id.clone());
-        self.apply_stream_volume(&id);
+        if id != self.room.own_id
+            && let Some(audio) = &self.call.audio
+        {
+            handle
+                .screen_delivery
+                .watch_audio(&id, audio.watch_screen_audio(&id, self.stream_gain(&id)));
+        }
+        self.ensure_stream_player(id);
         Ok(())
     }
 
@@ -203,14 +209,15 @@ impl Campfire {
 
     pub(super) fn apply_stream_volume(&self, id: &str) {
         if let Some(audio) = &self.call.audio {
-            let config = self
-                .settings
-                .stream_volumes
-                .get(id)
-                .cloned()
-                .unwrap_or_default();
-            audio.stream_volume(id, if config.muted { 0.0 } else { config.volume });
+            audio.stream_volume(id, self.stream_gain(id));
         }
+    }
+
+    fn stream_gain(&self, id: &str) -> f32 {
+        self.settings
+            .stream_volumes
+            .get(id)
+            .map_or(1.0, |config| if config.muted { 0.0 } else { config.volume })
     }
 
     pub(super) fn selected_share_source(&self) -> anyhow::Result<Source> {

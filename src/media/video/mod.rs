@@ -16,6 +16,7 @@ pub(crate) use player::{PlayerInput, PlayerWorkers};
 pub(crate) use tests::joined_video_room;
 pub const MAX_VIDEO_PACKET_BYTES: usize = 16 * 1024 * 1024;
 const VIDEO_HEADER_BYTES: usize = 45;
+const KEYFRAME_OFFSET: usize = 36;
 pub const MAX_PIXELS: u64 = 4096 * 2160;
 
 pub fn validate_dimensions(width: u32, height: u32) -> Result<()> {
@@ -45,6 +46,12 @@ pub struct EncodedVideoPacket {
     pub payload: Bytes,
 }
 impl EncodedVideoPacket {
+    fn is_queue_keyframe(bytes: &Bytes) -> bool {
+        // Only an actual IDR may displace the frames already in the queue.
+        // Avoid scanning the full H.264 payload for every dependent frame.
+        bytes.get(KEYFRAME_OFFSET) == Some(&1) && Self::parse(bytes.clone()).is_ok()
+    }
+
     pub fn pack(&self) -> Result<Bytes> {
         validate_dimensions(self.width, self.height)?;
         ensure!(
@@ -71,7 +78,7 @@ impl EncodedVideoPacket {
             "Неизвестный формат трансляции"
         );
         ensure!(
-            bytes[36] <= 1 && bytes[37..45] == [0; 8],
+            bytes[KEYFRAME_OFFSET] <= 1 && bytes[KEYFRAME_OFFSET + 1..45] == [0; 8],
             "Неверный заголовок трансляции"
         );
         let packet = Self {
@@ -80,7 +87,7 @@ impl EncodedVideoPacket {
             timestamp: u64::from_be_bytes(bytes[20..28].try_into()?),
             width: u32::from_be_bytes(bytes[28..32].try_into()?),
             height: u32::from_be_bytes(bytes[32..36].try_into()?),
-            keyframe: bytes[36] != 0,
+            keyframe: bytes[KEYFRAME_OFFSET] != 0,
             payload: bytes.slice(VIDEO_HEADER_BYTES..),
         };
         validate_dimensions(packet.width, packet.height)?;

@@ -4,13 +4,14 @@ use bytes::Bytes;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
 
 use super::{
     Audio,
+    screen_audio::{self, ScreenAudioBuffer, ScreenAudioInput, ScreenAudioPacket},
     voice_output::{VoiceHistory, VoiceOutputRate},
 };
 pub(super) struct VoicePlayback {
@@ -22,31 +23,37 @@ pub(super) struct VoicePlayback {
 pub(super) struct PlaybackChannel {
     pub(super) samples: VecDeque<[f32; 2]>,
     pub(super) current: [f32; 2],
-    pub(super) sequence: Option<u64>,
     pub(super) session: Option<u64>,
     pub(super) retired_sessions: VecDeque<u64>,
     pub(super) phase: f64,
     pub(super) rate: u32,
     pub(super) gain: f32,
     pub(super) voice_playback: Option<VoicePlayback>,
+    pub(super) screen_playback: Option<ScreenPlayback>,
+}
+
+pub(super) struct ScreenPlayback {
+    pub(super) input: Arc<ScreenAudioInput>,
+    pub(super) buffer: ScreenAudioBuffer,
 }
 impl Default for PlaybackChannel {
     fn default() -> Self {
         Self {
             samples: VecDeque::new(),
             current: [0.0; 2],
-            sequence: None,
             session: None,
             retired_sessions: VecDeque::new(),
             phase: 0.0,
             rate: VOICE_SAMPLE_RATE,
             gain: 1.0,
             voice_playback: None,
+            screen_playback: None,
         }
     }
 }
 impl PlaybackChannel {
     pub(super) fn set_gain(&mut self, gain: f32) {
+        let was_muted = self.gain == 0.0;
         self.gain = if gain.is_finite() {
             gain.clamp(0.0, 2.0)
         } else {
@@ -57,33 +64,31 @@ impl PlaybackChannel {
             self.current = [0.0; 2];
             self.voice_playback = None;
         }
+        if was_muted != (self.gain == 0.0)
+            && let Some(screen) = &mut self.screen_playback
+        {
+            screen.input.clear();
+            screen.buffer = ScreenAudioBuffer::default();
+        }
     }
 
-    pub(super) fn enqueue_screen_audio(&mut self, session: u64, sequence: u64, pcm: &[u8]) {
-        let samples = pcm.as_chunks::<4>().0.iter().map(|sample_bytes| {
-            [
-                i16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as f32 / 32768.0,
-                i16::from_le_bytes([sample_bytes[2], sample_bytes[3]]) as f32 / 32768.0,
-            ]
-        });
-        self.rate = 48_000;
-        if !self.accepts_session(session) || self.gain == 0.0 {
+    fn drain_screen_audio(&mut self, batch: &mut VecDeque<ScreenAudioPacket>, deafened: bool) {
+        let Some(screen) = &mut self.screen_playback else {
+            return;
+        };
+        screen.input.take(batch);
+        if deafened || self.gain == 0.0 {
+            batch.clear();
+            self.samples.clear();
+            self.current = [0.0; 2];
+            screen.buffer = ScreenAudioBuffer::default();
             return;
         }
-        if let Some(last) = self.sequence {
-            if sequence <= last {
-                return;
+        for packet in batch.drain(..) {
+            if self.accepts_session(packet.session) {
+                self.screen_playback.as_mut().unwrap().buffer.insert(packet);
             }
-            self.samples.extend(std::iter::repeat_n(
-                [0.0; 2],
-                sequence.saturating_sub(last + 1).min(3) as usize * 240,
-            ));
         }
-        self.sequence = Some(sequence);
-        if self.samples.len() > self.rate as usize / 10 {
-            self.samples.clear();
-        }
-        self.samples.extend(samples);
     }
 
     pub(super) fn accepts_session(&mut self, session: u64) -> bool {
@@ -103,7 +108,9 @@ impl PlaybackChannel {
         self.samples.clear();
         self.current = [0.0; 2];
         self.voice_playback = None;
-        self.sequence = None;
+        if let Some(screen) = &mut self.screen_playback {
+            screen.buffer = ScreenAudioBuffer::default();
+        }
         self.phase = 0.0;
         self.session = Some(session);
         true
@@ -135,6 +142,7 @@ pub(super) struct OutputMixer {
     pub(super) mixer: Mixer,
     pub(super) voice_inbox: super::voice_inbox::VoiceInbox,
     pub(super) pending_voice_batch: VecDeque<super::voice_inbox::ReceivedVoice>,
+    pub(super) pending_screen_batch: VecDeque<ScreenAudioPacket>,
     pub(super) deafened: Arc<AtomicBool>,
     pub(super) output_rate: VoiceOutputRate,
     pub(super) channels: usize,
@@ -169,6 +177,9 @@ impl OutputMixer {
         let deafened = self.deafened.load(Ordering::Relaxed);
         self.voice_inbox
             .drain(&mut voices, &mut self.pending_voice_batch, deafened);
+        for channel in voices.values_mut() {
+            channel.drain_screen_audio(&mut self.pending_screen_batch, deafened);
+        }
         let now = std::time::Instant::now();
         for frame in data.chunks_exact_mut(self.channels) {
             let mut mixed = [0.0f32; 2];
@@ -200,6 +211,11 @@ impl OutputMixer {
                         voice
                             .samples
                             .extend(samples.into_iter().map(|value| [value; 2]));
+                    }
+                    if voice.samples.is_empty()
+                        && let Some(screen) = &mut voice.screen_playback
+                    {
+                        screen.buffer.fill(&mut voice.samples);
                     }
                     voice.current = voice.samples.pop_front().unwrap_or([0.0; 2]);
                     if let Some(playback) = &mut voice.voice_playback {
@@ -248,26 +264,42 @@ impl Audio {
         }
         self.voice_inbox.receive(peer, packet, volume_percent);
     }
-    pub fn receive_system(&self, peer: &str, bytes: &[u8]) {
-        if bytes.len() != 980 || &bytes[..4] != b"CFA2" || self.deafened.load(Ordering::Relaxed) {
-            return;
-        }
-        let session = u64::from_be_bytes(bytes[4..12].try_into().unwrap());
-        let sequence = u64::from_be_bytes(bytes[12..20].try_into().unwrap());
-        let Ok(mut mixer) = self.mixer.try_lock() else {
-            return;
-        };
-        mixer
+    pub(crate) fn watch_screen_audio(&self, peer: &str, volume: f32) -> Weak<ScreenAudioInput> {
+        let mut channels = self.mixer.lock().unwrap_or_else(|error| error.into_inner());
+        let channel = channels
             .entry(format!("screen:{peer}"))
-            .or_default()
-            .enqueue_screen_audio(session, sequence, &bytes[20..]);
+            .or_insert_with(|| PlaybackChannel {
+                rate: screen_audio::SAMPLE_RATE,
+                screen_playback: Some(ScreenPlayback {
+                    input: Arc::new(ScreenAudioInput::new(self.deafened.clone())),
+                    buffer: Default::default(),
+                }),
+                ..Default::default()
+            });
+        channel.set_gain(volume);
+        Arc::downgrade(&channel.screen_playback.as_ref().unwrap().input)
+    }
+    pub(crate) fn unwatch_screen_audio(&self, peer: &str) {
+        if let Ok(mut channels) = self.mixer.lock() {
+            channels.remove(&format!("screen:{peer}"));
+        }
+    }
+    #[cfg(all(test, windows))]
+    pub(crate) fn screen_audio_playhead(&self, peer: &str) -> Option<u64> {
+        self.mixer
+            .lock()
+            .ok()?
+            .get(&format!("screen:{peer}"))?
+            .screen_playback
+            .as_ref()?
+            .buffer
+            .played_through()
     }
     pub fn stream_volume(&self, peer: &str, volume: f32) {
-        if let Ok(mut channels) = self.mixer.lock() {
-            channels
-                .entry(format!("screen:{peer}"))
-                .or_default()
-                .set_gain(volume);
+        if let Ok(mut channels) = self.mixer.lock()
+            && let Some(channel) = channels.get_mut(&format!("screen:{peer}"))
+        {
+            channel.set_gain(volume);
         }
     }
     pub fn voice_volume(&self, peer: &str, volume_percent: u16) {

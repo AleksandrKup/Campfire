@@ -10,11 +10,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::DecodedVideoFrame;
+use super::{DecodedVideoFrame, EncodedVideoPacket};
 #[cfg(windows)]
 use crate::media::codec_process::PresentationDevices;
 use crate::media::codec_process::{Control, RemoteDecoder};
+mod input_queue;
 mod playout;
+use input_queue::{InputQueue, QueuedFrame};
 use playout::Playout;
 
 #[derive(Default)]
@@ -41,16 +43,39 @@ pub struct Player {
 }
 
 pub(crate) struct PlayerInput {
-    sender: mpsc::SyncSender<(Bytes, Instant)>,
+    queue: Arc<InputQueue>,
     stats: Arc<StreamStatistics>,
 }
 
 impl PlayerInput {
-    pub(crate) fn submit(&self, bytes: Bytes) {
+    #[cfg(all(test, windows))]
+    pub(crate) fn without_decoder_for_fixture() -> Arc<Self> {
+        Arc::new(Self {
+            queue: Arc::default(),
+            stats: Arc::default(),
+        })
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn receive_for_fixture(&self, timeout: Duration) -> Option<Bytes> {
+        self.queue.recv(Some(timeout)).ok().map(|frame| frame.bytes)
+    }
+
+    pub(crate) fn submit(&self, bytes: Bytes) -> bool {
         self.stats.record_packet(bytes.len());
-        if let Err(mpsc::TrySendError::Full(_)) = self.sender.try_send((bytes, Instant::now())) {
-            self.stats.queue_skipped.fetch_add(1, Ordering::Relaxed);
+        let arrival = Instant::now();
+        let keyframe = EncodedVideoPacket::is_queue_keyframe(&bytes);
+        let (skipped, needs_keyframe) = self.queue.submit(QueuedFrame {
+            bytes,
+            arrival,
+            keyframe,
+        });
+        if skipped != 0 {
+            self.stats
+                .queue_skipped
+                .fetch_add(skipped as u64, Ordering::Relaxed);
         }
+        needs_keyframe
     }
 }
 impl Player {
@@ -68,7 +93,8 @@ impl Player {
         workers: &PlayerWorkers,
         notify_frame_ready: impl Fn(Duration) + Send + 'static,
     ) -> Self {
-        let (sender, receiver) = mpsc::sync_channel::<(Bytes, Instant)>(16);
+        let queue = Arc::new(InputQueue::default());
+        let receiver = queue.clone();
         let playout = Arc::new(Mutex::new(Playout::new()));
         let output = playout.clone();
         let stats = Arc::new(StreamStatistics::default());
@@ -85,20 +111,20 @@ impl Player {
             let mut decoder_ready_at = None;
             let mut wait_for_keyframe = false;
             loop {
-                let message = if decoder.is_some() {
-                    match receiver.recv_timeout(crate::media::codec_workers::CODEC_IDLE_TIMEOUT) {
-                        Ok(packet) => Some(packet),
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            decoder.take();
-                            continue;
-                        }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                let timeout = decoder
+                    .is_some()
+                    .then_some(crate::media::codec_workers::CODEC_IDLE_TIMEOUT);
+                let QueuedFrame {
+                    bytes,
+                    arrival,
+                    keyframe,
+                } = match receiver.recv(timeout) {
+                    Ok(frame) => frame,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        decoder.take();
+                        continue;
                     }
-                } else {
-                    receiver.recv().ok()
-                };
-                let Some((bytes, arrival)) = message else {
-                    break;
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
                 if stop_requested.load(Ordering::Acquire) {
                     break;
@@ -113,7 +139,7 @@ impl Player {
                 let starting = decoder.is_none();
                 let decoded = (|| -> anyhow::Result<_> {
                     if decoder.is_none() {
-                        if !super::EncodedVideoPacket::parse(bytes.clone())?.keyframe {
+                        if !keyframe {
                             counters.keyframe_skipped.fetch_add(1, Ordering::Relaxed);
                             return Ok(None);
                         }
@@ -176,7 +202,7 @@ impl Player {
         });
         Self {
             input: Some(Arc::new(PlayerInput {
-                sender,
+                queue,
                 stats: stats.clone(),
             })),
             playout,
@@ -217,7 +243,9 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
-        self.input.take();
+        if let Some(input) = self.input.take() {
+            input.queue.close();
+        }
         self.process.stop();
         self.task.take();
     }
@@ -226,27 +254,81 @@ impl Drop for Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use input_queue::CAPACITY;
+
+    fn packet(sequence: u64, keyframe: bool, payload_is_idr: bool) -> Bytes {
+        EncodedVideoPacket {
+            session: 1,
+            sequence,
+            timestamp: sequence * 16_667,
+            width: 1920,
+            height: 1080,
+            keyframe,
+            payload: Bytes::from_static(if payload_is_idr {
+                &[0, 0, 1, 0x65]
+            } else {
+                &[0, 0, 1, 0x41]
+            }),
+        }
+        .pack()
+        .unwrap()
+    }
+
+    fn test_input() -> PlayerInput {
+        PlayerInput {
+            queue: Arc::default(),
+            stats: Arc::default(),
+        }
+    }
+
+    fn queued_sequences(input: &PlayerInput) -> Vec<u64> {
+        std::iter::from_fn(|| input.queue.recv(Some(Duration::ZERO)).ok())
+            .map(|frame| EncodedVideoPacket::parse(frame.bytes).unwrap().sequence)
+            .collect()
+    }
+
     #[test]
-    fn full_decoder_queue_counts_only_rejected_packets() {
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let (_, errors) = mpsc::channel();
-        let stats = Arc::new(StreamStatistics::default());
-        let player = Player {
-            input: Some(Arc::new(PlayerInput {
-                sender,
-                stats: stats.clone(),
-            })),
-            playout: Arc::new(Mutex::new(Playout::new())),
-            stats,
-            errors,
-            stopped: Arc::new(AtomicBool::new(false)),
-            process: Control::default(),
-            task: None,
-        };
-        player.submit(Bytes::from_static(b"first"));
-        player.submit(Bytes::from_static(b"second"));
-        assert_eq!(player.stats.queue_skipped.load(Ordering::Relaxed), 1);
-        assert_eq!(receiver.try_recv().unwrap().0, Bytes::from_static(b"first"));
-        assert!(receiver.try_recv().is_err());
+    fn overflow_keeps_the_newest_queued_keyframe_and_its_following_frames() {
+        let input = test_input();
+        let capacity = CAPACITY as u64;
+        for sequence in 0..=capacity {
+            let keyframe = matches!(sequence, 0 | 5 | 12);
+            input.submit(packet(sequence, keyframe, keyframe));
+        }
+        assert_eq!(input.stats.queue_skipped.load(Ordering::Relaxed), 12);
+        assert_eq!(
+            queued_sequences(&input),
+            (12..=capacity).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn full_queue_accepts_an_incoming_valid_keyframe() {
+        let input = test_input();
+        let capacity = CAPACITY as u64;
+        for sequence in 0..capacity {
+            input.submit(packet(sequence, false, false));
+        }
+        input.submit(packet(capacity, true, true));
+        input.submit(packet(capacity + 1, false, false));
+        assert_eq!(input.stats.queue_skipped.load(Ordering::Relaxed), capacity);
+        assert_eq!(queued_sequences(&input), [capacity, capacity + 1]);
+    }
+
+    #[test]
+    fn lost_dependencies_require_a_valid_keyframe_even_if_queue_has_space_again() {
+        let input = test_input();
+        let capacity = CAPACITY as u64;
+        for sequence in 0..capacity {
+            input.submit(packet(sequence, sequence == 0, sequence == 0));
+        }
+        assert!(input.submit(packet(capacity, true, false)));
+        assert_eq!(queued_sequences(&input), (0..capacity).collect::<Vec<_>>());
+        assert!(input.submit(packet(capacity + 1, false, false)));
+        assert!(input.submit(packet(capacity + 2, true, false)));
+        assert!(!input.submit(packet(capacity + 3, true, true)));
+        assert!(!input.submit(packet(capacity + 4, false, false)));
+        assert_eq!(input.stats.queue_skipped.load(Ordering::Relaxed), 3);
+        assert_eq!(queued_sequences(&input), [capacity + 3, capacity + 4]);
     }
 }

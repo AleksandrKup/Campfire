@@ -21,6 +21,11 @@ impl Campfire {
     pub(super) fn toggle_output(&mut self) {
         self.microphone_check.take();
         self.call.deafened = !self.call.deafened;
+        if let Some(audio) = &self.call.audio {
+            audio
+                .deafened
+                .store(self.call.deafened, std::sync::atomic::Ordering::Relaxed);
+        }
     }
     pub(super) fn apply_actions(&mut self, context: &egui::Context) {
         for action in std::mem::take(&mut self.actions) {

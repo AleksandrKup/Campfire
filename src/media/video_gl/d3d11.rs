@@ -7,6 +7,7 @@ use std::{
     mem::ManuallyDrop,
     num::NonZeroUsize,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::{
@@ -21,31 +22,58 @@ use windows::{
 };
 
 pub(super) struct NativePresenter {
-    image: SharedImage,
+    images: [SharedImage; 2],
     processor: VideoProcessor,
-    last_frame: u64,
+    displayed: Option<(usize, u64)>,
+    pending: Option<PendingFrame>,
+    #[cfg(test)]
+    defer_completion_until: Option<Instant>,
+}
+
+struct PendingFrame {
+    image: usize,
+    frame_id: u64,
+    submitted: Instant,
+    _input: ID3D11VideoProcessorInputView,
 }
 
 impl NativePresenter {
     #[cfg(test)]
     pub(super) fn presents(&self, frame_id: u64) -> bool {
-        self.last_frame == frame_id
+        self.displayed.is_some_and(|(_, id)| id == frame_id)
     }
 
-    pub(super) fn new(
-        gl: &glow::Context,
-        source: &dyn NativePicture,
-        color: Color,
-        frame_id: u64,
-    ) -> Result<Self> {
+    #[cfg(test)]
+    pub(super) fn defer_completion(&mut self, duration: Duration) {
+        self.defer_completion_until = Some(Instant::now() + duration);
+    }
+
+    pub(super) fn new(gl: &glow::Context, source: &dyn NativePicture) -> Result<Self> {
         let functions = InteropFunctions::load()?;
         let processor = VideoProcessor::new(source).context("Preparing D3D11 video processor")?;
-        processor.convert(source, color)?;
-        let image = SharedImage::new(gl, functions, &processor.device, &processor.output)?;
+        let register = |index: usize| {
+            SharedImage::new(
+                gl,
+                functions,
+                &processor.device,
+                &processor.targets[index].texture,
+            )
+        };
+        let front = register(0)?;
+        let back = match register(1) {
+            Ok(image) => image,
+            Err(error) => {
+                front.destroy(gl);
+                return Err(error);
+            }
+        };
         Ok(Self {
-            image,
+            images: [front, back],
             processor,
-            last_frame: frame_id,
+            displayed: None,
+            pending: None,
+            #[cfg(test)]
+            defer_completion_until: None,
         })
     }
 
@@ -60,17 +88,56 @@ impl NativePresenter {
         color: Color,
         frame_id: u64,
         paint: impl FnOnce(glow::Texture),
-    ) -> Result<()> {
-        if self.last_frame != frame_id {
-            self.processor.convert(source, color)?;
-            self.last_frame = frame_id;
+    ) -> Result<super::PaintOutcome> {
+        if let Some(pending) = &self.pending {
+            #[cfg(not(test))]
+            let poll = true;
+            #[cfg(test)]
+            let poll = self
+                .defer_completion_until
+                .is_none_or(|until| Instant::now() >= until);
+            let completed = poll && self.processor.completed()?;
+            if completed {
+                self.displayed = Some((pending.image, pending.frame_id));
+                self.pending = None;
+            } else {
+                ensure!(
+                    pending.submitted.elapsed() < Duration::from_secs(1),
+                    "GPU не завершил подготовку видеокадра за 1 с"
+                );
+            }
         }
-        self.image.with_texture(paint)
+        if let Some((image, _)) = self.displayed {
+            self.images[image].with_texture(paint)?;
+        }
+        // Draw the completed image before queuing another GPU conversion. The
+        // conversion only writes to the other texture, which GL is not reading.
+        if self.pending.is_none() && self.displayed.is_none_or(|(_, id)| id < frame_id) {
+            let image = self.displayed.map_or(0, |(image, _)| 1 - image);
+            let input = self.processor.submit(source, color, image)?;
+            self.pending = Some(PendingFrame {
+                image,
+                frame_id,
+                submitted: Instant::now(),
+                _input: input,
+            });
+        }
+        Ok(super::PaintOutcome {
+            frame_id: self.displayed.map(|(_, id)| id),
+            pending: self.pending.is_some(),
+        })
     }
 
     pub(super) fn destroy(self, gl: &glow::Context) {
-        self.image.destroy(gl);
+        for image in self.images {
+            image.destroy(gl);
+        }
     }
+}
+
+struct VideoTarget {
+    texture: ID3D11Texture2D,
+    view: ID3D11VideoProcessorOutputView,
 }
 
 struct VideoProcessor {
@@ -81,8 +148,7 @@ struct VideoProcessor {
     video_context: ID3D11VideoContext1,
     formats: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
-    output: ID3D11Texture2D,
-    output_view: ID3D11VideoProcessorOutputView,
+    targets: [VideoTarget; 2],
     completion: OwnedHandle,
 }
 
@@ -116,25 +182,33 @@ impl VideoProcessor {
             },
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
-            // Keep subsequent video processor writes visible to the WGL reader.
             MiscFlags: D3D11_RESOURCE_MISC_SHARED.0 as u32,
             ..Default::default()
         };
-        let mut output = None;
-        unsafe { device.CreateTexture2D(&description, None, Some(&mut output))? };
-        let output = output.context("D3D11 did not allocate the video texture")?;
-        let mut output_view = None;
         let view_description = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
             ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
             ..Default::default()
         };
+        let create_target = || -> Result<VideoTarget> {
+            let mut texture = None;
+            unsafe { device.CreateTexture2D(&description, None, Some(&mut texture))? };
+            let texture = texture.context("D3D11 did not allocate the video texture")?;
+            let mut view = None;
+            unsafe {
+                video_device.CreateVideoProcessorOutputView(
+                    &texture,
+                    &formats,
+                    &view_description,
+                    Some(&mut view),
+                )?;
+            }
+            Ok(VideoTarget {
+                texture,
+                view: view.context("D3D11 did not create the video output view")?,
+            })
+        };
+        let targets = [create_target()?, create_target()?];
         unsafe {
-            video_device.CreateVideoProcessorOutputView(
-                &output,
-                &formats,
-                &view_description,
-                Some(&mut output_view),
-            )?;
             video_context.VideoProcessorSetOutputColorSpace1(
                 &processor,
                 DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
@@ -151,13 +225,17 @@ impl VideoProcessor {
             video_context,
             formats,
             processor,
-            output,
-            output_view: output_view.context("D3D11 did not create the video output view")?,
+            targets,
             completion,
         })
     }
 
-    fn convert(&self, source: &dyn NativePicture, color: Color) -> Result<()> {
+    fn submit(
+        &self,
+        source: &dyn NativePicture,
+        color: Color,
+        target: usize,
+    ) -> Result<ID3D11VideoProcessorInputView> {
         let input_color = match color {
             Color::Bt601Full => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601,
             Color::Bt601Limited => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
@@ -178,40 +256,45 @@ impl VideoProcessor {
                     Some(&mut input_view),
                 )
                 .context("Opening decoded NV12 as a video processor input")?;
+            let input_view = input_view.context("D3D11 did not create the video input view")?;
             self.video_context
                 .VideoProcessorSetStreamColorSpace1(&self.processor, 0, input_color);
             let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
-                pInputSurface: ManuallyDrop::new(Some(
-                    input_view.context("D3D11 did not create the video input view")?,
-                )),
+                pInputSurface: ManuallyDrop::new(Some(input_view.clone())),
                 ..Default::default()
             };
             let result = self.video_context.VideoProcessorBlt(
                 &self.processor,
-                &self.output_view,
+                &self.targets[target].view,
                 0,
                 std::slice::from_ref(&stream),
             );
             ManuallyDrop::drop(&mut stream.pInputSurface);
             result.context("Converting the D3D11 video texture")?;
-            // DXGI flushes prior GPU work, then signals this auto-reset event.
-            // WGL must see the completed conversion before sampling the texture.
-            let handle = HANDLE(self.completion.as_raw_handle());
-            self.dxgi_device.EnqueueSetEvent(handle)?;
-            match WaitForSingleObject(handle, 1000) {
-                WAIT_OBJECT_0 => self.device.GetDeviceRemovedReason()?,
-                WAIT_TIMEOUT => anyhow::bail!("GPU не завершил подготовку видеокадра за 1 с"),
-                _ => return Err(windows::core::Error::from_thread().into()),
-            }
+            self.dxgi_device
+                .EnqueueSetEvent(HANDLE(self.completion.as_raw_handle()))?;
+            Ok(input_view)
         }
-        Ok(())
+    }
+
+    fn completed(&self) -> Result<bool> {
+        // A zero timeout only checks the signal. It never waits on the GPU.
+        match unsafe { WaitForSingleObject(HANDLE(self.completion.as_raw_handle()), 0) } {
+            WAIT_OBJECT_0 => {
+                unsafe { self.device.GetDeviceRemovedReason()? };
+                Ok(true)
+            }
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(windows::core::Error::from_thread().into()),
+        }
     }
 }
 
 type Handle = *mut c_void;
 type LockObjects = unsafe extern "system" fn(Handle, i32, *mut Handle) -> i32;
 
+#[derive(Clone, Copy)]
 struct InteropFunctions {
     open: unsafe extern "system" fn(Handle) -> Handle,
     close: unsafe extern "system" fn(Handle) -> i32,

@@ -42,6 +42,7 @@ impl PreparedOutput {
             mixer: mixer.clone(),
             voice_inbox,
             pending_voice_batch: Default::default(),
+            pending_screen_batch: Default::default(),
             deafened: deafened.clone(),
             output_rate: VoiceOutputRate::new(config.sample_rate()),
             channels: config.channels() as usize,

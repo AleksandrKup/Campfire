@@ -151,6 +151,10 @@ impl VideoEncoder {
     pub(crate) fn backend_name(&self) -> &str {
         self.inner.name()
     }
+    pub(crate) fn request_keyframe(&mut self) {
+        // Some drivers can only emit IDRs at their configured GOP boundary.
+        let _ = self.inner.cut();
+    }
     pub fn encode(&mut self, frame: &Frame) -> Result<Vec<Bytes>> {
         let backend = self.inner.name().to_owned();
         let output = self.inner.encode(frame).with_context(|| {

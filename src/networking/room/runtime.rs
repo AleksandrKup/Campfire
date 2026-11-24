@@ -161,7 +161,8 @@ struct ActiveDownload {
 
 fn event_uses_active_connection(event: &InternalRoomEvent, peers: &ConnectedPeers) -> bool {
     match event {
-        InternalRoomEvent::Received(id, connection_id, _) => {
+        InternalRoomEvent::Received(id, connection_id, _)
+        | InternalRoomEvent::VideoKeyframeRequested(id, connection_id) => {
             peers.get(id).is_some_and(|(_, connection, _)| {
                 connection.stable_id() == *connection_id && connection.close_reason().is_none()
             })
@@ -285,7 +286,6 @@ pub(super) async fn run_room_service(
         audio_events,
         voice_route,
         mut system_audio,
-        system_audio_events,
         mut screen,
         screen_events,
         uploads,
@@ -1147,13 +1147,25 @@ pub(super) async fn run_room_service(
                     let audio_id = id.clone();
                     let peer_gate = voice_gates.insert(id.clone(), member.presence.voice_route());
                     let receiver_route = voice_route.clone();
-                    let system_audio_sender = system_audio_events.clone();
+                    let incoming_screen_audio = screen_events.clone();
+                    let keyframe_requests = internal.clone();
                     tokio::spawn(async move {
+                        let mut last_keyframe_request: Option<std::time::Instant> = None;
                         while let Ok(packet) = audio_connection.read_datagram().await {
-                            if let Some(received) = voice::ReceivedVoice::parse(&audio_id, packet.clone(), &peer_gate, receiver_route.current()) {
+                            if packet.as_ref() == crate::media::video_wire::KEYFRAME_REQUEST {
+                                let now = std::time::Instant::now();
+                                if last_keyframe_request.is_none_or(|last| {
+                                    now.duration_since(last) >= crate::media::video_wire::KEYFRAME_REQUEST_INTERVAL
+                                }) {
+                                    last_keyframe_request = Some(now);
+                                    let _ = keyframe_requests.try_send(InternalRoomEvent::VideoKeyframeRequested(
+                                        audio_id.clone(), audio_connection.stable_id(),
+                                    ));
+                                }
+                            } else if let Some(received) = voice::ReceivedVoice::parse(&audio_id, packet.clone(), &peer_gate, receiver_route.current()) {
                                 audio_sender.send(received);
-                            } else if packet.len() == 980 && &packet[..4] == b"CFA2" {
-                                let _ = system_audio_sender.try_send((audio_id.clone(), packet));
+                            } else if crate::media::audio::ScreenAudioInput::is_packet(&packet) {
+                                incoming_screen_audio.deliver_audio(&audio_id, packet);
                             }
                         }
                     });
@@ -1246,6 +1258,11 @@ pub(super) async fn run_room_service(
                         }
                     }
                     let _ = events.send(Event::Message(message));
+                }
+                InternalRoomEvent::VideoKeyframeRequested(id, _) => {
+                    if viewers.contains_key(&id) {
+                        video_send_pressure.request_keyframe(std::time::Instant::now());
+                    }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::Watch(watch)) => {
                     let Some((viewer, _, _)) = peers.get(&id) else {

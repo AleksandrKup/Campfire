@@ -1,20 +1,21 @@
 use bytes::Bytes;
-use iroh::endpoint::{Connection, PathId, PathStats, RecvStream, SendStream};
+use iroh::endpoint::{Connection, PathId, PathStats, SendStream};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::broadcast,
-};
+use tokio::{io::AsyncWriteExt, sync::broadcast};
 
 mod egress;
+mod receiver;
 
 pub(crate) use egress::{VideoEgressFeedback, VideoSendPressure};
 use egress::{VideoPathDelay, VideoPathLoss};
+pub use receiver::receive;
 
 const VIDEO_SEND_TIMEOUT: Duration = Duration::from_millis(250);
+pub(crate) const KEYFRAME_REQUEST: &[u8] = b"CFK1";
+pub(crate) const KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_millis(200);
 
 fn selected_path_stats(connection: &Connection) -> Option<(PathId, PathStats)> {
     let paths = connection.paths();
@@ -112,60 +113,15 @@ fn reset_video_stream(stream: &mut Option<SendStream>) {
     }
 }
 
-pub fn receive(
-    connection: Connection,
-    peer: String,
-    deliver: impl Fn(&str, Bytes) + Send + 'static,
-) {
-    tokio::spawn(async move {
-        while let Ok(mut stream) = connection.accept_uni().await {
-            let mut first = true;
-            loop {
-                let result = tokio::time::timeout(
-                    Duration::from_millis(750),
-                    read_video_packet(&mut stream),
-                )
-                .await;
-                let Ok(Ok(bytes)) = result else {
-                    let _ = stream.stop(2u32.into());
-                    break;
-                };
-                let Ok(packet) = crate::media::video::EncodedVideoPacket::parse(bytes.clone())
-                else {
-                    let _ = stream.stop(2u32.into());
-                    break;
-                };
-                if first && !packet.keyframe {
-                    let _ = stream.stop(2u32.into());
-                    break;
-                }
-                first = false;
-                // A full queue drops a packet; decoder sequence checks then wait for an IDR.
-                deliver(&peer, bytes);
-            }
-        }
-    });
-}
-
-async fn read_video_packet(stream: &mut RecvStream) -> anyhow::Result<Bytes> {
-    let length = stream.read_u32().await? as usize;
-    anyhow::ensure!(
-        length <= crate::media::video::MAX_VIDEO_PACKET_BYTES,
-        "Видеопакет слишком большой"
-    );
-    let mut bytes = vec![0; length];
-    stream.read_exact(&mut bytes).await?;
-    Ok(Bytes::from(bytes))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::video::EncodedVideoPacket;
     use crate::networking::room::loopback_endpoint_builder;
     use anyhow::Context;
 
-    #[tokio::test]
-    async fn video_writer_reports_pressure_when_its_queue_has_lagged() -> anyhow::Result<()> {
+    async fn video_pair() -> anyhow::Result<(iroh::Endpoint, iroh::Endpoint, Connection, Connection)>
+    {
         const PROTOCOL: &[u8] = b"campfire/video-pressure-test";
         let host = loopback_endpoint_builder()?
             .alpns(vec![PROTOCOL.to_vec()])
@@ -183,12 +139,98 @@ mod tests {
             tokio::join!(accept, guest.connect(host.addr(), PROTOCOL))
         })
         .await?;
-        let accepting_connection = accepted?;
+        Ok((host, guest, accepted?, connected?))
+    }
+
+    fn frame(sequence: u64, keyframe: bool) -> Bytes {
+        EncodedVideoPacket {
+            session: 1,
+            sequence,
+            timestamp: sequence * 16_667,
+            width: 3840,
+            height: 2160,
+            keyframe,
+            payload: Bytes::from_static(if keyframe {
+                &[0, 0, 1, 0x65]
+            } else {
+                &[0, 0, 1, 0x41]
+            }),
+        }
+        .pack()
+        .unwrap()
+    }
+
+    async fn write_frame(stream: &mut SendStream, bytes: &Bytes) -> anyhow::Result<()> {
+        stream.write_u32(bytes.len() as u32).await?;
+        stream.write_all(bytes).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_valid_new_gop_overtakes_a_stalled_old_stream() -> anyhow::Result<()> {
+        let (host, guest, receiver, sender) = video_pair().await?;
+        let (delivered, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+        receive(receiver, "test".into(), move |_, bytes| {
+            let _ = delivered.send(bytes);
+            false
+        });
+        let mut old = sender.open_uni().await?;
+        write_frame(&mut old, &frame(0, true)).await?;
+        let received = |packet| EncodedVideoPacket::parse(packet).unwrap().sequence;
+        assert_eq!(
+            received(
+                tokio::time::timeout(Duration::from_secs(2), inbox.recv())
+                    .await?
+                    .unwrap()
+            ),
+            0
+        );
+
+        // A candidate without an IDR must never displace the readable GOP.
+        let mut invalid = sender.open_uni().await?;
+        write_frame(&mut invalid, &frame(30, false)).await?;
+        let _ = invalid.finish();
+        write_frame(&mut old, &frame(1, false)).await?;
+        assert_eq!(
+            received(
+                tokio::time::timeout(Duration::from_secs(2), inbox.recv())
+                    .await?
+                    .unwrap()
+            ),
+            1
+        );
+
+        let delayed = frame(2, false);
+        old.write_u32(delayed.len() as u32).await?;
+        old.write_all(&delayed[..8]).await?;
+        let mut successor = sender.open_uni().await?;
+        write_frame(&mut successor, &frame(60, true)).await?;
+        write_frame(&mut successor, &frame(61, false)).await?;
+        let (first, second) = tokio::time::timeout(Duration::from_millis(400), async {
+            (inbox.recv().await.unwrap(), inbox.recv().await.unwrap())
+        })
+        .await
+        .context("Ready GOP waited behind a partial old packet")?;
+        assert_eq!((received(first), received(second)), (60, 61));
+        let _ = old.write_all(&delayed[8..]).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), inbox.recv())
+                .await
+                .is_err()
+        );
+        let _ = successor.finish();
+        tokio::join!(guest.close(), host.close());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn video_writer_reports_pressure_when_its_queue_has_lagged() -> anyhow::Result<()> {
+        let (host, guest, accepting_connection, connected) = video_pair().await?;
         let pressure = Arc::new(VideoSendPressure::default());
         let (packets, writer_queue) = broadcast::channel(1);
         packets.send(Bytes::from_static(b"first"))?;
         packets.send(Bytes::from_static(b"second"))?;
-        send_stream(connected?, writer_queue, pressure.clone());
+        send_stream(connected, writer_queue, pressure.clone());
         tokio::time::timeout(Duration::from_secs(5), async {
             while pressure.feedback().blocked_writes == 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;

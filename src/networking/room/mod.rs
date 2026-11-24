@@ -260,6 +260,7 @@ pub struct RoomHandle {
     pub audio: VoiceSender,
     pub audio_events: VoiceEvents,
     pub system_audio: mpsc::Sender<Bytes>,
+    #[cfg(test)]
     pub system_audio_events: standard_channel::Receiver<(String, Bytes)>,
     pub screen: mpsc::Sender<Bytes>,
     pub(crate) screen_delivery: screens::ScreenDelivery,
@@ -309,6 +310,7 @@ enum InternalRoomEvent {
         accepted: tokio::sync::oneshot::Sender<()>,
     },
     Received(String, usize, RoomMessage),
+    VideoKeyframeRequested(String, usize),
     Disconnected(
         String,
         usize,
@@ -346,7 +348,6 @@ struct RoomChannels {
     audio_events: voice::VoiceDelivery,
     voice_route: voice::LocalVoiceRoute,
     system_audio: mpsc::Receiver<Bytes>,
-    system_audio_events: standard_channel::SyncSender<(String, Bytes)>,
     screen: mpsc::Receiver<Bytes>,
     screen_events: screens::ScreenDelivery,
     uploads: crate::networking::files::uploads::Uploads,
@@ -430,6 +431,7 @@ fn start_with_private_members(
     let event_route = voice_route.clone();
     let (audio_events, audio_event_receiver) = VoiceEvents::channel(event_route);
     let (system_audio, system_audio_receiver) = mpsc::channel(16);
+    #[cfg(test)]
     let (system_audio_events, system_audio_event_receiver) = standard_channel::sync_channel(256);
     let (screen, screen_receiver) = mpsc::channel(8);
     #[cfg(test)]
@@ -437,6 +439,8 @@ fn start_with_private_members(
     let screen_delivery = screens::ScreenDelivery::new(
         #[cfg(test)]
         unclaimed,
+        #[cfg(test)]
+        system_audio_events,
     );
     let screen_events = screen_delivery.clone();
     let uploads = crate::networking::files::uploads::Uploads::default();
@@ -467,7 +471,6 @@ fn start_with_private_members(
                     audio_events,
                     voice_route,
                     system_audio: system_audio_receiver,
-                    system_audio_events,
                     screen: screen_receiver,
                     screen_events,
                     uploads: service_uploads,
@@ -494,6 +497,7 @@ fn start_with_private_members(
         audio,
         audio_events: audio_event_receiver,
         system_audio,
+        #[cfg(test)]
         system_audio_events: system_audio_event_receiver,
         screen,
         screen_delivery,

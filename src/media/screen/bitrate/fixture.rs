@@ -147,6 +147,7 @@ impl Viewer {
             "fixture-publisher".into(),
             move |peer, packet| {
                 let _ = video_events.try_send((peer.to_owned(), packet));
+                false
             },
         );
         let video = tokio::task::spawn_blocking(move || packets.iter().count());

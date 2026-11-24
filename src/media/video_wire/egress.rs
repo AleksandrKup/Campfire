@@ -15,6 +15,8 @@ pub(crate) struct VideoEgressFeedback {
     pub(crate) high_latency_path_active: bool,
     #[serde(default)]
     pub(crate) bandwidth_estimate_bps: Option<u64>,
+    #[serde(default)]
+    pub(crate) keyframe_request: u64,
 }
 
 #[derive(Default)]
@@ -26,6 +28,8 @@ pub(crate) struct VideoSendPressure {
     last_high_latency: Mutex<Option<Instant>>,
     // All viewers receive the same encoded stream. Use the lowest recent QUIC estimate.
     bandwidth_sample: Mutex<Option<(Instant, u64)>>,
+    last_keyframe_request: Mutex<Option<Instant>>,
+    keyframe_request: AtomicU64,
 }
 
 impl VideoSendPressure {
@@ -40,6 +44,8 @@ impl VideoSendPressure {
             .store(feedback.delay_samples, Ordering::Relaxed);
         self.loss_samples
             .store(feedback.loss_samples, Ordering::Relaxed);
+        self.keyframe_request
+            .store(feedback.keyframe_request, Ordering::Relaxed);
         *self.last_high_latency.lock().unwrap() =
             feedback.high_latency_path_active.then(Instant::now);
     }
@@ -56,6 +62,17 @@ impl VideoSendPressure {
             loss_samples: self.loss_samples.load(Ordering::Relaxed),
             high_latency_path_active: self.high_latency_path_active(Instant::now()),
             bandwidth_estimate_bps: self.recent_bandwidth(Instant::now()),
+            keyframe_request: self.keyframe_request.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn request_keyframe(&self, now: Instant) {
+        let mut last = self.last_keyframe_request.lock().unwrap();
+        if last.is_none_or(|previous| {
+            now.saturating_duration_since(previous) >= super::KEYFRAME_REQUEST_INTERVAL
+        }) {
+            *last = Some(now);
+            self.keyframe_request.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -192,6 +209,20 @@ impl VideoPathLoss {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyframe_requests_are_coalesced_and_reach_the_capture_worker() {
+        let room = VideoSendPressure::default();
+        let capture = VideoSendPressure::default();
+        let now = Instant::now();
+        room.request_keyframe(now);
+        room.request_keyframe(now + Duration::from_millis(100));
+        capture.update_from_client(room.feedback());
+        assert_eq!(capture.feedback().keyframe_request, 1);
+        room.request_keyframe(now + super::super::KEYFRAME_REQUEST_INTERVAL);
+        capture.update_from_client(room.feedback());
+        assert_eq!(capture.feedback().keyframe_request, 2);
+    }
 
     #[test]
     fn only_recent_path_estimates_limit_the_shared_stream() {
