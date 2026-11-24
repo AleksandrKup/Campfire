@@ -64,7 +64,6 @@ pub(super) fn quic_samples(
             let elapsed = status.observed_at.checked_duration_since(origin)?;
             let route = match status.route {
                 Route::Direct => "direct",
-                Route::Relay => "relay",
                 Route::Unknown => "unknown",
             };
             Some(QuicSample {

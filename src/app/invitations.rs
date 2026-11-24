@@ -22,11 +22,18 @@ impl Campfire {
                     interface.label("Действующее приглашение открывает комнату автоматически. Скопируйте ссылку, пока участники в комнате, чтобы добавить их маршруты для входа без владельца.");
                 }
                 let expired = self.draw_invitation_options(interface);
+                let waiting_for_address = matches!(
+                    self.room.router_mapping_status,
+                    Some(crate::networking::room::PortMappingStatus::Pending),
+                );
+                if waiting_for_address {
+                    interface.weak("Получаем внешний адрес для приглашения…");
+                }
                 self.draw_room_access_controls(interface);
                 self.draw_admission_delegations(interface);
                 let automatic_admission = Invite::parse(&self.room.invite_output)
                     .is_ok_and(|invite| invite.validity.automatic_admission);
-                if !self.room.private_call && (automatic_admission || self.can_confirm_admission()) && interface.add_enabled(!expired, egui::Button::new("Подготовить приглашение через этот ПК")).clicked() {
+                if !self.room.private_call && (automatic_admission || self.can_confirm_admission()) && interface.add_enabled(!expired && !waiting_for_address, egui::Button::new("Подготовить приглашение через этот ПК")).clicked() {
                     self.actions.push(super::Action::PrepareOrganizerInvitation);
                 }
                 let mut code = self.room.invite_output.clone();
@@ -41,7 +48,7 @@ impl Campfire {
                         );
                     });
                 if interface
-                    .add_enabled(!expired, egui::Button::new("Скопировать приглашение"))
+                    .add_enabled(!expired && !waiting_for_address, egui::Button::new("Скопировать приглашение"))
                     .clicked()
                 {
                     match Invite::parse(&self.room.invite_output).and_then(|mut invite| {

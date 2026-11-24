@@ -271,11 +271,11 @@ pub(super) async fn run_room_service(
     channels: RoomChannels,
 ) -> Result<()> {
     let RoomChannels {
-        advertised_address,
         #[cfg(test)]
         fixture_listen_only,
         private_call_members,
         mut commands,
+        mut shutdown,
         mut contact_address,
         events,
         mut audio,
@@ -298,19 +298,11 @@ pub(super) async fn run_room_service(
         crate::networking::binding::ServiceKind::Room,
     )
     .await?;
-    if let Some(address) = advertised_address {
-        endpoint.add_external_addr(address).await;
-    }
     #[cfg(test)]
     crate::load_profile::register_endpoint(&endpoint);
     #[cfg(test)]
     let _transport_endpoint_sampler =
         crate::voice_timing_fixture::transport::watch_endpoint(endpoint.clone());
-    #[cfg(test)]
-    if mode.uses_external_services() {
-        let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
-        crate::networking::relay_fixture::report_gui_room_home_relay(&endpoint);
-    }
     let mut own = Member {
         structured_calls: true,
         name: name.chars().take(40).collect(),
@@ -318,9 +310,6 @@ pub(super) async fn run_room_service(
         presence: Presence::default(),
         contact: None,
     };
-    if let Some(address) = advertised_address {
-        own.address.addrs.insert(iroh::TransportAddr::Ip(address));
-    }
     own.presence.set_voice_route(voice_route.current());
     let own_id = endpoint.id().to_string();
     let is_host = initial
@@ -443,18 +432,55 @@ pub(super) async fn run_room_service(
         recovering_creator,
     }
     .connect_missing(&mut directory, &peers, &mut connecting, &rejected);
+    let mapping_enabled = super::uses_router_mapping(mode);
+    if mapping_enabled {
+        let _ = events.send(Event::RouterMapping(super::PortMappingStatus::Pending));
+    }
     let _ = events.send(Event::Ready {
         invite: invite.clone(),
         own_id: own_id.clone(),
     });
-    if mode == crate::networking::mode::EndpointMode::LocalNetwork
-        && let Some(socket) = endpoint
-            .bound_sockets()
-            .into_iter()
-            .find(|socket| socket.is_ipv4())
-    {
-        let _ = events.send(Event::BoundUdpPort(socket.port()));
+    let local_socket = endpoint
+        .bound_sockets()
+        .into_iter()
+        .find_map(|socket| match socket {
+            std::net::SocketAddr::V4(socket) => Some(socket),
+            std::net::SocketAddr::V6(_) => None,
+        });
+    if let Some(mut socket) = local_socket {
+        if socket.ip().is_unspecified()
+            && let Some(ip) = own.address.ip_addrs().find_map(|address| match address {
+                std::net::SocketAddr::V4(candidate)
+                    if candidate.port() == socket.port()
+                        && !candidate.ip().is_loopback()
+                        && !candidate.ip().is_unspecified() =>
+                {
+                    Some(*candidate.ip())
+                }
+                _ => None,
+            })
+        {
+            socket.set_ip(ip);
+        }
+        let _ = events.send(Event::LocalUdpAddress(socket));
     }
+    let mut router_mapping = if mapping_enabled {
+        match local_socket {
+            Some(socket) => Some(super::super::router_mapping::RouterMapping::start(
+                endpoint.clone(),
+                socket.port(),
+                &settings,
+            )),
+            None => {
+                let _ = events.send(Event::RouterMapping(super::PortMappingStatus::Unavailable(
+                    "У комнаты нет сокета IPv4".into(),
+                )));
+                None
+            }
+        }
+    } else {
+        None
+    };
     let _ = events.send(Event::Members(vec![own.clone()]));
     let _ = events.send(Event::AdmissionDelegations(admission.delegations.all()));
     let _ = events.send(Event::SharedPins(shared_pins.all()));
@@ -478,6 +504,7 @@ pub(super) async fn run_room_service(
     connection_status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            _ = shutdown.changed() => break,
             changed = contact_address.changed() => {
                 if changed.is_err() { break; }
                 own.contact = contact_address.borrow_and_update().clone();
@@ -559,10 +586,14 @@ pub(super) async fn run_room_service(
             }
             command = commands.recv() => match command {
                 Some(Command::CreateInvitation(lifetime)) => {
-                    match admission.create_invitation(lifetime, endpoint.addr()) {
-                        Ok(mut updated) => {
+                    let result = admission.create_invitation(lifetime, endpoint.addr())
+                        .and_then(|mut updated| {
                             attach_participant_routes(&mut updated, &own, &peers);
                             admission.remember_invitation(updated.clone())?;
+                            Ok(updated)
+                        });
+                    match result {
+                        Ok(updated) => {
                             invite = updated;
                             for (_, _, sender) in peers.values() { let _ = sender.try_send(RoomMessage::InvitationUpdated(invite.clone())); }
                             let _ = events.send(Event::InvitationUpdated(invite.clone()));
@@ -898,7 +929,9 @@ pub(super) async fn run_room_service(
                     recovering_creator |= is_host;
                     refresh.reset_immediately();
                 }
-                Some(Command::Stop) | None => break,
+                #[cfg(test)]
+                Some(Command::Stop) => break,
+                None => break,
             },
             Some(incoming_connection) = endpoint.accept() => {
                 #[cfg(test)]
@@ -1306,6 +1339,14 @@ pub(super) async fn run_room_service(
                 InternalRoomEvent::Received(id, _, RoomMessage::Roster(members))
                     if peers.contains_key(&id) =>
                 {
+                    if let Some((peer, _, _)) = peers.get_mut(&id)
+                        && let Some(advertised) = members.iter().find(|member| member.address.id == peer.address.id)
+                        && super::discovery::valid_address(&advertised.address)
+                        && advertised.address != peer.address
+                    {
+                        peer.address = advertised.address.clone();
+                        let _ = events.send(Event::Members(room_members(&own, &peers)));
+                    }
                     directory.observe_roster(members.into_iter().map(|member| member.address));
                     DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
                         .connect_missing(&mut directory, &peers, &mut connecting, &rejected);
@@ -1378,7 +1419,12 @@ pub(super) async fn run_room_service(
                         false
                     } else { true }
                 });
-                own.address = endpoint.addr();
+                let mapping_status = router_mapping.as_ref().and_then(|mapping| mapping.updated_status());
+                let current_address = endpoint.addr();
+                if current_address != own.address {
+                    own.address = current_address;
+                    broadcast_roster(&peers, std::slice::from_ref(&own));
+                }
                 if is_host && own.address != invite.host && !own.address.addrs.is_empty() {
                     let mut refreshed = invite.clone();
                     refreshed.host = own.address.clone();
@@ -1387,6 +1433,9 @@ pub(super) async fn run_room_service(
                         recovering_creator = true;
                         let _ = events.send(Event::InvitationUpdated(invite.clone()));
                     }
+                }
+                if let Some(status) = mapping_status {
+                    let _ = events.send(Event::RouterMapping(status));
                 }
                 let mut members = vec![own.clone()];
                 members.extend(peers.values().map(|(member, _, _)| member.clone()));
@@ -1420,6 +1469,9 @@ pub(super) async fn run_room_service(
             }
         }
     }
+    if let Some(mapping) = router_mapping.as_mut() {
+        mapping.request_stop();
+    }
     connecting.cancel_all();
     for download in downloads.values() {
         download.progress.cancel();
@@ -1437,6 +1489,9 @@ pub(super) async fn run_room_service(
         eprintln!("room discovery cache: {error}");
     }
     drop(pending_admissions);
+    if let Some(mapping) = router_mapping {
+        mapping.finish().await;
+    }
     endpoint.close().await;
     Ok(())
 }

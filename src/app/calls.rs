@@ -508,7 +508,14 @@ impl Campfire {
             self.call
                 .outgoing_calls
                 .start(target, friend.name, call_id, Instant::now(), None);
-            self.send_friend_invitation(&id)?;
+            if matches!(
+                self.room.router_mapping_status,
+                Some(room::PortMappingStatus::Pending)
+            ) {
+                self.call.pending_friend_call = Some(id);
+            } else {
+                self.send_friend_invitation(&id)?;
+            }
         }
         Ok(())
     }

@@ -7,7 +7,7 @@ use std::{
 
 pub(crate) struct PhysicalInterface {
     #[cfg(windows)]
-    index: NonZeroU32,
+    pub(super) index: NonZeroU32,
     pub(crate) name: String,
     pub(crate) ipv4: Ipv4Addr,
     pub(crate) ipv6: Option<Ipv6Addr>,

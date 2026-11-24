@@ -526,7 +526,6 @@ fn run_guest_recovery(
         Some(obsolete),
         NetworkMode::LocalNetwork.into(),
         None,
-        None,
         listen_only,
     );
     assert_eq!(ready(&guest).1, guest_id);
@@ -806,5 +805,66 @@ async fn network_change_closes_stalled_handshakes_and_starts_a_fresh_attempt() -
     tokio::task::spawn_blocking(move || stop(guest)).await?;
     tokio::time::timeout(Duration::from_secs(2), second.closed()).await?;
     endpoint.close().await;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "Verifies a supplied saved invitation against the user's running room through the selected LAN adapter"]
+async fn saved_invitation_authenticates_room_using_only_its_public_route() -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+
+    let settings_path =
+        std::env::var_os("CAMPFIRE_SAVED_ROOM_SETTINGS").context("No settings path supplied")?;
+    let settings: serde_json::Value = serde_json::from_reader(std::fs::File::open(settings_path)?)?;
+    let code = settings["last_invite"]
+        .as_str()
+        .context("No saved invitation")?;
+    use sha2::{Digest, Sha256};
+    let fingerprint = format!("{:x}", Sha256::digest(code.as_bytes()));
+    ensure!(
+        fingerprint.eq_ignore_ascii_case(&std::env::var("CAMPFIRE_SAVED_ROOM_INVITE_HASH")?),
+        "The saved invitation differs from the pre-restart invitation"
+    );
+    let external_port: u16 = std::env::var("CAMPFIRE_SAVED_ROOM_PUBLIC_PORT")?.parse()?;
+    let invite = Invite::parse(code).context("Saved invitation failed validation")?;
+    invite.ensure_unexpired_at(super::timestamp())?;
+    let external = invite
+        .host
+        .ip_addrs()
+        .find(|address| address.port() == external_port && !address.ip().is_loopback())
+        .copied()
+        .context("Saved invitation has no route for the mapped UDP port")?;
+
+    let choice = crate::networking::vpn_bypass::connected_test_adapter()?;
+    crate::networking::vpn_bypass::configure(Some(&choice));
+    let adapter = crate::networking::vpn_bypass::active()
+        .map_err(anyhow::Error::msg)?
+        .context("No physical adapter")?;
+    let endpoint = crate::networking::mode::EndpointMode::LocalNetwork
+        .builder()?
+        .clear_ip_transports()
+        .bind_addr((adapter.ipv4, 0))?
+        .bind()
+        .await?;
+    let target = iroh::EndpointAddr::new(invite.host.id).with_ip_addr(external);
+    let connected = tokio::time::timeout(
+        Duration::from_secs(10),
+        endpoint.connect(target, super::ALPN),
+    )
+    .await;
+    let verified = match connected {
+        Ok(Ok(connection)) => {
+            let matches = connection.remote_id() == invite.host.id;
+            connection.close(0u32.into(), b"probe complete");
+            matches
+        }
+        _ => false,
+    };
+    endpoint.close().await;
+    println!(
+        "Saved invitation signature and lifetime verified; public QUIC route authenticated: {verified}"
+    );
+    ensure!(verified, "Saved public route was unreachable from this LAN");
     Ok(())
 }

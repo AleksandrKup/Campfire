@@ -104,7 +104,6 @@ mod tests {
             "Host".into(),
             BTreeSet::from([guest_key.public()]),
             true,
-            None,
         );
         let (invite, _) = room::admission_tests::ready(&host);
         let guest = room::start(

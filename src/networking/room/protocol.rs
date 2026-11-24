@@ -52,15 +52,21 @@ impl Invite {
                     || (self.validity.automatic_admission && self.private_call_members.is_none())),
             "Некорректные маршруты участников"
         );
+        ensure!(
+            std::iter::once(&self.host)
+                .chain(self.admission_seed.iter())
+                .chain(self.participant_routes.iter())
+                .flat_map(|address| &address.addrs)
+                .all(|route| matches!(route, iroh::TransportAddr::Ip(_))),
+            "Приглашение содержит непрямой маршрут. Попросите новое приглашение"
+        );
         self.validate_signature()
     }
     pub fn encode(&self) -> Result<String> {
         self.validate()?;
-        let mut direct = self.clone();
-        direct.keep_direct_routes();
         Ok(format!(
             "{INVITATION_PREFIX}{}",
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&direct)?)
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?)
         ))
     }
     pub fn parse(text: &str) -> Result<Self> {
@@ -72,23 +78,11 @@ impl Invite {
         let bytes = URL_SAFE_NO_PAD
             .decode(raw)
             .map_err(|_| anyhow::anyhow!("Приглашение повреждено. Скопируйте его целиком"))?;
-        let mut invite: Self = serde_json::from_slice(&bytes).map_err(|_| {
+        let invite: Self = serde_json::from_slice(&bytes).map_err(|_| {
             anyhow::anyhow!("Приглашение устарело или повреждено. Попросите новое приглашение")
         })?;
         invite.validate()?;
-        invite.keep_direct_routes();
         Ok(invite)
-    }
-    fn keep_direct_routes(&mut self) {
-        // Address hints are mutable. The room ID and signature stay unchanged.
-        for address in std::iter::once(&mut self.host)
-            .chain(self.admission_seed.iter_mut())
-            .chain(self.participant_routes.iter_mut())
-        {
-            address
-                .addrs
-                .retain(|route| matches!(route, iroh::TransportAddr::Ip(_)));
-        }
     }
     pub fn room_id(&self) -> String {
         use sha2::{Digest, Sha256};
@@ -364,20 +358,36 @@ mod mutation_tests {
         invite
     }
     #[test]
-    fn legacy_invitation_keeps_room_identity_and_drops_relay_routes() -> Result<()> {
+    fn invitations_require_direct_routes_for_the_host_and_any_other_entry_point() -> Result<()> {
         let mut invite = invitation();
+        invite.validity.automatic_admission = true;
+        let identity = SecretKey::from_bytes(&[17; 32]);
+        invite.renew_at(
+            &identity,
+            super::super::InvitationLifetime::OneDay,
+            1_700_000_000,
+        )?;
         let relay = iroh::TransportAddr::Relay("https://relay.example.org/".parse()?);
         let direct = iroh::TransportAddr::Ip("192.0.2.10:12345".parse()?);
-        invite.host.addrs.extend([relay, direct.clone()]);
-        let old_code = format!(
-            "{INVITATION_PREFIX}{}",
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&invite)?)
-        );
-        let parsed = Invite::parse(&old_code)?;
-        assert_eq!(invite.room_id(), parsed.room_id());
-        assert_eq!(parsed.validity, invite.validity);
-        assert_eq!(parsed.host.addrs, [direct].into_iter().collect());
-        assert_eq!(invite.encode()?, parsed.encode()?);
+        invite.host.addrs.insert(direct);
+        let code = invite.encode()?;
+        assert_eq!(Invite::parse(&code)?.encode()?, code);
+        let other = SecretKey::from_bytes(&[18; 32]).public();
+        let mut host_route = invite.clone();
+        host_route.host.addrs.insert(relay.clone());
+        let mut admission_route = invite.clone();
+        admission_route.admission_seed = Some(EndpointAddr::from_parts(other, [relay.clone()]));
+        invite
+            .participant_routes
+            .push(EndpointAddr::from_parts(other, [relay]));
+        for invalid in [host_route, admission_route, invite] {
+            assert!(invalid.encode().is_err());
+            let old_code = format!(
+                "{INVITATION_PREFIX}{}",
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(&invalid)?)
+            );
+            assert!(Invite::parse(&old_code).is_err());
+        }
         Ok(())
     }
     async fn exercise(cases: usize) {

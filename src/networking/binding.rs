@@ -75,8 +75,6 @@ pub(crate) async fn bind_profile_endpoint(
     let adapter = super::vpn_bypass::active().map_err(|error| service.error(error))?;
     if mode != EndpointMode::LocalNetwork {
         let builder = mode.builder()?;
-        #[cfg(test)]
-        let builder = super::relay_fixture::configure_gui_room(builder, mode, service);
         let builder = if let Some(adapter) = adapter {
             bind_adapter(builder, adapter, 0, None)?
         } else {

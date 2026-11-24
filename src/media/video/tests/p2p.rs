@@ -109,8 +109,12 @@ pub(super) fn verify_steady_delivery() -> Result<()> {
     let decoded = stats.frames.load(Ordering::Relaxed);
     let fps = stats.frames_per_second.load(Ordering::Relaxed);
     eprintln!(
-        "4K60 P2P: {} packets received, {decoded}/{frame_count} frames decoded, {fps} fps",
-        received.packets
+        "4K60 P2P: {} packets received, {decoded}/{frame_count} frames decoded, {fps} fps, {} queue drops, {} late drops, {} keyframe skips, {} decode errors",
+        received.packets,
+        stats.queue_skipped.load(Ordering::Relaxed),
+        stats.late_skipped.load(Ordering::Relaxed),
+        stats.keyframe_skipped.load(Ordering::Relaxed),
+        stats.decode_errors.load(Ordering::Relaxed),
     );
     ensure!(
         decoded >= 175,
@@ -124,7 +128,12 @@ pub(super) fn verify_burst_recovery() -> Result<()> {
     let burst = received.burst.context("The receive burst did not occur")?;
     ensure!(
         burst.decoded_before >= 30,
-        "The decoder did not establish steady playback"
+        "The decoder did not establish steady playback, {} frames before burst, {} queue drops, {} late drops, {} keyframe skips, {} decode errors in total",
+        burst.decoded_before,
+        stats.queue_skipped.load(Ordering::Relaxed),
+        stats.late_skipped.load(Ordering::Relaxed),
+        stats.keyframe_skipped.load(Ordering::Relaxed),
+        stats.decode_errors.load(Ordering::Relaxed),
     );
     ensure!(
         burst.released_packets == BURST_END - BURST_START,

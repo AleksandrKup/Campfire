@@ -9,7 +9,8 @@ use std::{
 };
 
 pub(super) struct RoomSession {
-    pub(super) udp_port: Option<u16>,
+    pub(super) local_udp_address: Option<std::net::SocketAddrV4>,
+    pub(super) router_mapping_status: Option<room::PortMappingStatus>,
     pub(super) admission_delegations: Vec<room::AdmissionDelegation>,
     pub(super) delegation_key_input: String,
     pub(super) shared_pins: Vec<room::SharedPin>,
@@ -43,7 +44,8 @@ pub(super) struct RoomSession {
 impl RoomSession {
     pub(super) fn new() -> Self {
         Self {
-            udp_port: None,
+            local_udp_address: None,
+            router_mapping_status: None,
             admission_delegations: Vec::new(),
             delegation_key_input: String::new(),
             shared_pins: Vec::new(),
@@ -75,7 +77,8 @@ impl RoomSession {
     }
 
     fn disconnect(&mut self) {
-        self.udp_port = None;
+        self.local_udp_address = None;
+        self.router_mapping_status = None;
         self.admission_delegations.clear();
         self.delegation_key_input.clear();
         self.shared_pins.clear();
@@ -236,12 +239,11 @@ impl Campfire {
         self.save_settings();
         let room_id = invite.as_ref().map(Invite::room_id);
         self.room.connecting_id = room_id.clone();
-        self.room.handle = Some(room::start_with_external_address(
+        self.room.handle = Some(room::start(
             self.paths.settings.clone(),
             self.settings.room_display_name(room_id.as_deref()),
             invite,
             self.active_network_mode,
-            self.settings.external_room_address,
         ));
         self.status = "Подключение к комнате…".into();
         self.room_dialog = false;

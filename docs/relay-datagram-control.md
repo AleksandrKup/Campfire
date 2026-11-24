@@ -1,19 +1,10 @@
-# Контроль ритма direct/relay на одном ПК
+# Контроль ритма QUIC на одном ПК
 
-Изолированный тест соединяет два синтетических Iroh endpoint через публичный
-relay, отключая IP transports только у этих endpoint. VPN, настройки сети,
-брандмауэр и пользовательские профили не меняются. Микрофоны и звуковые
-устройства не открываются. В обычном EXE этого теста нет.
+Актуальный тест соединяет два синтетических узла по прямому QUIC через
+loopback. Прогоны с публичным ретранслятором ниже относятся к прежним сборкам.
 
 ```powershell
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName relay-cadence -BuildProfile release -TestArguments @('networking::connection_status::relay_cadence::paced_relay_datagrams_report_same_pc_delivery_gaps', '--exact', '--ignored', '--nocapture')
-```
-
-Прямой контроль использует тот же сценарий с loopback endpoint без внешних
-сервисов:
-
-```powershell
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName direct-cadence -BuildProfile release -TestArguments @('networking::connection_status::relay_cadence::paced_direct_datagrams_report_same_pc_delivery_gaps', '--exact', '--ignored', '--nocapture')
+./tools/run-local-tests.ps1 -Slot 1 -FixtureName direct-cadence -BuildProfile release -TestArguments @('networking::connection_status::direct_cadence::paced_direct_datagrams_report_same_pc_delivery_gaps', '--exact', '--ignored', '--nocapture')
 ```
 
 Запускать последовательно, без сборок во время измерения.

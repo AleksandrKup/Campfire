@@ -376,7 +376,6 @@ impl Admission {
             lifetime
         };
         invitation.enable_automatic_admission(&self.identity, lifetime)?;
-        self.remember_invitation(invitation.clone())?;
         Ok(invitation)
     }
 

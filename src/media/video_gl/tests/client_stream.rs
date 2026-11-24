@@ -302,6 +302,7 @@ fn play_sessions(
             let mut first_counts = (0, 0);
             let mut saw_cpu = false;
             let mut worker_errors = 0;
+            let mut received = 0;
             let deadline = Instant::now() + Duration::from_secs(12);
             while presented < 150 && Instant::now() < deadline {
                 if let Ok(err) = sharing.errors.try_recv() {
@@ -312,6 +313,7 @@ fn play_sessions(
                     ensure!(round == 4 && worker_errors == 1, "player: {err}");
                 }
                 while let Ok((_, bytes)) = viewer.screen_events.try_recv() {
+                    received += 1;
                     player.submit(bytes)
                 }
                 if let Some(frame) = player.take_latest() {
@@ -366,7 +368,13 @@ fn play_sessions(
             }
             ensure!(
                 presented == 150 && light && dark,
-                "Rendered {presented} frames light={light} dark={dark}"
+                "Round {round}: rendered {presented} frames light={light} dark={dark}, sent {}, received {received}, decoded {}, queue drops {}, late drops {}, keyframe skips {}, presentation drops {}",
+                sharing.stats.frames.load(Ordering::Relaxed),
+                player.stats.frames.load(Ordering::Relaxed),
+                player.stats.queue_skipped.load(Ordering::Relaxed),
+                player.stats.late_skipped.load(Ordering::Relaxed),
+                player.stats.keyframe_skipped.load(Ordering::Relaxed),
+                player.stats.presentation_skipped.load(Ordering::Relaxed),
             );
             ensure!(round != 4 || worker_errors == 1, "Missing worker failure");
             ensure!(round != 6 || saw_cpu, "Missing CPU presentation fallback");
