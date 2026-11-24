@@ -108,7 +108,12 @@ impl Fixture {
         let public_id = invitation.room_id();
         let guest_directory = self.application.paths.settings.join(room::random_id());
         std::fs::create_dir_all(&guest_directory)?;
-        let guest = room::start(guest_directory, "Гость".into(), Some(invitation), true);
+        let guest = room::start(
+            guest_directory,
+            "Гость".into(),
+            Some(invitation),
+            self.application.active_network_mode,
+        );
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut guest_status = String::new();
         while self.application.room.members.len() < 2 {

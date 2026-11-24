@@ -394,7 +394,7 @@ async fn physical_router_reuses_a_temporary_port_after_release() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 async fn verify_and_release_test_mapping(
     gateway: &Gateway<Tokio>,
     local: SocketAddr,
