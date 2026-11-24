@@ -1,4 +1,5 @@
 use super::*;
+use crate::profile_keys::{Identity, load_or_create};
 use std::{net::UdpSocket, time::Instant};
 
 #[test]
@@ -16,7 +17,19 @@ fn an_offline_discovery_peer_does_not_report_room_failure_while_the_creator_is_c
     members(&host, 2);
     members(&guest, 2);
 
-    let departed_settings = fixture.settings("departed");
+    // Make the healthy guest the preferred initiator so this test measures
+    // the transport deadline without waiting for the separate reverse dial.
+    let departed_settings = (0..64)
+        .find_map(|index| {
+            let settings = fixture.settings(&format!("departed-{index}"));
+            (load_or_create(&settings, Identity::Room)
+                .unwrap()
+                .public()
+                .to_string()
+                < guest_id)
+                .then_some(settings)
+        })
+        .expect("Could not prepare the synthetic discovery ordering");
     let departed = connect(&departed_settings, "Departed", Some(invitation));
     let (_, departed_id) = ready(&departed);
     approve(&host, &departed_id);
