@@ -1432,10 +1432,116 @@ fn room_identity_persists_across_rejoins_and_is_independent_of_nickname() {
 fn eleven_peers_form_mesh_and_exchange_messages() {
     super::load_tests::run_mesh_scenario(11);
 }
+
 #[test]
 #[ignore = "Explicit 20-node loopback stress; no media devices or Internet"]
 fn twenty_peers_form_mesh_and_exchange_messages() {
     super::load_tests::run_mesh_scenario(20);
+}
+
+#[test]
+fn room_can_shut_down_when_the_command_queue_has_no_capacity() -> anyhow::Result<()> {
+    let fixture = crate::storage::test_fixture_root().join(format!("shutdown-{}", random_id()));
+    std::fs::create_dir_all(&fixture)?;
+    let room = super::start(fixture, "Host".into(), None, true);
+    super::admission_tests::ready(&room);
+    let _reserved = room
+        .commands
+        .try_reserve_many(room.commands.max_capacity())?;
+    assert_eq!(room.commands.capacity(), 0);
+    room.stop_and_wait()?;
+    Ok(())
+}
+
+#[test]
+fn a_shared_udp_port_does_not_accept_an_invitation_for_a_different_room() -> anyhow::Result<()> {
+    use crate::networking::mode::{EndpointMode, NetworkMode};
+    use anyhow::{Context, ensure};
+
+    let fixture = crate::storage::test_fixture_root().join(format!("room-port-{}", random_id()));
+    let settings = fixture.join("host");
+    std::fs::create_dir_all(&settings)?;
+    let first = start(
+        settings.clone(),
+        "First".into(),
+        None,
+        NetworkMode::LocalNetwork,
+    );
+    let (old_invitation, _) = super::admission_tests::ready(&first);
+    first.stop_and_wait()?;
+    drop(first);
+
+    let second = start(settings, "Second".into(), None, NetworkMode::LocalNetwork);
+    let (current_invitation, _) = super::admission_tests::ready(&second);
+    assert_eq!(old_invitation.host.id, current_invitation.host.id);
+    assert_ne!(old_invitation.room_id(), current_invitation.room_id());
+    let route = old_invitation
+        .host
+        .ip_addrs()
+        .find(|address| {
+            address.is_ipv4()
+                && current_invitation
+                    .host
+                    .ip_addrs()
+                    .any(|current| current == *address)
+        })
+        .copied()
+        .context("The two rooms did not reuse the same IPv4 socket address")?;
+
+    tokio::runtime::Runtime::new()?.block_on(async {
+        let guest = EndpointMode::LocalNetwork.builder()?.bind().await?;
+        let address = EndpointAddr::new(old_invitation.host.id).with_ip_addr(route);
+        let result = tokio::time::timeout(Duration::from_secs(8), async {
+            let connection = guest.connect(address, ALPN).await?;
+            let (mut sending, _receiving) = connection.open_bi().await?;
+            write_wire(
+                &mut sending,
+                &RoomMessage::SecureHello {
+                    admission_delegations: Vec::new(),
+                    access_decisions: Vec::new(),
+                    invitation: Box::new(old_invitation),
+                    member: Box::new(Member {
+                        structured_calls: true,
+                        name: "Guest".into(),
+                        address: guest.addr(),
+                        presence: Presence::default(),
+                        contact: None,
+                    }),
+                    permit: None,
+                    grant: None,
+                },
+            )
+            .await?;
+            let closed = connection.closed().await;
+            ensure!(
+                matches!(closed, iroh::endpoint::ConnectionError::ApplicationClosed(reason)
+                    if reason.error_code == 1u32.into() && reason.reason.as_ref() == b"room admission rejected")
+            );
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        guest.close().await;
+        result?
+    })?;
+    assert!(
+        !second
+            .events
+            .try_iter()
+            .any(|event| matches!(event, Event::Members(members) if members.len() > 1))
+    );
+    let guest_settings = fixture.join("guest");
+    std::fs::create_dir_all(&guest_settings)?;
+    let guest = start(
+        guest_settings,
+        "Guest".into(),
+        Some(current_invitation),
+        NetworkMode::LocalNetwork,
+    );
+    super::admission_tests::members(&second, 2);
+    super::admission_tests::members(&guest, 2);
+    guest.stop_and_wait()?;
+    second.stop_and_wait()?;
+    Ok(())
 }
 #[test]
 #[ignore = "Explicit 50-node loopback stress; no media devices or Internet"]

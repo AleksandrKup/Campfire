@@ -228,7 +228,6 @@ impl Campfire {
                                     );
                                 let route = match report.route {
                                     Some(Route::Direct) => "Напрямую",
-                                    Some(Route::Relay) => "Ретранслятор",
                                     _ => "Маршрут неизвестен",
                                 };
                                 interface.label(format!("{rtt} / {loss}\n{route}"));

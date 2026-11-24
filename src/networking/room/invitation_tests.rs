@@ -1,4 +1,4 @@
-use super::admission_tests::{approve, directory, members, ready};
+use super::admission_tests::{directory, members, ready};
 use super::tests::event_matching;
 use super::{Command, Event, InvitationLifetime, Invite, timestamp};
 use std::time::{Duration, Instant};
@@ -58,7 +58,6 @@ fn expiration_blocks_new_keys_renewal_reaches_peers_and_approved_keys_can_return
     assert!(!renewed.is_expired());
     let guest = super::start(guest_directory.clone(), "Guest".into(), Some(renewed), true);
     let (_, guest_key) = ready(&guest);
-    approve(&host, &guest_key);
     members(&host, 2);
     members(&guest, 2);
     host.commands

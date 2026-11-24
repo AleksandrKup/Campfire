@@ -19,12 +19,21 @@ impl Campfire {
                     interface.label("Код доступен только первоначально выбранным ключам. Для другого состава создайте новый приватный звонок.");
                 } else {
                     interface.label("Отправь это приглашение своим друзьям");
-                    interface.label("Первый вход подтверждает создатель или назначенный им организатор. Одобренные участники сохраняют доступ после истечения приглашения.");
+                    interface.label("Действующее приглашение открывает комнату автоматически. Скопируйте ссылку, пока участники в комнате, чтобы добавить их маршруты для входа без владельца.");
                 }
                 let expired = self.draw_invitation_options(interface);
+                let waiting_for_address = matches!(
+                    self.room.router_mapping_status,
+                    Some(crate::networking::room::PortMappingStatus::Pending),
+                );
+                if waiting_for_address {
+                    interface.weak("Получаем внешний адрес для приглашения…");
+                }
                 self.draw_room_access_controls(interface);
                 self.draw_admission_delegations(interface);
-                if !self.room.private_call && self.can_confirm_admission() && interface.add_enabled(!expired, egui::Button::new("Подготовить приглашение через этот ПК")).clicked() {
+                let automatic_admission = Invite::parse(&self.room.invite_output)
+                    .is_ok_and(|invite| invite.validity.automatic_admission);
+                if !self.room.private_call && (automatic_admission || self.can_confirm_admission()) && interface.add_enabled(!expired && !waiting_for_address, egui::Button::new("Подготовить приглашение через этот ПК")).clicked() {
                     self.actions.push(super::Action::PrepareOrganizerInvitation);
                 }
                 let mut code = self.room.invite_output.clone();
@@ -39,11 +48,19 @@ impl Campfire {
                         );
                     });
                 if interface
-                    .add_enabled(!expired, egui::Button::new("Скопировать приглашение"))
+                    .add_enabled(!expired && !waiting_for_address, egui::Button::new("Скопировать приглашение"))
                     .clicked()
                 {
-                    context.copy_text(self.room.invite_output.clone());
-                    self.status = "Приглашение скопировано".into();
+                    match Invite::parse(&self.room.invite_output).and_then(|mut invite| {
+                        invite.include_participants(self.room.members.iter().map(|member| &member.address));
+                        invite.encode()
+                    }) {
+                        Ok(code) => {
+                            context.copy_text(code);
+                            self.status = "Приглашение скопировано".into();
+                        }
+                        Err(error) => self.status = error.to_string(),
+                    }
                 }
             });
         self.invite_dialog &= open;

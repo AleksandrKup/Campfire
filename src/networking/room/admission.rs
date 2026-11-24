@@ -351,7 +351,10 @@ impl Admission {
             invitation.validity.issued_at >= current.validity.issued_at,
             "Приглашение старее сохранённого"
         );
-        let changed = current.validity != invitation.validity || current.host != invitation.host;
+        let changed = current.validity != invitation.validity
+            || current.host != invitation.host
+            || current.admission_seed != invitation.admission_seed
+            || current.participant_routes != invitation.participant_routes;
         *current = invitation;
         Ok(changed)
     }
@@ -372,8 +375,7 @@ impl Admission {
         } else {
             lifetime
         };
-        invitation.renew(&self.identity, lifetime)?;
-        self.remember_invitation(invitation.clone())?;
+        invitation.enable_automatic_admission(&self.identity, lifetime)?;
         Ok(invitation)
     }
 
@@ -430,6 +432,14 @@ impl Admission {
             return Ok(None);
         }
         if !self.can_approve() {
+            if invitation.validity.automatic_admission
+                && self.invite.private_call_members.is_none()
+                && !permit
+                    .is_some_and(|permit| self.verify_permit(permit, member.address.id).is_ok())
+            {
+                invitation.ensure_unexpired_at(clock())?;
+                return Ok(None);
+            }
             self.verify_permit(
                 permit.context("Вход ещё не подтверждён организатором комнаты")?,
                 member.address.id,
@@ -451,24 +461,26 @@ impl Admission {
         let known = locally_approved;
         if !known {
             invitation.ensure_unexpired_at(clock())?;
-            let id = random_id();
-            let (decision, response) = oneshot::channel();
-            internal
-                .send(InternalRoomEvent::AdmissionRequested {
-                    id: id.clone(),
-                    member: member.clone(),
-                    decision,
-                })
-                .await?;
-            let allowed = tokio::time::timeout(REQUEST_LIFETIME, response).await;
-            let _ = internal
-                .send(InternalRoomEvent::AdmissionFinished(id))
-                .await;
-            ensure!(
-                matches!(allowed, Ok(Ok(true))),
-                "Вход не подтверждён организатором комнаты"
-            );
-            invitation.ensure_unexpired_at(clock())?;
+            if !invitation.validity.automatic_admission {
+                let id = random_id();
+                let (decision, response) = oneshot::channel();
+                internal
+                    .send(InternalRoomEvent::AdmissionRequested {
+                        id: id.clone(),
+                        member: member.clone(),
+                        decision,
+                    })
+                    .await?;
+                let allowed = tokio::time::timeout(REQUEST_LIFETIME, response).await;
+                let _ = internal
+                    .send(InternalRoomEvent::AdmissionFinished(id))
+                    .await;
+                ensure!(
+                    matches!(allowed, Ok(Ok(true))),
+                    "Вход не подтверждён организатором комнаты"
+                );
+                invitation.ensure_unexpired_at(clock())?;
+            }
             ensure!(
                 self.approval_authority().as_ref() == Some(&authority),
                 "Полномочия допуска изменились до подтверждения"

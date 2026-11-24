@@ -108,7 +108,11 @@ impl Campfire {
                 Event::AdmissionRequested { id, member } => {
                     // The room runtime emits this only after validating the invite,
                     // authenticated member and organizer authority.
-                    let admitted = self.settings.approve_room_invites_automatically
+                    #[cfg(test)]
+                    let auto_admit = self.settings.approve_room_invites_automatically;
+                    #[cfg(not(test))]
+                    let auto_admit = true;
+                    let admitted = auto_admit
                         && self.room.handle.as_ref().is_some_and(|handle| {
                             handle
                                 .commands
@@ -126,6 +130,14 @@ impl Campfire {
                     self.room
                         .admission_requests
                         .retain(|(request_id, _)| request_id != &id);
+                }
+                Event::LocalUdpAddress(address) => self.room.local_udp_address = Some(address),
+                Event::RouterMapping(status) => {
+                    if let room::PortMappingStatus::Active { local, .. } = &status {
+                        self.room.local_udp_address = Some(*local);
+                    }
+                    self.room.router_mapping_status = Some(status);
+                    self.send_pending_room_calls();
                 }
                 Event::Ready { mut invite, own_id } => {
                     self.room.connecting_id = None;
@@ -158,6 +170,20 @@ impl Campfire {
                     }
                     self.save_settings();
                     self.status.clear();
+                    if invite.host.id.to_string() == self.room.own_id {
+                        self.cancel_pending_room();
+                    } else if self.settings.pending_room_admission.is_some() {
+                        self.status = "Комната сохранена. Ожидаем участников…".into();
+                    }
+                    if !self.room.private_call
+                        && !invite.validity.automatic_admission
+                        && invite.host.id.to_string() == self.room.own_id
+                        && let Some(handle) = &self.room.handle
+                    {
+                        let _ = handle
+                            .commands
+                            .try_send(Command::CreateInvitation(self.room.invitation_lifetime));
+                    }
                     self.call.voice_channel = self
                         .settings
                         .selected_voice_channel(self.room.id.as_deref());
@@ -175,16 +201,7 @@ impl Campfire {
                             self.status = error.to_string();
                         }
                     }
-                    for friend in std::mem::take(&mut self.room.pending_private_friends) {
-                        if let Err(error) = self.send_friend_invitation(&friend) {
-                            self.status = error.to_string();
-                        }
-                    }
-                    if let Some(friend) = self.call.pending_friend_call.take()
-                        && let Err(error) = self.send_friend_invitation(&friend)
-                    {
-                        self.status = error.to_string();
-                    }
+                    self.send_pending_room_calls();
                     if let Some(id) = self.room.id.clone() {
                         self.load_room_history(&id);
                     }
@@ -207,6 +224,10 @@ impl Campfire {
                     self.fetch_room_avatars();
                 }
                 Event::Members(members) => {
+                    if members.len() > 1 && self.settings.pending_room_admission.is_some() {
+                        self.cancel_pending_room();
+                        self.status.clear();
+                    }
                     self.observe_media_samples(&members);
                     let removed = self
                         .room

@@ -451,7 +451,7 @@ impl Campfire {
                 .commands
                 .try_send(crate::networking::contacts::Command::Call {
                     friend: friend.into(),
-                    invite,
+                    invite: Box::new(invite),
                     channel: self.call.voice_channel,
                     call_id: Some(call_id.clone()),
                 })
@@ -508,7 +508,14 @@ impl Campfire {
             self.call
                 .outgoing_calls
                 .start(target, friend.name, call_id, Instant::now(), None);
-            self.send_friend_invitation(&id)?;
+            if matches!(
+                self.room.router_mapping_status,
+                Some(room::PortMappingStatus::Pending)
+            ) {
+                self.call.pending_friend_call = Some(id);
+            } else {
+                self.send_friend_invitation(&id)?;
+            }
         }
         Ok(())
     }

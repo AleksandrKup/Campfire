@@ -63,6 +63,9 @@ pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
 pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
     Ok(Endpoint::builder(presets::Minimal)
+        .relay_mode(iroh::RelayMode::Disabled)
+        .net_report_config(iroh::endpoint::NetReportConfig::minimal())
+        .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
         .clear_ip_transports()
         .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))?)
 }
@@ -153,6 +156,7 @@ pub enum Command {
         attachment: crate::networking::files::Attachment,
     },
     VerifyFile(crate::networking::files::Attachment),
+    #[cfg(test)]
     Stop,
 }
 pub enum Event {
@@ -170,6 +174,8 @@ pub enum Event {
         member: Member,
     },
     AdmissionFinished(String),
+    LocalUdpAddress(std::net::SocketAddrV4),
+    RouterMapping(PortMappingStatus),
     Ready {
         invite: Invite,
         own_id: String,
@@ -234,9 +240,19 @@ pub enum Event {
         request_token: String,
     },
 }
+pub(crate) enum PortMappingStatus {
+    Pending,
+    Active {
+        external: std::net::SocketAddrV4,
+        local: std::net::SocketAddrV4,
+    },
+    Unavailable(String),
+}
+
 pub struct RoomHandle {
-    #[cfg(test)]
     stopped: standard_channel::Receiver<()>,
+    shutdown: tokio::sync::watch::Sender<bool>,
+    router_mapping_enabled: bool,
     pub commands: mpsc::Sender<Command>,
     contact_address: tokio::sync::watch::Sender<Option<EndpointAddr>>,
     pub events: standard_channel::Receiver<Event>,
@@ -252,19 +268,27 @@ pub struct RoomHandle {
     pub(crate) video_send_pressure: Arc<VideoSendPressure>,
 }
 impl RoomHandle {
+    pub(crate) fn stop_router_mapping_before_exit(&self) {
+        if self.router_mapping_enabled {
+            self.shutdown.send_replace(true);
+            let _ = self
+                .stopped
+                .recv_timeout(std::time::Duration::from_secs(10));
+        }
+    }
     pub(crate) fn publish_contact(&self, address: EndpointAddr) {
         self.contact_address.send_replace(Some(address));
     }
 }
 impl Drop for RoomHandle {
     fn drop(&mut self) {
-        let _ = self.commands.try_send(Command::Stop);
+        self.shutdown.send_replace(true);
     }
 }
 #[cfg(test)]
 impl RoomHandle {
     pub(crate) fn stop_and_wait(&self) -> Result<()> {
-        let _ = self.commands.blocking_send(Command::Stop);
+        self.shutdown.send_replace(true);
         self.stopped
             .recv_timeout(std::time::Duration::from_secs(10))
             .map_err(|error| anyhow::anyhow!("Room service did not stop: {error}"))
@@ -285,6 +309,7 @@ enum InternalRoomEvent {
     Connected {
         attempt: Option<connections::AttemptId>,
         authorization: Option<admission::Permit>,
+        automatic_admission_deadline: Option<u64>,
         member: Member,
         connection: Connection,
         sender: mpsc::Sender<RoomMessage>,
@@ -309,11 +334,17 @@ enum InternalRoomEvent {
         text: String,
     },
 }
+fn uses_router_mapping(mode: crate::networking::mode::EndpointMode) -> bool {
+    // Fixtures run against loopback or direct LAN sockets without changing a physical router.
+    !cfg!(test) && mode == crate::networking::mode::EndpointMode::LocalNetwork
+}
+
 struct RoomChannels {
     #[cfg(test)]
     fixture_listen_only: bool,
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
     commands: mpsc::Receiver<Command>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
     contact_address: tokio::sync::watch::Receiver<Option<EndpointAddr>>,
     events: standard_channel::Sender<Event>,
     audio: mpsc::Receiver<voice::QueuedVoice>,
@@ -368,9 +399,10 @@ fn start_with_private_members(
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
     #[cfg(test)] fixture_listen_only: bool,
 ) -> RoomHandle {
-    #[cfg(test)]
     let (stop_confirmation, stopped) = standard_channel::channel();
+    let router_mapping_enabled = uses_router_mapping(mode);
     let (commands, receiver) = mpsc::channel(64);
+    let (shutdown, shutdown_requested) = tokio::sync::watch::channel(false);
     let (contact_address, contact_updates) = tokio::sync::watch::channel(None);
     let (events, event_receiver) = standard_channel::channel();
     let (audio, audio_receiver) = VoiceSender::channel(8);
@@ -407,6 +439,7 @@ fn start_with_private_members(
                     fixture_listen_only,
                     private_call_members,
                     commands: receiver,
+                    shutdown: shutdown_requested,
                     contact_address: contact_updates,
                     events: events.clone(),
                     audio: audio_receiver,
@@ -427,12 +460,12 @@ fn start_with_private_members(
                 crate::networking::errors::message(&error)
             )));
         }
-        #[cfg(test)]
         let _ = stop_confirmation.send(());
     });
     RoomHandle {
-        #[cfg(test)]
         stopped,
+        shutdown,
+        router_mapping_enabled,
         commands,
         contact_address,
         events: event_receiver,

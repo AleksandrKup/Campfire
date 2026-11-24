@@ -255,6 +255,36 @@ fn fresh_roster_routes_shorten_backoff_without_retrying_an_unchanged_address() {
 }
 
 #[test]
+fn fresh_roster_routes_take_precedence_in_a_full_saved_address_list() {
+    let fixture = Fixture::new();
+    let mut directory = fixture.directory();
+    let mut confirmed = route();
+    for port in 43000..43031 {
+        confirmed = confirmed.with_ip_addr(([127, 0, 0, 1], port).into());
+    }
+    directory.remember_authenticated(confirmed.clone());
+    let fresh_socket = "127.0.0.1:53241".parse().unwrap();
+    directory.observe_roster([EndpointAddr::new(confirmed.id).with_ip_addr(fresh_socket)]);
+
+    let now = Instant::now();
+    let candidate = directory
+        .pending_at(DialRoutes::Known, |_| true, 1, now)
+        .pop()
+        .unwrap();
+    assert_eq!(candidate.addrs.len(), 32);
+    assert!(candidate.ip_addrs().any(|socket| *socket == fresh_socket));
+    assert_eq!(
+        directory.pending_at(
+            DialRoutes::Confirmed,
+            |_| true,
+            1,
+            now + Duration::from_secs(4)
+        ),
+        [confirmed]
+    );
+}
+
+#[test]
 fn discovery_roster_fits_the_control_frame_with_fifty_active_voice_listeners() {
     use crate::networking::room::{Member, Presence, VoiceLinkSample, protocol::RoomMessage};
     let addresses: Vec<_> = (0..50).map(|_| route()).collect();
@@ -317,19 +347,21 @@ fn stale_and_oversized_caches_are_bounded_and_do_not_replace_future_data() {
 fn large_confirmed_route_sets_are_saved_within_the_readable_file_budget() {
     let fixture = Fixture::new();
     let mut directory = fixture.directory();
-    let relay: iroh::RelayUrl = format!("https://relay.invalid/{}/", "x".repeat(3500))
-        .parse()
-        .unwrap();
-    for _ in 0..256 {
-        directory.remember_authenticated(
-            EndpointAddr::new(SecretKey::generate().public()).with_relay_url(relay.clone()),
-        );
+    for _ in 0..MAX_CACHED_ROUTES {
+        let mut address = EndpointAddr::new(SecretKey::generate().public());
+        for suffix in 0x1000..0x1020 {
+            let socket = format!("[2001:db8:abcd:1234:4321:5678:fedc:{suffix:x}]:65535")
+                .parse()
+                .unwrap();
+            address = address.with_ip_addr(socket);
+        }
+        directory.remember_authenticated(address);
     }
-    assert_eq!(directory.confirmed.len(), 256);
+    assert_eq!(directory.confirmed.len(), MAX_CACHED_ROUTES);
     directory.flush().unwrap();
     assert!(std::fs::metadata(&directory.path).unwrap().len() <= MAX_CACHE_BYTES);
     let loaded = fixture.directory();
     assert!(loaded.notice().is_none());
     assert!(!loaded.confirmed.is_empty());
-    assert!(loaded.confirmed.len() < 256);
+    assert!(loaded.confirmed.len() < MAX_CACHED_ROUTES);
 }

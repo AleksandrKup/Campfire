@@ -205,7 +205,12 @@ impl DiscoveryConnector<'_> {
         let creator = self.endpoint.id() == host;
         let routes = match creator {
             true if self.recovering_creator => DialRoutes::Confirmed,
-            false if self.admission.own_permit().is_some() => DialRoutes::Known,
+            false
+                if self.admission.own_permit().is_some()
+                    || self.admission.invitation().validity.automatic_admission =>
+            {
+                DialRoutes::Known
+            }
             _ => return,
         };
         let own_id = self.endpoint.id().to_string();
@@ -240,6 +245,14 @@ impl DiscoveryConnector<'_> {
     }
 }
 
+fn attach_participant_routes(invitation: &mut Invite, own: &Member, peers: &ConnectedPeers) {
+    invitation.include_participants(
+        std::iter::once(own)
+            .chain(peers.values().map(|(member, _, _)| member))
+            .map(|member| &member.address),
+    );
+}
+
 fn prefer_replacement(own_id: &str, remote_id: &str, current: Side, candidate: Side) -> bool {
     let preferred = if own_id > remote_id {
         Side::Client
@@ -264,6 +277,7 @@ pub(super) async fn run_room_service(
         fixture_listen_only,
         private_call_members,
         mut commands,
+        mut shutdown,
         mut contact_address,
         events,
         mut audio,
@@ -291,12 +305,6 @@ pub(super) async fn run_room_service(
     #[cfg(test)]
     let _transport_endpoint_sampler =
         crate::voice_timing_fixture::transport::watch_endpoint(endpoint.clone());
-    if mode.uses_external_services() {
-        let _ = events.send(Event::Status("Поиск маршрута подключения…".into()));
-        let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
-        #[cfg(test)]
-        crate::networking::relay_fixture::report_gui_room_home_relay(&endpoint);
-    }
     let mut own = Member {
         structured_calls: true,
         name: name.chars().take(40).collect(),
@@ -330,7 +338,7 @@ pub(super) async fn run_room_service(
         },
     };
     if is_host {
-        invite.host = endpoint.addr();
+        invite.host = own.address.clone();
     }
     invite.ensure_private_call_member(endpoint.id())?;
     let admission = std::sync::Arc::new(super::admission::Admission::load(
@@ -396,7 +404,15 @@ pub(super) async fn run_room_service(
             admission.clone(),
         );
     }
-    if let Some(seed) = &invite.admission_seed
+    if invite.validity.automatic_admission {
+        directory.observe_roster(
+            invite
+                .admission_seed
+                .iter()
+                .chain(&invite.participant_routes)
+                .cloned(),
+        );
+    } else if let Some(seed) = &invite.admission_seed
         && seed.id != endpoint.id()
         && seed.id != invite.host.id
     {
@@ -418,10 +434,55 @@ pub(super) async fn run_room_service(
         recovering_creator,
     }
     .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
+    let mapping_enabled = super::uses_router_mapping(mode);
+    if mapping_enabled {
+        let _ = events.send(Event::RouterMapping(super::PortMappingStatus::Pending));
+    }
     let _ = events.send(Event::Ready {
         invite: invite.clone(),
         own_id: own_id.clone(),
     });
+    let local_socket = endpoint
+        .bound_sockets()
+        .into_iter()
+        .find_map(|socket| match socket {
+            std::net::SocketAddr::V4(socket) => Some(socket),
+            std::net::SocketAddr::V6(_) => None,
+        });
+    if let Some(mut socket) = local_socket {
+        if socket.ip().is_unspecified()
+            && let Some(ip) = own.address.ip_addrs().find_map(|address| match address {
+                std::net::SocketAddr::V4(candidate)
+                    if candidate.port() == socket.port()
+                        && !candidate.ip().is_loopback()
+                        && !candidate.ip().is_unspecified() =>
+                {
+                    Some(*candidate.ip())
+                }
+                _ => None,
+            })
+        {
+            socket.set_ip(ip);
+        }
+        let _ = events.send(Event::LocalUdpAddress(socket));
+    }
+    let mut router_mapping = if mapping_enabled {
+        match local_socket {
+            Some(socket) => Some(super::super::router_mapping::RouterMapping::start(
+                endpoint.clone(),
+                socket.port(),
+                &settings,
+            )),
+            None => {
+                let _ = events.send(Event::RouterMapping(super::PortMappingStatus::Unavailable(
+                    "У комнаты нет сокета IPv4".into(),
+                )));
+                None
+            }
+        }
+    } else {
+        None
+    };
     let _ = events.send(Event::Members(vec![own.clone()]));
     let _ = events.send(Event::AdmissionDelegations(admission.delegations.all()));
     let _ = events.send(Event::SharedPins(shared_pins.all()));
@@ -430,7 +491,9 @@ pub(super) async fn run_room_service(
         let _ = events.send(Event::MemberAccess(access_decisions));
     }
     if !is_host {
-        let status = if admission.own_permit().is_some() {
+        let status = if invite.validity.automatic_admission && admission.own_permit().is_none() {
+            "Комната сохранена. Ожидаем участников…"
+        } else if admission.own_permit().is_some() {
             "Восстанавливаем связи с участниками комнаты…"
         } else {
             "Подключение: первый вход требует подтверждения организатора комнаты…"
@@ -443,6 +506,7 @@ pub(super) async fn run_room_service(
     connection_status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            _ = shutdown.changed() => break,
             changed = contact_address.changed() => {
                 if changed.is_err() { break; }
                 own.contact = contact_address.borrow_and_update().clone();
@@ -524,7 +588,13 @@ pub(super) async fn run_room_service(
             }
             command = commands.recv() => match command {
                 Some(Command::CreateInvitation(lifetime)) => {
-                    match admission.create_invitation(lifetime, endpoint.addr()) {
+                    let result = admission.create_invitation(lifetime, endpoint.addr())
+                        .and_then(|mut updated| {
+                            attach_participant_routes(&mut updated, &own, &peers);
+                            admission.remember_invitation(updated.clone())?;
+                            Ok(updated)
+                        });
+                    match result {
                         Ok(updated) => {
                             invite = updated;
                             for (_, _, sender) in peers.values() { let _ = sender.try_send(RoomMessage::InvitationUpdated(invite.clone())); }
@@ -784,11 +854,16 @@ pub(super) async fn run_room_service(
                 }
                 Some(Command::PrepareOrganizerInvitation) => {
                     let result = (|| -> Result<Invite> {
-                        anyhow::ensure!(admission.can_approve() && !invite.private_call_members.is_some(), "Приглашение через этот ПК готовит организатор общей комнаты");
+                        anyhow::ensure!(
+                            invite.private_call_members.is_none()
+                                && (invite.validity.automatic_admission || admission.can_approve()),
+                            "На этом ПК нельзя подготовить приглашение"
+                        );
                         let mut invitation = admission.invitation();
                         invitation.ensure_unexpired_at(timestamp())?;
                         if invitation.host.id == endpoint.id() { invitation.host = endpoint.addr(); invitation.admission_seed = None; }
                         else { invitation.admission_seed = Some(endpoint.addr()); }
+                        attach_participant_routes(&mut invitation, &own, &peers);
                         invitation.validate()?;
                         Ok(invitation)
                     })();
@@ -856,7 +931,9 @@ pub(super) async fn run_room_service(
                     recovering_creator |= is_host;
                     refresh.reset_immediately();
                 }
-                Some(Command::Stop) | None => break,
+                #[cfg(test)]
+                Some(Command::Stop) => break,
+                None => break,
             },
             Some(incoming_connection) = endpoint.accept() => {
                 #[cfg(test)]
@@ -977,6 +1054,7 @@ pub(super) async fn run_room_service(
                 InternalRoomEvent::Connected {
                     attempt,
                     authorization,
+                    automatic_admission_deadline,
                     mut member,
                     connection,
                     sender,
@@ -1008,7 +1086,8 @@ pub(super) async fn run_room_service(
                         continue;
                     }
                     if authorization.is_none() && member.address.id != invite.host.id
-                        && admission.delegations.active(member.address.id).is_none() {
+                        && admission.delegations.active(member.address.id).is_none()
+                        && !automatic_admission_deadline.is_some_and(|deadline| deadline > timestamp()) {
                         connection.close(0u32.into(), b"organizer lease expired before admission");
                         continue;
                     }
@@ -1267,6 +1346,14 @@ pub(super) async fn run_room_service(
                 InternalRoomEvent::Received(id, _, RoomMessage::Roster(members))
                     if peers.contains_key(&id) =>
                 {
+                    if let Some((peer, _, _)) = peers.get_mut(&id)
+                        && let Some(advertised) = members.iter().find(|member| member.address.id == peer.address.id)
+                        && super::discovery::valid_address(&advertised.address)
+                        && advertised.address != peer.address
+                    {
+                        peer.address = advertised.address.clone();
+                        let _ = events.send(Event::Members(room_members(&own, &peers)));
+                    }
                     directory.observe_roster(members.into_iter().map(|member| member.address));
                     DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
                         .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
@@ -1341,7 +1428,12 @@ pub(super) async fn run_room_service(
                         false
                     } else { true }
                 });
-                own.address = endpoint.addr();
+                let mapping_status = router_mapping.as_ref().and_then(|mapping| mapping.updated_status());
+                let current_address = endpoint.addr();
+                if current_address != own.address {
+                    own.address = current_address;
+                    broadcast_roster(&peers, std::slice::from_ref(&own));
+                }
                 if is_host && own.address != invite.host && !own.address.addrs.is_empty() {
                     let mut refreshed = invite.clone();
                     refreshed.host = own.address.clone();
@@ -1350,6 +1442,9 @@ pub(super) async fn run_room_service(
                         recovering_creator = true;
                         let _ = events.send(Event::InvitationUpdated(invite.clone()));
                     }
+                }
+                if let Some(status) = mapping_status {
+                    let _ = events.send(Event::RouterMapping(status));
                 }
                 let mut members = vec![own.clone()];
                 members.extend(peers.values().map(|(member, _, _)| member.clone()));
@@ -1383,6 +1478,9 @@ pub(super) async fn run_room_service(
             }
         }
     }
+    if let Some(mapping) = router_mapping.as_mut() {
+        mapping.request_stop();
+    }
     connecting.cancel_all();
     for download in downloads.values() {
         download.progress.cancel();
@@ -1400,6 +1498,9 @@ pub(super) async fn run_room_service(
         eprintln!("room discovery cache: {error}");
     }
     drop(pending_admissions);
+    if let Some(mapping) = router_mapping {
+        mapping.finish().await;
+    }
     endpoint.close().await;
     Ok(())
 }

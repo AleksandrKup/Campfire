@@ -18,15 +18,16 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
         }
     }
     $references = if (Test-Path -LiteralPath assets/licenses/reference.json) { Get-Content -LiteralPath assets/licenses/reference.json -Raw | ConvertFrom-Json } else { $null }
-    $patchedNoqUdp = [IO.Path]::GetFullPath((Join-Path $repository 'vendor/noq-udp'))
+    $patchedVersions = @{ 'noq-udp' = '1.4.1'; 'igd-next' = '0.18.0' }
     $missing = @()
     $packages = @(
         foreach ($package in ($metadata.packages | Sort-Object name,version)) {
             if (-not $resolved.Contains($package.id) -or $package.id -eq $metadata.resolve.root) { continue }
             $root = [IO.Path]::GetFullPath((Split-Path -Parent $package.manifest_path)).TrimEnd('\','/')
-            $isPatchedNoqUdp = -not $package.source -and $package.name -ceq 'noq-udp' -and
-                $package.version -ceq '1.4.1' -and $root.Equals($patchedNoqUdp, [StringComparison]::OrdinalIgnoreCase)
-            if (-not $isPatchedNoqUdp -and (-not $package.source -or -not $package.source.StartsWith('registry+'))) {
+            $patchRoot = [IO.Path]::GetFullPath((Join-Path $repository "vendor/$($package.name)"))
+            $isLocalPatch = -not $package.source -and $patchedVersions[$package.name] -ceq $package.version -and
+                $root.Equals($patchRoot, [StringComparison]::OrdinalIgnoreCase)
+            if (-not $isLocalPatch -and (-not $package.source -or -not $package.source.StartsWith('registry+'))) {
                 throw "Non-registry dependency requires an explicit notices policy: $($package.name)"
             }
             $prefix = $root + [IO.Path]::DirectorySeparatorChar
@@ -82,7 +83,7 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
         schema_version = 1
         target = $Target
         cargo_lock_sha256 = (Get-FileHash -LiteralPath Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
-        scope = "Resolved $PlatformName default-feature dependencies including build and dev tools; packaged notices for registry packages and the local noq-udp 1.4.1 patch"
+        scope = "Resolved $PlatformName default-feature dependencies including build and dev tools; packaged notices for registry packages and local networking patches"
         packages = $packages
         texts = @($texts.Keys | Sort-Object | ForEach-Object { [ordered]@{sha256=$_;text=$texts[$_]} })
         reference_licenses = @($references.documents)

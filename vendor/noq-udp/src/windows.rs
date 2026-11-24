@@ -104,6 +104,8 @@ impl UdpSocketState {
             true
         };
 
+        crate::outbound_interface::restrict(&*socket.0, is_ipv4, is_ipv6)?;
+
         // We don't support old versions of Windows that do not enable access to `WSARecvMsg()`
         if WSARECVMSG_PTR.is_none() {
             return Err(io::Error::new(
@@ -258,11 +260,15 @@ impl UdpSocketState {
     /// instead.
     #[deprecated(note = "silences I/O errors; use `UdpSocketState::try_send()` instead")]
     pub fn send(&self, socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
-        let result = send_with_ipv4_source_retry(
-            transmit,
-            |destination| routed_ipv4_source(socket.0.as_raw_socket(), destination),
-            |packet| send(self, &socket, packet),
-        );
+        let result = if crate::outbound_interface::enabled() {
+            self.try_send(socket, transmit)
+        } else {
+            send_with_ipv4_source_retry(
+                transmit,
+                |destination| routed_ipv4_source(socket.0.as_raw_socket(), destination),
+                |packet| send(self, &socket, packet),
+            )
+        };
         match result {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
@@ -276,6 +282,11 @@ impl UdpSocketState {
 
     /// Sends a [`Transmit`] on the given socket without any additional error handling.
     pub fn try_send(&self, socket: UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
+        if crate::outbound_interface::enabled() && transmit.src_ip.is_some() {
+            let mut transmit = transmit.clone();
+            transmit.src_ip = None;
+            return send(self, &socket, &transmit);
+        }
         send(self, &socket, transmit)
     }
 

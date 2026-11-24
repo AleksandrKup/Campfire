@@ -281,7 +281,7 @@ mod tests {
             .send(contacts::Command::Call {
                 channel: crate::voice_channels::VoiceChannel::General,
                 friend: friend_id,
-                invite,
+                invite: Box::new(invite),
                 call_id: Some(room::random_id()),
             })
             .await

@@ -7,6 +7,26 @@ use std::{
 };
 
 impl Campfire {
+    pub(super) fn send_pending_room_calls(&mut self) {
+        if self.room.id.is_none()
+            || matches!(
+                self.room.router_mapping_status,
+                Some(room::PortMappingStatus::Pending)
+            )
+        {
+            return;
+        }
+        let friends = std::mem::take(&mut self.room.pending_private_friends);
+        for friend in friends
+            .into_iter()
+            .chain(self.call.pending_friend_call.take())
+        {
+            if let Err(error) = self.send_friend_invitation(&friend) {
+                self.status = error.to_string();
+            }
+        }
+    }
+
     pub(super) fn start_private_call(&mut self, friend_ids: Vec<String>) -> Result<()> {
         let friend_ids: BTreeSet<_> = friend_ids.into_iter().collect();
         ensure!(!friend_ids.is_empty(), "Выберите друзей для звонка");

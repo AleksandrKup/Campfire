@@ -49,6 +49,56 @@ pub(super) fn members(handle: &RoomHandle, expected: usize) {
 }
 
 #[test]
+fn automatic_invitation_waits_for_an_offline_participant_and_admits_without_owner() {
+    use crate::networking::mode::NetworkMode::LocalNetwork;
+    let root = directory("automatic-offline-owner");
+    let host_path = root.join("host/DataCampfire/Settings");
+    let member_path = root.join("member/DataCampfire/Settings");
+    let newcomer_path = root.join("new/DataCampfire/Settings");
+    for path in [&host_path, &member_path, &newcomer_path] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let host = super::start(host_path, "Owner".into(), None, LocalNetwork);
+    let (original, _) = ready(&host);
+    let member = super::start(
+        member_path.clone(),
+        "Member".into(),
+        Some(original),
+        LocalNetwork,
+    );
+    let (_, member_key) = ready(&member);
+    approve(&host, &member_key);
+    members(&host, 2);
+    members(&member, 2);
+    host.commands
+        .blocking_send(Command::CreateInvitation(
+            super::InvitationLifetime::OneHour,
+        ))
+        .unwrap();
+    let Event::InvitationUpdated(invite) = event_matching(
+        &host,
+        |event| matches!(event, Event::InvitationUpdated(invite) if invite.validity.automatic_admission && !invite.participant_routes.is_empty()),
+    ) else {
+        unreachable!()
+    };
+    let invite = Invite::parse(&invite.encode().unwrap()).unwrap();
+    assert_eq!(invite.participant_routes[0].id.to_string(), member_key);
+    host.stop_and_wait().unwrap();
+    member.stop_and_wait().unwrap();
+    let newcomer = super::start(
+        newcomer_path,
+        "Newcomer".into(),
+        Some(invite.clone()),
+        LocalNetwork,
+    );
+    ready(&newcomer);
+    let member = super::start(member_path, "Member".into(), Some(invite), LocalNetwork);
+    assert_eq!(ready(&member).1, member_key);
+    members(&member, 2);
+    members(&newcomer, 2);
+}
+
+#[test]
 fn approval_is_required_for_a_new_key_and_survives_host_and_guest_restart() {
     let root = directory("restart");
     let host_settings = root.join("host");

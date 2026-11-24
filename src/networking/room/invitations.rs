@@ -35,6 +35,8 @@ pub struct InvitationValidity {
     pub issued_at: u64,
     pub expires_at: u64,
     signature: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) automatic_admission: bool,
 }
 
 #[derive(Debug)]
@@ -47,10 +49,40 @@ impl std::fmt::Display for ExpiredInvitation {
 impl std::error::Error for ExpiredInvitation {}
 
 impl Invite {
+    pub(crate) fn include_participants<'a>(
+        &mut self,
+        participants: impl IntoIterator<Item = &'a EndpointAddr>,
+    ) {
+        if !self.validity.automatic_admission {
+            return;
+        }
+        use iroh::TransportAddr;
+        let mut included = std::collections::BTreeSet::from([self.host.id]);
+        self.participant_routes = participants
+            .into_iter()
+            .cloned()
+            .chain(std::mem::take(&mut self.participant_routes))
+            .filter(|address| included.insert(address.id))
+            .take(8)
+            .map(|address| {
+                EndpointAddr::from_parts(
+                    address.id,
+                    address
+                        .addrs
+                        .iter()
+                        .filter(|route| matches!(route, TransportAddr::Ip(_)))
+                        .take(4)
+                        .cloned(),
+                )
+            })
+            .collect();
+    }
+
     pub fn create(host: EndpointAddr, secret: String, identity: &SecretKey) -> Result<Self> {
         let mut invite = Self {
             version: 2,
             admission_seed: None,
+            participant_routes: Vec::new(),
             host,
             secret,
             private_call_members: None,
@@ -59,6 +91,7 @@ impl Invite {
                 issued_at: 0,
                 expires_at: 0,
                 signature: String::new(),
+                automatic_admission: false,
             },
         };
         invite.renew(identity, InvitationLifetime::default())?;
@@ -66,7 +99,11 @@ impl Invite {
     }
 
     fn invitation_bytes(&self) -> Vec<u8> {
-        let mut bytes = b"campfire/invitation/2\0".to_vec();
+        let mut bytes = if self.validity.automatic_admission {
+            b"campfire/invitation/automatic/1\0".to_vec()
+        } else {
+            b"campfire/invitation/2\0".to_vec()
+        };
         bytes.extend_from_slice(self.room_id().as_bytes());
         bytes.extend_from_slice(&self.validity.issued_at.to_be_bytes());
         bytes.extend_from_slice(&self.validity.expires_at.to_be_bytes());
@@ -79,6 +116,17 @@ impl Invite {
         lifetime: InvitationLifetime,
     ) -> Result<()> {
         self.renew_at(identity, lifetime, timestamp())
+    }
+
+    pub(super) fn enable_automatic_admission(
+        &mut self,
+        identity: &SecretKey,
+        lifetime: InvitationLifetime,
+    ) -> Result<()> {
+        if self.private_call_members.is_none() {
+            self.validity.automatic_admission = true;
+        }
+        self.renew(identity, lifetime)
     }
 
     pub(super) fn renew_at(

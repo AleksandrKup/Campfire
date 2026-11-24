@@ -1,20 +1,6 @@
-# Доступность штатных проб Iroh
+# Архив проверки штатных проб Iroh
 
-Изолированная проверка создаёт один обычный N0 endpoint, ждёт первый
-`net_report` до 30 секунд и закрывает endpoint. Режим сохраняет IP transports:
-relay-only намеренно не подходит для наблюдения UDP-проб. Настройки VPN,
-брандмауэра и системные маршруты не меняются. Нет микрофона, GUI и пользовательского
-профиля; результаты сохраняет стандартный runner в DataCampfire своего слота.
-
-```powershell
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName connectivity-flags -TestArguments @('networking::connectivity_report::first_endpoint_report_exports_only_connectivity_flags', '--exact', '--ignored', '--nocapture')
-```
-
-`iroh/unstable-net-report` включён только в dev-dependencies. Производственный
-клиент не содержит этот модуль. Печатается фиксированный набор из четырёх
-полей: результаты QAD IPv4/IPv6 и Option<bool> изменения наблюдаемого NAT mapping
-при разных адресах назначения. Полный report не форматируется и не сериализуется:
-он содержит обнаруженные публичные адреса. В stdout нет IP, URL и ключей.
+Тест публичных проб удалён при переходе Campfire на прямой QUIC.
 
 Первый debug-прогон 21 ноября 2026 на базе `0e98a98` с этой проверкой при
 включённом VPN: QAD IPv4 `true`, IPv6 `false`, mapping IPv4 `Some(false)`,

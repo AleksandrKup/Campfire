@@ -72,15 +72,26 @@ pub(crate) async fn bind_profile_endpoint(
     mode: EndpointMode,
     service: ServiceKind,
 ) -> Result<Endpoint> {
+    let adapter = super::vpn_bypass::active().map_err(|error| service.error(error))?;
     if mode != EndpointMode::LocalNetwork {
         let builder = mode.builder()?;
-        #[cfg(test)]
-        let builder = super::relay_fixture::configure_gui_room(builder, mode, service);
-        return Ok(builder
+        let builder = if let Some(adapter) = adapter {
+            bind_adapter(builder, adapter, 0, None)?
+        } else {
+            builder
+        };
+        return builder
             .secret_key(identity)
             .alpns(vec![protocol.to_vec()])
             .bind()
-            .await?);
+            .await
+            .with_context(|| {
+                if adapter.is_some() {
+                    service.error("QUIC недоступен через выбранный адаптер")
+                } else {
+                    service.error("не удалось запустить сетевое подключение")
+                }
+            });
     }
     let path = directory.join(service.filename());
     let saved = load(&path).context(
@@ -92,14 +103,19 @@ pub(crate) async fn bind_profile_endpoint(
     let ipv6_port = saved.as_ref().and_then(|ports| ports.ipv6_port);
     let mut attempt = 0;
     let binding = loop {
-        let builder = mode
-            .builder()?
-            .clear_ip_transports()
-            .bind_addr((Ipv4Addr::UNSPECIFIED, ipv4_port))?
-            .bind_addr_with_opts(
-                (Ipv6Addr::UNSPECIFIED, ipv6_port.unwrap_or(0)),
-                BindOpts::default().set_is_required(ipv6_port.is_some()),
-            )?
+        let builder = mode.builder()?;
+        let builder = if let Some(adapter) = adapter {
+            bind_adapter(builder, adapter, ipv4_port, ipv6_port)?
+        } else {
+            builder
+                .clear_ip_transports()
+                .bind_addr((Ipv4Addr::UNSPECIFIED, ipv4_port))?
+                .bind_addr_with_opts(
+                    (Ipv6Addr::UNSPECIFIED, ipv6_port.unwrap_or(0)),
+                    BindOpts::default().set_is_required(ipv6_port.is_some()),
+                )?
+        };
+        let builder = builder
             .secret_key(identity.clone())
             .alpns(vec![protocol.to_vec()]);
         match builder.bind().await {
@@ -113,7 +129,13 @@ pub(crate) async fn bind_profile_endpoint(
             }
         }
     };
-    let endpoint = binding.context(service.error("сохранённые UDP-порты заняты или недоступны. Освободите их и перезапустите Campfire; прежние порты сохранены."))?;
+    let endpoint = binding.with_context(|| {
+        if adapter.is_some() {
+            service.error("QUIC недоступен через выбранный адаптер. Проверьте адаптер и сохранённые UDP-порты.")
+        } else {
+            service.error("сохранённые UDP-порты заняты или недоступны. Освободите их и перезапустите Campfire; прежние порты сохранены.")
+        }
+    })?;
     let sockets = endpoint.bound_sockets();
     let ports = SavedPorts {
         schema_version: 1,
@@ -125,7 +147,8 @@ pub(crate) async fn bind_profile_endpoint(
         ipv6_port: sockets
             .iter()
             .find(|address| address.is_ipv6())
-            .map(|address| address.port()),
+            .map(|address| address.port())
+            .or(ipv6_port),
     };
     if saved.as_ref() != Some(&ports) {
         let result = crate::storage::write_atomically(&path, &serde_json::to_vec_pretty(&ports)?);
@@ -137,5 +160,83 @@ pub(crate) async fn bind_profile_endpoint(
     Ok(endpoint)
 }
 
+fn bind_adapter(
+    builder: iroh::endpoint::Builder,
+    adapter: &super::vpn_bypass::PhysicalInterface,
+    ipv4_port: u16,
+    ipv6_port: Option<u16>,
+) -> Result<iroh::endpoint::Builder> {
+    let builder = builder.clear_ip_transports().bind_addr_with_opts(
+        (adapter.ipv4, ipv4_port),
+        BindOpts::default().set_is_required(true),
+    )?;
+    match adapter.ipv6 {
+        Some(ip) => Ok(builder.bind_addr_with_opts(
+            (ip, ipv6_port.unwrap_or(0)),
+            BindOpts::default().set_is_required(ipv6_port.is_some()),
+        )?),
+        None => Ok(builder),
+    }
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+#[ignore = "Requires a connected physical adapter for the direct QUIC check"]
+async fn selected_physical_adapter_carries_direct_quic() -> Result<()> {
+    const ALPN: &[u8] = b"campfire/adapter-transport-test/1";
+    let choice = super::vpn_bypass::connected_test_adapter()?;
+    super::vpn_bypass::configure(Some(&choice));
+    let adapter = super::vpn_bypass::active()
+        .map_err(anyhow::Error::msg)?
+        .context("VPN bypass inactive")?;
+    println!("Pinned to physical adapter: {}", adapter.name);
+
+    let builder = || bind_adapter(EndpointMode::LocalNetwork.builder()?, adapter, 0, None);
+    let receiver = builder()?.alpns(vec![ALPN.to_vec()]).bind().await?;
+    let sender = builder()?.bind().await?;
+    ensure!(receiver.addr().relay_urls().next().is_none());
+    ensure!(
+        receiver
+            .bound_sockets()
+            .iter()
+            .any(|address| address.ip() == adapter.ipv4)
+    );
+    let address = iroh::EndpointAddr::from_parts(
+        receiver.id(),
+        receiver
+            .bound_sockets()
+            .into_iter()
+            .map(iroh::TransportAddr::Ip),
+    );
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let accepting = async {
+            let connection = receiver
+                .accept()
+                .await
+                .context("No incoming connection")?
+                .await?;
+            let mut stream = connection.accept_uni().await?;
+            ensure!(stream.read_to_end(32).await? == b"Campfire");
+            Ok::<_, anyhow::Error>(connection)
+        };
+        let sending = async {
+            let connection = sender.connect(address, ALPN).await?;
+            let mut stream = connection.open_uni().await?;
+            stream.write_all(b"Campfire").await?;
+            stream.finish()?;
+            Ok::<_, anyhow::Error>(connection)
+        };
+        let (received, sent) = tokio::try_join!(accepting, sending)?;
+        for connection in [received, sent] {
+            use crate::networking::connection_status::{ConnectionStatus, Route};
+            ensure!(ConnectionStatus::sample(&connection).route == Route::Direct);
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    tokio::join!(sender.close(), receiver.close());
+    Ok(())
+}

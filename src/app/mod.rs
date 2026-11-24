@@ -92,8 +92,12 @@ impl Default for StreamVolume {
 #[serde(default)]
 pub(crate) struct Settings {
     network_mode: crate::networking::mode::NetworkMode,
+    #[serde(alias = "bypass_happ", alias = "bypass_happ_over_wifi")]
+    bypass_vpn: bool,
+    vpn_adapter: Option<crate::networking::vpn_bypass::AdapterChoice>,
     #[cfg(windows)]
     check_github_updates_at_startup: bool,
+    #[cfg(test)]
     approve_room_invites_automatically: bool,
     schema_version: u32,
     #[serde(flatten)]
@@ -127,6 +131,7 @@ pub(crate) struct Settings {
     game_overlay: crate::ui::game_overlay::Preferences,
     show_call_chat: bool,
     last_invite: String,
+    pending_room_admission: Option<String>,
     screen_resolution: ShareResolution,
     screen_encoder: crate::media::video::encoder_options::EncoderMode,
     #[serde(rename = "screen_fps")]
@@ -164,8 +169,11 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             network_mode: crate::networking::mode::NetworkMode::default(),
+            bypass_vpn: false,
+            vpn_adapter: None,
             #[cfg(windows)]
             check_github_updates_at_startup: true,
+            #[cfg(test)]
             approve_room_invites_automatically: true,
             schema_version: SETTINGS_SCHEMA_VERSION,
             extra: HashMap::new(),
@@ -196,6 +204,7 @@ impl Default for Settings {
             game_overlay: Default::default(),
             show_call_chat: true,
             last_invite: String::new(),
+            pending_room_admission: None,
             screen_resolution: ShareResolution::default(),
             screen_encoder: crate::media::video::encoder_options::EncoderMode::default(),
             screen_frames_per_second: 60,
@@ -485,6 +494,7 @@ pub struct Campfire {
     storage_state: storage_settings::StorageState,
     desktop_notifications: crate::desktop_notifications::Notifications,
     active_network_mode: crate::networking::mode::NetworkMode,
+    active_vpn_adapter: Option<String>,
     paths: DataPaths,
     history_storage: crate::history::HistoryStorage,
     history_retention: history_retention::HistoryRetentionState,
@@ -627,6 +637,14 @@ impl Campfire {
         }
         let (input_devices, output_devices) = crate::media::audio::devices();
         let active_network_mode = settings.network_mode;
+        let active_vpn_adapter = settings
+            .vpn_adapter
+            .as_ref()
+            .filter(|_| settings.bypass_vpn)
+            .map(|adapter| adapter.id.clone());
+        if settings.bypass_vpn {
+            crate::networking::vpn_bypass::configure(settings.vpn_adapter.as_ref());
+        }
         let contacts = crate::networking::contacts::start(
             paths.settings.clone(),
             settings.contact_profile(),
@@ -656,7 +674,7 @@ impl Campfire {
             Ok(desktop) => (Some(desktop), String::new()),
             Err(error) => (None, format!("Трей недоступен: {error:#}")),
         };
-        Self {
+        let mut application = Self {
             resume_monitor: crate::network_resume::Monitor::new(creation_context.egui_ctx.clone())
                 .inspect_err(|error| eprintln!("Уведомления возобновления сети: {error:#}"))
                 .ok(),
@@ -686,6 +704,7 @@ impl Campfire {
             #[cfg(windows)]
             key_protection: Default::default(),
             active_network_mode,
+            active_vpn_adapter,
             room: rooms::RoomSession::new(),
             chat,
             call: calls::CallState::new(),
@@ -752,6 +771,8 @@ impl Campfire {
             settings_changed_at: imported_steam_profile.then(Instant::now),
             window_preferences,
             friend_search: String::new(),
-        }
+        };
+        application.resume_pending_room();
+        application
     }
 }

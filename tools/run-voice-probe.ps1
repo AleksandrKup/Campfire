@@ -6,7 +6,7 @@ param(
     [string]$TargetDirectory,
     [ValidatePattern('^[a-fA-F0-9]{40}$')][string]$ExpectedRevision,
     [string]$PeerReportPath,
-    [ValidateSet('internet', 'local_network')][string]$NetworkMode = 'internet'
+    [ValidateSet('local_network')][string]$NetworkMode = 'local_network'
 )
 $ErrorActionPreference = 'Stop'
 $Role = $Role.ToLowerInvariant()

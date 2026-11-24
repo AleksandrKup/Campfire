@@ -72,7 +72,7 @@ pub enum Command {
     Call {
         channel: crate::voice_channels::VoiceChannel,
         friend: String,
-        invite: crate::networking::room::Invite,
+        invite: Box<crate::networking::room::Invite>,
         call_id: Option<String>,
     },
     Answer {
@@ -221,9 +221,6 @@ async fn run_contact_service(
         super::binding::ServiceKind::Contacts,
     )
     .await?;
-    if mode.uses_external_services() {
-        let _ = tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await;
-    }
     let _ = events.send(Event::Ready(endpoint.addr()));
     let friends = Arc::new(RwLock::new(friends));
     let profile = Arc::new(RwLock::new(profile.normalized()));
@@ -244,6 +241,7 @@ async fn run_contact_service(
         Duration::from_secs(15)
     };
     let mut tick = tokio::time::interval(period);
+    let mut last_address = endpoint.addr();
     loop {
         tokio::select! {
             command=commands.recv() => match command {
@@ -270,7 +268,7 @@ async fn run_contact_service(
                                 outcome: CallOutcome::Ringing,
                             });
                             match exchange_contact_message_with_profile(
-                                &endpoint, &friend, ContactMessage::CallInChannel { invite, channel }, signal, presence,
+                                &endpoint, &friend, ContactMessage::CallInChannel { invite: *invite, channel }, signal, presence,
                             ).await {
                                 Ok(reply) => {
                                     if let Some(call_id) = call_id {
@@ -478,6 +476,11 @@ async fn run_contact_service(
                 }
             }
             _=tick.tick() => {
+                let address = endpoint.addr();
+                if address != last_address {
+                    last_address = address.clone();
+                    let _ = events.send(Event::Ready(address));
+                }
                 for friend in friends.read().await.iter().cloned() {
                     let id = friend.address.id.to_string();
                     if last_seen

@@ -23,6 +23,21 @@ function Test-CampfireBuildSource($Expected, $Current) {
         $Expected.LockHash -ceq $Current.LockHash)
 }
 
+function Assert-CampfireReleaseTag([string]$ProjectDirectory, [string]$Version, [string]$Revision) {
+    if ($Version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+        throw "Public releases require a stable application version (got $Version)"
+    }
+    $tag = "v$Version"
+    $tagRevision = & git -C $ProjectDirectory rev-parse --verify "refs/tags/${tag}^{commit}" 2>$null
+    if ($LASTEXITCODE -ne 0 -or $tagRevision -cne $Revision) {
+        throw "Public releases must be built from tag $tag, matching Cargo.toml"
+    }
+    & git -C $ProjectDirectory merge-base --is-ancestor $Revision refs/remotes/origin/main
+    if ($LASTEXITCODE -ne 0) {
+        throw "Release tag $tag must point to a commit in origin/main. Fetch origin main first."
+    }
+}
+
 function Assert-CampfireBuildManifest($Manifest, $Expected, $Current) {
     if (-not (Test-CampfireBuildSource $Expected $Current)) {
         throw 'Source changed during compilation; the executable will not be distributed'

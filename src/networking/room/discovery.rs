@@ -215,14 +215,16 @@ impl PeerDirectory {
             .collect();
         if matches!(source, DialRoutes::Known) {
             for (key, address) in &self.advertised {
-                let combined = routes
-                    .entry(*key)
-                    .or_insert_with(|| EndpointAddr::new(*key));
-                for address in &address.addrs {
-                    if combined.addrs.len() < 32 {
-                        combined.addrs.insert(address.clone());
+                let mut combined = address.clone();
+                if let Some(confirmed) = routes.remove(key) {
+                    for route in confirmed.addrs {
+                        if combined.addrs.len() == 32 {
+                            break;
+                        }
+                        combined.addrs.insert(route);
                     }
                 }
+                routes.insert(*key, combined);
             }
         }
         let mut candidates: Vec<_> = routes
@@ -308,9 +310,13 @@ impl PeerDirectory {
     }
 }
 
-fn valid_address(address: &EndpointAddr) -> bool {
+pub(super) fn valid_address(address: &EndpointAddr) -> bool {
     !address.addrs.is_empty()
         && address.addrs.len() <= 32
+        && address
+            .addrs
+            .iter()
+            .all(|route| matches!(route, TransportAddr::Ip(_)))
         && serde_json::to_vec(address).is_ok_and(|bytes| bytes.len() <= 4096)
 }
 
