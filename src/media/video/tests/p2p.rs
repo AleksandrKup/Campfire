@@ -62,8 +62,9 @@ struct ReceiveBurst {
     decoded_before: u64,
     released_packets: u64,
     queue_drops: u64,
-    fresh_keyframe_received: bool,
+    fresh_keyframe_timestamp: Option<u64>,
     recovered_after: Option<Duration>,
+    first_live_frame: Option<(u64, Duration)>,
 }
 
 impl ReceiveBurst {
@@ -81,18 +82,26 @@ impl ReceiveBurst {
             decoded_before,
             released_packets,
             queue_drops,
-            fresh_keyframe_received: false,
+            fresh_keyframe_timestamp: None,
             recovered_after: None,
+            first_live_frame: None,
         }
     }
 
     fn observe(&mut self, decoded: u64) {
         // This requires continued output beyond what the buffered burst could produce.
-        if self.fresh_keyframe_received
+        if self.fresh_keyframe_timestamp.is_some()
             && self.recovered_after.is_none()
             && decoded > self.decoded_before + self.released_packets
         {
             self.recovered_after = Some(self.released_at.elapsed());
+        }
+    }
+
+    fn observe_playout(&mut self, frame: &crate::media::video::DecodedVideoFrame) {
+        let first_live_timestamp = BURST_END * 1_000_000 / u64::from(FRAME_RATE);
+        if self.first_live_frame.is_none() && frame.timestamp_us >= first_live_timestamp {
+            self.first_live_frame = Some((frame.timestamp_us, self.released_at.elapsed()));
         }
     }
 }
@@ -146,12 +155,23 @@ pub(super) fn verify_burst_recovery() -> Result<()> {
     let recovered = burst
         .recovered_after
         .context("No sustained recovery after a fresh keyframe")?;
+    let (first_live_timestamp, first_live_delay) = burst
+        .first_live_frame
+        .context("No displayable frame from after the burst")?;
+    let next_keyframe = burst
+        .fresh_keyframe_timestamp
+        .context("No keyframe after the burst")?;
+    ensure!(
+        first_live_timestamp < next_keyframe,
+        "The queue missed the keyframe within the burst and waited for {next_keyframe} µs"
+    );
     let decoded = stats.frames.load(Ordering::Relaxed);
     eprintln!(
-        "4K60 P2P recovery: {} packets received, {} packets released together, {} queue drops during burst, {decoded} frames decoded, recovery confirmed in {:.0} ms",
+        "4K60 P2P recovery: {} packets received, {} packets released together, {} queue drops during burst, {decoded} frames decoded, first live frame at {first_live_timestamp} µs after {:.0} ms, sustained recovery in {:.0} ms",
         received.packets,
         burst.released_packets,
         burst.queue_drops,
+        first_live_delay.as_secs_f64() * 1000.0,
         recovered.as_secs_f64() * 1000.0,
     );
     ensure!(recovered <= RECOVERY_TIMEOUT, "Recovery took {recovered:?}");
@@ -264,13 +284,18 @@ fn receive_video(
                     && packet.keyframe
                     && let Some(burst) = &mut received.burst
                 {
-                    burst.fresh_keyframe_received = true;
+                    burst
+                        .fresh_keyframe_timestamp
+                        .get_or_insert(packet.timestamp);
                 }
             }
             player.submit(bytes);
         }
         if let Some(burst) = &mut received.burst {
             burst.observe(player.stats.frames.load(Ordering::Relaxed));
+            if let Some(frame) = player.take_latest() {
+                burst.observe_playout(&frame);
+            }
         }
         while let Ok(error) = player.errors.try_recv() {
             eprintln!("P2P player: {error}");
