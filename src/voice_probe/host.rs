@@ -33,7 +33,7 @@ fn synthetic_voice_probe_host() -> Result<()> {
     let mode = probe_network_mode()?;
     ensure!(
         !mode.is_loopback(),
-        "Use Internet or LAN for a standalone host"
+        "Use direct LAN addresses for a standalone host"
     );
 
     let settings = DataPaths::initialize()?.settings;
@@ -65,7 +65,7 @@ fn serve_room(
     ticket_path: &Path,
     stop_path: &Path,
 ) -> Result<()> {
-    let invite = wait_for_invite(host, mode)?;
+    let invite = wait_for_invite(host)?;
     let deadline = Instant::now() + ROOM_LIFETIME;
     let ticket = serde_json::json!({
         "run": run,
@@ -93,19 +93,15 @@ fn serve_room(
     Ok(())
 }
 
-fn wait_for_invite(host: &RoomHandle, mode: EndpointMode) -> Result<Invite> {
+fn wait_for_invite(host: &RoomHandle) -> Result<Invite> {
     let deadline = Instant::now() + STARTUP_TIME;
-    let unavailable = if mode.uses_external_services() {
-        "Voice probe host has no relay address"
-    } else {
-        "Voice probe host has no direct LAN address"
-    };
+    let unavailable = "Voice probe host has no direct LAN address";
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         ensure!(!remaining.is_zero(), "{unavailable}");
         match host.events.recv_timeout(remaining) {
             Ok(Event::Ready { invite, .. } | Event::InvitationUpdated(invite))
-                if usable_address(&invite, mode) =>
+                if usable_address(&invite) =>
             {
                 return Ok(invite);
             }
@@ -120,17 +116,11 @@ fn wait_for_invite(host: &RoomHandle, mode: EndpointMode) -> Result<Invite> {
     }
 }
 
-fn usable_address(invite: &Invite, mode: EndpointMode) -> bool {
-    let has_relay = invite.host.relay_urls().next().is_some();
-    if mode.uses_external_services() {
-        has_relay
-    } else {
-        !has_relay
-            && invite
-                .host
-                .ip_addrs()
-                .any(|address| !address.ip().is_loopback())
-    }
+fn usable_address(invite: &Invite) -> bool {
+    invite
+        .host
+        .ip_addrs()
+        .any(|address| !address.ip().is_loopback())
 }
 
 fn remove_generated_file(path: &Path) -> Result<()> {

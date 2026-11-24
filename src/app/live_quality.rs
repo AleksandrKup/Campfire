@@ -33,7 +33,6 @@ impl Campfire {
                     });
                     let route = match link.map(|link| link.route) {
                         Some(Route::Direct) => "Напрямую",
-                        Some(Route::Relay) => "Через relay",
                         _ => "Маршрут уточняется",
                     };
                     let delay = link.and_then(|link| link.round_trip).map_or_else(

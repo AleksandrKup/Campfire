@@ -82,6 +82,7 @@ impl Player {
         let presentation_devices = workers.presentation_devices.clone();
         let task = workers.threads.start(move |_| {
             let mut decoder = None;
+            let mut decoder_ready_at = None;
             let mut wait_for_keyframe = false;
             loop {
                 let message = if decoder.is_some() {
@@ -102,11 +103,14 @@ impl Player {
                 if stop_requested.load(Ordering::Acquire) {
                     break;
                 }
-                if arrival.elapsed() > Duration::from_millis(150) {
+                let queued_since =
+                    decoder_ready_at.map_or(arrival, |ready: Instant| ready.max(arrival));
+                if queued_since.elapsed() > Duration::from_millis(150) {
                     counters.late_skipped.fetch_add(1, Ordering::Relaxed);
                     wait_for_keyframe = true;
                     continue;
                 }
+                let starting = decoder.is_none();
                 let decoded = (|| -> anyhow::Result<_> {
                     if decoder.is_none() {
                         if !super::EncodedVideoPacket::parse(bytes.clone())?.keyframe {
@@ -129,6 +133,11 @@ impl Player {
                 match decoded {
                     Ok(None) => {}
                     Ok(Some(decoded)) => {
+                        if starting {
+                            // The first decode starts the codec process and hardware session.
+                            // Give the bounded queue its normal window after that startup.
+                            decoder_ready_at = Some(Instant::now());
+                        }
                         counters
                             .keyframe_skipped
                             .fetch_add(decoded.skipped, Ordering::Relaxed);

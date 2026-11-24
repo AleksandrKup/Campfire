@@ -11,16 +11,13 @@ async fn connect_with_budget(
     address: EndpointAddr,
     budget: Duration,
 ) -> Result<Connection> {
-    // Address lookup and QUIC setup must not consume the separate time given
+    // QUIC setup must not consume the separate time given
     // to a person deciding whether to admit a new member into the room.
     Ok(tokio::time::timeout(budget, endpoint.connect(address, ALPN)).await??)
 }
 
 #[cfg(test)]
 mod one_way_fixture;
-
-#[cfg(test)]
-mod lookup_fixture;
 
 #[cfg(test)]
 mod tests {

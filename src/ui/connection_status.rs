@@ -28,7 +28,6 @@ impl ConnectionStatus {
         }
         let route = match self.route {
             Route::Direct => "Напрямую",
-            Route::Relay => "Через ретранслятор",
             Route::Unknown => return "Определяем маршрут…".into(),
         };
         match self.round_trip {
@@ -103,16 +102,6 @@ mod tests {
         );
         assert_eq!(
             ConnectionStatus {
-                route: Route::Relay,
-                round_trip: Some(Duration::from_millis(83)),
-                transport_loss: None,
-                observed_at: now,
-            }
-            .label(now),
-            "Через ретранслятор · 83 мс"
-        );
-        assert_eq!(
-            ConnectionStatus {
                 route: Route::Unknown,
                 round_trip: Some(Duration::from_millis(83)),
                 transport_loss: None,
@@ -152,7 +141,7 @@ mod tests {
         assert_eq!(status.quality(now + Duration::from_secs(4)), None);
         status.route = Route::Unknown;
         assert_eq!(status.quality(now), None);
-        status.route = Route::Relay;
+        status.route = Route::Direct;
         status.round_trip = None;
         assert_eq!(status.quality(now), None);
     }

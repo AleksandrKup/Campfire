@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "campfire"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "age",
  "anyhow",
@@ -616,6 +616,7 @@ dependencies = [
  "cpal",
  "eframe",
  "global-hotkey",
+ "igd-next",
  "image",
  "iroh",
  "iroh-base",
@@ -625,8 +626,8 @@ dependencies = [
  "moq-net",
  "moq-video",
  "mslnk",
- "n0-future",
  "n0-watcher",
+ "netdev",
  "noq-udp",
  "opus-codec",
  "pulldown-cmark",
@@ -2759,8 +2760,6 @@ dependencies = [
 [[package]]
 name = "igd-next"
 version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c71312255fdc5364bff7eec0adf68146bc4e72aba85075261af40d234c11be99"
 dependencies = [
  "bytes",
  "futures",
@@ -2769,7 +2768,9 @@ dependencies = [
  "hyper",
  "hyper-util",
  "log",
+ "noq-udp",
  "rand 0.10.4",
+ "socket2",
  "thiserror 2.0.21",
  "tokio",
  "url",
@@ -2991,6 +2992,8 @@ dependencies = [
 [[package]]
 name = "iroh-relay"
 version = "1.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffa03fd9a865148bd5d2f4a617232bcb77cf23956da50ef4f8204d6772f72c79"
 dependencies = [
  "blake3",
  "bytes",
@@ -3010,7 +3013,6 @@ dependencies = [
  "n0-future",
  "noq",
  "noq-proto",
- "noq-udp",
  "num_enum",
  "percent-encoding",
  "pin-project",

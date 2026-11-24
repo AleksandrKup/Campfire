@@ -29,6 +29,10 @@ impl<T> Playout<T> {
         frame: T,
     ) -> (usize, Option<Duration>) {
         let old_front = self.frames.front().map(|&(deadline, _)| deadline);
+        // When the oldest frame in a full queue is only now due or still in the future,
+        // evicting it would let a clock running ahead starve presentation.
+        let clock_starves_queue =
+            self.frames.len() == MAX_FRAMES && old_front.is_some_and(|deadline| deadline >= now);
         let mut skipped = 0;
         let deadline = self
             .clock
@@ -40,7 +44,8 @@ impl<T> Playout<T> {
                 previous_deadline.checked_add(Duration::from_micros(delta))
             })
             .filter(|deadline| {
-                deadline.saturating_duration_since(now) <= CLOCK_TOLERANCE
+                !clock_starves_queue
+                    && deadline.saturating_duration_since(now) <= CLOCK_TOLERANCE
                     && now.saturating_duration_since(*deadline) <= CLOCK_TOLERANCE
             })
             .unwrap_or_else(|| {
@@ -114,5 +119,28 @@ mod tests {
         queue.push(4, u64::MAX, now, 3);
         queue.push(4, u64::MAX, now, 4);
         assert_eq!(queue.take_due(now).0, Some(4));
+    }
+
+    #[test]
+    fn a_forward_timestamp_jump_cannot_starve_the_display_queue() {
+        for first_timestamp in [80_000, 70_668] {
+            let start = Instant::now();
+            let mut queue = Playout::new();
+            queue.push(3, 0, start, 0);
+            assert_eq!(queue.take_due(start + LOOKAHEAD).0, Some(0));
+
+            let mut displayed = Vec::new();
+            for index in 0..60 {
+                let now = start + Duration::from_micros(24_000 + index * 16_667);
+                queue.push(3, first_timestamp + index * 16_667, now, index + 1);
+                displayed.extend(queue.take_due(now).0);
+            }
+            assert!(
+                displayed.len() >= 55,
+                "Only displayed {} frames after a jump of {first_timestamp} us",
+                displayed.len()
+            );
+            assert!(displayed.windows(2).all(|frames| frames[0] < frames[1]));
+        }
     }
 }

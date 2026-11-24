@@ -9,6 +9,8 @@ use std::{
 };
 
 pub(super) struct RoomSession {
+    pub(super) local_udp_address: Option<std::net::SocketAddrV4>,
+    pub(super) router_mapping_status: Option<room::PortMappingStatus>,
     pub(super) admission_delegations: Vec<room::AdmissionDelegation>,
     pub(super) delegation_key_input: String,
     pub(super) shared_pins: Vec<room::SharedPin>,
@@ -42,6 +44,8 @@ pub(super) struct RoomSession {
 impl RoomSession {
     pub(super) fn new() -> Self {
         Self {
+            local_udp_address: None,
+            router_mapping_status: None,
             admission_delegations: Vec::new(),
             delegation_key_input: String::new(),
             shared_pins: Vec::new(),
@@ -73,6 +77,8 @@ impl RoomSession {
     }
 
     fn disconnect(&mut self) {
+        self.local_udp_address = None;
+        self.router_mapping_status = None;
         self.admission_delegations.clear();
         self.delegation_key_input.clear();
         self.shared_pins.clear();

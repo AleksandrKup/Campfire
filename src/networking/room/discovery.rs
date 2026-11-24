@@ -291,9 +291,13 @@ impl PeerDirectory {
     }
 }
 
-fn valid_address(address: &EndpointAddr) -> bool {
+pub(super) fn valid_address(address: &EndpointAddr) -> bool {
     !address.addrs.is_empty()
         && address.addrs.len() <= 32
+        && address
+            .addrs
+            .iter()
+            .all(|route| matches!(route, TransportAddr::Ip(_)))
         && serde_json::to_vec(address).is_ok_and(|bytes| bytes.len() <= 4096)
 }
 

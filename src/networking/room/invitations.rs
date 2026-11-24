@@ -70,13 +70,7 @@ impl Invite {
                     address
                         .addrs
                         .iter()
-                        .filter(|route| matches!(route, TransportAddr::Relay(_)))
-                        .chain(
-                            address
-                                .addrs
-                                .iter()
-                                .filter(|route| matches!(route, TransportAddr::Ip(_))),
-                        )
+                        .filter(|route| matches!(route, TransportAddr::Ip(_)))
                         .take(4)
                         .cloned(),
                 )

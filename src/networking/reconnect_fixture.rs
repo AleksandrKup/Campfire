@@ -1,5 +1,5 @@
 use crate::storage::DataPaths;
-use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
+use iroh::{EndpointAddr, EndpointId, TransportAddr};
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -26,7 +26,6 @@ struct Trace {
 #[derive(Default)]
 struct Buffer {
     endpoints: HashMap<EndpointId, usize>,
-    relays: HashMap<RelayUrl, usize>,
     events: Vec<Event>,
 }
 
@@ -40,23 +39,10 @@ struct Event {
     stage: Stage,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Resolver {
-    Dns,
-    Pkarr,
-}
-
 #[derive(Serialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
 enum Stage {
-    LookupStarted { resolver: Resolver },
-    LookupResult { relay_hints: Vec<usize> },
-    LookupError,
-    LookupCompleted,
-    LookupTimedOut,
-    LookupCancelled,
-    DialStarted { relay_hints: Vec<usize> },
+    DialStarted,
     DialTransportConnected { path: Path },
     DialTransportFailed { reason: &'static str },
     DialSetupFinished { phase: String, result: &'static str },
@@ -74,7 +60,6 @@ enum Stage {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Path {
     Direct,
-    Relay { ordinal: usize },
     Other,
     Unknown,
 }
@@ -88,19 +73,9 @@ fn ordinal<Key: Eq + std::hash::Hash + Clone>(
 }
 
 impl Buffer {
-    fn relay_hints(&mut self, address: &EndpointAddr) -> Vec<usize> {
-        address
-            .relay_urls()
-            .map(|relay| ordinal(&mut self.relays, relay))
-            .collect()
-    }
-
     fn path(&mut self, address: Option<&TransportAddr>) -> Path {
         match address {
             Some(TransportAddr::Ip(_)) => Path::Direct,
-            Some(TransportAddr::Relay(relay)) => Path::Relay {
-                ordinal: ordinal(&mut self.relays, relay),
-            },
             Some(_) => Path::Other,
             None => Path::Unknown,
         }
@@ -173,9 +148,7 @@ impl Operation<'_> {
             return;
         }
         let elapsed_us = self.trace.started.elapsed().as_micros();
-        // Lookup and handshake lifecycle events are infrequent and never run
-        // in an audio callback. Keep this short metadata section ordered so a
-        // parallel resolver cannot silently lose its start or terminal event.
+        // Serialise sparse handshake events in order, away from audio callbacks.
         if let Ok(mut buffer) = self.trace.buffer.lock()
             && buffer.events.len() < MAX_EVENTS
         {
@@ -230,56 +203,6 @@ fn active() -> Option<&'static Trace> {
         .filter(|trace| trace.active.load(Ordering::Relaxed))
 }
 
-pub(super) struct Lookup<'a> {
-    operation: Operation<'a>,
-    finished: bool,
-}
-
-impl Lookup<'static> {
-    pub(super) fn start(local: EndpointId, peer: EndpointId, resolver: Resolver) -> Option<Self> {
-        Some(Self::begin(active()?.operation(local, peer), resolver))
-    }
-}
-
-impl<'a> Lookup<'a> {
-    fn begin(operation: Operation<'a>, resolver: Resolver) -> Self {
-        operation.record(|_| Stage::LookupStarted { resolver });
-        Self {
-            operation,
-            finished: false,
-        }
-    }
-
-    pub(super) fn result(&self, address: &EndpointAddr) {
-        self.operation.record(|buffer| Stage::LookupResult {
-            relay_hints: buffer.relay_hints(address),
-        });
-    }
-
-    pub(super) fn error(&self) {
-        self.operation.record(|_| Stage::LookupError);
-    }
-
-    pub(super) fn finish(mut self, timed_out: bool) {
-        self.finished = true;
-        self.operation.record(|_| {
-            if timed_out {
-                Stage::LookupTimedOut
-            } else {
-                Stage::LookupCompleted
-            }
-        });
-    }
-}
-
-impl Drop for Lookup<'_> {
-    fn drop(&mut self) {
-        if !self.finished {
-            self.operation.record(|_| Stage::LookupCancelled);
-        }
-    }
-}
-
 pub(super) struct Dial<'a> {
     operation: Operation<'a>,
     finished: bool,
@@ -287,15 +210,13 @@ pub(super) struct Dial<'a> {
 
 impl Dial<'static> {
     pub(super) fn start(local: EndpointId, address: &EndpointAddr) -> Option<Self> {
-        Some(Self::begin(active()?.operation(local, address.id), address))
+        Some(Self::begin(active()?.operation(local, address.id)))
     }
 }
 
 impl<'a> Dial<'a> {
-    fn begin(operation: Operation<'a>, address: &EndpointAddr) -> Self {
-        operation.record(|buffer| Stage::DialStarted {
-            relay_hints: buffer.relay_hints(address),
-        });
+    fn begin(operation: Operation<'a>) -> Self {
+        operation.record(|_| Stage::DialStarted);
         Self {
             operation,
             finished: false,

@@ -181,8 +181,7 @@ fn probe_run_id() -> Result<String> {
 
 fn probe_network_mode() -> Result<EndpointMode> {
     match std::env::var("CAMPFIRE_PROBE_NETWORK_MODE").as_deref() {
-        Ok("internet") | Err(std::env::VarError::NotPresent) => Ok(EndpointMode::Internet),
-        Ok("local_network") => Ok(EndpointMode::LocalNetwork),
+        Ok("local_network") | Err(std::env::VarError::NotPresent) => Ok(EndpointMode::LocalNetwork),
         Ok("loopback") => Ok(EndpointMode::Loopback),
         _ => anyhow::bail!("Invalid voice probe network mode"),
     }
@@ -190,7 +189,6 @@ fn probe_network_mode() -> Result<EndpointMode> {
 
 fn probe_network_name(mode: EndpointMode) -> &'static str {
     match mode {
-        EndpointMode::Internet => "internet",
         EndpointMode::LocalNetwork => "local_network",
         EndpointMode::Loopback => "loopback",
     }

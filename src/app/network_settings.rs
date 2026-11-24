@@ -1,36 +1,11 @@
 use super::Campfire;
-use crate::networking::mode::NetworkMode;
 use crate::networking::vpn_bypass;
 use crate::ui::settings;
 use eframe::egui;
-
 impl Campfire {
     pub(super) fn draw_network_settings(&mut self, interface: &mut egui::Ui) {
         settings::section(interface, "Подключение", |interface| {
-            interface.label("Режим применяется после полного выхода из Campfire и повторного запуска, включая список друзей и звонки.");
-            egui::ComboBox::from_id_salt("network_mode")
-                .selected_text(self.settings.network_mode.label())
-                .width(350.0)
-                .show_ui(interface, |interface| {
-                    for mode in [NetworkMode::Internet, NetworkMode::LocalNetwork] {
-                        interface.selectable_value(
-                            &mut self.settings.network_mode,
-                            mode,
-                            mode.label(),
-                        );
-                    }
-                });
-            if self.settings.network_mode == NetworkMode::LocalNetwork {
-                interface.label("Без внешнего relay и службы поиска адресов. Оба ПК должны иметь доступные друг другу адреса в локальной сети или VPN. Приглашение должно содержать актуальный прямой адрес; входящие UDP-соединения должен разрешать брандмауэр.");
-                interface.small("Режим не ограничивает адреса частными диапазонами: можно использовать прямой адрес своей VPN. Это не замена брандмауэру.");
-            }
-            if self.settings.network_mode != self.active_network_mode {
-                interface.colored_label(
-                    crate::ui::theme::accent_color(),
-                    "Для смены режима полностью завершите Campfire через меню и запустите снова.",
-                );
-            }
-            interface.small(format!("Сейчас: {}", self.active_network_mode.label()));
+            interface.label("Комнаты и список друзей используют прямое соединение QUIC. Для входа нужен доступный IP-адрес и UDP-порт участника.");
             interface.separator();
             let mut bypass_changed = interface
                 .add_enabled(
@@ -73,7 +48,7 @@ impl Campfire {
             if bypass_changed {
                 self.save_settings();
             }
-            interface.small("Прямой QUIC и relay используют только выбранный физический адаптер Wi-Fi или Ethernet. Если маршрут недоступен, соединение через VPN не используется.");
+            interface.small("Прямой QUIC использует выбранный физический адаптер Wi-Fi или Ethernet. Если маршрут недоступен, Campfire не переключается на VPN.");
             let selected_id = self
                 .settings
                 .vpn_adapter
@@ -90,34 +65,6 @@ impl Campfire {
             match crate::networking::vpn_bypass::active() {
                 Ok(Some(adapter)) => {
                     interface.small(format!("Активный адаптер: {}", adapter.name));
-                    if self.active_network_mode == NetworkMode::LocalNetwork {
-                        interface.small("Relay отключён в режиме локальной сети.");
-                    } else if let Some(status) = self.vpn_transport_status {
-                        match status.public_quic {
-                            Some(true) => {
-                                interface.small(
-                                    "Прямой QUIC: внешний UDP отвечает через выбранный адаптер.",
-                                );
-                            }
-                            Some(false) => {
-                                interface.colored_label(
-                                    crate::ui::theme::accent_color(),
-                                    "Прямой QUIC: внешний UDP не ответил через выбранный адаптер.",
-                                );
-                            }
-                            None => {
-                                interface.small("Прямой QUIC: проверка внешнего UDP…");
-                            }
-                        }
-                        if status.relay_connected {
-                            interface.small("Relay подключён через выбранный адаптер.");
-                        } else {
-                            interface.colored_label(
-                                crate::ui::theme::accent_color(),
-                                crate::networking::vpn_bypass::RELAY_ERROR,
-                            );
-                        }
-                    }
                 }
                 Err(error) => {
                     interface.colored_label(crate::ui::theme::accent_color(), error);
@@ -125,12 +72,59 @@ impl Campfire {
                 Ok(None) => {}
             }
         });
+        settings::section(
+            interface,
+            "Прямой вход из другой сети",
+            |interface| {
+                use crate::networking::room::PortMappingStatus;
+                if let Some(local) = self.room.local_udp_address {
+                    let external = match &self.room.router_mapping_status {
+                        Some(PortMappingStatus::Active { external, .. }) => Some(external),
+                        _ => None,
+                    };
+                    interface.horizontal_wrapped(|interface| {
+                        interface.vertical(|interface| {
+                            let ip = external
+                                .map_or_else(|| "—".into(), |address| address.ip().to_string());
+                            let port = external
+                                .map_or_else(|| "—".into(), |address| address.port().to_string());
+                            interface.label(format!("Внешний IP: {ip}"));
+                            interface.label(format!("Внешний UDP-порт: {port}"));
+                        });
+                        interface.add_space(24.0);
+                        interface.vertical(|interface| {
+                            let ip = if local.ip().is_unspecified() {
+                                "—".into()
+                            } else {
+                                local.ip().to_string()
+                            };
+                            interface.label(format!("Внутренний IP: {ip}"));
+                            interface.label(format!("Внутренний UDP-порт: {}", local.port()));
+                        });
+                    });
+                }
+                match &self.room.router_mapping_status {
+                    Some(PortMappingStatus::Active { .. }) => {}
+                    Some(PortMappingStatus::Pending) => {
+                        interface.label("Получаем внешний адрес и UDP-порт…");
+                    }
+                    Some(PortMappingStatus::Unavailable(error)) => {
+                        interface.label("Не удалось открыть временный UDP-порт");
+                        interface.small(error);
+                    }
+                    None if self.room.handle.is_none() => {
+                        interface.label("Откройте комнату, чтобы увидеть IP и UDP-порты.");
+                    }
+                    None => {}
+                }
+            },
+        );
     }
 }
 
 #[cfg(all(test, windows))]
 #[test]
-#[ignore = "Opens an isolated Campfire window and connects to the public relay with Happ active"]
+#[ignore = "Opens an isolated Campfire window and validates the selected physical adapter"]
 fn selected_physical_adapter_settings_start_real_campfire() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use std::{
@@ -141,7 +135,7 @@ fn selected_physical_adapter_settings_start_real_campfire() -> anyhow::Result<()
     struct VpnSettingsWindow {
         app: Campfire,
         deadline: Instant,
-        result: Arc<Mutex<Option<crate::networking::vpn_bypass::TransportStatus>>>,
+        result: Arc<Mutex<Option<iroh::EndpointAddr>>>,
     }
 
     impl eframe::App for VpnSettingsWindow {
@@ -151,11 +145,9 @@ fn selected_physical_adapter_settings_start_real_campfire() -> anyhow::Result<()
 
         fn ui(&mut self, interface: &mut egui::Ui, frame: &mut eframe::Frame) {
             self.app.ui(interface, frame);
-            let status = self.app.vpn_transport_status;
-            if status.is_some_and(|status| status.relay_connected && status.public_quic.is_some())
-                || Instant::now() >= self.deadline
-            {
-                *self.result.lock().unwrap() = status;
+            let address = self.app.contact_address.clone();
+            if address.is_some() || Instant::now() >= self.deadline {
+                *self.result.lock().unwrap() = address;
                 interface
                     .ctx()
                     .send_viewport_cmd(egui::ViewportCommand::Close);
@@ -177,7 +169,6 @@ fn selected_physical_adapter_settings_start_real_campfire() -> anyhow::Result<()
     settings.value.bypass_vpn = true;
     settings.value.vpn_adapter = Some(vpn_bypass::connected_test_adapter()?);
     settings.value.close_to_tray = false;
-    settings.value.network_mode = NetworkMode::Internet;
     let preferences = crate::ui::window_preferences::WindowPreferences::load(&paths.settings)?;
     let result = Arc::new(Mutex::new(None));
     let result_in_window = Arc::clone(&result);
@@ -203,18 +194,17 @@ fn selected_physical_adapter_settings_start_real_campfire() -> anyhow::Result<()
     let adapter = crate::networking::vpn_bypass::active()
         .map_err(anyhow::Error::msg)?
         .context("VPN bypass setting was not activated on start")?;
-    let status = result
+    let address = result
         .lock()
         .unwrap()
-        .context("No Campfire transport status received")?;
+        .clone()
+        .context("No Campfire contact address received")?;
+    ensure!(address.relay_urls().next().is_none());
     ensure!(
-        status.relay_connected,
-        "Friends service did not reach the public relay via {}",
+        address.ip_addrs().any(|socket| socket.ip() == adapter.ipv4),
+        "Direct endpoint did not use {}",
         adapter.name
     );
-    println!(
-        "Campfire via {}: public relay connected, external QUIC response: {:?}",
-        adapter.name, status.public_quic
-    );
+    println!("Campfire direct QUIC uses {}", adapter.name);
     Ok(())
 }

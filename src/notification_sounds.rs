@@ -74,18 +74,27 @@ pub fn activity_samples(kind: ActivitySound) -> Vec<[f32; 2]> {
         .collect()
 }
 pub fn ringtone_samples() -> Vec<[f32; 2]> {
-    (0..57_600)
+    const NOTES: [(f32, f32); 4] = [(0.0, 587.33), (0.18, 739.99), (0.37, 880.0), (0.67, 659.25)];
+    const NOTE_DURATION: f32 = 0.65;
+    (0..67_200)
         .map(|sample_index| {
             let elapsed_seconds = sample_index as f32 / 48_000.0;
-            let pulse = if elapsed_seconds < 0.35 || (0.55..0.9).contains(&elapsed_seconds) {
-                1.0
-            } else {
-                0.0
-            };
-            let value = ((elapsed_seconds * 440.0 * std::f32::consts::TAU).sin()
-                + (elapsed_seconds * 480.0 * std::f32::consts::TAU).sin())
-                * 0.07
-                * pulse;
+            let value = NOTES
+                .iter()
+                .filter_map(|&(start, pitch)| {
+                    let age = elapsed_seconds - start;
+                    if !(0.0..NOTE_DURATION).contains(&age) {
+                        return None;
+                    }
+                    let attack = (age / 0.012).min(1.0);
+                    let release = ((NOTE_DURATION - age) / 0.12).min(1.0);
+                    let phase = age * pitch * std::f32::consts::TAU;
+                    let fundamental = phase.sin() * (-6.5 * age).exp();
+                    let harmonics = (0.22 * (2.0 * phase).sin() + 0.09 * (2.76 * phase).sin())
+                        * (-12.0 * age).exp();
+                    Some(0.105 * attack * release * (fundamental + harmonics))
+                })
+                .sum();
             [value; 2]
         })
         .collect()
@@ -93,6 +102,16 @@ pub fn ringtone_samples() -> Vec<[f32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ringtone_starts_and_ends_silently_at_bounded_volume() {
+        let samples = ringtone_samples();
+        assert_eq!(samples.first(), Some(&[0.0; 2]));
+        assert_eq!(samples.last(), Some(&[0.0; 2]));
+        assert!(samples.iter().all(|sample| sample[0].abs() <= 0.2));
+        assert!(samples.iter().any(|sample| sample[0].abs() > 0.08));
+    }
+
     #[test]
     fn participant_sounds_ignore_speaking_and_batch_roster_changes() {
         let member = |name: &str| Member {

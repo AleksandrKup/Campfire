@@ -131,6 +131,14 @@ impl Campfire {
                         .admission_requests
                         .retain(|(request_id, _)| request_id != &id);
                 }
+                Event::LocalUdpAddress(address) => self.room.local_udp_address = Some(address),
+                Event::RouterMapping(status) => {
+                    if let room::PortMappingStatus::Active { local, .. } = &status {
+                        self.room.local_udp_address = Some(*local);
+                    }
+                    self.room.router_mapping_status = Some(status);
+                    self.send_pending_room_calls();
+                }
                 Event::Ready { mut invite, own_id } => {
                     self.room.connecting_id = None;
                     self.room.own_id = own_id;
@@ -193,16 +201,7 @@ impl Campfire {
                             self.status = error.to_string();
                         }
                     }
-                    for friend in std::mem::take(&mut self.room.pending_private_friends) {
-                        if let Err(error) = self.send_friend_invitation(&friend) {
-                            self.status = error.to_string();
-                        }
-                    }
-                    if let Some(friend) = self.call.pending_friend_call.take()
-                        && let Err(error) = self.send_friend_invitation(&friend)
-                    {
-                        self.status = error.to_string();
-                    }
+                    self.send_pending_room_calls();
                     if let Some(id) = self.room.id.clone() {
                         self.load_room_history(&id);
                     }

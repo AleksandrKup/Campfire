@@ -248,19 +248,21 @@ fn stale_and_oversized_caches_are_bounded_and_do_not_replace_future_data() {
 fn large_confirmed_route_sets_are_saved_within_the_readable_file_budget() {
     let fixture = Fixture::new();
     let mut directory = fixture.directory();
-    let relay: iroh::RelayUrl = format!("https://relay.invalid/{}/", "x".repeat(3500))
-        .parse()
-        .unwrap();
-    for _ in 0..256 {
-        directory.remember_authenticated(
-            EndpointAddr::new(SecretKey::generate().public()).with_relay_url(relay.clone()),
-        );
+    for _ in 0..MAX_CACHED_ROUTES {
+        let mut address = EndpointAddr::new(SecretKey::generate().public());
+        for suffix in 0x1000..0x1020 {
+            let socket = format!("[2001:db8:abcd:1234:4321:5678:fedc:{suffix:x}]:65535")
+                .parse()
+                .unwrap();
+            address = address.with_ip_addr(socket);
+        }
+        directory.remember_authenticated(address);
     }
-    assert_eq!(directory.confirmed.len(), 256);
+    assert_eq!(directory.confirmed.len(), MAX_CACHED_ROUTES);
     directory.flush().unwrap();
     assert!(std::fs::metadata(&directory.path).unwrap().len() <= MAX_CACHE_BYTES);
     let loaded = fixture.directory();
     assert!(loaded.notice().is_none());
     assert!(!loaded.confirmed.is_empty());
-    assert!(loaded.confirmed.len() < 256);
+    assert!(loaded.confirmed.len() < MAX_CACHED_ROUTES);
 }
