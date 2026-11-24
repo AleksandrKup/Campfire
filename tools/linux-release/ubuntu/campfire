@@ -25,4 +25,5 @@ if [ -L "$executable" ] || [ ! -x "$executable" ] || ! cmp -s -- "$package_binar
     mv -fT -- "$staged" "$executable"
     trap - EXIT
 fi
+export CAMPFIRE_INSTALLED_DEB=1
 exec "$executable" "$@"
