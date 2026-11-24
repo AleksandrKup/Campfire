@@ -173,7 +173,7 @@ pub(crate) fn show(
             #[cfg(windows)]
             interface.label("Работают и в игре, и в трее. По умолчанию выключены. Windows резервирует включённые сочетания до выхода из Campfire. Push-to-Talk имеет приоритет.");
             #[cfg(target_os = "linux")]
-            interface.label("X11 поддерживает глобальные сочетания. В Wayland они работают в активном окне Campfire. Push-to-Talk имеет приоритет.");
+            interface.label("В Wayland глобальные сочетания требуют разрешения в системном диалоге. Если портал недоступен, клавиши работают в окне Campfire. Push-to-Talk имеет приоритет.");
             for (index, entry) in preferences
                 .entries
                 .iter_mut()
