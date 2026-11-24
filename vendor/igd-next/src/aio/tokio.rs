@@ -49,7 +49,7 @@ impl Provider for Tokio {
             let bytes = timeout(DEFAULT_REQUEST_TIMEOUT, send).await??;
             return Ok(String::from_utf8(bytes)?);
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if noq_udp::outbound_interface::enabled() {
             return Err(RequestError::InvalidResponse("Expected a numeric router address".into()));
         }
@@ -138,9 +138,9 @@ async fn discover(
     let mut socket = UdpSocket::bind(&options.bind_addr).await?;
     if let (Some(_), std::net::IpAddr::V4(source)) = (options.expected_responder, options.bind_addr.ip()) {
         socket2::SockRef::from(&socket).set_multicast_if_v4(&source)?;
-        #[cfg(windows)]
-        noq_udp::outbound_interface::restrict(&socket, true, false)?;
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    noq_udp::outbound_interface::restrict(&socket, options.bind_addr.is_ipv4(), options.bind_addr.is_ipv6())?;
 
     let directed_search_sent = if let (Some(router), true) = (
         options.expected_responder,
@@ -360,7 +360,7 @@ async fn raw_http_request(
     use std::task::Poll;
 
     let host = crate::common::linklocal::host_without_zone(&addr);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let stream = if noq_udp::outbound_interface::enabled() {
         let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? }
             else { tokio::net::TcpSocket::new_v6()? };
@@ -369,7 +369,7 @@ async fn raw_http_request(
     } else {
         tokio::net::TcpStream::connect(addr).await?
     };
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let stream = tokio::net::TcpStream::connect(addr).await?;
     let io = hyper_util::rt::TokioIo::new(stream);
     let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await?;
@@ -426,7 +426,7 @@ fn direct_http_target(url: &str) -> Option<(SocketAddr, String)> {
 }
 
 fn use_direct_socket(addr: &SocketAddr) -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if noq_udp::outbound_interface::enabled() {
         return true;
     }

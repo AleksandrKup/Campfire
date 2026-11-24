@@ -4,14 +4,20 @@ set -euo pipefail
 source /etc/os-release
 
 case "$1" in
-    debian-13)
-        test "$ID:$VERSION_ID" = debian:13
+    debian-13|ubuntu-24.04)
+        case "$1" in
+            debian-13) test "$ID:$VERSION_ID" = debian:13 ;;
+            ubuntu-24.04) test "$ID:$VERSION_ID" = ubuntu:24.04 ;;
+        esac
         apt-get -qq update
         DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends \
             binutils build-essential ca-certificates clang cmake git libclang-dev nasm pkg-config python3 \
             libasound2-dev libdrm-dev libegl1-mesa-dev libgbm-dev libgl-dev libpipewire-0.3-dev \
             libpulse-dev libva-dev libwayland-dev libx11-dev libxcb-randr0-dev libxcb-shm0-dev \
             libxcb-xfixes0-dev libxcursor-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-0 libxrandr-dev
+        if [[ "$1" == ubuntu-24.04 ]]; then
+            DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends desktop-file-utils dpkg-dev
+        fi
         rm -rf /var/lib/apt/lists/*
         ;;
     alt-p11)

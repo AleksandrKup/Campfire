@@ -5,7 +5,7 @@ version_tag=${1:?Expected version tag}
 revision=${2:?Expected Git revision}
 output=${3:?Expected output directory}
 platform=${CAMPFIRE_RELEASE_PLATFORM:?Expected Linux release image}
-case "$platform" in debian-13|alt-p11|centos-stream-10) ;; *) exit 2 ;; esac
+case "$platform" in debian-13|alt-p11|centos-stream-10|ubuntu-24.04) ;; *) exit 2 ;; esac
 [[ "$version_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 test "$(git rev-parse HEAD)" = "$revision"
@@ -60,5 +60,9 @@ manifest = {
 (folder / "Campfire.manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 PYTHON
 timestamp=$(git show -s --format=%ct "$revision")
+if [[ "$platform" == ubuntu-24.04 ]]; then
+    bash tools/linux-release/package-deb.sh "$stage/$name" "${version_tag#v}" "$timestamp" "$output"
+    exit
+fi
 tar --format=ustar --sort=name --mtime="@$timestamp" --owner=0 --group=0 --numeric-owner \
     -C "$stage" -cf - "$name" | gzip -n > "$output/$name.tar.gz"

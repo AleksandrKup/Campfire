@@ -83,6 +83,8 @@ impl UdpSocketState {
 
         let addr = io.local_addr()?;
         let is_ipv4 = addr.family() == libc::AF_INET as libc::sa_family_t;
+        #[cfg(target_os = "linux")]
+        crate::outbound_interface::restrict(&*io, is_ipv4, !is_ipv4)?;
 
         // mac and ios do not support IP_RECVTOS on dual-stack sockets :(
         // older macos versions also don't have the flag and will error out if we don't ignore it

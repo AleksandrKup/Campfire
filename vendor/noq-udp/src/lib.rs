@@ -51,7 +51,7 @@ mod cmsg;
 #[path = "unix.rs"]
 mod imp;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod outbound_interface;
 
 #[cfg(all(any(target_os = "linux", target_os = "android"), not(posix_minimal)))]
