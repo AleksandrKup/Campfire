@@ -75,6 +75,11 @@ pub enum Command {
     #[cfg(test)]
     InspectFixtureConnections(std::sync::mpsc::Sender<fixture_activity::FixtureSnapshot>),
     #[cfg(test)]
+    BlockFixtureDial {
+        peer: iroh::PublicKey,
+        completed: std::sync::mpsc::Sender<()>,
+    },
+    #[cfg(test)]
     DisconnectFixturePeer {
         peer: String,
         completed: std::sync::mpsc::Sender<bool>,

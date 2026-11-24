@@ -138,8 +138,7 @@ fn admitted_peers_recover_after_individual_and_simultaneous_restarts_without_the
     let second_path = fixture.settings("second");
     let mut identities = [iroh::SecretKey::generate(), iroh::SecretKey::generate()];
     identities.sort_by_key(|identity| identity.public().to_string());
-    // The lower key must initiate recovery too; ordinary mesh tie-breaking
-    // alone cannot recover a restarted lower-key member at its saved address.
+    // Assign the keys explicitly to exercise recovery in both peer roles.
     std::fs::write(first_path.join("identity.key"), identities[0].to_bytes()).unwrap();
     std::fs::write(second_path.join("identity.key"), identities[1].to_bytes()).unwrap();
     let host = connect(&host_path, "Host", None);
@@ -242,6 +241,48 @@ fn admitted_peers_recover_after_individual_and_simultaneous_restarts_without_the
     stop(stranger);
     stop(first);
     stop(second);
+}
+
+#[test]
+fn lower_key_guest_can_dial_the_other_guest_while_both_see_the_creator() {
+    let fixture = Fixture::new();
+    let lower_path = fixture.settings("lower");
+    let higher_path = fixture.settings("higher");
+    let mut identities = [iroh::SecretKey::generate(), iroh::SecretKey::generate()];
+    identities.sort_by_key(|identity| identity.public().to_string());
+    std::fs::write(lower_path.join("identity.key"), identities[0].to_bytes()).unwrap();
+    std::fs::write(higher_path.join("identity.key"), identities[1].to_bytes()).unwrap();
+
+    let creator = connect(&fixture.settings("creator"), "Creator", None);
+    let (invitation, _) = ready(&creator);
+    let higher = connect(&higher_path, "Higher", Some(invitation.clone()));
+    let (_, higher_id) = ready(&higher);
+    approve(&creator, &higher_id);
+    members(&creator, 2);
+    members(&higher, 2);
+
+    // Model a NAT/firewall that allows the lower guest to initiate a link
+    // but does not let the higher guest open one in the other direction.
+    let (completed, result) = std::sync::mpsc::channel();
+    higher
+        .commands
+        .blocking_send(Command::BlockFixtureDial {
+            peer: identities[0].public(),
+            completed,
+        })
+        .unwrap();
+    result.recv_timeout(Duration::from_secs(5)).unwrap();
+    let lower = connect(&lower_path, "Lower", Some(invitation));
+    let (_, lower_id) = ready(&lower);
+    approve(&creator, &lower_id);
+    for participant in [&creator, &higher, &lower] {
+        super::admission_tests::members_with_timeout(participant, 3, Duration::from_secs(35));
+    }
+    message(&lower, &higher, "Lower guest reached the higher guest");
+    message(&higher, &lower, "The direct link works in both directions");
+    stop(lower);
+    stop(higher);
+    stop(creator);
 }
 
 #[test]

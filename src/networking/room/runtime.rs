@@ -203,6 +203,7 @@ impl DiscoveryConnector<'_> {
         failed_peer: Option<&str>,
     ) {
         let host = self.admission.invitation().host.id;
+        let host_id = host.to_string();
         let creator = self.endpoint.id() == host;
         let routes = match creator {
             true if self.recovering_creator => DialRoutes::Confirmed,
@@ -210,20 +211,20 @@ impl DiscoveryConnector<'_> {
                 if self.admission.own_permit().is_some()
                     || self.admission.invitation().validity.automatic_admission =>
             {
-                DialRoutes::Known
+                if peers.contains_key(&host_id) {
+                    DialRoutes::KnownWithReverseFallback
+                } else {
+                    DialRoutes::Known
+                }
             }
             _ => return,
         };
-        let own_id = self.endpoint.id().to_string();
-        let host_id = host.to_string();
-        let recovering = !peers.contains_key(&host_id);
         let candidates = directory.pending(
             routes,
             |key| {
                 let id = key.to_string();
                 id != host_id
                     && failed_peer != Some(id.as_str())
-                    && (recovering || own_id > id)
                     && !peers.contains_key(&id)
                     && !connecting.contains(&id)
                     && !rejected.contains(&id)
@@ -917,6 +918,11 @@ pub(super) async fn run_room_service(
                         false
                     };
                     let _ = completed.send(disconnected);
+                }
+                #[cfg(test)]
+                Some(Command::BlockFixtureDial { peer, completed }) => {
+                    connecting.block_fixture_dial_to(peer);
+                    let _ = completed.send(());
                 }
                 #[cfg(test)]
                 Some(Command::InspectFixtureConnections(reply)) => {

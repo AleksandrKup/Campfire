@@ -45,6 +45,8 @@ pub(in crate::networking::room) struct PendingConnections {
     active: HashMap<String, Pending>,
     #[cfg(test)]
     pub(in crate::networking::room) fixture_listen_only: bool,
+    #[cfg(test)]
+    blocked_fixture_peer: Option<iroh::PublicKey>,
 }
 
 impl PendingConnections {
@@ -65,7 +67,7 @@ impl PendingConnections {
         admission: Arc<super::super::admission::Admission>,
     ) {
         #[cfg(test)]
-        if self.fixture_listen_only {
+        if self.fixture_listen_only || self.blocked_fixture_peer == Some(address.id) {
             return;
         }
         let peer = address.id.to_string();
@@ -106,6 +108,11 @@ impl PendingConnections {
         for (_, pending) in self.active.drain() {
             pending.worker.abort();
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::networking::room) fn block_fixture_dial_to(&mut self, peer: iroh::PublicKey) {
+        self.blocked_fixture_peer = Some(peer);
     }
 
     #[cfg(test)]
