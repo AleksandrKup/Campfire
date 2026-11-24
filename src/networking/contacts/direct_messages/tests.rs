@@ -3,7 +3,7 @@ use crate::networking::{
     contacts::{Command, Service, start, tests::ready},
     mode::EndpointMode,
 };
-use iroh::EndpointAddr;
+use iroh::{Endpoint, EndpointAddr};
 use std::{fs, path::PathBuf, time::Duration};
 
 fn fixture_root() -> Result<PathBuf> {

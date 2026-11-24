@@ -197,6 +197,7 @@ impl Campfire {
         let mut open = true;
         let mut retry = None;
         let commands = &self.contacts.commands;
+        self.chat.video_previews.poll(context);
         let timezone = jiff::tz::TimeZone::system();
         let mut at_bottom = false;
         let window = crate::ui::dialog::window(context, "Личная переписка")
@@ -229,6 +230,9 @@ impl Campfire {
                                 ));
                             });
                             interface.label(&entry.message.text);
+                            self.chat
+                                .video_previews
+                                .show(interface, &entry.message.text);
                             if entry.delivery == Delivery::Pending {
                                 interface.horizontal(|interface| {
                                     interface.weak("Ожидает доставки");

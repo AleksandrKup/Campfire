@@ -283,10 +283,20 @@ pub fn startup_enabled() -> bool {
     startup_file().is_ok_and(|file| file.is_file())
 }
 
+pub(crate) fn package_launcher() -> Option<&'static std::path::Path> {
+    let launcher = std::path::Path::new("/usr/bin/campfire");
+    (std::env::var_os("CAMPFIRE_INSTALLED_DEB").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && launcher.is_file())
+    .then_some(launcher)
+}
+
 pub fn set_startup(enabled: bool) -> Result<()> {
     let entry = startup_file()?;
     if enabled {
-        let executable = std::env::current_exe()?;
+        let executable = match package_launcher() {
+            Some(launcher) => launcher.to_path_buf(),
+            None => std::env::current_exe()?,
+        };
         let path = executable
             .to_str()
             .context("Путь приложения должен быть в UTF-8")?;

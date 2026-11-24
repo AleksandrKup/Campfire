@@ -30,6 +30,60 @@ use protocol::{
     ContactMessage, ContactReply, ContactRequest, exchange_contact_message_with_profile,
 };
 const ALPN: &[u8] = b"campfire/contacts/8";
+pub(super) const SHARED_ALPN: &[u8] = b"campfire/contacts/9";
+use super::shared_endpoint::{Binding, IncomingConnection, SharedEndpoint};
+use iroh::{Endpoint, endpoint::Connection};
+use tokio::sync::watch;
+
+#[derive(Clone)]
+struct ContactEndpoint {
+    endpoint: Endpoint,
+    identity: EndpointId,
+    shared: bool,
+}
+
+impl ContactEndpoint {
+    #[cfg(test)]
+    fn dedicated(endpoint: &Endpoint) -> Self {
+        Self {
+            identity: endpoint.id(),
+            endpoint: endpoint.clone(),
+            shared: false,
+        }
+    }
+
+    fn address(&self) -> EndpointAddr {
+        EndpointAddr::from_parts(self.identity, self.endpoint.addr().addrs)
+    }
+
+    async fn connect(&self, friend: &Friend) -> Result<Connection> {
+        let (target, alpn) = if self.shared {
+            let room_id = friend
+                .room_peer
+                .parse()
+                .context("Неизвестный ключ комнаты друга")?;
+            (
+                EndpointAddr::from_parts(room_id, friend.address.addrs.clone()),
+                SHARED_ALPN,
+            )
+        } else {
+            (friend.address.clone(), ALPN)
+        };
+        Ok(self.endpoint.connect(target, alpn).await?)
+    }
+
+    fn matches_peer(&self, friend: &Friend, authenticated: EndpointId) -> bool {
+        if self.shared {
+            friend
+                .room_peer
+                .parse::<EndpointId>()
+                .is_ok_and(|room_id| room_id == authenticated)
+        } else {
+            friend.address.id == authenticated
+        }
+    }
+}
+
 pub(crate) use direct_messages::DirectEvent;
 
 #[derive(Clone)]
@@ -133,8 +187,8 @@ pub enum Event {
     Direct(DirectEvent),
 }
 pub struct Service {
-    #[cfg(test)]
     stopped: mpsc::Receiver<()>,
+    pub(crate) shared_endpoint: Option<SharedEndpoint>,
     pub commands: channel::Sender<Command>,
     pub events: mpsc::Receiver<Event>,
 }
@@ -143,9 +197,8 @@ impl Drop for Service {
         let _ = self.commands.try_send(Command::Stop);
     }
 }
-#[cfg(test)]
 impl Service {
-    fn stop_and_wait(&self) -> Result<()> {
+    pub(crate) fn stop_and_wait(&self) -> Result<()> {
         let _ = self.commands.blocking_send(Command::Stop);
         self.stopped
             .recv_timeout(Duration::from_secs(10))
@@ -161,14 +214,34 @@ struct SeenContact {
     presence: ProfilePresence,
     probe: Option<ProbeReply>,
 }
+#[cfg(test)]
 pub fn start(
     directory: PathBuf,
     profile: Profile,
     friends: Vec<Friend>,
     mode: impl Into<crate::networking::mode::EndpointMode>,
 ) -> Service {
-    let mode = mode.into();
-    #[cfg(test)]
+    start_service(directory, profile, friends, mode.into(), false)
+}
+
+pub(crate) fn start_shared(
+    directory: PathBuf,
+    profile: Profile,
+    friends: Vec<Friend>,
+    mode: impl Into<crate::networking::mode::EndpointMode>,
+) -> Service {
+    start_service(directory, profile, friends, mode.into(), true)
+}
+
+fn start_service(
+    directory: PathBuf,
+    profile: Profile,
+    friends: Vec<Friend>,
+    mode: crate::networking::mode::EndpointMode,
+    shared: bool,
+) -> Service {
+    let (shared_endpoint, publisher) = SharedEndpoint::new();
+    let shared_owner = shared.then(|| (shared_endpoint.clone(), publisher));
     let (stop_confirmation, stopped) = mpsc::channel();
     let (commands, receiver) = channel::channel(64);
     let (events, event_receiver) = mpsc::channel();
@@ -183,6 +256,7 @@ pub fn start(
                 profile,
                 friends,
                 mode,
+                shared_owner,
                 receiver,
                 events.clone(),
             ))
@@ -194,12 +268,11 @@ pub fn start(
                 crate::networking::errors::message(&error)
             )));
         }
-        #[cfg(test)]
         let _ = stop_confirmation.send(());
     });
     Service {
-        #[cfg(test)]
         stopped,
+        shared_endpoint: shared.then_some(shared_endpoint),
         commands,
         events: event_receiver,
     }
@@ -209,19 +282,67 @@ async fn run_contact_service(
     profile: Profile,
     friends: Vec<Friend>,
     mode: crate::networking::mode::EndpointMode,
+    shared: Option<(SharedEndpoint, watch::Sender<Option<Binding>>)>,
     mut commands: channel::Receiver<Command>,
     events: mpsc::Sender<Event>,
 ) -> Result<()> {
     let key = profile_keys::load_or_create(&directory, Identity::Contacts)?;
-    let endpoint = super::binding::bind_profile_endpoint(
-        &directory,
-        key,
-        ALPN,
-        mode,
-        super::binding::ServiceKind::Contacts,
-    )
-    .await?;
-    let _ = events.send(Event::Ready(endpoint.addr()));
+    let mut incoming_contacts = None;
+    let mut router_mapping = None;
+    let (mapping_updates, mapping) = watch::channel(None);
+    let endpoint = if let Some((shared, publisher)) = shared {
+        let room_key = profile_keys::load_or_create(&directory, Identity::Room)?;
+        let endpoint = super::binding::bind_with_protocols(
+            &directory,
+            room_key,
+            vec![super::room::ALPN.to_vec(), SHARED_ALPN.to_vec()],
+            mode,
+            super::binding::ServiceKind::Room,
+        )
+        .await?;
+        incoming_contacts = Some(shared.route_incoming(endpoint.clone()));
+        if super::room::uses_router_mapping(mode) {
+            if let Some(port) = endpoint
+                .bound_sockets()
+                .into_iter()
+                .find_map(|socket| socket.is_ipv4().then_some(socket.port()))
+            {
+                mapping_updates.send_replace(Some(super::room::PortMappingStatus::Pending));
+                router_mapping = Some(super::router_mapping::RouterMapping::start(
+                    endpoint.clone(),
+                    port,
+                    &directory,
+                ));
+            } else {
+                mapping_updates.send_replace(Some(super::room::PortMappingStatus::Unavailable(
+                    "Нет сокета IPv4".into(),
+                )));
+            }
+        }
+        publisher.send_replace(Some(Binding {
+            endpoint: endpoint.clone(),
+            mapping,
+        }));
+        // Keep the publication alive until the endpoint has released its lease.
+        (endpoint, Some(publisher))
+    } else {
+        let endpoint = super::binding::bind_profile_endpoint(
+            &directory,
+            key.clone(),
+            ALPN,
+            mode,
+            super::binding::ServiceKind::Contacts,
+        )
+        .await?;
+        (endpoint, None)
+    };
+    let (endpoint, publisher) = endpoint;
+    let endpoint = ContactEndpoint {
+        endpoint,
+        identity: key.public(),
+        shared: publisher.is_some(),
+    };
+    let _ = events.send(Event::Ready(endpoint.address()));
     let friends = Arc::new(RwLock::new(friends));
     let profile = Arc::new(RwLock::new(profile.normalized()));
     let direct_history =
@@ -241,7 +362,7 @@ async fn run_contact_service(
         Duration::from_secs(15)
     };
     let mut tick = tokio::time::interval(period);
-    let mut last_address = endpoint.addr();
+    let mut last_address = endpoint.address();
     loop {
         tokio::select! {
             command=commands.recv() => match command {
@@ -338,12 +459,12 @@ async fn run_contact_service(
                     }
                 }
                 Some(Command::NetworkChanged) => {
-                    endpoint.network_change().await;
+                    endpoint.endpoint.network_change().await;
                     tick.reset_immediately();
                 }
                 Some(Command::Stop) | None => break,
             },
-            Some(incoming)=endpoint.accept() => {
+            Some(incoming)=IncomingConnection::next(&endpoint.endpoint, &mut incoming_contacts) => {
                 let friends = friends.clone();
                 let profile = profile.clone();
                 let endpoint = endpoint.clone();
@@ -352,8 +473,8 @@ async fn run_contact_service(
                 let direct_history = direct_history.clone();
                 tokio::spawn(async move {
                     let _ = tokio::time::timeout(Duration::from_secs(4), async {
-                        let connection = incoming.await?;
-                        let remote = connection.remote_id().to_string();
+                        let connection = incoming.finish().await?;
+                        let authenticated = connection.remote_id();
                         let (mut send_stream, mut receive_stream) = connection.accept_bi().await?;
                         let mut request: ContactRequest = read_contact_message(&mut receive_stream).await?;
                         let mut channel = crate::voice_channels::VoiceChannel::General;
@@ -369,11 +490,12 @@ async fn run_contact_service(
                             .await
                             .iter()
                             .find(|friend| {
-                                friend.address.id.to_string() == remote
+                                endpoint.matches_peer(friend, authenticated)
                                     && friend.token == request.token
                             })
                             .cloned()
                             .context("Неизвестный друг")?;
+                        let remote = friend.address.id.to_string();
                         if let ContactMessage::Avatar(digest) = request.body {
                             ensure!(request.call_signal.is_none(), "Неверное состояние вызова");
                             let avatar = profile.read().await.avatar.clone();
@@ -415,7 +537,7 @@ async fn run_contact_service(
                             &ContactReply {
                                 structured_calls: true,
                                 name: own_profile.name,
-                                address: endpoint.addr(),
+                                address: endpoint.address(),
                                 presence: own_profile.presence.for_contacts(),
                                 direct_receipt,
                                 avatar_digest: own_profile.avatar.as_ref().map(ProfileAvatar::digest),
@@ -476,7 +598,10 @@ async fn run_contact_service(
                 }
             }
             _=tick.tick() => {
-                let address = endpoint.addr();
+                if let Some(status) = router_mapping.as_ref().and_then(|mapping| mapping.updated_status()) {
+                    mapping_updates.send_replace(Some(status));
+                }
+                let address = endpoint.address();
                 if address != last_address {
                     last_address = address.clone();
                     let _ = events.send(Event::Ready(address));
@@ -523,6 +648,13 @@ async fn run_contact_service(
             }
         }
     }
-    endpoint.close().await;
+    if let Some(mut mapping) = router_mapping {
+        mapping.request_stop();
+        mapping.finish().await;
+    }
+    endpoint.endpoint.close().await;
+    if let Some(publisher) = publisher {
+        publisher.send_replace(None);
+    }
     Ok(())
 }

@@ -1,4 +1,4 @@
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::num::NonZeroU32;
 use std::{
     net::{Ipv4Addr, Ipv6Addr},
@@ -6,7 +6,7 @@ use std::{
 };
 
 pub(crate) struct PhysicalInterface {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(super) index: NonZeroU32,
     pub(crate) name: String,
     pub(crate) ipv4: Ipv4Addr,
@@ -17,14 +17,14 @@ static PHYSICAL_INTERFACE: OnceLock<Result<PhysicalInterface, String>> = OnceLoc
 
 pub(crate) fn configure(selected: Option<&AdapterChoice>) {
     let interface = PHYSICAL_INTERFACE.get_or_init(|| detect(selected));
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     noq_udp::outbound_interface::configure(
         interface
             .as_ref()
             .map(|adapter| adapter.index)
             .map_err(Clone::clone),
     );
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = interface;
 }
 
@@ -39,21 +39,30 @@ pub(crate) fn enabled() -> bool {
     PHYSICAL_INTERFACE.get().is_some()
 }
 
+pub(crate) const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct AdapterChoice {
     pub(crate) id: String,
     pub(crate) name: String,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn adapters() -> Result<Vec<AdapterChoice>, String> {
-    Err("Обход VPN доступен только в Windows.".into())
+    Err("Обход VPN доступен только в Windows и Linux.".into())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn detect(_: Option<&AdapterChoice>) -> Result<PhysicalInterface, String> {
-    Err("Обход VPN доступен только в Windows.".into())
+    Err("Обход VPN доступен только в Windows и Linux.".into())
 }
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::adapters;
+#[cfg(target_os = "linux")]
+use linux::detect;
 
 #[cfg(windows)]
 mod windows_adapters {
@@ -206,7 +215,7 @@ pub(crate) use windows_adapters::adapters;
 #[cfg(windows)]
 use windows_adapters::detect;
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 pub(crate) fn connected_test_adapter() -> anyhow::Result<AdapterChoice> {
     adapters()
         .map_err(anyhow::Error::msg)?
@@ -236,13 +245,13 @@ fn old_settings_keep_vpn_bypass_enabled_but_require_manual_choice() -> anyhow::R
     Ok(())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 #[tokio::test]
 #[ignore = "Sets a process-wide invalid physical adapter policy; run this test alone"]
 async fn unavailable_physical_adapter_blocks_direct_quic() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use iroh::SecretKey;
-    use std::{net::UdpSocket, path::Path};
+    use std::net::UdpSocket;
 
     let missing = AdapterChoice {
         id: "missing".into(),
@@ -250,7 +259,7 @@ async fn unavailable_physical_adapter_blocks_direct_quic() -> anyhow::Result<()>
     };
     configure(Some(&missing));
     let binding = super::binding::bind_profile_endpoint(
-        Path::new("."),
+        &crate::storage::DataPaths::initialize()?.settings,
         SecretKey::generate(),
         b"campfire/adapter-unavailable-test",
         super::mode::EndpointMode::LocalNetwork,

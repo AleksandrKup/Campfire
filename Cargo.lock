@@ -606,15 +606,17 @@ dependencies = [
 
 [[package]]
 name = "campfire"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "age",
  "anyhow",
  "arboard",
+ "ashpd",
  "base64 0.22.1",
  "bytes",
  "cpal",
  "eframe",
+ "futures-util",
  "global-hotkey",
  "igd-next",
  "image",
@@ -640,6 +642,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "socket2",
  "sonora",
  "tokio",
  "toml 1.2.1+spec-1.1.0",

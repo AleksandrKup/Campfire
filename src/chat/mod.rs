@@ -2,6 +2,7 @@ pub(crate) mod attachments;
 pub(crate) mod channels;
 pub(crate) mod direct_messages;
 mod identity;
+pub(crate) mod image_previews;
 pub(crate) use identity::MessageKey;
 pub(crate) mod media;
 pub(crate) mod mentions;

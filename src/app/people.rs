@@ -338,12 +338,23 @@ impl Campfire {
     }
 
     pub(super) fn draw_friend_list(&mut self, interface: &mut egui::Ui) {
-        use crate::ui::friend_views::{FriendFilter, visible_friends};
+        use crate::ui::friend_views::{
+            FriendFilter, friends_visible_through_room, visible_friends,
+        };
+        let room_friends = friends_visible_through_room(
+            &self.settings.friends,
+            &self.friend_online,
+            &self.friend_presences,
+            &self.room.members,
+            &self.room.own_id,
+        );
+        let mut visible_online = self.friend_online.clone();
+        visible_online.extend(room_friends.iter().cloned().map(|id| (id, true)));
         let online_count = self
             .settings
             .friends
             .iter()
-            .filter(|friend| self.friend_online.get(&friend.address.id.to_string()) == Some(&true))
+            .filter(|friend| visible_online.get(&friend.address.id.to_string()) == Some(&true))
             .count();
         egui::Frame::new().inner_margin(24).show(interface, |interface| {
             interface.horizontal_wrapped(|interface| {
@@ -391,7 +402,7 @@ impl Campfire {
                     self.room_dialog = true;
                 }
             }
-            let friends = visible_friends(&self.settings.friends, &self.friend_online,
+            let friends = visible_friends(&self.settings.friends, &visible_online,
                 &self.settings.favorite_friends, &self.friend_search, self.settings.friend_filter);
             if !self.settings.friends.is_empty() && friends.is_empty() {
                 interface.label("Нет друзей, подходящих под поиск и выбранный фильтр");
@@ -419,7 +430,11 @@ impl Campfire {
                                         Some(friend.address.id),
                                     ));
                                 }
-                                crate::ui::presence::show(interface, &presence, is_online);
+                                if room_friends.contains(&friend_id) {
+                                    interface.colored_label(success_color(), "В этой комнате");
+                                } else {
+                                    crate::ui::presence::show(interface, &presence, is_online);
+                                }
                                 },
                             );
                             if !compact {

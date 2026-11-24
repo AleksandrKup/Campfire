@@ -12,8 +12,8 @@ impl VoiceResampler {
     pub(super) fn new(source_rate: u32) -> Self {
         assert!(source_rate > 0);
         let lowpass = (source_rate > SAMPLE_RATE).then(|| {
-            // Eighth-order Butterworth at 6.8 kHz. Attenuate sound above the
-            // 8 kHz voice Nyquist limit before it can fold back into speech.
+            // Attenuate frequencies above the voice Nyquist limit before
+            // downsampling so they cannot fold back into the voice band.
             let cutoff = 0.425 * f64::from(SAMPLE_RATE);
             let k = (std::f64::consts::PI * cutoff / f64::from(source_rate)).tan();
             std::array::from_fn(|index| {

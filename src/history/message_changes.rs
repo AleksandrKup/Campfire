@@ -151,6 +151,7 @@ fn save_change(
                 "text",
                 "attachment",
                 "attachments",
+                "image_previews",
                 "media",
                 "reply_to",
                 "revision",

@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+umask 077
+
+package_binary=/usr/lib/campfire/Campfire
+data_home=${XDG_DATA_HOME:-"$HOME/.local/share"}
+case "$data_home" in
+    /*) ;;
+    *) data_home="$HOME/.local/share" ;;
+esac
+directory="$data_home/campfire"
+executable="$directory/Campfire"
+
+# The executable has to be next to its writable DataCampfire directory.
+mkdir -p -- "$directory"
+if [ -L "$directory" ] || [ ! -O "$directory" ]; then
+    printf '%s\n' 'Campfire: expected a user-owned application directory.' >&2
+    exit 1
+fi
+chmod 700 -- "$directory"
+if [ -L "$executable" ] || [ ! -x "$executable" ] || ! cmp -s -- "$package_binary" "$executable"; then
+    staged=$(mktemp -- "$directory/.Campfire.XXXXXX")
+    trap 'rm -f -- "$staged"' EXIT
+    install -m 0700 -- "$package_binary" "$staged"
+    mv -fT -- "$staged" "$executable"
+    trap - EXIT
+fi
+export CAMPFIRE_INSTALLED_DEB=1
+exec "$executable" "$@"

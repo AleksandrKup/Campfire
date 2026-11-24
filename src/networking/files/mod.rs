@@ -41,6 +41,7 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 const SOURCE_NAME_CHARS: usize = 150;
+const CLIPBOARD_IMAGE_NAME: &str = "Изображение.png";
 
 fn safe_name(name: &str) -> String {
     sanitize_name(name, SOURCE_NAME_CHARS)
@@ -49,6 +50,10 @@ fn safe_name(name: &str) -> String {
 // prepare() stores the wire name verbatim after adding the protective prefix
 // to up to 150 source characters. Preserve that prefix on outgoing lookups.
 fn outgoing_snapshot_name(name: &str) -> String {
+    if name == CLIPBOARD_IMAGE_NAME {
+        // Clipboard images already use a fixed safe name on disk.
+        return name.to_owned();
+    }
     let prefix_chars = if name.starts_with("file_") {
         "file_".len()
     } else {

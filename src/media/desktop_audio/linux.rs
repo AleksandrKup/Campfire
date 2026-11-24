@@ -25,15 +25,15 @@ const SAMPLES: usize = 480;
 const PACKET_BYTES: usize = SAMPLES * 2;
 const MAX_CAPTURE_STREAMS: usize = 32;
 
-pub(crate) struct PreparedSource(Option<WindowTarget>);
+pub(crate) struct PreparedSource(Option<ProcessTarget>);
 
-struct WindowTarget {
+struct ProcessTarget {
     process: u32,
     lifetime: OwnedFd,
 }
 
-impl WindowTarget {
-    fn open(identifier: &str) -> Result<Self> {
+impl ProcessTarget {
+    fn for_window(identifier: &str) -> Result<Self> {
         let window: u32 = identifier
             .strip_prefix("x11:")
             .context("Нужно окно X11")?
@@ -51,6 +51,10 @@ impl WindowTarget {
             .value32()
             .and_then(|mut values| values.next())
             .context("У окна нет идентификатора процесса")?;
+        Self::open(process)
+    }
+
+    fn open(process: u32) -> Result<Self> {
         ensure!(process != std::process::id(), "Звук Campfire не передаётся");
         let pid =
             Pid::from_raw(i32::try_from(process)?).context("Неверный идентификатор процесса")?;
@@ -72,13 +76,40 @@ impl WindowTarget {
         );
         Ok(())
     }
+
+    fn includes(&self, process: u32) -> bool {
+        is_in_process_tree(process, self.process)
+    }
+}
+
+fn is_in_process_tree(mut process: u32, root: u32) -> bool {
+    for _ in 0..32 {
+        if process == root {
+            return true;
+        }
+        if process <= 1 {
+            break;
+        }
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{process}/status")) else {
+            break;
+        };
+        let Some(parent) = status
+            .lines()
+            .find_map(|line| line.strip_prefix("PPid:"))
+            .and_then(|parent| parent.trim().parse().ok())
+        else {
+            break;
+        };
+        process = parent;
+    }
+    false
 }
 
 impl CaptureSource {
     pub(crate) fn prepare(self) -> Result<PreparedSource> {
         Ok(PreparedSource(match self {
             Self::AllApplications => None,
-            Self::Window(identifier) => Some(WindowTarget::open(&identifier)?),
+            Self::Window(identifier) => Some(ProcessTarget::for_window(&identifier)?),
         }))
     }
 }
@@ -162,6 +193,73 @@ struct SinkInput {
     properties: BTreeMap<String, String>,
 }
 
+impl SinkInput {
+    fn process(&self) -> Option<u32> {
+        let process = self
+            .properties
+            .get("application.process.id")?
+            .parse()
+            .ok()?;
+        let binary = self.properties.get("application.process.binary");
+        (process != 0
+            && process != std::process::id()
+            && !binary.is_some_and(|name| name.eq_ignore_ascii_case("campfire")))
+        .then_some(process)
+    }
+}
+
+pub(crate) struct AudioApplication {
+    pub(crate) name: String,
+    target: ProcessTarget,
+}
+
+impl AudioApplication {
+    pub(crate) fn prepare(&self) -> Result<PreparedSource> {
+        self.target.verify()?;
+        Ok(PreparedSource(Some(ProcessTarget {
+            process: self.target.process,
+            lifetime: self.target.lifetime.try_clone()?,
+        })))
+    }
+}
+
+pub(crate) fn audio_applications() -> Result<Vec<AudioApplication>> {
+    let inputs = pulse_list::<SinkInput>("sink-inputs", &AtomicBool::new(false))?;
+    Ok(applications_from_inputs(inputs))
+}
+
+fn applications_from_inputs(inputs: Vec<SinkInput>) -> Vec<AudioApplication> {
+    let mut seen = BTreeSet::new();
+    let mut applications: Vec<_> = inputs
+        .into_iter()
+        .filter_map(|input| {
+            let process = input.process()?;
+            if !seen.insert(process) {
+                return None;
+            }
+            let name = input
+                .properties
+                .get("application.name")
+                .or_else(|| input.properties.get("application.process.binary"))
+                .map(|name| {
+                    name.chars()
+                        .filter(|character| !character.is_control())
+                        .take(100)
+                        .collect::<String>()
+                })
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| format!("Процесс {process}"));
+            Some(AudioApplication {
+                name: format!("{name} · {process}"),
+                target: ProcessTarget::open(process).ok()?,
+            })
+        })
+        .take(MAX_CAPTURE_STREAMS)
+        .collect();
+    applications.sort_by(|left, right| left.name.cmp(&right.name));
+    applications
+}
+
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Stream {
     index: u32,
@@ -183,24 +281,18 @@ fn streams(source: &PreparedSource, stop: &AtomicBool) -> Result<BTreeSet<Stream
             )
         })
         .collect();
-    Ok(pulse_list::<SinkInput>("sink-inputs", stop)?
+    let inputs = pulse_list::<SinkInput>("sink-inputs", stop)?;
+    if let Some(target) = &source.0 {
+        target.verify()?;
+    }
+    let selected = inputs
         .into_iter()
         .filter_map(|stream| {
-            let process = stream
-                .properties
-                .get("application.process.id")?
-                .parse()
-                .ok()?;
-            let binary = stream
-                .properties
-                .get("application.process.binary")
-                .map(String::as_str);
-            if process == std::process::id()
-                || binary.is_some_and(|name| name.eq_ignore_ascii_case("campfire"))
-                || source
-                    .0
-                    .as_ref()
-                    .is_some_and(|window| window.process != process)
+            let process = stream.process()?;
+            if source
+                .0
+                .as_ref()
+                .is_some_and(|target| !target.includes(process))
             {
                 return None;
             }
@@ -211,7 +303,11 @@ fn streams(source: &PreparedSource, stop: &AtomicBool) -> Result<BTreeSet<Stream
             })
         })
         .take(MAX_CAPTURE_STREAMS)
-        .collect())
+        .collect();
+    if let Some(target) = &source.0 {
+        target.verify()?;
+    }
+    Ok(selected)
 }
 
 struct Monitor {
@@ -304,4 +400,46 @@ pub(super) fn run(
         std::thread::sleep(PACKET_TIME.saturating_sub(cycle.elapsed()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(process: &str, binary: &str) -> SinkInput {
+        SinkInput {
+            index: 1,
+            sink: 1,
+            properties: BTreeMap::from([
+                ("application.process.id".into(), process.into()),
+                ("application.process.binary".into(), binary.into()),
+                ("application.name".into(), "Test player\n".into()),
+            ]),
+        }
+    }
+
+    #[test]
+    fn audio_picker_deduplicates_processes_and_rejects_closed_sources() -> Result<()> {
+        let mut child = ChildProcess(Command::new("sleep").arg("30").spawn()?);
+        let process = child.0.id().to_string();
+        let applications = applications_from_inputs(vec![
+            input(&std::process::id().to_string(), "test"),
+            input(&process, "Campfire"),
+            input("invalid", "test"),
+            input(&process, "player"),
+            input(&process, "player"),
+        ]);
+        assert_eq!(applications.len(), 1);
+        assert_eq!(applications[0].name, format!("Test player · {process}"));
+        let PreparedSource(prepared) = applications[0].prepare()?;
+        let prepared = prepared.context("Expected one selected process")?;
+        assert_eq!(prepared.process, child.0.id());
+        assert!(is_in_process_tree(child.0.id(), std::process::id()));
+        assert!(!is_in_process_tree(std::process::id(), child.0.id()));
+        child.0.kill()?;
+        child.0.wait()?;
+        assert!(applications[0].prepare().is_err());
+        assert!(prepared.verify().is_err());
+        Ok(())
+    }
 }

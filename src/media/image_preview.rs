@@ -7,6 +7,18 @@ use std::{
 };
 
 const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_THUMBNAIL_BYTES: usize = 6 * 1024;
+
+pub(crate) fn is_supported_name(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            ["png", "jpg", "jpeg"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+}
 
 /// Read a verified, bounded snapshot. Call on a worker; previews stay in memory.
 pub fn load(path: &Path, expected_size: u64, expected_sha256: &str) -> Option<RgbaImage> {
@@ -28,6 +40,26 @@ pub fn load(path: &Path, expected_size: u64, expected_sha256: &str) -> Option<Rg
     {
         return None;
     }
+    decode(&bytes, 8192, 64 * 1024 * 1024)
+}
+
+pub(crate) fn encode_thumbnail(image: RgbaImage) -> Option<Vec<u8>> {
+    let image = image::DynamicImage::ImageRgba8(image);
+    for edge in [192, 144, 96] {
+        let edge = edge.min(image.width().max(image.height()));
+        let thumbnail = image.thumbnail(edge, edge).into_rgb8();
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 75)
+            .encode_image(&thumbnail)
+            .ok()?;
+        if jpeg.len() <= MAX_THUMBNAIL_BYTES {
+            return Some(jpeg);
+        }
+    }
+    None
+}
+
+pub(crate) fn decode(bytes: &[u8], max_edge: u32, max_alloc: u64) -> Option<RgbaImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -35,11 +67,13 @@ pub fn load(path: &Path, expected_size: u64, expected_sha256: &str) -> Option<Rg
         return None;
     }
     let mut limits = Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(64 * 1024 * 1024);
+    limits.max_image_width = Some(max_edge);
+    limits.max_image_height = Some(max_edge);
+    limits.max_alloc = Some(max_alloc);
     reader.limits(limits);
-    Some(reader.decode().ok()?.thumbnail(256, 256).into_rgba8())
+    let image = reader.decode().ok()?;
+    let edge = 256.min(image.width().max(image.height()));
+    Some(image.thumbnail(edge, edge).into_rgba8())
 }
 
 #[cfg(test)]

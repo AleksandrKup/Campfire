@@ -247,6 +247,11 @@ impl Campfire {
                 .iter_mut()
                 .find(|message| message.author == saved.author && message.id == saved.id)
             {
+                if saved.is_deleted() {
+                    for attachment in message.files() {
+                        self.chat.attachments.invalidate_preview(&attachment.id);
+                    }
+                }
                 let _ = message.merge_revision(&saved);
             }
             if saved.is_deleted()

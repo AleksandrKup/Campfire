@@ -527,6 +527,8 @@ pub struct Campfire {
     sources: Vec<(String, crate::media::screen::Source)>,
     selected_source: usize,
     selected_audio_window: Option<String>,
+    #[cfg(target_os = "linux")]
+    wayland_audio_apps: sharing::WaylandAudioApps,
     source_loading: Option<std::sync::mpsc::Receiver<SourceListResult>>,
     decoder_workers: crate::media::video::PlayerWorkers,
     players: HashMap<String, crate::media::video::Player>,
@@ -645,7 +647,7 @@ impl Campfire {
         if settings.bypass_vpn {
             crate::networking::vpn_bypass::configure(settings.vpn_adapter.as_ref());
         }
-        let contacts = crate::networking::contacts::start(
+        let contacts = crate::networking::contacts::start_shared(
             paths.settings.clone(),
             settings.contact_profile(),
             settings.friends.clone(),
@@ -726,6 +728,8 @@ impl Campfire {
             sources: vec![],
             selected_source: 0,
             selected_audio_window: None,
+            #[cfg(target_os = "linux")]
+            wayland_audio_apps: Default::default(),
             source_loading: None,
             decoder_workers: Default::default(),
             players: HashMap::new(),

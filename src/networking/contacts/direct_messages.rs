@@ -1,10 +1,9 @@
-use super::{EndpointId, Event, Friend, protocol};
+use super::{ContactEndpoint, EndpointId, Event, Friend, protocol};
 use crate::{
     chat::direct_messages::{Delivery, Entry, History, Message},
     profile_presence::ProfilePresence,
 };
 use anyhow::{Context, Result};
-use iroh::Endpoint;
 use std::sync::mpsc;
 
 pub(crate) enum DirectEvent {
@@ -43,7 +42,7 @@ pub(super) fn read_history(
 }
 
 pub(super) fn send_text(
-    endpoint: Endpoint,
+    endpoint: ContactEndpoint,
     history: History,
     contact: EndpointId,
     recipient: Option<Friend>,
@@ -68,7 +67,7 @@ pub(super) fn send_text(
 }
 
 async fn deliver_text(
-    endpoint: &Endpoint,
+    endpoint: &ContactEndpoint,
     history: History,
     friend: &Friend,
     message: Message,

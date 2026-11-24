@@ -90,11 +90,13 @@ impl Fixture {
         );
 
         self.application.settings.approve_room_invites_automatically = true;
-        self.application.room.handle = Some(room::start(
+        self.application.room.handle = Some(room::start_shared(
             self.application.paths.settings.clone(),
             "Проверка входа по ссылке".into(),
             None,
-            true,
+            self.application.active_network_mode,
+            None,
+            self.application.contacts.shared_endpoint.clone().unwrap(),
         ));
         let deadline = Instant::now() + Duration::from_secs(10);
         while self.application.room.invite_output.is_empty() {
@@ -106,7 +108,12 @@ impl Fixture {
         let public_id = invitation.room_id();
         let guest_directory = self.application.paths.settings.join(room::random_id());
         std::fs::create_dir_all(&guest_directory)?;
-        let guest = room::start(guest_directory, "Гость".into(), Some(invitation), true);
+        let guest = room::start(
+            guest_directory,
+            "Гость".into(),
+            Some(invitation),
+            self.application.active_network_mode,
+        );
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut guest_status = String::new();
         while self.application.room.members.len() < 2 {

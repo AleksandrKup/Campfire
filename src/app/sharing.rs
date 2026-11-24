@@ -29,6 +29,16 @@ pub(super) struct PendingShare {
     deadline: Instant,
 }
 
+#[cfg(target_os = "linux")]
+mod wayland_audio;
+#[cfg(target_os = "linux")]
+pub(super) use wayland_audio::WaylandAudioApps;
+
+#[cfg(target_os = "linux")]
+fn is_wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
 impl Campfire {
     pub(super) fn draw_share_audio_source(&mut self, interface: &mut eframe::egui::Ui) {
         use crate::media::desktop_audio::SourceSelection;
@@ -36,21 +46,24 @@ impl Campfire {
 
         for selection in SourceSelection::ALL {
             #[cfg(target_os = "linux")]
-            if selection == SourceSelection::OtherWindow
-                && std::env::var_os("WAYLAND_DISPLAY").is_some()
-            {
-                if self.settings.share_audio_source == selection {
-                    self.settings.share_audio_source = SourceSelection::FollowVideo;
-                }
-                continue;
-            }
-            interface.radio_value(
-                &mut self.settings.share_audio_source,
-                selection,
-                selection.label(),
-            );
+            let label = if selection == SourceSelection::FollowVideo && is_wayland() {
+                "Звук экрана (все приложения, кроме Campfire)"
+            } else {
+                selection.label()
+            };
+            #[cfg(windows)]
+            let label = selection.label();
+            interface.radio_value(&mut self.settings.share_audio_source, selection, label);
         }
         if self.settings.share_audio_source == SourceSelection::OtherWindow {
+            #[cfg(target_os = "linux")]
+            if is_wayland() {
+                self.wayland_audio_apps.draw(interface);
+                interface.label(
+                    "Передаётся звук только выбранного приложения и его дочерних процессов.",
+                );
+                return;
+            }
             interface.label("Выбери окно приложения:");
             egui::ScrollArea::vertical()
                 .id_salt("share_audio_windows")
@@ -83,12 +96,16 @@ impl Campfire {
             }
         });
         #[cfg(target_os = "linux")]
-        interface.label("Захват звука использует PulseAudio или pipewire-pulse. Звук отдельного приложения доступен для окон X11.");
+        interface.label("Захват звука использует PulseAudio или pipewire-pulse.");
     }
 
     pub(super) fn close_share_dialog(&mut self) {
         self.share_dialog = false;
         self.share_preview.take();
+        #[cfg(target_os = "linux")]
+        {
+            self.wayland_audio_apps = Default::default();
+        }
     }
 
     pub(super) fn stop_share(&mut self) {
@@ -203,6 +220,28 @@ impl Campfire {
             .ok_or_else(|| anyhow::anyhow!("Выбери экран или окно"))
     }
 
+    fn prepare_share_audio(
+        &self,
+        source: &Source,
+    ) -> anyhow::Result<crate::media::desktop_audio::PreparedSource> {
+        #[cfg(target_os = "linux")]
+        if is_wayland()
+            && self.settings.share_audio_source
+                == crate::media::desktop_audio::SourceSelection::OtherWindow
+        {
+            return self.wayland_audio_apps.prepare();
+        }
+        let selected_window = self.selected_audio_window.as_deref().filter(|selected| {
+            self.sources
+                .iter()
+                .any(|(_, source)| matches!(source, Source::Window(window) if window == selected))
+        });
+        self.settings
+            .share_audio_source
+            .resolve(source, selected_window)?
+            .prepare()
+    }
+
     pub(super) fn start_share(&mut self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.pending_share.is_none(),
@@ -210,17 +249,7 @@ impl Campfire {
         );
         let source = self.selected_share_source()?;
         let audio_source = if self.settings.share_audio {
-            let selected_window = self.selected_audio_window.as_deref().filter(|selected| {
-                self.sources.iter().any(
-                    |(_, source)| matches!(source, Source::Window(window) if window == selected),
-                )
-            });
-            Some(
-                self.settings
-                    .share_audio_source
-                    .resolve(&source, selected_window)?
-                    .prepare()?,
-            )
+            Some(self.prepare_share_audio(&source)?)
         } else {
             None
         };

@@ -23,13 +23,20 @@ impl Campfire {
             }
         }
         if let Some(audio) = &self.call.audio {
+            #[cfg(target_os = "linux")]
+            let global_talk = !(self.call.muted || self.call.deafened)
+                && self.global_shortcuts.as_ref().is_ok_and(|registration| {
+                    registration.global_talk_pressed(self.settings.talk_shortcut)
+                });
+            #[cfg(windows)]
+            let global_talk = false;
             audio.muted.store(
                 !self.call.talk_gate.permits_transmission(
                     self.settings.talk_shortcut,
                     self.settings.push_to_talk,
                     self.call.muted || self.call.deafened,
                     Instant::now(),
-                    |key| crate::talk_shortcut::is_key_down(key, context),
+                    |key| global_talk || crate::talk_shortcut::is_key_down(key, context),
                 ),
                 Ordering::Relaxed,
             );
@@ -224,6 +231,7 @@ impl Campfire {
                     self.fetch_room_avatars();
                 }
                 Event::Members(members) => {
+                    self.refresh_contact_routes_from_room(&members);
                     if members.len() > 1 && self.settings.pending_room_admission.is_some() {
                         self.cancel_pending_room();
                         self.status.clear();
@@ -350,7 +358,7 @@ impl Campfire {
                 }
                 Event::Status(status) => self.status = status,
                 Event::FileSaved { id, path } => {
-                    self.chat.attachments.downloaded(&id);
+                    self.chat.attachments.invalidate_preview(&id);
                     self.chat.file_verifications.remove(&id);
                     self.chat.downloaded.insert(id, path);
                     self.status = "Файл скачан".into();

@@ -15,6 +15,16 @@ fn publish_pending_friends(
 }
 
 impl Campfire {
+    pub(super) fn refresh_contact_routes_from_room(
+        &mut self,
+        members: &[crate::networking::room::Member],
+    ) {
+        if refresh_contact_routes(&mut self.settings.friends, members) {
+            self.contact_list_dirty = true;
+            self.save_settings();
+        }
+    }
+
     pub(super) fn own_contact(
         &self,
         token: String,
@@ -208,6 +218,37 @@ impl Campfire {
     }
 }
 
+fn refresh_contact_routes(
+    friends: &mut [Friend],
+    members: &[crate::networking::room::Member],
+) -> bool {
+    let mut changed = false;
+    for friend in friends {
+        let Some(member) = members.iter().find(|member| {
+            member.address.id.to_string() == friend.room_peer
+                && member
+                    .contact
+                    .as_ref()
+                    .is_some_and(|contact| contact.id == friend.address.id)
+        }) else {
+            continue;
+        };
+        // The room connection authenticates the saved room key. Only that peer
+        // can refresh the route of the saved contact.
+        let direct = member
+            .address
+            .ip_addrs()
+            .copied()
+            .map(iroh::TransportAddr::Ip);
+        let refreshed = iroh::EndpointAddr::from_parts(friend.address.id, direct);
+        if !refreshed.addrs.is_empty() && refreshed != friend.address {
+            friend.address = refreshed;
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn apply_friend_profile(friends: &mut [Friend], advertised: AdvertisedContact) -> bool {
     let Some(friend) = friends
         .iter_mut()
@@ -227,6 +268,47 @@ fn apply_friend_profile(friends: &mut [Friend], advertised: AdvertisedContact) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_friend_learns_the_shared_port_only_from_the_paired_room_key() {
+        let contact = iroh::SecretKey::generate().public();
+        let room = iroh::SecretKey::generate().public();
+        let old_address =
+            iroh::EndpointAddr::new(contact).with_ip_addr(([127, 0, 0, 1], 41000).into());
+        let shared_socket = ([127, 0, 0, 1], 42000).into();
+        let mut friend = Friend {
+            name: "Сохранённый друг".into(),
+            address: old_address.clone(),
+            room_peer: room.to_string(),
+            token: "existing-friendship".into(),
+        };
+        let mut member = crate::networking::room::Member {
+            structured_calls: true,
+            name: friend.name.clone(),
+            address: iroh::EndpointAddr::new(iroh::SecretKey::generate().public())
+                .with_ip_addr(shared_socket),
+            presence: Default::default(),
+            contact: Some(old_address.clone()),
+        };
+        let friends = std::slice::from_mut(&mut friend);
+        assert!(!refresh_contact_routes(
+            friends,
+            std::slice::from_ref(&member)
+        ));
+        assert_eq!(friends[0].address, old_address);
+        member.address = iroh::EndpointAddr::new(room).with_ip_addr(shared_socket);
+        assert!(refresh_contact_routes(
+            friends,
+            std::slice::from_ref(&member)
+        ));
+        assert_eq!(friends[0].address.id, contact);
+        assert_eq!(
+            friends[0].address.ip_addrs().copied().collect::<Vec<_>>(),
+            vec![shared_socket]
+        );
+        assert_eq!(friends[0].token, "existing-friendship");
+        assert!(!refresh_contact_routes(friends, &[member]));
+    }
     #[test]
     fn pending_friend_routes_deliver_the_latest_profile_when_the_queue_reopens() {
         let identity = iroh::SecretKey::generate().public();

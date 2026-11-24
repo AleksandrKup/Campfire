@@ -33,7 +33,7 @@ pub(crate) async fn prepare_batch(
             Source::File(path) => super::prepare(path, root.clone(), staged.clone()).await,
             Source::Image(image) => {
                 super::local::prepare_snapshot(
-                    "Изображение.png".into(),
+                    super::CLIPBOARD_IMAGE_NAME.into(),
                     std::future::ready(Ok(image.as_ref())),
                     root.clone(),
                     staged.clone(),

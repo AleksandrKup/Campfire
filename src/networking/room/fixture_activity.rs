@@ -42,7 +42,7 @@ impl SocketActivity {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct IncomingSample {
     pub(super) peer: Option<std::net::SocketAddr>,
     pub(super) local: Option<std::net::IpAddr>,

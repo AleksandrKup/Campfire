@@ -242,10 +242,6 @@ impl OutputMixer {
     }
 }
 impl Audio {
-    #[cfg(test)]
-    pub fn receive(&self, peer: String, packet: &Bytes) {
-        self.receive_with_volume(peer, packet, 100);
-    }
     pub fn receive_with_volume(&self, peer: String, packet: &Bytes, volume_percent: u16) {
         if self.deafened.load(Ordering::Relaxed) {
             return;

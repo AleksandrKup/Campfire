@@ -91,7 +91,7 @@ fn gateway_ipv4(interface: &netdev::Interface) -> Result<Ipv4Addr> {
 }
 
 fn router_route() -> Result<(Ipv4Addr, Ipv4Addr)> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if let Some(adapter) = super::vpn_bypass::active().map_err(anyhow::Error::msg)? {
         // Query the selected adapter and ignore the system default VPN route.
         let interface = netdev::get_interfaces()
@@ -359,7 +359,7 @@ fn rejects_shared_private_and_special_router_addresses() {
     assert!(public_ipv4("93.184.215.14".parse().unwrap()).is_ok());
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 #[tokio::test]
 #[ignore = "Queries the physical router over UPnP without creating any mappings"]
 async fn selected_physical_adapter_discovers_upnp_gateway() -> Result<()> {
@@ -372,7 +372,7 @@ async fn selected_physical_adapter_discovers_upnp_gateway() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 #[tokio::test]
 #[ignore = "Creates and removes a temporary mapping for an isolated UDP socket on the physical router"]
 async fn physical_router_reuses_a_temporary_port_after_release() -> Result<()> {
@@ -394,7 +394,7 @@ async fn physical_router_reuses_a_temporary_port_after_release() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 async fn verify_and_release_test_mapping(
     gateway: &Gateway<Tokio>,
     local: SocketAddr,

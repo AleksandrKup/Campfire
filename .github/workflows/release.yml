@@ -3,6 +3,8 @@ name: Release
 on:
   push:
     tags: ['v*']
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -16,26 +18,32 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       revision: ${{ steps.tag.outputs.revision }}
+      version_tag: ${{ steps.tag.outputs.version_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify the tag matches Campfire's version on main
+      - name: Read candidate version and verify release tags
         id: tag
         shell: bash
         run: |
           set -euo pipefail
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "Expected release tag v$version, got $GITHUB_REF_NAME" >&2
-            exit 1
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          revision=$(git rev-parse HEAD)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+              echo "Expected release tag v$version, got $GITHUB_REF_NAME" >&2
+              exit 1
+            fi
+            git merge-base --is-ancestor "$revision" refs/remotes/origin/main
           fi
-          revision=$(git rev-parse "${GITHUB_REF}^{commit}")
-          git merge-base --is-ancestor "$revision" refs/remotes/origin/main
           printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+          printf 'version_tag=v%s\n' "$version" >> "$GITHUB_OUTPUT"
 
   windows:
+    if: github.event_name == 'push'
     needs: validate-tag
     uses: ./.github/workflows/windows.yml
 
@@ -50,6 +58,8 @@ jobs:
         include:
           - platform: debian-13
             image: debian@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6
+          - platform: ubuntu-24.04
+            image: ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
           - platform: alt-p11
             image: registry.altlinux.org/p11/alt@sha256:cbda35cda519389fff7c64d68dc35092835f9a1c12063663917cd6bcfb7390cd
           - platform: centos-stream-10
@@ -58,6 +68,7 @@ jobs:
       RELEASE_PLATFORM: ${{ matrix.platform }}
       RELEASE_BASE: ${{ matrix.image }}
       RELEASE_REVISION: ${{ needs.validate-tag.outputs.revision }}
+      RELEASE_VERSION_TAG: ${{ needs.validate-tag.outputs.version_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,26 +86,52 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/packages"
-          docker run --rm --platform linux/amd64 \
+          docker run --rm --platform linux/amd64 --cap-drop NET_RAW \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/source,readonly" \
             --mount "type=bind,source=$RUNNER_TEMP/packages,target=/packages" \
             "campfire-$RELEASE_PLATFORM" bash -euc '
-              if [[ "$CAMPFIRE_RELEASE_PLATFORM" == debian-13 ]]; then
+              if [[ "$CAMPFIRE_RELEASE_PLATFORM" == debian-13 || "$CAMPFIRE_RELEASE_PLATFORM" == ubuntu-24.04 ]]; then
                 cargo fmt --check
                 cargo clippy --all-targets --locked -- -D warnings
                 CAMPFIRE_TEST_RUNNER_ROOT=/build/ui-fixtures bash tools/run-local-tests.sh --test-threads=4
               fi
+              if [[ "$CAMPFIRE_RELEASE_PLATFORM" == ubuntu-24.04 ]]; then
+                CAMPFIRE_TEST_RUNNER_ROOT=/build/ui-fixtures bash tools/run-local-tests.sh --ignored --exact \
+                  networking::vpn_bypass::linux::linux_quic_and_upnp_sockets_are_bound_in_the_kernel
+                CAMPFIRE_TEST_RUNNER_ROOT=/build/ui-fixtures bash tools/run-local-tests.sh --ignored --exact \
+                  networking::vpn_bypass::unavailable_physical_adapter_blocks_direct_quic
+              fi
               bash tools/linux-release/package.sh "$@"
-            ' -- "$GITHUB_REF_NAME" "$RELEASE_REVISION" /packages
+            ' -- "$RELEASE_VERSION_TAG" "$RELEASE_REVISION" /packages
+      - name: Install and verify the Ubuntu package
+        if: matrix.platform == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/amd64 \
+            --mount "type=bind,source=$RUNNER_TEMP/packages,target=/packages,readonly" \
+            "$RELEASE_BASE" bash -euc '
+              archive="/packages/Campfire-$1-ubuntu-24.04-amd64.deb"
+              test "$(dpkg-deb -f "$archive" Package)" = campfire
+              test "$(dpkg-deb -f "$archive" Version)" = "${1#v}"
+              test "$(dpkg-deb -f "$archive" Architecture)" = amd64
+              apt-get -qq update
+              DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends "$archive"
+              profile=$(mktemp -d)
+              chown nobody:nogroup "$profile"
+              runuser -u nobody -- env HOME="$profile" XDG_DATA_HOME="$profile/data dir" campfire --build-info
+              cmp "$profile/data dir/campfire/Campfire" /usr/lib/campfire/Campfire
+            ' -- "$RELEASE_VERSION_TAG"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: Campfire-linux-${{ matrix.platform }}-x64-${{ needs.validate-tag.outputs.revision }}
-          path: ${{ runner.temp }}/packages/Campfire-*.tar.gz
+          path: ${{ runner.temp }}/packages/Campfire-*
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
 
   publish-release:
+    if: github.event_name == 'push'
     needs: [validate-tag, windows, linux]
     runs-on: ubuntu-24.04
     permissions:
@@ -127,7 +164,7 @@ jobs:
             ' "$manifest" >/dev/null
           archive="Campfire-${GITHUB_REF_NAME}-windows-x64.zip"
           zip -j -q "$archive" "$exe" "$manifest"
-      - name: Verify Linux archives and compute release checksums
+      - name: Verify Linux packages and compute release checksums
         shell: bash
         env:
           RELEASE_REVISION: ${{ needs.validate-tag.outputs.revision }}
@@ -151,6 +188,21 @@ jobs:
               ' "$platform.json" >/dev/null
             archives+=("$archive")
           done
+          ubuntu="Campfire-${GITHUB_REF_NAME}-ubuntu-24.04-amd64.deb"
+          mv "linux/Campfire-linux-ubuntu-24.04-x64-$RELEASE_REVISION/$ubuntu" "$ubuntu"
+          dpkg-deb -x "$ubuntu" ubuntu-files
+          exe=ubuntu-files/usr/lib/campfire/Campfire
+          manifest="$exe.manifest.json"
+          digest=$(sha256sum "$exe" | cut -d ' ' -f 1)
+          size=$(stat -c '%s' "$exe")
+          jq -e --arg version "${GITHUB_REF_NAME#v}" --arg revision "$RELEASE_REVISION" \
+            --arg digest "$digest" --argjson size "$size" '
+              .schema_version == 1 and .distribution == "ubuntu-24.04" and
+              .executable_sha256 == $digest and .executable_bytes == $size and
+              .build.git_revision == $revision and .build.modified_checkout == false and
+              .build.version == $version and .build.target == "x86_64-unknown-linux-gnu" and .build.profile == "release"
+            ' "$manifest" >/dev/null
+          archives+=("$ubuntu")
           sha256sum "${archives[@]}" > SHA256SUMS
       - name: Publish complete release on GitHub
         shell: bash
@@ -159,9 +211,10 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s failglob
-          assets=(Campfire-"${GITHUB_REF_NAME}"-windows-x64.zip Campfire-"${GITHUB_REF_NAME}"-*-x64.tar.gz SHA256SUMS)
-          test "${#assets[@]}" -eq 5
-          notes='Выберите архив для своей ОС и распакуйте его в доступную для записи папку. На Linux нужны системные библиотеки ALSA, PipeWire и OpenGL. Для X11 нужен пакет libxkbcommon-x11-0 (Debian) или libxkbcommon-x11 (ALT и CentOS). Для звука демонстрации нужны pactl и parec. В Wayland экран выбирается через системный портал.'
+          assets=(Campfire-"${GITHUB_REF_NAME}"-windows-x64.zip Campfire-"${GITHUB_REF_NAME}"-*-x64.tar.gz
+            Campfire-"${GITHUB_REF_NAME}"-ubuntu-24.04-amd64.deb SHA256SUMS)
+          test "${#assets[@]}" -eq 6
+          notes='Для Ubuntu 24.04 LTS x86-64 установите пакет .deb через APT. Если выбрали архив для другой ОС, распакуйте его в доступную для записи папку. На Linux нужны системные библиотеки ALSA, PipeWire и OpenGL. Для X11 нужен пакет libxkbcommon-x11-0 (Debian) или libxkbcommon-x11 (ALT и CentOS). Для звука демонстрации нужны pactl и parec. В Wayland экран выбирается через системный портал.'
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft > release.json; then
             if jq -e '.isDraft == false' release.json >/dev/null; then
               gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --output published-sums.txt

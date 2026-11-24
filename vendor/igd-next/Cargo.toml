@@ -175,7 +175,7 @@ version = "0.12"
 version = "1"
 features = ["full"]
 
-[target.'cfg(windows)'.dependencies.noq-udp]
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies.noq-udp]
 version = '1.4.1'
 
 [dependencies.socket2]

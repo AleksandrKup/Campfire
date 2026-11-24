@@ -97,24 +97,41 @@ fn direct_contact_service_authenticates_presence_and_calls_without_external_serv
                 .is_err()
         );
         assert_eq!(
-            avatars::fetch_on_connection(&endpoint, &recipient, digest).await?,
+            avatars::fetch_on_connection(
+                &ContactEndpoint::dedicated(&endpoint),
+                &recipient,
+                digest
+            )
+            .await?,
             Some(avatar),
         );
         assert!(
-            avatars::fetch_on_connection(&endpoint, &recipient, [0; 32])
-                .await?
-                .is_none()
+            avatars::fetch_on_connection(
+                &ContactEndpoint::dedicated(&endpoint),
+                &recipient,
+                [0; 32]
+            )
+            .await?
+            .is_none()
         );
         assert!(
-            avatars::fetch_on_connection(&endpoint, &unauthorized, digest)
-                .await
-                .is_err()
+            avatars::fetch_on_connection(
+                &ContactEndpoint::dedicated(&endpoint),
+                &unauthorized,
+                digest
+            )
+            .await
+            .is_err()
         );
         let outsider = EndpointMode::LocalNetwork.builder()?.bind().await?;
         assert!(
-            avatars::fetch_on_connection(&outsider, &recipient, digest)
-                .await
-                .is_err()
+            avatars::fetch_on_connection(
+                &ContactEndpoint::dedicated(&outsider),
+                &recipient,
+                digest
+            )
+            .await
+            .is_err()
         );
         outsider.close().await;
         let key = SecretKey::generate();

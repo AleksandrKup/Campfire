@@ -239,11 +239,16 @@ impl Campfire {
         self.save_settings();
         let room_id = invite.as_ref().map(Invite::room_id);
         self.room.connecting_id = room_id.clone();
-        self.room.handle = Some(room::start(
+        self.room.handle = Some(room::start_shared(
             self.paths.settings.clone(),
             self.settings.room_display_name(room_id.as_deref()),
             invite,
             self.active_network_mode,
+            None,
+            self.contacts
+                .shared_endpoint
+                .clone()
+                .expect("App contacts own the shared UDP endpoint"),
         ));
         self.status = "Подключение к комнате…".into();
         self.room_dialog = false;
