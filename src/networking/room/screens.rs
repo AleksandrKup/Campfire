@@ -62,7 +62,7 @@ impl ScreenDelivery {
         }
     }
 
-    pub(super) fn deliver(&self, peer: &str, packet: Bytes) {
+    pub(super) fn deliver(&self, peer: &str, packet: Bytes) -> bool {
         let input = self
             .inputs
             .lock()
@@ -70,10 +70,11 @@ impl ScreenDelivery {
             .get(peer)
             .and_then(Weak::upgrade);
         if let Some(input) = input {
-            input.submit(packet);
+            input.submit(packet)
         } else {
             #[cfg(test)]
             let _ = self.unclaimed.try_send((peer.to_owned(), packet));
+            false
         }
     }
 }

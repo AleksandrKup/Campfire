@@ -293,6 +293,9 @@ fn play_sessions(
         }
         let sharing = pending.activate();
         let player = Player::with_workers(&decoders);
+        if round == 8 {
+            player.submit(verify_requested_keyframe(host, viewer)?);
+        }
         let mut renderer = Resources::new(gl).map_err(anyhow::Error::msg)?;
         let read = (|| -> Result<_> {
             let mut presented = 0;
@@ -423,4 +426,54 @@ fn play_sessions(
         "Parent handle series {handles:?}"
     );
     Ok(())
+}
+
+fn verify_requested_keyframe(
+    host: &crate::networking::room::RoomHandle,
+    viewer: &crate::networking::room::RoomHandle,
+) -> Result<bytes::Bytes> {
+    use crate::media::video::{EncodedVideoPacket, PlayerInput};
+
+    let baseline = host.video_send_pressure.feedback().keyframe_request;
+    let (peer, first) = viewer.screen_events.recv_timeout(Duration::from_secs(3))?;
+    let anchor = EncodedVideoPacket::parse(first.clone())?;
+    ensure!(anchor.keyframe);
+    let paused = PlayerInput::without_decoder_for_fixture();
+    ensure!(!paused.submit(first));
+    viewer.screen_delivery.watch(&peer, Arc::downgrade(&paused));
+    let result = (|| -> Result<_> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        // Leave the queue undrained so it loses the tail of this GOP.
+        while host.video_send_pressure.feedback().keyframe_request == baseline {
+            ensure!(
+                Instant::now() < deadline,
+                "The publisher received no keyframe request"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        let requested_at = Instant::now();
+        while Instant::now() < deadline {
+            if let Some(bytes) = paused.receive_for_fixture(Duration::from_millis(20)) {
+                let packet = EncodedVideoPacket::parse(bytes.clone())?;
+                if packet.keyframe && packet.sequence > anchor.sequence {
+                    ensure!(
+                        packet.sequence < anchor.sequence + 30,
+                        "Received periodic keyframe {}, not an early one after {}",
+                        packet.sequence,
+                        anchor.sequence
+                    );
+                    eprintln!(
+                        "CLIENT_KEYFRAME anchor={} requested_idr={} response_ms={:.0}",
+                        anchor.sequence,
+                        packet.sequence,
+                        requested_at.elapsed().as_secs_f64() * 1000.0
+                    );
+                    return Ok(bytes);
+                }
+            }
+        }
+        anyhow::bail!("The capture worker did not produce a keyframe")
+    })();
+    viewer.screen_delivery.unwatch(&peer);
+    result
 }

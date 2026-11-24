@@ -146,6 +146,7 @@ impl Sharing {
                         Instant::now(),
                         send_pressure.feedback(),
                     );
+                    let mut keyframe_request = send_pressure.feedback().keyframe_request;
                     loop {
                         let mut capture = tokio::select! {
                             _=stopped.changed() => return Ok(()),
@@ -194,10 +195,11 @@ impl Sharing {
                                     }
                                 };
                                 if waiting.is_none() {
+                                    let feedback = send_pressure.feedback();
                                     adaptive.adjust_encoder(
                                         active_encoder,
                                         &counters,
-                                        send_pressure.feedback(),
+                                        feedback,
                                         |target| {
                                             VideoEncoder::for_sharing(
                                                 &frame,
@@ -208,6 +210,10 @@ impl Sharing {
                                             )
                                         },
                                     )?;
+                                    if feedback.keyframe_request != keyframe_request {
+                                        keyframe_request = feedback.keyframe_request;
+                                        active_encoder.request_keyframe();
+                                    }
                                 }
                                 active_encoder.encode(&frame)?
                             } else {

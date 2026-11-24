@@ -27,10 +27,10 @@ struct QueueState {
 }
 
 impl InputQueue {
-    pub(super) fn submit(&self, frame: QueuedFrame) -> usize {
+    pub(super) fn submit(&self, frame: QueuedFrame) -> (usize, bool) {
         let mut state = self.state.lock().unwrap();
         if state.closed {
-            return 0;
+            return (0, false);
         }
         let mut skipped = 0;
         if state.dropped_tail || state.frames.len() == CAPACITY {
@@ -45,7 +45,7 @@ impl InputQueue {
                 // A dropped dependent frame breaks this part of the GOP.
                 // Keep the decodable prefix until another keyframe arrives.
                 state.dropped_tail = true;
-                return 1;
+                return (1, true);
             };
             skipped = keep_from;
             state.frames.drain(..keep_from);
@@ -53,7 +53,7 @@ impl InputQueue {
         }
         state.frames.push_back(frame);
         self.ready.notify_one();
-        skipped
+        (skipped, false)
     }
 
     pub(super) fn recv(&self, timeout: Option<Duration>) -> Result<QueuedFrame, RecvTimeoutError> {

@@ -310,6 +310,7 @@ enum InternalRoomEvent {
         accepted: tokio::sync::oneshot::Sender<()>,
     },
     Received(String, usize, RoomMessage),
+    VideoKeyframeRequested(String, usize),
     Disconnected(
         String,
         usize,

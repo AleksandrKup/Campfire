@@ -48,11 +48,24 @@ pub(crate) struct PlayerInput {
 }
 
 impl PlayerInput {
-    pub(crate) fn submit(&self, bytes: Bytes) {
+    #[cfg(all(test, windows))]
+    pub(crate) fn without_decoder_for_fixture() -> Arc<Self> {
+        Arc::new(Self {
+            queue: Arc::default(),
+            stats: Arc::default(),
+        })
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn receive_for_fixture(&self, timeout: Duration) -> Option<Bytes> {
+        self.queue.recv(Some(timeout)).ok().map(|frame| frame.bytes)
+    }
+
+    pub(crate) fn submit(&self, bytes: Bytes) -> bool {
         self.stats.record_packet(bytes.len());
         let arrival = Instant::now();
         let keyframe = EncodedVideoPacket::is_queue_keyframe(&bytes);
-        let skipped = self.queue.submit(QueuedFrame {
+        let (skipped, needs_keyframe) = self.queue.submit(QueuedFrame {
             bytes,
             arrival,
             keyframe,
@@ -62,6 +75,7 @@ impl PlayerInput {
                 .queue_skipped
                 .fetch_add(skipped as u64, Ordering::Relaxed);
         }
+        needs_keyframe
     }
 }
 impl Player {
@@ -308,12 +322,12 @@ mod tests {
         for sequence in 0..capacity {
             input.submit(packet(sequence, sequence == 0, sequence == 0));
         }
-        input.submit(packet(capacity, true, false));
+        assert!(input.submit(packet(capacity, true, false)));
         assert_eq!(queued_sequences(&input), (0..capacity).collect::<Vec<_>>());
-        input.submit(packet(capacity + 1, false, false));
-        input.submit(packet(capacity + 2, true, false));
-        input.submit(packet(capacity + 3, true, true));
-        input.submit(packet(capacity + 4, false, false));
+        assert!(input.submit(packet(capacity + 1, false, false)));
+        assert!(input.submit(packet(capacity + 2, true, false)));
+        assert!(!input.submit(packet(capacity + 3, true, true)));
+        assert!(!input.submit(packet(capacity + 4, false, false)));
         assert_eq!(input.stats.queue_skipped.load(Ordering::Relaxed), 3);
         assert_eq!(queued_sequences(&input), [capacity + 3, capacity + 4]);
     }
