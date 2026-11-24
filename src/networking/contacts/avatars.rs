@@ -1,15 +1,15 @@
 use super::{
-    ALPN, Event, Friend,
+    ContactEndpoint, Event, Friend,
     protocol::{ContactMessage, ContactRequest, write_contact_message},
 };
 use crate::profile_avatar::{AvatarDigest, MAX_PNG_BYTES, ProfileAvatar};
 use anyhow::{Result, ensure};
-use iroh::{Endpoint, endpoint::SendStream};
+use iroh::endpoint::SendStream;
 use std::{sync::mpsc, time::Duration};
 use tokio::io::AsyncWriteExt;
 
 pub(super) fn fetch(
-    endpoint: Endpoint,
+    endpoint: ContactEndpoint,
     friend: Friend,
     digest: AvatarDigest,
     events: mpsc::Sender<Event>,
@@ -30,11 +30,11 @@ pub(super) fn fetch(
 }
 
 pub(super) async fn fetch_on_connection(
-    endpoint: &Endpoint,
+    endpoint: &ContactEndpoint,
     friend: &Friend,
     digest: AvatarDigest,
 ) -> Result<Option<ProfileAvatar>> {
-    let connection = endpoint.connect(friend.address.clone(), ALPN).await?;
+    let connection = endpoint.connect(friend).await?;
     let (mut sender, mut receiver) = connection.open_bi().await?;
     write_contact_message(
         &mut sender,

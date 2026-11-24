@@ -52,11 +52,16 @@ impl Campfire {
         self.room.private_idle_since = Some(Instant::now());
         self.room.pending_name = Some("Приватный звонок".into());
         self.room.pending_private_friends = friend_ids.into_iter().collect();
-        self.room.handle = Some(room::start_private_call(
+        self.room.handle = Some(room::start_shared(
             self.paths.settings.clone(),
             self.settings.name.clone(),
-            members,
+            None,
             self.active_network_mode,
+            Some(members),
+            self.contacts
+                .shared_endpoint
+                .clone()
+                .expect("App contacts own the shared UDP endpoint"),
         ));
         self.call.pending_voice_channel = Some(VoiceChannel::General);
         for (id, name) in friends {

@@ -5,7 +5,9 @@ use eframe::egui;
 impl Campfire {
     pub(super) fn draw_network_settings(&mut self, interface: &mut egui::Ui) {
         settings::section(interface, "Подключение", |interface| {
-            interface.label("Комнаты и список друзей используют прямое соединение QUIC. Для входа нужен доступный IP-адрес и UDP-порт участника.");
+            interface.label(
+                "Комнаты и список друзей используют общий UDP-порт для прямых соединений QUIC.",
+            );
             interface.separator();
             let mut bypass_changed = interface
                 .add_enabled(
@@ -77,8 +79,17 @@ impl Campfire {
             "Прямой вход из другой сети",
             |interface| {
                 use crate::networking::room::PortMappingStatus;
-                if let Some(local) = self.room.local_udp_address {
-                    let external = match &self.room.router_mapping_status {
+                let (local, mapping) = self.contacts.shared_endpoint.as_ref().map_or_else(
+                    || {
+                        (
+                            self.room.local_udp_address,
+                            self.room.router_mapping_status.clone(),
+                        )
+                    },
+                    crate::networking::shared_endpoint::SharedEndpoint::network_status,
+                );
+                if let Some(local) = local {
+                    let external = match &mapping {
                         Some(PortMappingStatus::Active { external, .. }) => Some(external),
                         _ => None,
                     };
@@ -103,7 +114,7 @@ impl Campfire {
                         });
                     });
                 }
-                match &self.room.router_mapping_status {
+                match &mapping {
                     Some(PortMappingStatus::Active { .. }) => {}
                     Some(PortMappingStatus::Pending) => {
                         interface.label("Получаем внешний адрес и UDP-порт…");
@@ -112,8 +123,8 @@ impl Campfire {
                         interface.label("Не удалось открыть временный UDP-порт");
                         interface.small(error);
                     }
-                    None if self.room.handle.is_none() => {
-                        interface.label("Откройте комнату, чтобы увидеть IP и UDP-порты.");
+                    None if local.is_none() => {
+                        interface.label("Общий UDP-порт пока недоступен.");
                     }
                     None => {}
                 }

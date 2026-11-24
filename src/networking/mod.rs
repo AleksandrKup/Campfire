@@ -8,6 +8,7 @@ pub(crate) mod mode;
 pub(crate) mod reconnect_fixture;
 pub(crate) mod room;
 mod router_mapping;
+pub(crate) mod shared_endpoint;
 #[cfg(test)]
 pub(crate) mod udp_fixture;
 #[cfg(all(test, windows))]

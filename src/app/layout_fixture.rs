@@ -129,7 +129,10 @@ fn responsive_interface_layout_ui_fixture() -> Result<()> {
     };
     eframe::run_native("Campfire — проверка вёрстки", options, Box::new(move |creation| {
         let mut app = Campfire::new(creation, paths, loaded, preferences);
-        let handle = room::start(app.paths.settings.clone(), app.settings.name.clone(), None, true);
+        let handle = room::start_shared(
+            app.paths.settings.clone(), app.settings.name.clone(), None, app.active_network_mode,
+            None, app.contacts.shared_endpoint.clone().unwrap(),
+        );
         let (invitation, own_id) = loop {
             let event = handle.events.recv_timeout(Duration::from_secs(10)).context("Synthetic room did not start")?;
             if let room::Event::Ready { invite, own_id } = event { break (invite, own_id); }

@@ -1,10 +1,10 @@
-use super::{ALPN, Friend};
+use super::{ContactEndpoint, Friend};
 use crate::call_states::CallSignal;
 use crate::profile_avatar::AvatarDigest;
 use crate::profile_presence::ProfilePresence;
 use anyhow::{Result, ensure};
 use iroh::{
-    Endpoint, EndpointAddr,
+    EndpointAddr,
     endpoint::{Connection, RecvStream, SendStream},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -47,15 +47,21 @@ pub(super) struct ContactReply {
 }
 #[cfg(test)]
 pub(super) async fn exchange_contact_message(
-    endpoint: &Endpoint,
+    endpoint: &iroh::Endpoint,
     friend: &Friend,
     body: ContactMessage,
 ) -> Result<ContactReply> {
-    exchange_contact_message_with_profile(endpoint, friend, body, None, ProfilePresence::default())
-        .await
+    exchange_contact_message_with_profile(
+        &ContactEndpoint::dedicated(endpoint),
+        friend,
+        body,
+        None,
+        ProfilePresence::default(),
+    )
+    .await
 }
 pub(super) async fn exchange_contact_message_with_profile(
-    endpoint: &Endpoint,
+    endpoint: &ContactEndpoint,
     friend: &Friend,
     body: ContactMessage,
     signal: Option<CallSignal>,
@@ -67,7 +73,7 @@ pub(super) async fn exchange_contact_message_with_profile(
         Duration::from_secs(3)
     };
     tokio::time::timeout(deadline, async {
-        let connection = endpoint.connect(friend.address.clone(), ALPN).await?;
+        let connection = endpoint.connect(friend).await?;
         let result = exchange_on_connection(&connection, friend, body, signal, presence).await;
         connection.close(0u32.into(), b"done");
         result

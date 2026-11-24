@@ -4,6 +4,144 @@ use serde::Deserialize;
 use std::time::{Duration, Instant};
 
 use super::*;
+
+#[test]
+fn shared_udp_port_keeps_contacts_available_before_during_and_after_a_room() -> Result<()> {
+    use crate::{
+        chat::direct_messages::Message,
+        networking::room::{self, Command as RoomCommand, Event as RoomEvent},
+    };
+
+    let root = crate::storage::test_fixture_root().join(room::random_id());
+    let host_directory = root.join("host");
+    let guest_directory = root.join("guest");
+    for directory in [&host_directory, &guest_directory] {
+        std::fs::create_dir_all(directory)?;
+    }
+    // Both keys already exist, as they do in an upgraded portable profile.
+    let host_room_key = profile_keys::load_or_create(&host_directory, Identity::Room)?.public();
+    let guest_room_key = profile_keys::load_or_create(&guest_directory, Identity::Room)?.public();
+    let host_contact_key =
+        profile_keys::load_or_create(&host_directory, Identity::Contacts)?.public();
+    let guest_contact_key =
+        profile_keys::load_or_create(&guest_directory, Identity::Contacts)?.public();
+    let host = start_shared(host_directory.clone(), "Host".into(), Vec::new(), true);
+    let guest = start_shared(guest_directory.clone(), "Guest".into(), Vec::new(), true);
+    let host_address = ready(&host);
+    let guest_address = ready(&guest);
+    assert_eq!(host_address.id, host_contact_key);
+    assert_eq!(guest_address.id, guest_contact_key);
+    let host_socket = *host_address
+        .ip_addrs()
+        .find(|socket| socket.is_ipv4())
+        .context("Shared IPv4 socket")?;
+
+    for (service, address, key) in [
+        (&host, guest_address, guest_room_key),
+        (&guest, host_address.clone(), host_room_key),
+    ] {
+        service
+            .commands
+            .blocking_send(Command::Friends(vec![Friend {
+                name: "Друг".into(),
+                address,
+                room_peer: key.to_string(),
+                token: "shared-fixture".into(),
+            }]))?;
+    }
+    matching_event(
+        &host,
+        |event| matches!(event, Event::Online { id, online: true, .. } if id == &guest_contact_key.to_string()),
+    );
+
+    let host_handle = room::start_shared(
+        host_directory,
+        "Host".into(),
+        None,
+        true,
+        None,
+        host.shared_endpoint.clone().unwrap(),
+    );
+    let room_event = |handle: &room::RoomHandle, test: &dyn Fn(&RoomEvent) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let event = handle
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if test(&event) {
+                break event;
+            }
+        }
+    };
+    let RoomEvent::Ready { invite, .. } = room_event(&host_handle, &|event| {
+        matches!(event, RoomEvent::Ready { .. })
+    }) else {
+        unreachable!()
+    };
+    assert_eq!(invite.host.id, host_room_key);
+    assert_eq!(invite.host.addrs, host_address.addrs);
+    let guest_handle = room::start_shared(
+        guest_directory,
+        "Guest".into(),
+        Some(invite),
+        true,
+        None,
+        guest.shared_endpoint.clone().unwrap(),
+    );
+    let RoomEvent::AdmissionRequested { id, .. } = room_event(&host_handle, &|event| {
+        matches!(event, RoomEvent::AdmissionRequested { .. })
+    }) else {
+        unreachable!()
+    };
+    host_handle
+        .commands
+        .blocking_send(RoomCommand::AdmissionDecision { id, allow: true })?;
+    room_event(
+        &guest_handle,
+        &|event| matches!(event, RoomEvent::Members(members) if members.len() == 2),
+    );
+    host_handle.commands.blocking_send(RoomCommand::Text {
+        channel: Default::default(),
+        text: "Сообщение в комнате".into(),
+        media: None,
+        reply_to: None,
+    })?;
+    room_event(
+        &guest_handle,
+        &|event| matches!(event, RoomEvent::Message(message) if message.text == "Сообщение в комнате"),
+    );
+
+    let check_direct = |text: &str| -> Result<()> {
+        let message = Message::new(text)?;
+        let expected = message.clone();
+        host.commands.blocking_send(Command::SendDirectText {
+            contact: guest_contact_key,
+            message,
+        })?;
+        matching_event(&guest, |event| {
+            matches!(event,
+            Event::Direct(DirectEvent::Received { contact, entry })
+                if *contact == host_contact_key && entry.message == expected)
+        });
+        matching_event(&host, |event| {
+            matches!(event,
+            Event::Direct(DirectEvent::Sent { entry: Ok(entry), .. })
+                if entry.message == expected && entry.delivery == crate::chat::direct_messages::Delivery::Delivered)
+        });
+        Ok(())
+    };
+    check_direct("Личное сообщение во время звонка")?;
+    guest_handle.stop_and_wait()?;
+    host_handle.stop_and_wait()?;
+    check_direct("Личное сообщение после выхода из комнаты")?;
+    assert!(std::net::UdpSocket::bind(host_socket).is_err());
+    host.stop_and_wait()?;
+    guest.stop_and_wait()?;
+    let rebound = std::net::UdpSocket::bind(host_socket)?;
+    assert_eq!(rebound.local_addr()?, host_socket);
+    Ok(())
+}
 #[test]
 fn call_metadata_preserves_legacy_contact_messages() {
     #[derive(Deserialize)]

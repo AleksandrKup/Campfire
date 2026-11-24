@@ -72,6 +72,16 @@ pub(crate) async fn bind_profile_endpoint(
     mode: EndpointMode,
     service: ServiceKind,
 ) -> Result<Endpoint> {
+    bind_with_protocols(directory, identity, vec![protocol.to_vec()], mode, service).await
+}
+
+pub(super) async fn bind_with_protocols(
+    directory: &Path,
+    identity: SecretKey,
+    protocols: Vec<Vec<u8>>,
+    mode: EndpointMode,
+    service: ServiceKind,
+) -> Result<Endpoint> {
     let adapter = super::vpn_bypass::active().map_err(|error| service.error(error))?;
     if mode != EndpointMode::LocalNetwork {
         let builder = mode.builder()?;
@@ -82,7 +92,7 @@ pub(crate) async fn bind_profile_endpoint(
         };
         return builder
             .secret_key(identity)
-            .alpns(vec![protocol.to_vec()])
+            .alpns(protocols)
             .bind()
             .await
             .with_context(|| {
@@ -117,7 +127,7 @@ pub(crate) async fn bind_profile_endpoint(
         };
         let builder = builder
             .secret_key(identity.clone())
-            .alpns(vec![protocol.to_vec()]);
+            .alpns(protocols.clone());
         match builder.bind().await {
             Ok(endpoint) => break Ok(endpoint),
             Err(error) => {

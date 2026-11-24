@@ -645,7 +645,7 @@ impl Campfire {
         if settings.bypass_vpn {
             crate::networking::vpn_bypass::configure(settings.vpn_adapter.as_ref());
         }
-        let contacts = crate::networking::contacts::start(
+        let contacts = crate::networking::contacts::start_shared(
             paths.settings.clone(),
             settings.contact_profile(),
             settings.friends.clone(),

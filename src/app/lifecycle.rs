@@ -389,10 +389,8 @@ impl eframe::App for Campfire {
     fn on_exit(&mut self, graphics_context: Option<&eframe::glow::Context>) {
         self.history_retention.stop();
         self.window_preferences.flush();
-        if let Some(room) = &self.room.handle {
-            room.stop_router_mapping_before_exit();
-        }
         self.leave_room();
+        let _ = self.contacts.stop_and_wait();
         self.encoder_workers.release_idle();
         self.decoder_workers.release_idle();
         if let Some(graphics_context) = graphics_context {

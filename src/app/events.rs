@@ -224,6 +224,7 @@ impl Campfire {
                     self.fetch_room_avatars();
                 }
                 Event::Members(members) => {
+                    self.refresh_contact_routes_from_room(&members);
                     if members.len() > 1 && self.settings.pending_room_admission.is_some() {
                         self.cancel_pending_room();
                         self.status.clear();

@@ -57,7 +57,7 @@ pub(crate) use protocol::{StreamPressure, ViewerStreamDrops, ViewerStreamSample,
 pub(crate) const MAX_VIEWER_STREAM_SAMPLES: usize = 512;
 pub(crate) use voice::VoiceSubscription;
 pub use voice::{VoiceEvents, VoiceSender};
-const ALPN: &[u8] = b"campfire/room/17";
+pub(super) const ALPN: &[u8] = b"campfire/room/17";
 const MAX_CONTROL_PACKET_BYTES: usize = 256 * 1024;
 pub const MAX_CHAT_MESSAGE_BYTES: usize = 16_384;
 
@@ -240,6 +240,7 @@ pub enum Event {
         request_token: String,
     },
 }
+#[derive(Clone)]
 pub(crate) enum PortMappingStatus {
     Pending,
     Active {
@@ -250,9 +251,9 @@ pub(crate) enum PortMappingStatus {
 }
 
 pub struct RoomHandle {
+    #[cfg(test)]
     stopped: standard_channel::Receiver<()>,
     shutdown: tokio::sync::watch::Sender<bool>,
-    router_mapping_enabled: bool,
     pub commands: mpsc::Sender<Command>,
     contact_address: tokio::sync::watch::Sender<Option<EndpointAddr>>,
     pub events: standard_channel::Receiver<Event>,
@@ -268,14 +269,6 @@ pub struct RoomHandle {
     pub(crate) video_send_pressure: Arc<VideoSendPressure>,
 }
 impl RoomHandle {
-    pub(crate) fn stop_router_mapping_before_exit(&self) {
-        if self.router_mapping_enabled {
-            self.shutdown.send_replace(true);
-            let _ = self
-                .stopped
-                .recv_timeout(std::time::Duration::from_secs(10));
-        }
-    }
     pub(crate) fn publish_contact(&self, address: EndpointAddr) {
         self.contact_address.send_replace(Some(address));
     }
@@ -335,12 +328,13 @@ enum InternalRoomEvent {
         text: String,
     },
 }
-fn uses_router_mapping(mode: crate::networking::mode::EndpointMode) -> bool {
+pub(super) fn uses_router_mapping(mode: crate::networking::mode::EndpointMode) -> bool {
     // Fixtures run against loopback or direct LAN sockets without changing a physical router.
     !cfg!(test) && mode == crate::networking::mode::EndpointMode::LocalNetwork
 }
 
 struct RoomChannels {
+    shared_endpoint: Option<super::shared_endpoint::SharedEndpoint>,
     #[cfg(test)]
     fixture_listen_only: bool,
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
@@ -358,6 +352,7 @@ struct RoomChannels {
     uploads: crate::networking::files::uploads::Uploads,
     video_send_pressure: Arc<VideoSendPressure>,
 }
+#[cfg(test)]
 pub fn start(
     settings: PathBuf,
     name: String,
@@ -370,11 +365,13 @@ pub fn start(
         invite,
         mode.into(),
         None,
+        None,
         #[cfg(test)]
         false,
     )
 }
 
+#[cfg(test)]
 pub(crate) fn start_private_call(
     settings: PathBuf,
     name: String,
@@ -387,6 +384,27 @@ pub(crate) fn start_private_call(
         None,
         mode.into(),
         Some(members),
+        None,
+        #[cfg(test)]
+        false,
+    )
+}
+
+pub(crate) fn start_shared(
+    settings: PathBuf,
+    name: String,
+    invite: Option<Invite>,
+    mode: impl Into<crate::networking::mode::EndpointMode>,
+    members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
+    shared: super::shared_endpoint::SharedEndpoint,
+) -> RoomHandle {
+    start_with_private_members(
+        settings,
+        name,
+        invite,
+        mode.into(),
+        members,
+        Some(shared),
         #[cfg(test)]
         false,
     )
@@ -398,10 +416,11 @@ fn start_with_private_members(
     invite: Option<Invite>,
     mode: crate::networking::mode::EndpointMode,
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
+    shared_endpoint: Option<super::shared_endpoint::SharedEndpoint>,
     #[cfg(test)] fixture_listen_only: bool,
 ) -> RoomHandle {
+    #[cfg(test)]
     let (stop_confirmation, stopped) = standard_channel::channel();
-    let router_mapping_enabled = uses_router_mapping(mode);
     let (commands, receiver) = mpsc::channel(64);
     let (shutdown, shutdown_requested) = tokio::sync::watch::channel(false);
     let (contact_address, contact_updates) = tokio::sync::watch::channel(None);
@@ -436,6 +455,7 @@ fn start_with_private_members(
                 invite,
                 mode,
                 RoomChannels {
+                    shared_endpoint,
                     #[cfg(test)]
                     fixture_listen_only,
                     private_call_members,
@@ -461,12 +481,13 @@ fn start_with_private_members(
                 crate::networking::errors::message(&error)
             )));
         }
+        #[cfg(test)]
         let _ = stop_confirmation.send(());
     });
     RoomHandle {
+        #[cfg(test)]
         stopped,
         shutdown,
-        router_mapping_enabled,
         commands,
         contact_address,
         events: event_receiver,

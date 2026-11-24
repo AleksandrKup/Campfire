@@ -273,6 +273,7 @@ pub(super) async fn run_room_service(
     channels: RoomChannels,
 ) -> Result<()> {
     let RoomChannels {
+        shared_endpoint,
         #[cfg(test)]
         fixture_listen_only,
         private_call_members,
@@ -291,15 +292,28 @@ pub(super) async fn run_room_service(
         video_send_pressure,
     } = channels;
     let mut voice_changes = voice_route.subscribe();
-    let secret_key = profile_keys::load_or_create(&settings, Identity::Room)?;
-    let endpoint = crate::networking::binding::bind_profile_endpoint(
-        &settings,
-        secret_key.clone(),
-        ALPN,
-        mode,
-        crate::networking::binding::ServiceKind::Room,
-    )
-    .await?;
+    use crate::networking::shared_endpoint::IncomingConnection;
+    let mut incoming_room = None;
+    let mut shared_mapping = None;
+    let endpoint = if let Some(mut shared_endpoint) = shared_endpoint {
+        let Some((binding, incoming)) = shared_endpoint.open_room(&mut shutdown).await? else {
+            return Ok(());
+        };
+        incoming_room = Some(incoming);
+        shared_mapping = Some(binding.mapping);
+        binding.endpoint
+    } else {
+        let secret_key = profile_keys::load_or_create(&settings, Identity::Room)?;
+        crate::networking::binding::bind_profile_endpoint(
+            &settings,
+            secret_key,
+            ALPN,
+            mode,
+            crate::networking::binding::ServiceKind::Room,
+        )
+        .await?
+    };
+    let secret_key = endpoint.secret_key().clone();
     #[cfg(test)]
     crate::load_profile::register_endpoint(&endpoint);
     #[cfg(test)]
@@ -434,7 +448,12 @@ pub(super) async fn run_room_service(
         recovering_creator,
     }
     .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
-    let mapping_enabled = super::uses_router_mapping(mode);
+    let mapping_enabled = shared_mapping.is_none() && super::uses_router_mapping(mode);
+    if let Some(mapping) = &mut shared_mapping
+        && let Some(status) = mapping.borrow_and_update().clone()
+    {
+        let _ = events.send(Event::RouterMapping(status));
+    }
     if mapping_enabled {
         let _ = events.send(Event::RouterMapping(super::PortMappingStatus::Pending));
     }
@@ -442,28 +461,8 @@ pub(super) async fn run_room_service(
         invite: invite.clone(),
         own_id: own_id.clone(),
     });
-    let local_socket = endpoint
-        .bound_sockets()
-        .into_iter()
-        .find_map(|socket| match socket {
-            std::net::SocketAddr::V4(socket) => Some(socket),
-            std::net::SocketAddr::V6(_) => None,
-        });
-    if let Some(mut socket) = local_socket {
-        if socket.ip().is_unspecified()
-            && let Some(ip) = own.address.ip_addrs().find_map(|address| match address {
-                std::net::SocketAddr::V4(candidate)
-                    if candidate.port() == socket.port()
-                        && !candidate.ip().is_loopback()
-                        && !candidate.ip().is_unspecified() =>
-                {
-                    Some(*candidate.ip())
-                }
-                _ => None,
-            })
-        {
-            socket.set_ip(ip);
-        }
+    let local_socket = crate::networking::shared_endpoint::local_ipv4(&endpoint);
+    if let Some(socket) = local_socket {
         let _ = events.send(Event::LocalUdpAddress(socket));
     }
     let mut router_mapping = if mapping_enabled {
@@ -933,7 +932,9 @@ pub(super) async fn run_room_service(
                 }
                 Some(Command::NetworkChanged) => {
                     connecting.cancel_all();
-                    endpoint.network_change().await;
+                    if incoming_room.is_none() {
+                        endpoint.network_change().await;
+                    }
                     directory.retry_after_network_change();
                     recovering_creator |= is_host;
                     refresh.reset_immediately();
@@ -942,17 +943,23 @@ pub(super) async fn run_room_service(
                 Some(Command::Stop) => break,
                 None => break,
             },
-            Some(incoming_connection) = endpoint.accept() => {
+            Some(incoming_connection) = IncomingConnection::next(&endpoint, &mut incoming_room) => {
                 #[cfg(test)]
-                let mut incoming_trace = crate::networking::reconnect_fixture::IncomingHandshake::start(
-                    endpoint.id(), incoming_connection.remote_addr().into(),
-                );
+                let mut incoming_trace = match &incoming_connection {
+                    IncomingConnection::Dedicated(incoming) => crate::networking::reconnect_fixture::IncomingHandshake::start(
+                        endpoint.id(), incoming.remote_addr().into(),
+                    ),
+                    IncomingConnection::Shared(_) => None,
+                };
                 #[cfg(test)]
-                let fixture_sample = {
-                    fixture_incoming += 1;
-                    let sample = super::fixture_activity::IncomingSample::new(&incoming_connection);
-                    fixture_last_incoming = Some(sample.clone());
-                    sample
+                let fixture_sample = match &incoming_connection {
+                    IncomingConnection::Dedicated(incoming) => {
+                        fixture_incoming += 1;
+                        let sample = super::fixture_activity::IncomingSample::new(incoming);
+                        fixture_last_incoming = Some(sample.clone());
+                        sample
+                    }
+                    IncomingConnection::Shared(_) => super::fixture_activity::IncomingSample::default(),
                 };
                 let hello = super::connections::Handshake { member: own.clone() };
                 let sender = internal.clone();
@@ -962,7 +969,7 @@ pub(super) async fn run_room_service(
                     match tokio::time::timeout(lifetime, async {
                         #[cfg(test)]
                         let observation = super::fixture_activity::handshakes::Attempt::start(false);
-                        let handshake = incoming_connection.await;
+                        let handshake = incoming_connection.finish().await;
                         #[cfg(test)]
                         if let Some(trace) = incoming_trace.take() {
                             match &handshake {
@@ -1442,7 +1449,15 @@ pub(super) async fn run_room_service(
                         false
                     } else { true }
                 });
-                let mapping_status = router_mapping.as_ref().and_then(|mapping| mapping.updated_status());
+                let mapping_status = if let Some(mapping) = &mut shared_mapping {
+                    if mapping.has_changed().unwrap_or(false) {
+                        mapping.borrow_and_update().clone()
+                    } else {
+                        None
+                    }
+                } else {
+                    router_mapping.as_ref().and_then(|mapping| mapping.updated_status())
+                };
                 let current_address = endpoint.addr();
                 if current_address != own.address {
                     own.address = current_address;
@@ -1515,7 +1530,13 @@ pub(super) async fn run_room_service(
     if let Some(mapping) = router_mapping {
         mapping.finish().await;
     }
-    endpoint.close().await;
+    if incoming_room.is_some() {
+        for (_, connection, _) in peers.values() {
+            connection.close(0u32.into(), b"room closed");
+        }
+    } else {
+        endpoint.close().await;
+    }
     Ok(())
 }
 #[cfg(test)]
