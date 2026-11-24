@@ -5,6 +5,8 @@ use anyhow::{Context, Result, bail, ensure};
 use iroh::{Endpoint, EndpointAddr, endpoint::Connection};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
+
+const FIRST_ROOM_FRAME_TIMEOUT: Duration = Duration::from_secs(8);
 mod pending;
 mod transport;
 #[cfg(test)]
@@ -175,10 +177,11 @@ async fn establish_handshake(
     };
     #[cfg(test)]
     progress(SetupPhase::ControlStream);
+    let first_frame_deadline = tokio::time::Instant::now() + FIRST_ROOM_FRAME_TIMEOUT;
     let (mut send_stream, mut receive_stream) = if outgoing {
         connection.open_bi().await?
     } else {
-        connection.accept_bi().await?
+        tokio::time::timeout_at(first_frame_deadline, connection.accept_bi()).await??
     };
     let own = &hello.member;
     let secure_hello = |grant: Option<super::admission::Permit>,
@@ -206,7 +209,11 @@ async fn establish_handshake(
     }
     #[cfg(test)]
     progress(SetupPhase::ReceiveHello);
-    let remote = read_wire(&mut receive_stream).await?;
+    let remote = if outgoing {
+        read_wire(&mut receive_stream).await?
+    } else {
+        tokio::time::timeout_at(first_frame_deadline, read_wire(&mut receive_stream)).await??
+    };
     let (invitation, mut member, permit, grant, access_decisions, admission_delegations) =
         match remote {
             RoomMessage::AdmissionAuthorityRejected(decision) => {

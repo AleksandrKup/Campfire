@@ -569,6 +569,28 @@ async fn cancelling_one_upload_does_not_interrupt_another_recipient() -> anyhow:
         assert_eq!(completed.resumed, offset);
         assert_eq!(completed.transferred, fixture.attachment.size);
         assert!(completed.bytes_per_second > 0.0);
+        uploads.publish(
+            "published-message".into(),
+            vec![fixture.attachment.id.clone()],
+        );
+        let mut revoked = request(&first_connection, &fixture.attachment, 0).await?;
+        let progress = uploads
+            .for_attachment(&fixture.attachment.id)
+            .into_iter()
+            .find(|upload| upload.peer_id == first_id && upload.progress.is_active())
+            .expect("The flow-controlled upload is still active")
+            .progress;
+        uploads.revoke_message("published-message");
+        assert!(revoked.read_to_end(fixture.payload.len()).await.is_err());
+        assert!(
+            request(&second_connection, &fixture.attachment, 0)
+                .await
+                .is_err()
+        );
+        while progress.is_active() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(progress.snapshot().phase, TransferPhase::Cancelled);
         Ok::<(), anyhow::Error>(())
     })
     .await;

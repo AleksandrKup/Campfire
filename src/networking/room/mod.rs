@@ -29,6 +29,7 @@ pub(crate) use delegations::{
 mod discovery;
 #[cfg(test)]
 mod discovery_tests;
+mod event_bridge;
 #[cfg(test)]
 mod fixture_activity;
 #[cfg(test)]
@@ -262,6 +263,7 @@ pub struct RoomHandle {
     pub commands: mpsc::Sender<Command>,
     contact_address: tokio::sync::watch::Sender<Option<EndpointAddr>>,
     pub events: standard_channel::Receiver<Event>,
+    initial_history: event_bridge::InitialHistory,
     pub audio: VoiceSender,
     pub audio_events: VoiceEvents,
     pub system_audio: mpsc::Sender<Bytes>,
@@ -275,6 +277,13 @@ pub struct RoomHandle {
     pub(crate) video_send_pressure: Arc<VideoSendPressure>,
 }
 impl RoomHandle {
+    pub(crate) fn take_initial_history(
+        &self,
+        room_id: &str,
+    ) -> Option<Result<Vec<crate::history::HistoryRecord>>> {
+        self.initial_history.take(room_id)
+    }
+
     pub(crate) fn publish_contact(&self, address: EndpointAddr) {
         self.contact_address.send_replace(Some(address));
     }
@@ -329,6 +338,7 @@ enum InternalRoomEvent {
         error: String,
     },
     PreparedFiles {
+        staged: crate::networking::files::Registry,
         attachments: Vec<crate::networking::files::Attachment>,
         image_previews: crate::chat::image_previews::ImagePreviews,
         channel: crate::chat::channels::TextChannel,
@@ -348,7 +358,7 @@ struct RoomChannels {
     commands: mpsc::Receiver<Command>,
     shutdown: tokio::sync::watch::Receiver<bool>,
     contact_address: tokio::sync::watch::Receiver<Option<EndpointAddr>>,
-    events: standard_channel::Sender<Event>,
+    events: mpsc::Sender<Event>,
     audio: mpsc::Receiver<voice::QueuedVoice>,
     audio_events: voice::VoiceDelivery,
     voice_route: voice::LocalVoiceRoute,
@@ -403,6 +413,7 @@ pub(crate) fn start_shared(
     mode: impl Into<crate::networking::mode::EndpointMode>,
     members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
     shared: super::shared_endpoint::SharedEndpoint,
+    history: crate::history::HistoryStorage,
 ) -> RoomHandle {
     start_with_private_members(
         settings,
@@ -410,7 +421,7 @@ pub(crate) fn start_shared(
         invite,
         mode.into(),
         members,
-        Some(shared),
+        Some((Some(shared), history)),
         #[cfg(test)]
         false,
     )
@@ -422,7 +433,10 @@ fn start_with_private_members(
     invite: Option<Invite>,
     mode: crate::networking::mode::EndpointMode,
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
-    shared_endpoint: Option<super::shared_endpoint::SharedEndpoint>,
+    services: Option<(
+        Option<super::shared_endpoint::SharedEndpoint>,
+        crate::history::HistoryStorage,
+    )>,
     #[cfg(test)] fixture_listen_only: bool,
 ) -> RoomHandle {
     #[cfg(test)]
@@ -430,7 +444,11 @@ fn start_with_private_members(
     let (commands, receiver) = mpsc::channel(64);
     let (shutdown, shutdown_requested) = tokio::sync::watch::channel(false);
     let (contact_address, contact_updates) = tokio::sync::watch::channel(None);
-    let (events, event_receiver) = standard_channel::channel();
+    let (shared_endpoint, history) = services.unzip();
+    let shared_endpoint = shared_endpoint.flatten();
+    let initial_history = event_bridge::InitialHistory::default();
+    let (events, event_receiver) =
+        event_bridge::channel(history, shutdown_requested.clone(), initial_history.clone());
     let (audio, audio_receiver) = VoiceSender::channel(8);
     let voice_route = audio.local_route();
     let event_route = voice_route.clone();
@@ -484,7 +502,7 @@ fn start_with_private_members(
             ))
         })();
         if let Err(error) = result {
-            let _ = events.send(Event::Status(format!(
+            let _ = events.blocking_send(Event::Status(format!(
                 "Ошибка сети: {}",
                 crate::networking::errors::message(&error)
             )));
@@ -499,6 +517,7 @@ fn start_with_private_members(
         commands,
         contact_address,
         events: event_receiver,
+        initial_history,
         audio,
         audio_events: audio_event_receiver,
         system_audio,

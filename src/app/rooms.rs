@@ -249,6 +249,7 @@ impl Campfire {
                 .shared_endpoint
                 .clone()
                 .expect("App contacts own the shared UDP endpoint"),
+            self.history_storage.clone(),
         ));
         self.status = "Подключение к комнате…".into();
         self.room_dialog = false;

@@ -30,6 +30,7 @@ use protocol::{
     ContactMessage, ContactReply, ContactRequest, exchange_contact_message_with_profile,
 };
 const ALPN: &[u8] = b"campfire/contacts/8";
+const MAX_PENDING_CONTACT_CONNECTIONS: usize = 32;
 pub(super) const SHARED_ALPN: &[u8] = b"campfire/contacts/9";
 use super::shared_endpoint::{Binding, IncomingConnection, SharedEndpoint};
 use iroh::{Endpoint, endpoint::Connection};
@@ -143,7 +144,6 @@ pub enum Command {
         id: String,
         digest: AvatarDigest,
     },
-    Stop,
 }
 pub struct AdvertisedContact {
     pub name: String,
@@ -188,18 +188,19 @@ pub enum Event {
 }
 pub struct Service {
     stopped: mpsc::Receiver<()>,
+    shutdown: watch::Sender<bool>,
     pub(crate) shared_endpoint: Option<SharedEndpoint>,
     pub commands: channel::Sender<Command>,
     pub events: mpsc::Receiver<Event>,
 }
 impl Drop for Service {
     fn drop(&mut self) {
-        let _ = self.commands.try_send(Command::Stop);
+        self.shutdown.send_replace(true);
     }
 }
 impl Service {
     pub(crate) fn stop_and_wait(&self) -> Result<()> {
-        let _ = self.commands.blocking_send(Command::Stop);
+        self.shutdown.send_replace(true);
         self.stopped
             .recv_timeout(Duration::from_secs(10))
             .context("Contact service did not stop")
@@ -244,7 +245,9 @@ fn start_service(
     let shared_owner = shared.then(|| (shared_endpoint.clone(), publisher));
     let (stop_confirmation, stopped) = mpsc::channel();
     let (commands, receiver) = channel::channel(64);
-    let (events, event_receiver) = mpsc::channel();
+    let (shutdown, shutdown_requested) = watch::channel(false);
+    let (events, event_receiver) =
+        super::event_queue::channel(shutdown_requested.clone(), |_| None);
     std::thread::spawn(move || {
         let result = (|| -> Result<()> {
             let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -257,13 +260,13 @@ fn start_service(
                 friends,
                 mode,
                 shared_owner,
-                receiver,
+                (receiver, shutdown_requested),
                 events.clone(),
             ))
         })();
         if let Err(error) = result {
             eprintln!("contacts: {error:#}");
-            let _ = events.send(Event::Status(format!(
+            let _ = events.blocking_send(Event::Status(format!(
                 "Не удалось подключить список друзей: {}",
                 crate::networking::errors::message(&error)
             )));
@@ -272,6 +275,7 @@ fn start_service(
     });
     Service {
         stopped,
+        shutdown,
         shared_endpoint: shared.then_some(shared_endpoint),
         commands,
         events: event_receiver,
@@ -283,8 +287,8 @@ async fn run_contact_service(
     friends: Vec<Friend>,
     mode: crate::networking::mode::EndpointMode,
     shared: Option<(SharedEndpoint, watch::Sender<Option<Binding>>)>,
-    mut commands: channel::Receiver<Command>,
-    events: mpsc::Sender<Event>,
+    (mut commands, mut shutdown): (channel::Receiver<Command>, watch::Receiver<bool>),
+    events: channel::Sender<Event>,
 ) -> Result<()> {
     let key = profile_keys::load_or_create(&directory, Identity::Contacts)?;
     let mut incoming_contacts = None;
@@ -342,12 +346,13 @@ async fn run_contact_service(
         identity: key.public(),
         shared: publisher.is_some(),
     };
-    let _ = events.send(Event::Ready(endpoint.address()));
+    let _ = events.send(Event::Ready(endpoint.address())).await;
     let friends = Arc::new(RwLock::new(friends));
     let profile = Arc::new(RwLock::new(profile.normalized()));
     let direct_history =
         crate::chat::direct_messages::History::new(directory.join("DirectMessages"));
     let (update, mut updates) = channel::channel(128);
+    let incoming_slots = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_CONTACT_CONNECTIONS));
     let mut last_seen: HashMap<String, Instant> = HashMap::new();
     let mut online: HashMap<String, bool> = HashMap::new();
     let mut presences: HashMap<String, ObservedPresence> = HashMap::new();
@@ -365,6 +370,7 @@ async fn run_contact_service(
     let mut last_address = endpoint.address();
     loop {
         tokio::select! {
+            _ = shutdown.wait_for(|stopped| *stopped) => break,
             command=commands.recv() => match command {
                 Some(Command::Friends(list)) => {
                     last_seen.retain(|identity, _| list.iter().any(|friend| friend.address.id.to_string() == *identity));
@@ -397,22 +403,22 @@ async fn run_contact_service(
                                             id: friend.address.id.to_string(),
                                             call_id,
                                             structured: reply.structured_calls,
-                                        });
+                                        }).await;
                                     }
                                 }
                                 Err(error) => {
-                                    let _ = events.send(Event::Status(format!("Звонок не начался: {}", crate::networking::errors::message(&error))));
+                                    let _ = events.send(Event::Status(format!("Звонок не начался: {}", crate::networking::errors::message(&error)))).await;
                                     if let Some(call_id) = call_id {
                                         let _ = events.send(Event::CallFailed {
                                             id: friend.address.id.to_string(),
                                             call_id,
-                                        });
+                                        }).await;
                                     }
                                 }
                             }
                         });
                     } else if let Some(call_id) = call_id {
-                        let _ = events.send(Event::CallFailed { id: friend, call_id });
+                        let _ = events.send(Event::CallFailed { id: friend, call_id }).await;
                     }
                 }
                 Some(Command::Answer { friend, accepted, signal }) => {
@@ -462,9 +468,13 @@ async fn run_contact_service(
                     endpoint.endpoint.network_change().await;
                     tick.reset_immediately();
                 }
-                Some(Command::Stop) | None => break,
+                None => break,
             },
             Some(incoming)=IncomingConnection::next(&endpoint.endpoint, &mut incoming_contacts) => {
+                let Ok(permit) = incoming_slots.clone().try_acquire_owned() else {
+                    incoming.refuse();
+                    continue;
+                };
                 let friends = friends.clone();
                 let profile = profile.clone();
                 let endpoint = endpoint.clone();
@@ -472,6 +482,7 @@ async fn run_contact_service(
                 let update = update.clone();
                 let direct_history = direct_history.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let _ = tokio::time::timeout(Duration::from_secs(4), async {
                         let connection = incoming.finish().await?;
                         let authenticated = connection.remote_id();
@@ -520,6 +531,11 @@ async fn run_contact_service(
                         if let ContactMessage::Call(invite) = &request.body {
                             invite.validate()?;
                         }
+                        let call_event_slot = if matches!(&request.body, ContactMessage::Call(_) | ContactMessage::Answer(_)) {
+                            Some(events.reserve().await?)
+                        } else {
+                            None
+                        };
                         let direct_receipt = if let ContactMessage::DirectText(message) = &request.body {
                             direct_messages::receive_text(
                                 direct_history,
@@ -545,35 +561,32 @@ async fn run_contact_service(
                         )
                         .await?;
                         send_stream.finish()?;
-                        let _ = update
-                            .send(SeenContact {
-                                id: remote.clone(),
-                                presence: request.presence.for_contacts(),
-                                probe: None,
-                            })
-                            .await;
-                        match request.body {
-                            ContactMessage::Ping
-                            | ContactMessage::Avatar(_)
-                            | ContactMessage::CallInChannel { .. }
-                            | ContactMessage::DirectText(_) => {}
-                            ContactMessage::Call(invite) => {
-                                let _ = events.send(Event::Call {
-                                    id: remote,
+                        match (call_event_slot, request.body) {
+                            (Some(slot), ContactMessage::Call(invite)) => {
+                                slot.send(Event::Call {
+                                    id: remote.clone(),
                                     name: friend.name,
                                     invite,
                                     channel,
                                     call_id: request.call_signal.map(|signal| signal.call_id),
                                 });
                             }
-                            ContactMessage::Answer(accepted) => {
-                                let _ = events.send(Event::Answer {
-                                    id: remote,
+                            (Some(slot), ContactMessage::Answer(accepted)) => {
+                                slot.send(Event::Answer {
+                                    id: remote.clone(),
                                     accepted,
                                     signal: request.call_signal,
                                 });
                             }
+                            _ => {}
                         }
+                        let _ = update
+                            .send(SeenContact {
+                                id: remote,
+                                presence: request.presence.for_contacts(),
+                                probe: None,
+                            })
+                            .await;
                         let _ = tokio::time::timeout(Duration::from_secs(1), send_stream.stopped()).await;
                         connection.close(0u32.into(), b"done");
                         Ok::<(), anyhow::Error>(())
@@ -594,7 +607,7 @@ async fn run_contact_service(
                         online: true,
                         advertised: probe.map(|reply| reply.advertised),
                         presence: observation.profile.clone(),
-                    });
+                    }).await;
                 }
             }
             _=tick.tick() => {
@@ -604,7 +617,7 @@ async fn run_contact_service(
                 let address = endpoint.address();
                 if address != last_address {
                     last_address = address.clone();
-                    let _ = events.send(Event::Ready(address));
+                    let _ = events.send(Event::Ready(address)).await;
                 }
                 for friend in friends.read().await.iter().cloned() {
                     let id = friend.address.id.to_string();
@@ -620,7 +633,7 @@ async fn run_contact_service(
                             online: false,
                             advertised: None,
                             presence: ProfilePresence::default(),
-                        });
+                        }).await;
                     }
                     let endpoint = endpoint.clone();
                     let sender = update.clone();

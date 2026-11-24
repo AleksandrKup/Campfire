@@ -36,6 +36,10 @@ pub(crate) struct HistoryStorage {
 }
 
 impl HistoryStorage {
+    #[cfg(test)]
+    pub(crate) fn pause_appends(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
+        self.generations.lock().unwrap()
+    }
     pub(crate) fn new(directory: PathBuf) -> Self {
         Self {
             directory,
@@ -93,15 +97,24 @@ impl HistoryStorage {
     }
 
     pub(crate) fn load(&self, room_id: &str) -> Result<Vec<HistoryRecord>> {
+        let mut messages = vec![];
+        self.visit(room_id, |record| messages.push(record))?;
+        Ok(messages)
+    }
+
+    pub(crate) fn visit(
+        &self,
+        room_id: &str,
+        mut consume: impl FnMut(HistoryRecord),
+    ) -> Result<()> {
         let path = self.room_path(room_id)?;
         ensure_regular_or_missing(&path)?;
         let file = match File::open(path) {
             Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
         };
         let mut reader = BufReader::new(file);
-        let mut messages = vec![];
         loop {
             match read_record_line(&mut reader, &mut |_| Ok(()), None)? {
                 RecordLine::End => break,
@@ -115,13 +128,13 @@ impl HistoryStorage {
                         })
                     });
                     if let Ok(record) = record {
-                        messages.push(record);
+                        consume(record);
                     }
                 }
                 RecordLine::Oversized => {}
             }
         }
-        Ok(messages)
+        Ok(())
     }
 }
 

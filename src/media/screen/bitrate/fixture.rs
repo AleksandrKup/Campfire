@@ -145,6 +145,7 @@ impl Viewer {
         video_wire::receive(
             receiving.clone(),
             "fixture-publisher".into(),
+            |_| true,
             move |peer, packet| {
                 let _ = video_events.try_send((peer.to_owned(), packet));
                 false

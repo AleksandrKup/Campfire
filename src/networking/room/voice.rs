@@ -1,5 +1,6 @@
 use crate::{media::voice_codec::VoiceHeader, voice_channels::VoiceChannel};
 use bytes::Bytes;
+use iroh::{PublicKey, endpoint::Connection};
 #[cfg(test)]
 use std::time::{Duration, Instant};
 use std::{
@@ -214,6 +215,98 @@ impl PeerVoiceGate {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .active = false;
+    }
+}
+
+pub(super) struct OutgoingVoicePeer {
+    pub(super) connection: Connection,
+    pub(super) gate: PeerVoiceGate,
+    #[cfg(test)]
+    pub(super) trace: Option<crate::voice_timing_fixture::TraceRoute>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct VoiceEgress(Arc<Mutex<HashMap<String, OutgoingVoicePeer>>>);
+
+impl VoiceEgress {
+    pub(super) fn insert(&self, id: String, peer: OutgoingVoicePeer) {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id, peer);
+    }
+
+    pub(super) fn remove(&self, id: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(id);
+    }
+
+    pub(super) async fn run(
+        self,
+        mut audio: mpsc::Receiver<QueuedVoice>,
+        voice_route: LocalVoiceRoute,
+        mut shutdown: watch::Receiver<bool>,
+        admission: Arc<super::admission::Admission>,
+        own_id: PublicKey,
+    ) {
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stopped| *stopped) => return,
+                packet = audio.recv() => {
+                    let Some(packet) = packet else { return; };
+                    self.send(&packet, &voice_route, &admission, own_id);
+                }
+            }
+        }
+    }
+
+    fn send(
+        &self,
+        packet: &QueuedVoice,
+        voice_route: &LocalVoiceRoute,
+        admission: &super::admission::Admission,
+        own_id: PublicKey,
+    ) {
+        #[cfg(test)]
+        let header = VoiceHeader::parse(&packet.packet);
+        #[cfg(test)]
+        if let Some(header) = header {
+            crate::voice_timing_fixture::record(header, "dequeued");
+        }
+        if packet.route != voice_route.current()
+            || packet.route.channel.is_none()
+            || admission.access.is_revoked(own_id)
+        {
+            return;
+        }
+        let peers = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        for peer in peers.values() {
+            if packet.route != voice_route.current() {
+                break;
+            }
+            let state = peer
+                .gate
+                .0
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if state.active
+                && let Some(encoded) = encode(packet, state.route)
+            {
+                let _result = peer.connection.send_datagram(encoded);
+                #[cfg(test)]
+                if let (Some(header), Some(trace)) = (header, peer.trace) {
+                    let stage = if _result.is_ok() {
+                        "send_ok"
+                    } else {
+                        "send_error"
+                    };
+                    crate::voice_timing_fixture::record_route(header, stage, trace);
+                }
+            }
+        }
     }
 }
 

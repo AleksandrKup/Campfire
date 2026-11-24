@@ -132,6 +132,7 @@ fn responsive_interface_layout_ui_fixture() -> Result<()> {
         let handle = room::start_shared(
             app.paths.settings.clone(), app.settings.name.clone(), None, app.active_network_mode,
             None, app.contacts.shared_endpoint.clone().unwrap(),
+            app.history_storage.clone(),
         );
         let (invitation, own_id) = loop {
             let event = handle.events.recv_timeout(Duration::from_secs(10)).context("Synthetic room did not start")?;

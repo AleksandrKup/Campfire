@@ -14,7 +14,10 @@ mod resume_tests;
 mod tests;
 mod transfer;
 pub(crate) mod uploads;
-pub use local::{existing_download, existing_outgoing, prepare, restore, verify_download};
+pub(crate) use local::published_snapshots;
+#[cfg(test)]
+use local::restore;
+pub use local::{existing_download, existing_outgoing, prepare, verify_download};
 pub use transfer::download;
 pub(crate) use transfer::serve;
 #[cfg(test)]

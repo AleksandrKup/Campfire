@@ -66,7 +66,7 @@ impl Campfire {
         self.contact_list_dirty = true;
     }
 
-    pub(super) fn poll_contacts(&mut self) {
+    pub(super) fn poll_contacts(&mut self, context: &eframe::egui::Context) {
         if self.contact_profile_dirty
             && self
                 .contacts
@@ -83,7 +83,13 @@ impl Campfire {
             &self.settings.friends,
             &self.contacts.commands,
         );
-        while let Ok(event) = self.contacts.events.try_recv() {
+        let mut remaining_events = 24;
+        let deadline = Instant::now() + Duration::from_millis(4);
+        while remaining_events > 0
+            && Instant::now() < deadline
+            && let Ok(event) = self.contacts.events.try_recv()
+        {
+            remaining_events -= 1;
             match event {
                 crate::networking::contacts::Event::Ready(address) => {
                     self.contact_address = Some(address.clone());
@@ -176,6 +182,9 @@ impl Campfire {
                     self.direct_chat.handle(event, &self.settings);
                 }
             }
+        }
+        if remaining_events == 0 || Instant::now() >= deadline {
+            context.request_repaint_of(eframe::egui::ViewportId::ROOT);
         }
         if self
             .call

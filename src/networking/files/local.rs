@@ -1,6 +1,9 @@
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{Attachment, Registry, native_filename, outgoing_snapshot_name, safe_name, valid_id};
@@ -20,6 +23,43 @@ pub fn existing_outgoing(root: &std::path::Path, attachment: &Attachment) -> Opt
         attachment,
         outgoing_snapshot_name(&attachment.name),
     )
+}
+
+#[derive(Default)]
+pub(crate) struct PublishedSnapshots {
+    pub(crate) files: HashMap<String, (Attachment, PathBuf)>,
+    pub(crate) messages: HashMap<String, Vec<String>>,
+}
+
+pub(crate) fn published_snapshots(
+    files: &Path,
+    chats: PathBuf,
+    room_id: &str,
+    own_id: &str,
+) -> Result<PublishedSnapshots> {
+    let mut published = PublishedSnapshots::default();
+    let history = crate::history::HistoryStorage::new(chats);
+    history.visit(room_id, |record| {
+        let message = record.message;
+        if message.author == own_id && !message.is_deleted() {
+            for attachment in message
+                .files()
+                .filter(|attachment| crate::chat::attachments::valid_metadata(attachment))
+            {
+                if let Some(path) = existing_outgoing(files, attachment) {
+                    published
+                        .files
+                        .insert(attachment.id.clone(), (attachment.clone(), path));
+                    published
+                        .messages
+                        .entry(message.id.clone())
+                        .or_default()
+                        .push(attachment.id.clone());
+                }
+            }
+        }
+    })?;
+    Ok(published)
 }
 
 fn existing_copy(
@@ -159,6 +199,7 @@ pub(super) async fn prepare_snapshot(
     Ok(attachment)
 }
 
+#[cfg(test)]
 pub async fn restore(root: &std::path::Path, registry: &Registry) -> Result<()> {
     // A locally written descriptor contains a bounded filename, ID, size and SHA-256.
     const MAX_DESCRIPTOR_BYTES: usize = 4096;
@@ -200,4 +241,70 @@ pub async fn restore(root: &std::path::Path, registry: &Registry) -> Result<()> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+    use crate::{history::HistoryStorage, networking::room::ChatMessage};
+
+    #[tokio::test]
+    async fn restores_only_the_rooms_own_published_attachments() {
+        let root = crate::storage::test_fixture_root().join(format!(
+            "file-scope-{}",
+            crate::networking::room::random_id()
+        ));
+        let chats = root.join("Chats");
+        let files = root.join("Files");
+        tokio::fs::create_dir_all(&chats).await.unwrap();
+        let source = root.join("source.txt");
+        tokio::fs::write(&source, b"test").await.unwrap();
+        let staged = Registry::default();
+        let first = prepare(source.clone(), files.clone(), staged.clone())
+            .await
+            .unwrap();
+        let second = prepare(source.clone(), files.clone(), staged.clone())
+            .await
+            .unwrap();
+        let unsent = prepare(source, files.clone(), staged).await.unwrap();
+        let first_room = "a".repeat(64);
+        let second_room = "b".repeat(64);
+        let own = iroh::SecretKey::generate().public().to_string();
+        let other = iroh::SecretKey::generate().public().to_string();
+        let history = HistoryStorage::new(chats.clone());
+        let message = |author: &str, attachment: Attachment| ChatMessage {
+            channel: Default::default(),
+            id: crate::networking::room::random_id(),
+            author: author.into(),
+            name: "Тест".into(),
+            text: String::new(),
+            timestamp: 1,
+            revision: None,
+            attachment: Some(attachment),
+            attachments: vec![],
+            image_previews: Default::default(),
+            media: None,
+            reply_to: None,
+        };
+        history
+            .append(&first_room, &message(&own, first.clone()), 1)
+            .unwrap();
+        history
+            .append(&second_room, &message(&own, second.clone()), 1)
+            .unwrap();
+        history
+            .append(&first_room, &message(&other, unsent.clone()), 1)
+            .unwrap();
+        let restored = published_snapshots(&files, chats.clone(), &first_room, &own)
+            .unwrap()
+            .files;
+        assert!(restored.contains_key(&first.id));
+        assert!(!restored.contains_key(&second.id));
+        assert!(!restored.contains_key(&unsent.id));
+        assert_eq!(restored.len(), 1);
+        let restored = published_snapshots(&files, chats, &second_room, &own)
+            .unwrap()
+            .files;
+        assert_eq!(restored.keys().collect::<Vec<_>>(), [&second.id]);
+    }
 }

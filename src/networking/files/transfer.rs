@@ -94,7 +94,8 @@ pub(crate) fn serve(connection: Connection, registry: Registry, uploads: Uploads
                         .cloned()
                         .context("Файл недоступен")?;
                     ensure!(offset <= attachment.size, "Смещение больше размера файла");
-                    let progress = uploads.start(&peer_id, &attachment, offset);
+                    let progress = uploads.start(&peer_id, &attachment, offset)
+                        .context("Файл больше не опубликован")?;
                     let result = tokio::select! {
                         biased;
                         _ = progress.cancelled() => Err(upload_cancellation_error()),

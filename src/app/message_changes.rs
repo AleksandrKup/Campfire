@@ -239,6 +239,13 @@ impl Campfire {
     }
 
     fn apply_saved_message_change(&mut self, pending: PendingChange, saved: ChatMessage) {
+        if pending.local
+            && saved.is_deleted()
+            && self.room.id.as_ref() == Some(&pending.room_id)
+            && let Some(handle) = &self.room.handle
+        {
+            handle.uploads.revoke_message(&saved.id);
+        }
         self.all_history.invalidate();
         if self.chat.history_room.as_ref() == Some(&pending.room_id) {
             if let Some(message) = self

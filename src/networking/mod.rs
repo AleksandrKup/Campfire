@@ -1,6 +1,7 @@
 pub(crate) mod binding;
 pub(crate) mod contacts;
 pub(crate) mod errors;
+mod event_queue;
 pub(crate) mod files;
 mod framing;
 pub(crate) mod mode;

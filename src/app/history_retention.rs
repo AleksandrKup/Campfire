@@ -122,7 +122,13 @@ impl Campfire {
     pub(super) fn load_room_history(&mut self, room_id: &str) {
         self.chat.history_room = Some(room_id.into());
         self.chat.history_own_id.clone_from(&self.room.own_id);
-        match self.history_storage.load(room_id) {
+        let history = self
+            .room
+            .handle
+            .as_ref()
+            .and_then(|handle| handle.take_initial_history(room_id))
+            .unwrap_or_else(|| self.history_storage.load(room_id));
+        match history {
             Ok(records) => {
                 for record in records {
                     let received_at = record.received_at();

@@ -5,8 +5,9 @@ use super::{
 use crate::profile_avatar::{AvatarDigest, MAX_PNG_BYTES, ProfileAvatar};
 use anyhow::{Result, ensure};
 use iroh::endpoint::SendStream;
-use std::{sync::mpsc, time::Duration};
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
 
 pub(super) fn fetch(
     endpoint: ContactEndpoint,
@@ -21,10 +22,12 @@ pub(super) fn fetch(
         )
         .await
         {
-            let _ = events.send(Event::Avatar {
-                id: friend.address.id.to_string(),
-                avatar,
-            });
+            let _ = events
+                .send(Event::Avatar {
+                    id: friend.address.id.to_string(),
+                    avatar,
+                })
+                .await;
         }
     });
 }
