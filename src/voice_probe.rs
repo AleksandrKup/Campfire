@@ -373,7 +373,7 @@ fn run_peer() -> Result<()> {
                         .context("Echo before packet submission")?;
                     roundtrip_ms.push(sent_at.elapsed().as_secs_f64() * 1000.0);
                 }
-                output.receive(peer.clone(), &bytes);
+                output.receive_with_volume(peer.clone(), &bytes, 100);
                 if role == "responder" {
                     let queued_at = Instant::now();
                     handle.audio.blocking_send(bytes)?;
