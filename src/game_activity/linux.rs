@@ -24,17 +24,16 @@ pub(super) fn is_running(executable: &Path, cancelled: &AtomicBool) -> Result<bo
         else {
             continue;
         };
-        if getsid(Some(pid)) != Ok(session) {
-            continue;
-        }
+        // Kernel threads have no executable and can report session ID zero.
         let Ok(image) = fs::metadata(directory.path().join("exe")) else {
             continue;
         };
-        if directory
-            .metadata()
-            .is_ok_and(|process| process.uid() == owner)
-            && image.dev() == selected.dev()
+        if image.dev() == selected.dev()
             && image.ino() == selected.ino()
+            && directory
+                .metadata()
+                .is_ok_and(|process| process.uid() == owner)
+            && getsid(Some(pid)) == Ok(session)
         {
             return Ok(true);
         }
