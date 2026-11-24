@@ -141,11 +141,17 @@ impl Campfire {
         settings_ui::section(interface, "Обновления", |interface| {
             #[cfg(windows)]
             self.draw_github_updates(interface);
+            #[cfg(target_os = "linux")]
+            if crate::desktop_integration::package_launcher().is_some() {
+                interface.label("Campfire установлен из пакета .deb. Установи новую версию через менеджер пакетов, затем перезапусти Campfire.");
+                return;
+            }
             let pinned = portable_update::publisher_is_pinned(&self.paths.root);
             let busy = self.portable_update_job.pending.is_some();
             let button = if pinned {
-                interface
-                    .label("Выберите подписанный манифест из папки рядом с новым Campfire.exe.");
+                interface.label(
+                    "Выберите подписанный манифест из папки рядом с новой сборкой Campfire.",
+                );
                 "Выбрать пакет и перезапустить"
             } else {
                 interface

@@ -5,12 +5,22 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey:
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
 
+#[path = "linux/portal.rs"]
+mod portal;
+#[path = "linux/x11_talk.rs"]
+mod x11_talk;
+
 pub(crate) struct Registration {
     manager: Option<GlobalHotKeyManager>,
     native: [Option<HotKey>; ACTION_COUNT],
     active: [Option<Binding>; ACTION_COUNT],
     pressed: Cell<[bool; ACTION_COUNT]>,
     previous: Option<(Preferences, Option<TalkShortcut>)>,
+    context: egui::Context,
+    portal: Option<portal::Registration>,
+    portal_bound: [bool; portal::SLOT_COUNT],
+    portal_down: [bool; portal::SLOT_COUNT],
+    x11_talk: Option<x11_talk::Keyboard>,
     pub errors: Vec<String>,
 }
 
@@ -42,11 +52,20 @@ impl Registration {
             active: [None; ACTION_COUNT],
             pressed: Cell::default(),
             previous: None,
+            context: context.clone(),
+            portal: None,
+            portal_bound: [false; portal::SLOT_COUNT],
+            portal_down: [false; portal::SLOT_COUNT],
+            x11_talk: None,
             errors: Vec::new(),
         })
     }
 
     fn unregister(&mut self) {
+        self.portal = None;
+        self.portal_bound.fill(false);
+        self.portal_down.fill(false);
+        self.x11_talk = None;
         if let Some(manager) = &self.manager {
             for hotkey in self.native.iter_mut().filter_map(Option::take) {
                 let _ = manager.unregister(hotkey);
@@ -84,13 +103,63 @@ impl Registration {
                 }
             }
         }
+        if self.manager.is_some() {
+            if let Some(talk) = talk.filter(|talk| !matches!(talk.virtual_key, 0x05 | 0x06)) {
+                match x11_talk::Keyboard::new(talk) {
+                    Ok(keyboard) => self.x11_talk = Some(keyboard),
+                    Err(error) => {
+                        errors.push(format!("Глобальный Push-to-Talk недоступен: {error}"))
+                    }
+                }
+            }
+        } else {
+            match portal::Registration::start(active, talk, self.context.clone()) {
+                Ok(portal) => self.portal = portal,
+                Err(error) => errors.push(format!("Не удалось открыть портал сочетаний: {error}")),
+            }
+        }
         self.active = active;
         self.errors = errors;
         self.previous = Some((preferences.clone(), talk));
     }
 
-    pub fn actions(&self, context: &egui::Context) -> Vec<Action> {
+    pub fn global_talk_pressed(&self, shortcut: TalkShortcut) -> bool {
+        self.previous
+            .as_ref()
+            .is_some_and(|(_, talk)| *talk == Some(shortcut))
+            && (self
+                .x11_talk
+                .as_ref()
+                .is_some_and(x11_talk::Keyboard::pressed)
+                || (self.portal_bound[portal::TALK] && self.portal_down[portal::TALK]))
+    }
+
+    pub fn actions(&mut self, context: &egui::Context) -> Vec<Action> {
         let mut actions = Vec::new();
+        if let Some(portal) = &self.portal {
+            for event in portal.events.try_iter() {
+                match event {
+                    portal::Event::Bound(bound) => {
+                        self.portal_bound = bound;
+                        self.portal_down.fill(false);
+                    }
+                    portal::Event::Key { slot, down } => {
+                        if down
+                            && !self.portal_down[slot]
+                            && let Some(action) = Action::ALL.get(slot)
+                        {
+                            actions.push(*action);
+                        }
+                        self.portal_down[slot] = down;
+                    }
+                    portal::Event::Unavailable => {
+                        self.portal_bound.fill(false);
+                        self.portal_down.fill(false);
+                        self.errors.push("Портал глобальных сочетаний недоступен. Клавиши работают в окне Campfire.".into());
+                    }
+                }
+            }
+        }
         context.input_mut(|input| {
             input.events.retain(|event| {
                 let Some(index) = self.active.iter().position(|binding| {
@@ -99,6 +168,7 @@ impl Registration {
                     return true;
                 };
                 if self.manager.is_none()
+                    && !self.portal_bound[index]
                     && matches!(
                         event,
                         egui::Event::Key {

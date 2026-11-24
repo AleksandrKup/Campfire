@@ -11,6 +11,8 @@ mod source;
 pub(crate) use source::PreparedSource;
 #[cfg(target_os = "linux")]
 use source::run;
+#[cfg(target_os = "linux")]
+pub(crate) use source::{AudioApplication, audio_applications};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},

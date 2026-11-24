@@ -11,11 +11,11 @@ impl Campfire {
             interface.separator();
             let mut bypass_changed = interface
                 .add_enabled(
-                    cfg!(windows),
+                    vpn_bypass::SUPPORTED,
                     egui::Checkbox::new(&mut self.settings.bypass_vpn, "Обход VPN"),
                 )
                 .changed();
-            if self.settings.bypass_vpn && cfg!(windows) {
+            if self.settings.bypass_vpn && vpn_bypass::SUPPORTED {
                 let selected_name = self.settings.vpn_adapter.as_ref().map_or(
                     "Выберите физический адаптер",
                     |adapter| adapter.name.as_str(),
