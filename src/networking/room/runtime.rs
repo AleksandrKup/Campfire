@@ -203,6 +203,7 @@ impl DiscoveryConnector<'_> {
         failed_peer: Option<&str>,
     ) {
         let host = self.admission.invitation().host.id;
+        let host_id = host.to_string();
         let creator = self.endpoint.id() == host;
         let routes = match creator {
             true if self.recovering_creator => DialRoutes::Confirmed,
@@ -210,13 +211,14 @@ impl DiscoveryConnector<'_> {
                 if self.admission.own_permit().is_some()
                     || self.admission.invitation().validity.automatic_admission =>
             {
-                DialRoutes::Known
+                if peers.contains_key(&host_id) {
+                    DialRoutes::KnownWithReverseFallback
+                } else {
+                    DialRoutes::Known
+                }
             }
             _ => return,
         };
-        let host_id = host.to_string();
-        // Either member may be the only one with a reachable UDP port.
-        // Resolve duplicate links after the handshake.
         let candidates = directory.pending(
             routes,
             |key| {

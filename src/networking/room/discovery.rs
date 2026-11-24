@@ -13,6 +13,9 @@ const MAX_CACHED_ROUTES: usize = 512;
 const MAX_DISCOVERED_ROUTES: usize = 4096;
 const MAX_CACHE_BYTES: u64 = 512 * 1024;
 const MAX_ADDRESS_HINTS: usize = 8;
+// Allow the preferred direction to finish its 15-second QUIC transport
+// attempt before initiating the reverse direction.
+const REVERSE_DIAL_GRACE: Duration = Duration::from_secs(16);
 // Older profiles and peers can contain a longer list. Accept it while
 // limiting how many addresses are handed to a new connection attempt.
 const MAX_ACCEPTED_HINTS: usize = 32;
@@ -37,6 +40,7 @@ struct Attempt {
 pub(super) enum DialRoutes {
     Confirmed,
     Known,
+    KnownWithReverseFallback,
 }
 
 /// Addresses are hints, never admission credentials. Only successfully
@@ -48,6 +52,7 @@ pub(super) struct PeerDirectory {
     confirmed: BTreeMap<PublicKey, ConfirmedRoute>,
     advertised: BTreeMap<PublicKey, EndpointAddr>,
     attempts: BTreeMap<PublicKey, Attempt>,
+    reverse_dial_waits: BTreeMap<PublicKey, Instant>,
     dirty: bool,
     read_only: bool,
 }
@@ -69,6 +74,7 @@ impl PeerDirectory {
             confirmed: BTreeMap::new(),
             advertised: BTreeMap::new(),
             attempts: BTreeMap::new(),
+            reverse_dial_waits: BTreeMap::new(),
             dirty: false,
             read_only: false,
         };
@@ -121,6 +127,7 @@ impl PeerDirectory {
         // Backoff belongs to the previous network conditions. Routes remain
         // hints and must still pass the normal admission checks on reconnect.
         self.attempts.clear();
+        self.reverse_dial_waits.clear();
     }
 
     fn remember_authenticated(&mut self, address: EndpointAddr) {
@@ -155,6 +162,7 @@ impl PeerDirectory {
             return;
         }
         self.attempts.remove(&address.id);
+        self.reverse_dial_waits.remove(&address.id);
         self.advertised.remove(&address.id);
         if self.confirmed.get(&address.id).is_some_and(|route| {
             route.address == address && now.saturating_sub(route.confirmed_at) < 3600
@@ -217,7 +225,8 @@ impl PeerDirectory {
             .iter()
             .map(|(key, route)| (*key, route.address.clone()))
             .collect();
-        if matches!(source, DialRoutes::Known) {
+        let use_advertised = !matches!(source, DialRoutes::Confirmed);
+        if use_advertised {
             for (key, address) in &self.advertised {
                 let mut combined = address.clone();
                 if let Some(confirmed) = routes.remove(key) {
@@ -231,9 +240,18 @@ impl PeerDirectory {
                 routes.insert(*key, combined);
             }
         }
+        let prefer_higher_key = matches!(source, DialRoutes::KnownWithReverseFallback);
+        let own_id = self.own_id;
         let mut candidates: Vec<_> = routes
             .into_iter()
             .filter(|(key, _)| eligible(key))
+            .filter(|(key, _)| {
+                if !prefer_higher_key || own_id > *key {
+                    return true;
+                }
+                let waiting_since = self.reverse_dial_waits.entry(*key).or_insert(now);
+                now.saturating_duration_since(*waiting_since) >= REVERSE_DIAL_GRACE
+            })
             .filter(|(key, _)| {
                 self.attempts.get(key).is_none_or(|attempt| {
                     now.saturating_duration_since(attempt.last)
@@ -243,7 +261,7 @@ impl PeerDirectory {
             .collect();
         candidates.sort_by_key(|(key, _)| {
             (
-                matches!(source, DialRoutes::Known) && !self.advertised.contains_key(key),
+                use_advertised && !self.advertised.contains_key(key),
                 self.attempts.get(key).map(|attempt| attempt.last),
             )
         });
@@ -279,6 +297,8 @@ impl PeerDirectory {
         }
         self.dirty |= before != self.confirmed.len();
         self.attempts
+            .retain(|key, _| self.confirmed.contains_key(key) || self.advertised.contains_key(key));
+        self.reverse_dial_waits
             .retain(|key, _| self.confirmed.contains_key(key) || self.advertised.contains_key(key));
     }
 

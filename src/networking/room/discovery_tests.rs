@@ -276,7 +276,7 @@ fn lower_key_guest_can_dial_the_other_guest_while_both_see_the_creator() {
     let (_, lower_id) = ready(&lower);
     approve(&creator, &lower_id);
     for participant in [&creator, &higher, &lower] {
-        members(participant, 3);
+        super::admission_tests::members_with_timeout(participant, 3, Duration::from_secs(35));
     }
     message(&lower, &higher, "Lower guest reached the higher guest");
     message(&higher, &lower, "The direct link works in both directions");

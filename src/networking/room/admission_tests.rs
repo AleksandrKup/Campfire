@@ -31,7 +31,11 @@ pub(super) fn approve(host: &RoomHandle, key: &str) {
 }
 
 pub(super) fn members(handle: &RoomHandle, expected: usize) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    members_with_timeout(handle, expected, Duration::from_secs(15));
+}
+
+pub(super) fn members_with_timeout(handle: &RoomHandle, expected: usize, timeout: Duration) {
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         match handle.events.recv_timeout(Duration::from_millis(100)) {
             Ok(Event::Members(members)) if members.len() == expected => return,

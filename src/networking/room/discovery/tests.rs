@@ -46,6 +46,41 @@ fn route() -> EndpointAddr {
 }
 
 #[test]
+fn reverse_dial_waits_for_the_preferred_direction_without_resetting_on_new_rosters() {
+    let mut fixture = Fixture::new();
+    let mut keys = [fixture.own, SecretKey::generate().public()];
+    keys.sort();
+    fixture.own = keys[0];
+    let mut directory = fixture.directory();
+    let other = EndpointAddr::new(keys[1]).with_ip_addr(([127, 0, 0, 1], 43210).into());
+    let start = Instant::now();
+    directory.observe_roster([other.clone()]);
+    let mode = DialRoutes::KnownWithReverseFallback;
+    assert!(directory.pending_at(mode, |_| true, 1, start).is_empty());
+    directory.observe_roster([other.clone()]);
+    assert!(
+        directory
+            .pending_at(
+                mode,
+                |_| true,
+                1,
+                start + REVERSE_DIAL_GRACE - Duration::from_secs(1)
+            )
+            .is_empty()
+    );
+    assert_eq!(
+        directory.pending_at(mode, |_| true, 1, start + REVERSE_DIAL_GRACE),
+        vec![other]
+    );
+
+    fixture.own = keys[1];
+    let mut directory = fixture.directory();
+    let other = EndpointAddr::new(keys[0]).with_ip_addr(([127, 0, 0, 1], 43210).into());
+    directory.observe_roster([other.clone()]);
+    assert_eq!(directory.pending_at(mode, |_| true, 1, start), vec![other]);
+}
+
+#[test]
 fn a_selected_direct_path_fits_even_when_the_advertised_list_is_full() {
     let mut advertised = route();
     for port in 1..32 {
