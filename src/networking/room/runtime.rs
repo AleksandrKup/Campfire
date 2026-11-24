@@ -214,16 +214,15 @@ impl DiscoveryConnector<'_> {
             }
             _ => return,
         };
-        let own_id = self.endpoint.id().to_string();
         let host_id = host.to_string();
-        let recovering = !peers.contains_key(&host_id);
+        // Either member may be the only one with a reachable UDP port.
+        // Resolve duplicate links after the handshake.
         let candidates = directory.pending(
             routes,
             |key| {
                 let id = key.to_string();
                 id != host_id
                     && failed_peer != Some(id.as_str())
-                    && (recovering || own_id > id)
                     && !peers.contains_key(&id)
                     && !connecting.contains(&id)
                     && !rejected.contains(&id)
@@ -917,6 +916,11 @@ pub(super) async fn run_room_service(
                         false
                     };
                     let _ = completed.send(disconnected);
+                }
+                #[cfg(test)]
+                Some(Command::BlockFixtureDial { peer, completed }) => {
+                    connecting.block_fixture_dial_to(peer);
+                    let _ = completed.send(());
                 }
                 #[cfg(test)]
                 Some(Command::InspectFixtureConnections(reply)) => {
