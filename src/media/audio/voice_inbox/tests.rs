@@ -213,7 +213,7 @@ fn playback_preserves_voice_tones_without_audible_resampling_images() {
             let pcm: [i16; FRAME_SAMPLES] = std::array::from_fn(|index| {
                 let t =
                     (sequence * FRAME_SAMPLES + index) as f64 / f64::from(voice_codec::SAMPLE_RATE);
-                (5000.0 * ((TAU * 3000.0 * t).sin() + (TAU * 5000.0 * t).sin())) as i16
+                (5000.0 * ((TAU * 3000.0 * t).sin() + (TAU * 12000.0 * t).sin())) as i16
             });
             encoder
                 .encode(
@@ -268,7 +268,7 @@ fn playback_preserves_voice_tones_without_audible_resampling_images() {
             }
         }
         let stable = &rendered[rate as usize / 2..];
-        for original in [3000.0, 5000.0] {
+        for original in [3000.0, 12000.0] {
             let wanted = amplitude(stable, rate, original);
             let direct = amplitude(
                 &decoded[voice_codec::SAMPLE_RATE as usize / 2..],
@@ -276,7 +276,11 @@ fn playback_preserves_voice_tones_without_audible_resampling_images() {
                 original,
             );
             assert!(direct > 0.025, "Missing original tone at {original} Hz");
-            let image = amplitude(stable, rate, f64::from(voice_codec::SAMPLE_RATE) - original);
+            let image = if rate == voice_codec::SAMPLE_RATE {
+                0.0
+            } else {
+                amplitude(stable, rate, f64::from(voice_codec::SAMPLE_RATE) - original)
+            };
             let image_db = 20.0 * (image / wanted).log10();
             let level_db = 20.0 * (wanted / direct).log10();
             println!(
