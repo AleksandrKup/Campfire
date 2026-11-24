@@ -15,6 +15,7 @@ fn fixture() -> (VoiceInbox, Mixer, OutputMixer) {
         mixer: mixer.clone(),
         voice_inbox: inbox.clone(),
         pending_voice_batch: Default::default(),
+        pending_screen_batch: Default::default(),
         deafened: Arc::new(AtomicBool::new(false)),
         output_rate: VoiceOutputRate::new(voice_codec::SAMPLE_RATE),
         channels: 2,

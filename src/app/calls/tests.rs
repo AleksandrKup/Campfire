@@ -215,6 +215,84 @@ fn voice_reaches_native_output_while_the_interface_is_not_polled() -> Result<()>
     })
 }
 
+#[test]
+#[ignore = "Requires native Windows output; synthetic silent stream packets, no capture"]
+fn screen_audio_reaches_native_output_while_the_interface_is_not_polled() -> Result<()> {
+    run_voice_fixture(|app, context| {
+        use crate::networking::room::{self, Event};
+        use std::time::{Duration, Instant};
+
+        let directory = app
+            .paths
+            .settings
+            .join(format!("background-screen-{}", room::random_id()));
+        std::fs::create_dir_all(&directory)?;
+        let source = room::start_automatically_approved_fixture(
+            directory,
+            "Synthetic screen audio source".into(),
+            None,
+            true,
+        );
+        let result = (|| -> Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let (invite, source_id) = loop {
+                ensure!(Instant::now() < deadline, "Source did not start");
+                if let Ok(Event::Ready { invite, own_id }) =
+                    source.events.recv_timeout(Duration::from_millis(20))
+                {
+                    break (invite, own_id);
+                }
+            };
+            app.connect(Some(invite), None);
+            while app.room.members.len() != 2 {
+                ensure!(Instant::now() < deadline, "Two peers did not converge");
+                app.poll_events(context);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            app.watch_stream(source_id.clone())?;
+            std::thread::sleep(Duration::from_millis(150));
+            // Only the network receiver and the native audio callback run here.
+            for start in (0..96_u64).step_by(4) {
+                for sequence in [start, start + 2, start + 1, start + 3] {
+                    if sequence == 65 {
+                        continue;
+                    }
+                    let mut packet = vec![0; 980];
+                    packet[..4].copy_from_slice(b"CFA2");
+                    packet[4..12].copy_from_slice(&1_u64.to_be_bytes());
+                    packet[12..20].copy_from_slice(&sequence.to_be_bytes());
+                    source.system_audio.blocking_send(packet.into())?;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let audio = app.call.audio.as_ref().unwrap();
+            let played = audio
+                .screen_audio_playhead(&source_id)
+                .context("No screen audio played")?;
+            ensure!(played >= 72, "Screen audio stopped at frame {played}");
+            app.remove_view(&source_id);
+            ensure!(
+                app.call
+                    .audio
+                    .as_ref()
+                    .unwrap()
+                    .screen_audio_playhead(&source_id)
+                    .is_none()
+            );
+            println!(
+                "Screen audio played through frame {played} over QUIC without interface polling"
+            );
+            Ok(())
+        })();
+        app.end_call();
+        if let Some(handle) = app.room.handle.take() {
+            handle.stop_and_wait()?;
+        }
+        source.stop_and_wait()?;
+        result
+    })
+}
+
 fn run_voice_fixture(check: fn(&mut Campfire, &egui::Context) -> Result<()>) -> Result<()> {
     crate::validate_ui_fixture_directory()?;
     let paths = DataPaths::initialize()?;

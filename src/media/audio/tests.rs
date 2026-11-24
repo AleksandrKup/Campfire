@@ -35,7 +35,6 @@ fn changing_voice_channels_clears_old_voice_but_keeps_screen_audio_notifications
                 gain: 0.4,
                 samples: [[1.0; 2]].into(),
                 session: Some(3),
-                sequence: Some(10),
                 ..Default::default()
             },
         ),
@@ -54,7 +53,6 @@ fn changing_voice_channels_clears_old_voice_but_keeps_screen_audio_notifications
     assert_eq!(channels["friend"].gain, 2.0);
     assert_eq!(channels["screen:friend"].samples.front(), Some(&[1.0; 2]));
     assert_eq!(channels["screen:friend"].session, Some(3));
-    assert_eq!(channels["screen:friend"].sequence, Some(10));
     assert_eq!(channels["screen:friend"].gain, 0.4);
     assert_eq!(channels["__activity"].samples.front(), Some(&[0.01; 2]));
 }
@@ -84,6 +82,7 @@ fn notification_mute_preserves_voice_and_screen_output() {
         mixer: mixer.clone(),
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
+        pending_screen_batch: Default::default(),
         deafened: Arc::new(AtomicBool::new(false)),
         output_rate: VoiceOutputRate::new(VOICE_SAMPLE_RATE),
         channels: 2,
@@ -142,6 +141,7 @@ fn output_mixer_drains_voice_buffer_in_order_and_mute_clears_it() {
         mixer: mixer.clone(),
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
+        pending_screen_batch: Default::default(),
         deafened: Arc::new(AtomicBool::new(false)),
         output_rate: VoiceOutputRate::new(VOICE_SAMPLE_RATE),
         channels: 2,
@@ -172,23 +172,6 @@ fn output_mixer_drains_voice_buffer_in_order_and_mute_clears_it() {
 }
 
 #[test]
-fn late_screen_audio_preserves_the_new_sessions_buffer_and_sequence() {
-    let mut channel = PlaybackChannel::default();
-    channel.set_gain(0.4);
-    let old_frame = [0, 32, 0, 32].repeat(240);
-    let new_frame = [0, 64, 0, 64].repeat(240);
-    channel.enqueue_screen_audio(9, 50, &old_frame);
-    channel.enqueue_screen_audio(3, 0, &new_frame);
-    channel.enqueue_screen_audio(9, 51, &old_frame);
-    channel.enqueue_screen_audio(3, 1, &new_frame);
-    assert_eq!(channel.session, Some(3));
-    assert_eq!(channel.sequence, Some(1));
-    assert_eq!(channel.gain, 0.4);
-    assert_eq!(channel.samples.len(), 480);
-    assert!(channel.samples.iter().all(|sample| *sample == [0.5; 2]));
-}
-
-#[test]
 fn a_device_switch_rejects_late_packets_from_retired_voice_sessions() {
     let mut playback = PlaybackChannel::default();
     assert!(playback.accepts_session(9));
@@ -196,6 +179,125 @@ fn a_device_switch_rejects_late_packets_from_retired_voice_sessions() {
     assert!(!playback.accepts_session(9));
     assert!(playback.accepts_session(3));
     assert_eq!(playback.session, Some(3));
+}
+
+fn screen_audio_datagram(session: u64, sequence: u64, sample: i16) -> bytes::Bytes {
+    let mut packet = Vec::with_capacity(980);
+    packet.extend_from_slice(b"CFA2");
+    packet.extend_from_slice(&session.to_be_bytes());
+    packet.extend_from_slice(&sequence.to_be_bytes());
+    for _ in 0..super::screen_audio::FRAME_SAMPLES {
+        packet.extend_from_slice(&sample.to_le_bytes());
+        packet.extend_from_slice(&(-sample).to_le_bytes());
+    }
+    packet.into()
+}
+
+#[test]
+fn screen_audio_masks_short_loss_and_reorders_packets_without_interface_polling() {
+    use super::{playback::ScreenPlayback, screen_audio};
+
+    let deafened = Arc::new(AtomicBool::new(false));
+    let input = Arc::new(screen_audio::ScreenAudioInput::new(deafened.clone()));
+    let mixer = Arc::new(Mutex::new(HashMap::from([(
+        "screen:friend".into(),
+        PlaybackChannel {
+            rate: screen_audio::SAMPLE_RATE,
+            screen_playback: Some(ScreenPlayback {
+                input: input.clone(),
+                buffer: Default::default(),
+            }),
+            ..Default::default()
+        },
+    )])));
+    let mut output = OutputMixer {
+        limiter: Default::default(),
+        enabled: Arc::new(AtomicBool::new(true)),
+        mixer: mixer.clone(),
+        voice_inbox: Default::default(),
+        pending_voice_batch: Default::default(),
+        pending_screen_batch: Default::default(),
+        deafened,
+        output_rate: VoiceOutputRate::new(screen_audio::SAMPLE_RATE),
+        channels: 2,
+        echo_render: None,
+    };
+    let mut frame = [0.0; screen_audio::FRAME_SAMPLES * 2];
+    let old_sample = 8192;
+    let new_sample = 16_384;
+    for sequence in 0..7 {
+        input.submit(screen_audio_datagram(1, sequence, new_sample));
+    }
+    output.render_output(&mut frame, 0, |sample| sample);
+    assert_eq!(frame, [0.0; screen_audio::FRAME_SAMPLES * 2]);
+    input.submit(screen_audio_datagram(1, 7, new_sample));
+    for played in 0..32 {
+        let incoming = played + 8;
+        if played == 4 {
+            for sequence in [11, 9, 8, 10, 8] {
+                input.submit(screen_audio_datagram(1, sequence, new_sample));
+            }
+        }
+        if !matches!(incoming, 8..=11 | 16 | 17) {
+            input.submit(screen_audio_datagram(1, incoming, new_sample));
+        }
+        output.render_output(&mut frame, 0, |sample| sample);
+        assert!(
+            frame
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|[left, right]| { *left > 0.16 && *right < -0.16 }),
+            "audible gap in frame {played}"
+        );
+        if played < 16 {
+            assert_eq!(frame[0], 0.5, "unexpected gap or duplicate before loss");
+        }
+    }
+
+    for sequence in 0..8 {
+        input.submit(screen_audio_datagram(2, sequence, old_sample));
+    }
+    input.submit(screen_audio_datagram(1, 60, new_sample));
+    output.render_output(&mut frame, 0, |sample| sample);
+    assert_eq!(frame[0], 0.25);
+    assert_eq!(mixer.lock().unwrap()["screen:friend"].session, Some(2));
+
+    let change_gain = |gain| {
+        mixer
+            .lock()
+            .unwrap()
+            .get_mut("screen:friend")
+            .unwrap()
+            .set_gain(gain)
+    };
+    change_gain(0.0);
+    for sequence in 8..16 {
+        input.submit(screen_audio_datagram(2, sequence, new_sample));
+    }
+    change_gain(0.5);
+    output.render_output(&mut frame, 0, |sample| sample);
+    assert_eq!(frame[0], 0.0);
+    for sequence in 16..24 {
+        input.submit(screen_audio_datagram(2, sequence, new_sample));
+    }
+    output.render_output(&mut frame, 0, |sample| sample);
+    assert_eq!(frame[0], 0.25);
+
+    // After a long stall only the latest 120 ms may be played.
+    for sequence in 24..80 {
+        input.submit(screen_audio_datagram(
+            2,
+            sequence,
+            if sequence < 56 {
+                old_sample
+            } else {
+                new_sample
+            },
+        ));
+    }
+    output.render_output(&mut frame, 0, |sample| sample);
+    assert_eq!(frame[0], 0.25);
 }
 #[test]
 #[ignore = "Opt-in local hardware switching; microphone packets stay in memory, no network"]
@@ -302,6 +404,7 @@ fn friends_can_be_amplified_independently_and_muted_immediately() {
         mixer: mixer.clone(),
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
+        pending_screen_batch: Default::default(),
         deafened: Arc::new(AtomicBool::new(false)),
         output_rate: VoiceOutputRate::new(VOICE_SAMPLE_RATE),
         channels: 2,
@@ -431,6 +534,7 @@ fn stream_volume_is_independent_of_voice() {
         mixer: mixer.clone(),
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
+        pending_screen_batch: Default::default(),
         deafened: deafened.clone(),
         output_rate: VoiceOutputRate::new(VOICE_SAMPLE_RATE),
         channels: 2,
@@ -473,6 +577,7 @@ fn a_loud_friend_at_two_hundred_percent_is_limited_after_mixing() {
         mixer,
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
+        pending_screen_batch: Default::default(),
         deafened: Arc::new(AtomicBool::new(false)),
         output_rate: VoiceOutputRate::new(rate),
         channels: 2,

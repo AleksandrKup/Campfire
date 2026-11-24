@@ -15,6 +15,8 @@ mod echo;
 mod limiter;
 mod packet_sender;
 mod playback;
+mod screen_audio;
+pub(crate) use screen_audio::ScreenAudioInput;
 #[cfg(all(test, windows))]
 mod resource_soak;
 mod voice_inbox;

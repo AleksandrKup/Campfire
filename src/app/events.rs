@@ -57,16 +57,6 @@ impl Campfire {
                 self.status = error;
             }
         }
-        if let Some(handle) = &self.room.handle {
-            while let Ok((id, packet)) = handle.system_audio_events.try_recv() {
-                if self.players.contains_key(&id)
-                    && id != self.room.own_id
-                    && let Some(audio) = &self.call.audio
-                {
-                    audio.receive_system(&id, &packet);
-                }
-            }
-        }
         for (id, player) in &self.players {
             let (frame, next) = player.take_due(Instant::now());
             if let Some(frame) = frame {

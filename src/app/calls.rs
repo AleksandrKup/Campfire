@@ -118,6 +118,9 @@ impl Campfire {
             )?);
         }
         if let Some(audio) = &self.call.audio {
+            audio
+                .deafened
+                .store(self.call.deafened, std::sync::atomic::Ordering::Relaxed);
             audio.microphone_gain(self.settings.microphone_gain_percent);
             audio.set_echo_cancellation(self.settings.echo_cancellation);
             audio.set_capture_effects(self.capture_effects());
@@ -160,12 +163,6 @@ impl Campfire {
             .handle
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?;
-        self.call
-            .audio
-            .as_ref()
-            .unwrap()
-            .deafened
-            .store(self.call.deafened, std::sync::atomic::Ordering::Relaxed);
         self.call
             .audio
             .as_mut()

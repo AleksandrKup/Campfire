@@ -285,7 +285,6 @@ pub(super) async fn run_room_service(
         audio_events,
         voice_route,
         mut system_audio,
-        system_audio_events,
         mut screen,
         screen_events,
         uploads,
@@ -1147,13 +1146,13 @@ pub(super) async fn run_room_service(
                     let audio_id = id.clone();
                     let peer_gate = voice_gates.insert(id.clone(), member.presence.voice_route());
                     let receiver_route = voice_route.clone();
-                    let system_audio_sender = system_audio_events.clone();
+                    let incoming_screen_audio = screen_events.clone();
                     tokio::spawn(async move {
                         while let Ok(packet) = audio_connection.read_datagram().await {
                             if let Some(received) = voice::ReceivedVoice::parse(&audio_id, packet.clone(), &peer_gate, receiver_route.current()) {
                                 audio_sender.send(received);
-                            } else if packet.len() == 980 && &packet[..4] == b"CFA2" {
-                                let _ = system_audio_sender.try_send((audio_id.clone(), packet));
+                            } else if crate::media::audio::ScreenAudioInput::is_packet(&packet) {
+                                incoming_screen_audio.deliver_audio(&audio_id, packet);
                             }
                         }
                     });
