@@ -3,6 +3,8 @@ name: Release
 on:
   push:
     tags: ['v*']
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -16,26 +18,32 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       revision: ${{ steps.tag.outputs.revision }}
+      version_tag: ${{ steps.tag.outputs.version_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify the tag matches Campfire's version on main
+      - name: Read candidate version and verify release tags
         id: tag
         shell: bash
         run: |
           set -euo pipefail
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "Expected release tag v$version, got $GITHUB_REF_NAME" >&2
-            exit 1
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          revision=$(git rev-parse HEAD)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+              echo "Expected release tag v$version, got $GITHUB_REF_NAME" >&2
+              exit 1
+            fi
+            git merge-base --is-ancestor "$revision" refs/remotes/origin/main
           fi
-          revision=$(git rev-parse "${GITHUB_REF}^{commit}")
-          git merge-base --is-ancestor "$revision" refs/remotes/origin/main
           printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+          printf 'version_tag=v%s\n' "$version" >> "$GITHUB_OUTPUT"
 
   windows:
+    if: github.event_name == 'push'
     needs: validate-tag
     uses: ./.github/workflows/windows.yml
 
@@ -60,6 +68,7 @@ jobs:
       RELEASE_PLATFORM: ${{ matrix.platform }}
       RELEASE_BASE: ${{ matrix.image }}
       RELEASE_REVISION: ${{ needs.validate-tag.outputs.revision }}
+      RELEASE_VERSION_TAG: ${{ needs.validate-tag.outputs.version_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,7 +102,7 @@ jobs:
                   networking::vpn_bypass::unavailable_physical_adapter_blocks_direct_quic
               fi
               bash tools/linux-release/package.sh "$@"
-            ' -- "$GITHUB_REF_NAME" "$RELEASE_REVISION" /packages
+            ' -- "$RELEASE_VERSION_TAG" "$RELEASE_REVISION" /packages
       - name: Install and verify the Ubuntu package
         if: matrix.platform == 'ubuntu-24.04'
         shell: bash
@@ -112,7 +121,7 @@ jobs:
               chown nobody:nogroup "$profile"
               runuser -u nobody -- env HOME="$profile" XDG_DATA_HOME="$profile/data dir" campfire --build-info
               cmp "$profile/data dir/campfire/Campfire" /usr/lib/campfire/Campfire
-            ' -- "$GITHUB_REF_NAME"
+            ' -- "$RELEASE_VERSION_TAG"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: Campfire-linux-${{ matrix.platform }}-x64-${{ needs.validate-tag.outputs.revision }}
@@ -122,6 +131,7 @@ jobs:
           compression-level: 0
 
   publish-release:
+    if: github.event_name == 'push'
     needs: [validate-tag, windows, linux]
     runs-on: ubuntu-24.04
     permissions:
