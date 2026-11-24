@@ -350,7 +350,7 @@ impl Campfire {
                 }
                 Event::Status(status) => self.status = status,
                 Event::FileSaved { id, path } => {
-                    self.chat.attachments.downloaded(&id);
+                    self.chat.attachments.invalidate_preview(&id);
                     self.chat.file_verifications.remove(&id);
                     self.chat.downloaded.insert(id, path);
                     self.status = "Файл скачан".into();

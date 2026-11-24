@@ -330,6 +330,7 @@ enum InternalRoomEvent {
     },
     PreparedFiles {
         attachments: Vec<crate::networking::files::Attachment>,
+        image_previews: crate::chat::image_previews::ImagePreviews,
         channel: crate::chat::channels::TextChannel,
         text: String,
     },

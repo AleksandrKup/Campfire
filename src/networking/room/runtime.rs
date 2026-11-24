@@ -617,6 +617,7 @@ pub(super) async fn run_room_service(
                     }
                     let message = ChatMessage {
                         attachments: Vec::new(),
+                        image_previews: Default::default(),
                         channel,
                         revision: None,
                         id: random_id(),
@@ -673,9 +674,15 @@ pub(super) async fn run_room_service(
                     let sender = internal.clone();
                     let events = events.clone();
                     tokio::spawn(async move {
-                        match crate::networking::files::prepare_batch(paths, clipboard_images, root, registry).await {
+                        match crate::networking::files::prepare_batch(paths, clipboard_images, root.clone(), registry).await {
                             Ok(attachments) => {
-                                let _ = sender.send(InternalRoomEvent::PreparedFiles { attachments, channel, text }).await;
+                                let preview_attachments = attachments.clone();
+                                let image_previews = tokio::task::spawn_blocking(move || {
+                                    crate::chat::image_previews::prepare(&root, &preview_attachments)
+                                })
+                                .await
+                                .unwrap_or_default();
+                                let _ = sender.send(InternalRoomEvent::PreparedFiles { attachments, image_previews, channel, text }).await;
                             }
                             Err(error) => {
                                 let _ = events.send(Event::Status(format!("Файлы не отправлены: {error:#}")));
@@ -1196,6 +1203,12 @@ pub(super) async fn run_room_service(
                         if message.media.as_ref().is_some_and(|media| !media.has_valid_metadata()) {
                             message.media = None;
                         }
+                        message.image_previews.retain(|attachment_id, _| {
+                            message.attachment.iter().chain(&message.attachments).any(|attachment| {
+                                attachment.id == *attachment_id
+                                    && crate::media::image_preview::is_supported_name(&attachment.name)
+                            })
+                        });
                         message.reply_to = message
                             .reply_to
                             .filter(|reference| !reference.points_to(&id, &message.id));
@@ -1204,7 +1217,7 @@ pub(super) async fn run_room_service(
                         let _ = events.send(Event::Message(message));
                     }
                 }
-                InternalRoomEvent::PreparedFiles { attachments, channel, text } => {
+                InternalRoomEvent::PreparedFiles { attachments, image_previews, channel, text } => {
                     let message = ChatMessage {
                         channel,
                         revision: None,
@@ -1215,6 +1228,7 @@ pub(super) async fn run_room_service(
                         timestamp: timestamp(),
                         attachment: None,
                         attachments,
+                        image_previews,
                         media: None,
                         reply_to: None,
                     };

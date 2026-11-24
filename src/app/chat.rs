@@ -30,6 +30,7 @@ pub(super) struct ChatState {
     pub(super) media_picker: crate::ui::chat::media::ChatMediaPicker,
     pub(super) history_search: crate::ui::chat::search::ChatSearch,
     pub(super) attachments: crate::ui::chat::attachments::RoomAttachments,
+    pub(super) video_previews: crate::ui::chat::video_links::VideoPreviews,
     pub(super) pinned_messages_open: bool,
     pub(super) shared_pins_selected: bool,
     pub(super) message_scroll_target: Option<crate::chat::MessageKey>,
@@ -120,6 +121,7 @@ impl ChatState {
             media_picker: crate::ui::chat::media::ChatMediaPicker::new(media_directory),
             history_search: crate::ui::chat::search::ChatSearch::default(),
             attachments: crate::ui::chat::attachments::RoomAttachments::default(),
+            video_previews: Default::default(),
             pinned_messages_open: false,
             shared_pins_selected: true,
             message_scroll_target: None,
@@ -205,6 +207,8 @@ impl Campfire {
     }
 
     pub(super) fn draw_chat(&mut self, interface: &mut egui::Ui) {
+        self.chat.attachments.poll_previews(interface.ctx());
+        self.chat.video_previews.poll(interface.ctx());
         let talk = self.active_talk_shortcut();
         self.reveal_pending_message_channel();
         let channel = self.chat.channel;
@@ -409,6 +413,7 @@ impl Campfire {
                                 &mention_names,
                                 |interface| self.room.avatars.show(interface, &message.name, &message.author, 36.0, false),
                                 |interface| {
+                                    self.chat.video_previews.show(interface, &message.text);
                                     if let Some(media) = &message.media {
                                         self.chat.media_picker.show_message(interface, &crate::chat::MessageKey::from(message), media);
                                     }
@@ -418,6 +423,7 @@ impl Campfire {
                                             .corner_radius(10)
                                             .inner_margin(12)
                                             .show(interface, |interface| {
+                                                self.chat.attachments.show_preview(interface, &self.paths.files, file, message, &self.room.own_id);
                                                 interface
                                                     .label(RichText::new(&file.name).color(accent_color()));
                                                 let size = if file.size < 1024 {

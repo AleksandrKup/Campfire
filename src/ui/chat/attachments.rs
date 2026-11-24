@@ -1,14 +1,15 @@
-use super::media::ChatMediaPicker;
+use super::{
+    media::ChatMediaPicker,
+    preview_cache::{self, TextureCache},
+};
 use crate::{
     networking::{files, room::ChatMessage},
     ui::{controls, message_time, theme},
 };
 use eframe::egui::{self, RichText};
-use std::{collections::VecDeque, path::Path, sync::mpsc};
+use std::path::Path;
 
 const PAGE_SIZE: usize = 20;
-const CACHE_SIZE: usize = 24;
-const MAX_WORKERS: usize = 2;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Filter {
@@ -38,135 +39,90 @@ impl Filter {
 }
 
 fn is_image(attachment: &files::Attachment) -> bool {
-    Path::new(&attachment.name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ["png", "jpg", "jpeg"]
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-        })
+    crate::media::image_preview::is_supported_name(&attachment.name)
 }
 
 #[derive(Clone, PartialEq, Eq)]
 struct PreviewKey {
     attachment: files::Attachment,
     outgoing: bool,
+    embedded: Option<String>,
 }
-struct PendingPreview {
-    key: PreviewKey,
-    result: mpsc::Receiver<Option<image::RgbaImage>>,
-    discard: bool,
-}
-#[derive(Default)]
-struct Previews {
-    ready: VecDeque<(PreviewKey, Option<egui::TextureHandle>)>,
-    pending: Vec<PendingPreview>,
-}
-impl Previews {
-    fn invalidate(&mut self, attachment_id: Option<&str>) {
-        self.ready
-            .retain(|(key, _)| attachment_id.is_some_and(|id| id != key.attachment.id));
-        for job in &mut self.pending {
-            if attachment_id.is_none_or(|id| id == job.key.attachment.id) {
-                job.discard = true;
-            }
-        }
-    }
-    fn poll(&mut self, context: &egui::Context) {
-        let mut index = 0;
-        while index < self.pending.len() {
-            let result = match self.pending[index].result.try_recv() {
-                Ok(result) => result,
-                Err(mpsc::TryRecvError::Empty) => {
-                    index += 1;
-                    continue;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => None,
-            };
-            let job = self.pending.swap_remove(index);
-            if job.discard {
-                continue;
-            }
-            let texture = result.map(|image| {
-                let pixels = egui::ColorImage::from_rgba_unmultiplied(
-                    [image.width() as usize, image.height() as usize],
-                    image.as_raw(),
-                );
-                context.load_texture("attachment-preview", pixels, egui::TextureOptions::LINEAR)
-            });
-            self.ready.push_back((job.key, texture));
-            if self.ready.len() > CACHE_SIZE {
-                self.ready.pop_front();
-            }
-        }
-    }
-    fn show(
-        &mut self,
-        interface: &mut egui::Ui,
-        root: &Path,
-        attachment: &files::Attachment,
-        outgoing: bool,
-    ) {
-        let key = PreviewKey {
-            attachment: attachment.clone(),
-            outgoing,
-        };
-        if let Some(index) = self.ready.iter().position(|(cached, _)| cached == &key) {
-            let entry = self.ready.remove(index).unwrap();
-            if let Some(texture) = &entry.1 {
-                interface.add(egui::Image::new(texture).max_size(egui::vec2(256.0, 160.0)));
-            } else {
-                interface.small("Предпросмотр недоступен. Скачайте файл в чате и обновите список.");
-            }
-            self.ready.push_back(entry);
-            return;
-        }
-        if self.pending.len() < MAX_WORKERS && !self.pending.iter().any(|job| job.key == key) {
-            let (sender, receiver) = mpsc::channel();
-            let directory = root.to_path_buf();
-            let expected = attachment.clone();
-            let repaint = interface.ctx().clone();
-            let _ = std::thread::Builder::new()
-                .name("campfire-image-preview".into())
-                .spawn(move || {
-                    let path = if outgoing {
-                        files::existing_outgoing(&directory, &expected)
-                    } else {
-                        files::existing_download(&directory, &expected)
-                    };
-                    let image = path.and_then(|path| {
-                        crate::media::image_preview::load(&path, expected.size, &expected.sha256)
-                    });
-                    let _ = sender.send(image);
-                    repaint.request_repaint();
-                });
-            self.pending.push(PendingPreview {
-                key,
-                result: receiver,
-                discard: false,
-            });
-        }
-        interface.horizontal(|interface| {
-            interface.spinner();
-            interface.small("Готовим предпросмотр…");
-        });
-    }
-}
-
 #[derive(Default)]
 pub struct RoomAttachments {
     open: bool,
     query: String,
     filter: Filter,
     page: usize,
-    previews: Previews,
+    previews: TextureCache<PreviewKey>,
     matches: Vec<usize>,
     cached_query: String,
     cached_filter: Filter,
     cached_length: usize,
 }
 impl RoomAttachments {
+    pub(crate) fn poll_previews(&mut self, context: &egui::Context) {
+        self.previews.poll(context);
+    }
+
+    pub(crate) fn show_preview(
+        &mut self,
+        interface: &mut egui::Ui,
+        root: &Path,
+        attachment: &files::Attachment,
+        message: &ChatMessage,
+        own_id: &str,
+    ) {
+        if !is_image(attachment) {
+            return;
+        }
+        let embedded = message.image_previews.get(&attachment.id);
+        let outgoing = message.author == own_id;
+        if let Some(cached) = self.previews.get_matching(|key| {
+            &key.attachment == attachment
+                && key.outgoing == outgoing
+                && key.embedded.as_ref() == embedded
+        }) {
+            if let Some(texture) = cached {
+                preview_cache::show_image(interface, texture);
+            }
+            return;
+        }
+        let next_row =
+            egui::Rect::from_min_size(interface.next_widget_position(), egui::vec2(1.0, 24.0));
+        if !interface.is_rect_visible(next_row) {
+            return;
+        }
+        let key = PreviewKey {
+            attachment: attachment.clone(),
+            outgoing,
+            embedded: embedded.cloned(),
+        };
+        let source = key.clone();
+        let directory = root.to_path_buf();
+        self.previews.request(interface.ctx(), key, move || {
+            let attachment = &source.attachment;
+            let local_copy = if outgoing {
+                files::existing_outgoing(&directory, attachment)
+            } else {
+                files::existing_download(&directory, attachment)
+            };
+            local_copy
+                .and_then(|path| {
+                    crate::media::image_preview::load(&path, attachment.size, &attachment.sha256)
+                })
+                .or_else(|| {
+                    source
+                        .embedded
+                        .as_deref()
+                        .and_then(crate::chat::image_previews::decode)
+                })
+        });
+        if embedded.is_some() {
+            interface.spinner();
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -180,10 +136,11 @@ impl RoomAttachments {
         self.page = 0;
         self.matches.clear();
         self.cached_length = usize::MAX;
-        self.previews.invalidate(None);
+        self.previews.invalidate(|_| true);
     }
-    pub fn downloaded(&mut self, attachment_id: &str) {
-        self.previews.invalidate(Some(attachment_id));
+    pub fn invalidate_preview(&mut self, attachment_id: &str) {
+        self.previews
+            .invalidate(|key| key.attachment.id == attachment_id);
     }
     pub fn invalidate_messages(&mut self) {
         self.cached_length = usize::MAX;
@@ -199,7 +156,7 @@ impl RoomAttachments {
         if !self.open {
             return None;
         }
-        self.previews.poll(context);
+        self.poll_previews(context);
         let mut chosen = None;
         let width = (context.content_rect().width() - 80.0).clamp(320.0, 740.0);
         let modal = crate::ui::dialog::modal(egui::Id::new("room_attachments"))
@@ -219,7 +176,7 @@ impl RoomAttachments {
                         self.page = 0;
                     }
                     if interface.button("Обновить").clicked() {
-                        self.previews.invalidate(None);
+                        self.previews.invalidate(|_| true);
                     }
                 });
                 interface.horizontal_wrapped(|interface| {
@@ -256,7 +213,10 @@ impl RoomAttachments {
                         if self.matches.is_empty() {
                             interface.label("Вложений по этому запросу пока нет");
                         }
-                        for &index in self.matches.iter().skip(self.page * PAGE_SIZE).take(PAGE_SIZE) {
+                        let start = self.page * PAGE_SIZE;
+                        let end = (start + PAGE_SIZE).min(self.matches.len());
+                        for position in start..end {
+                            let index = self.matches[position];
                             let message = &messages[index];
                             egui::Frame::new()
                                 .fill(theme::surface_color())
@@ -283,11 +243,11 @@ impl RoomAttachments {
                                         attachment.size,
                                     ));
                                     if is_image(attachment) && self.filter != Filter::Files {
-                                        self.previews.show(
+                                        self.show_preview(
                                             interface,
                                             files_directory,
                                             attachment,
-                                            message.author == own_id,
+                                            message, own_id,
                                         );
                                     }
                                 }
@@ -321,9 +281,6 @@ impl RoomAttachments {
             });
         if modal.inner || modal.should_close() || chosen.is_some() {
             self.open = false;
-        }
-        if !self.previews.pending.is_empty() {
-            context.request_repaint_after(std::time::Duration::from_millis(100));
         }
         chosen
     }
@@ -362,46 +319,6 @@ fn matching(messages: &[ChatMessage], filter: Filter, query: &str) -> Vec<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_preview_started_before_download_cannot_hide_the_downloaded_image() {
-        let key = PreviewKey {
-            attachment: files::Attachment {
-                id: "image".into(),
-                name: "photo.png".into(),
-                size: 1,
-                sha256: "0".repeat(64),
-            },
-            outgoing: false,
-        };
-        let (stale_sender, stale_receiver) = mpsc::channel();
-        let mut cache = Previews::default();
-        cache.pending.push(PendingPreview {
-            key: key.clone(),
-            result: stale_receiver,
-            discard: false,
-        });
-        cache.invalidate(Some("image"));
-        stale_sender.send(None).unwrap();
-        let context = egui::Context::default();
-        cache.poll(&context);
-        assert!(cache.ready.is_empty());
-        assert!(cache.pending.is_empty());
-        let (fresh_sender, fresh_receiver) = mpsc::channel();
-        cache.pending.push(PendingPreview {
-            key,
-            result: fresh_receiver,
-            discard: false,
-        });
-        fresh_sender
-            .send(Some(image::RgbaImage::new(2, 1)))
-            .unwrap();
-        cache.poll(&context);
-        assert_eq!(
-            cache.ready.front().unwrap().1.as_ref().unwrap().size(),
-            [2, 1]
-        );
-    }
 
     #[test]
     fn gallery_filters_current_history_and_keeps_newest_first() {

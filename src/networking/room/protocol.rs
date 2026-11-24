@@ -270,6 +270,12 @@ pub struct ChatMessage {
         deserialize_with = "crate::chat::attachments::read_attachments"
     )]
     pub attachments: Vec<crate::networking::files::Attachment>,
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "crate::chat::image_previews::read"
+    )]
+    pub(crate) image_previews: crate::chat::image_previews::ImagePreviews,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<crate::chat::media::ChatMedia>,
     #[serde(

@@ -316,6 +316,7 @@ mod tests {
             for index in 0..65 {
                 let message = ChatMessage {
                     attachments: Vec::new(),
+                    image_previews: Default::default(),
                     channel: crate::chat::channels::TextChannel::General,
                     revision: None,
                     id: format!("message-{index}"),
