@@ -199,6 +199,7 @@ impl DiscoveryConnector<'_> {
         peers: &ConnectedPeers,
         connecting: &mut PendingConnections,
         rejected: &HashSet<String>,
+        failed_peer: Option<&str>,
     ) {
         let host = self.admission.invitation().host.id;
         let creator = self.endpoint.id() == host;
@@ -220,6 +221,7 @@ impl DiscoveryConnector<'_> {
             |key| {
                 let id = key.to_string();
                 id != host_id
+                    && failed_peer != Some(id.as_str())
                     && (recovering || own_id > id)
                     && !peers.contains_key(&id)
                     && !connecting.contains(&id)
@@ -431,7 +433,7 @@ pub(super) async fn run_room_service(
         admission: &admission,
         recovering_creator,
     }
-    .connect_missing(&mut directory, &peers, &mut connecting, &rejected);
+    .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
     let mapping_enabled = super::uses_router_mapping(mode);
     if mapping_enabled {
         let _ = events.send(Event::RouterMapping(super::PortMappingStatus::Pending));
@@ -1090,9 +1092,12 @@ pub(super) async fn run_room_service(
                         continue;
                     }
                     // Queue bootstrap routes before snapshots can fill this new control queue.
-                    let mut initial_roster = room_members(&own, &peers);
-                    initial_roster.retain(|entry| entry.address.id != member.address.id);
-                    initial_roster.push(member.clone());
+                    let initial_roster = super::connections::discovery_roster(
+                        std::iter::once(&own)
+                            .chain(peers.values().map(|(entry, _, _)| entry))
+                            .filter(|entry| entry.address.id != member.address.id)
+                            .chain(std::iter::once(&member)),
+                    );
                     if sender.try_send(RoomMessage::Roster(initial_roster)).is_err() {
                         connection.close(0u32.into(), b"bootstrap cancelled");
                         continue;
@@ -1159,6 +1164,8 @@ pub(super) async fn run_room_service(
                         voice_trace_routes.insert(connection.stable_id(), (route, sampler));
                     }
                     peers.insert(id, (member, connection, sender));
+                    DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
+                        .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
                     if !is_host {
                         let _ = events.send(Event::Status(String::new()));
                     }
@@ -1349,7 +1356,7 @@ pub(super) async fn run_room_service(
                     }
                     directory.observe_roster(members.into_iter().map(|member| member.address));
                     DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
-                        .connect_missing(&mut directory, &peers, &mut connecting, &rejected);
+                        .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
                 }
                 InternalRoomEvent::Disconnected(id, connection_id, access_decision, delegation) => {
                     if let Some(decision) = delegation
@@ -1396,6 +1403,8 @@ pub(super) async fn run_room_service(
                         InternalRoomEvent::Failed(id, error) => (id, error),
                         InternalRoomEvent::DialFailed { id, attempt, error } => {
                             if !connecting.complete(&id, &attempt) { continue; }
+                            DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
+                                .connect_missing(&mut directory, &peers, &mut connecting, &rejected, Some(&id));
                             (id, error)
                         }
                         _ => unreachable!(),
@@ -1465,7 +1474,7 @@ pub(super) async fn run_room_service(
                     );
                 }
                 DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
-                    .connect_missing(&mut directory, &peers, &mut connecting, &rejected);
+                    .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
             }
         }
     }

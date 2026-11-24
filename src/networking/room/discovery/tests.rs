@@ -55,7 +55,10 @@ fn a_selected_direct_path_fits_even_when_the_advertised_list_is_full() {
     let address = with_observed_direct_path(&advertised, observed);
     assert!(valid_address(&address));
     assert!(address.ip_addrs().any(|socket| *socket == observed));
-    assert_eq!(address.addrs.intersection(&advertised.addrs).count(), 31);
+    assert_eq!(
+        address.addrs.intersection(&advertised.addrs).count(),
+        MAX_ADDRESS_HINTS - 1
+    );
     assert_eq!(with_observed_direct_path(&address, observed), address);
 
     let oversized = advertised.with_ip_addr(([127, 0, 0, 1], 32).into());
@@ -221,6 +224,112 @@ fn retries_use_backoff_and_give_untried_candidates_a_turn_without_dialing_self()
             )
             .len(),
         1
+    );
+}
+
+#[test]
+fn fresh_roster_routes_shorten_backoff_without_retrying_an_unchanged_address() {
+    let fixture = Fixture::new();
+    let mut directory = fixture.directory();
+    let original = route();
+    directory.observe_roster([original.clone()]);
+    let start = Instant::now();
+    let dial = |directory: &mut PeerDirectory, seconds| {
+        directory.pending_at(
+            DialRoutes::Known,
+            |_| true,
+            1,
+            start + Duration::from_secs(seconds),
+        )
+    };
+    for seconds in [0, 4, 12] {
+        assert_eq!(
+            dial(&mut directory, seconds),
+            std::slice::from_ref(&original)
+        );
+    }
+    directory.observe_roster([original.clone()]);
+    assert!(dial(&mut directory, 16).is_empty());
+
+    let refreshed = EndpointAddr::new(original.id).with_ip_addr("127.0.0.1:53241".parse().unwrap());
+    directory.observe_roster([refreshed.clone()]);
+    assert!(dial(&mut directory, 15).is_empty());
+    assert_eq!(dial(&mut directory, 16), [refreshed]);
+}
+
+#[test]
+fn fresh_roster_routes_take_precedence_in_a_full_saved_address_list() {
+    let fixture = Fixture::new();
+    let mut directory = fixture.directory();
+    let mut confirmed = route();
+    for port in 43000..43031 {
+        confirmed = confirmed.with_ip_addr(([127, 0, 0, 1], port).into());
+    }
+    directory.remember_authenticated(confirmed.clone());
+    directory.flush().unwrap();
+    let mut directory = fixture.directory();
+    assert!(directory.notice().is_none());
+    assert_eq!(directory.confirmed[&confirmed.id].address, confirmed);
+    let fresh_socket = "127.0.0.1:53241".parse().unwrap();
+    directory.observe_roster([EndpointAddr::new(confirmed.id).with_ip_addr(fresh_socket)]);
+
+    let now = Instant::now();
+    let candidate = directory
+        .pending_at(DialRoutes::Known, |_| true, 1, now)
+        .pop()
+        .unwrap();
+    assert_eq!(candidate.addrs.len(), MAX_ADDRESS_HINTS);
+    assert!(candidate.ip_addrs().any(|socket| *socket == fresh_socket));
+    let saved_candidate = directory
+        .pending_at(
+            DialRoutes::Confirmed,
+            |_| true,
+            1,
+            now + Duration::from_secs(4),
+        )
+        .pop()
+        .unwrap();
+    assert_eq!(saved_candidate.id, confirmed.id);
+    assert_eq!(saved_candidate.addrs.len(), MAX_ADDRESS_HINTS);
+    assert!(saved_candidate.addrs.is_subset(&confirmed.addrs));
+}
+
+#[test]
+fn discovery_roster_fits_the_control_frame_with_fifty_active_voice_listeners() {
+    use crate::networking::room::{Member, Presence, VoiceLinkSample, protocol::RoomMessage};
+    let addresses: Vec<_> = (0..50).map(|_| route()).collect();
+    let members: Vec<_> = addresses
+        .iter()
+        .map(|address| Member {
+            address: address.clone(),
+            name: "Active listener".into(),
+            structured_calls: true,
+            presence: Presence {
+                voice: true,
+                media_sample_id: Some(1),
+                voice_link_samples: addresses
+                    .iter()
+                    .filter(|speaker| speaker.id != address.id)
+                    .map(|speaker| VoiceLinkSample {
+                        speaker: speaker.id,
+                        playout: Default::default(),
+                        rtt_ms: Some(10),
+                    })
+                    .collect(),
+                ..Presence::default()
+            },
+            contact: None,
+        })
+        .collect();
+    let encode = |roster| serde_json::to_vec(&RoomMessage::Roster(roster)).unwrap();
+    assert!(encode(members.clone()).len() > super::super::MAX_CONTROL_PACKET_BYTES);
+    let compact = super::super::connections::discovery_roster(&members);
+    assert!(encode(compact.clone()).len() < super::super::MAX_CONTROL_PACKET_BYTES);
+    assert!(compact.iter().map(|member| &member.address).eq(&addresses));
+    assert!(
+        compact
+            .iter()
+            .all(|member| member.presence.voice_link_samples.is_empty())
     );
 }
 
