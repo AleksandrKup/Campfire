@@ -1,4 +1,7 @@
-use crate::networking::contacts::Friend;
+use crate::{
+    networking::{contacts::Friend, room::Member},
+    profile_presence::{PresenceMode, ProfilePresence},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -10,6 +13,31 @@ pub enum FriendFilter {
     #[default]
     #[serde(other)]
     All,
+}
+
+pub(crate) fn friends_visible_through_room(
+    friends: &[Friend],
+    contacts_online: &HashMap<String, bool>,
+    contact_presences: &HashMap<String, ProfilePresence>,
+    members: &[Member],
+    own_room_id: &str,
+) -> HashSet<String> {
+    let peers: HashSet<_> = members
+        .iter()
+        .map(|member| member.address.id.to_string())
+        .filter(|peer_id| peer_id != own_room_id)
+        .collect();
+    friends
+        .iter()
+        .filter(|friend| peers.contains(&friend.room_peer))
+        .map(|friend| friend.address.id.to_string())
+        .filter(|id| {
+            contacts_online.get(id) != Some(&true)
+                && contact_presences
+                    .get(id)
+                    .is_none_or(|presence| presence.mode != PresenceMode::Invisible)
+        })
+        .collect()
 }
 
 pub fn visible_friends(
@@ -48,6 +76,54 @@ pub fn visible_friends(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_friend_present_in_the_room_is_visible_while_the_contact_service_is_offline() {
+        let friend = Friend {
+            name: "Друг".into(),
+            address: iroh::EndpointAddr::new(iroh::SecretKey::generate().public()),
+            room_peer: iroh::SecretKey::generate().public().to_string(),
+            token: "x".repeat(43),
+        };
+        let member = Member {
+            name: friend.name.clone(),
+            address: iroh::EndpointAddr::new(friend.room_peer.parse().unwrap()),
+            presence: Default::default(),
+            structured_calls: false,
+            contact: None,
+        };
+        let friend_id = friend.address.id.to_string();
+        let online = HashMap::from([(friend_id.clone(), false)]);
+        let room_only = |members: &[Member], presences, own_room_id| {
+            friends_visible_through_room(
+                std::slice::from_ref(&friend),
+                &online,
+                presences,
+                members,
+                own_room_id,
+            )
+        };
+        let private = HashMap::from([(
+            friend_id.clone(),
+            ProfilePresence {
+                mode: PresenceMode::Invisible,
+                ..Default::default()
+            },
+        )]);
+        let unknown = HashMap::new();
+        let connected = std::slice::from_ref(&member);
+        assert_eq!(
+            room_only(connected, &unknown, ""),
+            HashSet::from([friend_id.clone()])
+        );
+        assert!(room_only(&[], &unknown, "").is_empty());
+        assert!(room_only(connected, &unknown, &friend.room_peer).is_empty());
+        assert!(room_only(connected, &private, "").is_empty());
+        let mut impostor = member;
+        impostor.address = iroh::EndpointAddr::new(iroh::SecretKey::generate().public());
+        impostor.contact = Some(friend.address.clone());
+        assert!(room_only(&[impostor], &unknown, "").is_empty());
+    }
     #[test]
     fn favorite_survives_room_key_update_for_same_contact() {
         let mut friend = Friend {
