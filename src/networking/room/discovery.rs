@@ -12,6 +12,10 @@ const CACHE_LIFETIME_SECONDS: u64 = 7 * 86_400;
 const MAX_CACHED_ROUTES: usize = 512;
 const MAX_DISCOVERED_ROUTES: usize = 4096;
 const MAX_CACHE_BYTES: u64 = 512 * 1024;
+const MAX_ADDRESS_HINTS: usize = 8;
+// Older profiles and peers can contain a longer list. Accept it while
+// limiting how many addresses are handed to a new connection attempt.
+const MAX_ACCEPTED_HINTS: usize = 32;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct ConfirmedRoute {
@@ -218,7 +222,7 @@ impl PeerDirectory {
                 let mut combined = address.clone();
                 if let Some(confirmed) = routes.remove(key) {
                     for route in confirmed.addrs {
-                        if combined.addrs.len() == 32 {
+                        if combined.addrs.len() >= MAX_ADDRESS_HINTS {
                             break;
                         }
                         combined.addrs.insert(route);
@@ -246,12 +250,15 @@ impl PeerDirectory {
         candidates
             .into_iter()
             .take(slots)
-            .map(|(key, address)| {
+            .map(|(key, mut address)| {
                 let count = self
                     .attempts
                     .get(&key)
                     .map_or(1, |attempt| attempt.count.saturating_add(1));
                 self.attempts.insert(key, Attempt { last: now, count });
+                if address.addrs.len() > MAX_ADDRESS_HINTS {
+                    address.addrs = address.addrs.into_iter().take(MAX_ADDRESS_HINTS).collect();
+                }
                 address
             })
             .collect()
@@ -312,7 +319,7 @@ impl PeerDirectory {
 
 pub(super) fn valid_address(address: &EndpointAddr) -> bool {
     !address.addrs.is_empty()
-        && address.addrs.len() <= 32
+        && address.addrs.len() <= MAX_ACCEPTED_HINTS
         && address
             .addrs
             .iter()
@@ -329,14 +336,12 @@ fn with_observed_direct_path(
     if !valid_address(advertised) {
         return EndpointAddr::new(advertised.id).with_ip_addr(socket);
     }
-    let mut address = advertised.clone();
-    if address.addrs.insert(TransportAddr::Ip(socket)) {
-        for hint in advertised.addrs.iter().rev() {
-            if valid_address(&address) {
-                break;
-            }
-            address.addrs.remove(hint);
+    let mut address = EndpointAddr::new(advertised.id).with_ip_addr(socket);
+    for hint in &advertised.addrs {
+        if address.addrs.len() == MAX_ADDRESS_HINTS {
+            break;
         }
+        address.addrs.insert(hint.clone());
     }
     address
 }

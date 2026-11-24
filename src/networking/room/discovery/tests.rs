@@ -55,7 +55,10 @@ fn a_selected_direct_path_fits_even_when_the_advertised_list_is_full() {
     let address = with_observed_direct_path(&advertised, observed);
     assert!(valid_address(&address));
     assert!(address.ip_addrs().any(|socket| *socket == observed));
-    assert_eq!(address.addrs.intersection(&advertised.addrs).count(), 31);
+    assert_eq!(
+        address.addrs.intersection(&advertised.addrs).count(),
+        MAX_ADDRESS_HINTS - 1
+    );
     assert_eq!(with_observed_direct_path(&address, observed), address);
 
     let oversized = advertised.with_ip_addr(([127, 0, 0, 1], 32).into());
@@ -263,6 +266,10 @@ fn fresh_roster_routes_take_precedence_in_a_full_saved_address_list() {
         confirmed = confirmed.with_ip_addr(([127, 0, 0, 1], port).into());
     }
     directory.remember_authenticated(confirmed.clone());
+    directory.flush().unwrap();
+    let mut directory = fixture.directory();
+    assert!(directory.notice().is_none());
+    assert_eq!(directory.confirmed[&confirmed.id].address, confirmed);
     let fresh_socket = "127.0.0.1:53241".parse().unwrap();
     directory.observe_roster([EndpointAddr::new(confirmed.id).with_ip_addr(fresh_socket)]);
 
@@ -271,17 +278,20 @@ fn fresh_roster_routes_take_precedence_in_a_full_saved_address_list() {
         .pending_at(DialRoutes::Known, |_| true, 1, now)
         .pop()
         .unwrap();
-    assert_eq!(candidate.addrs.len(), 32);
+    assert_eq!(candidate.addrs.len(), MAX_ADDRESS_HINTS);
     assert!(candidate.ip_addrs().any(|socket| *socket == fresh_socket));
-    assert_eq!(
-        directory.pending_at(
+    let saved_candidate = directory
+        .pending_at(
             DialRoutes::Confirmed,
             |_| true,
             1,
-            now + Duration::from_secs(4)
-        ),
-        [confirmed]
-    );
+            now + Duration::from_secs(4),
+        )
+        .pop()
+        .unwrap();
+    assert_eq!(saved_candidate.id, confirmed.id);
+    assert_eq!(saved_candidate.addrs.len(), MAX_ADDRESS_HINTS);
+    assert!(saved_candidate.addrs.is_subset(&confirmed.addrs));
 }
 
 #[test]
