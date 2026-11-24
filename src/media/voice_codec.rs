@@ -2,14 +2,16 @@ use bytes::Bytes;
 use opus_codec::{Application, Bitrate, Channels, Decoder, Encoder, SampleRate};
 use std::time::Duration;
 
-pub const SAMPLE_RATE: u32 = 16_000;
+pub const SAMPLE_RATE: u32 = 48_000;
 pub const FRAME_DURATION: Duration = Duration::from_millis(20);
 pub const FRAME_SAMPLES: usize = (SAMPLE_RATE / 50) as usize;
-const TARGET_BITRATE: i32 = 32_000;
-const CODEC_SAMPLE_RATE: SampleRate = SampleRate::Hz16000;
+const TARGET_BITRATE: i32 = 128_000;
+pub(super) const CODEC_SAMPLE_RATE: SampleRate = SampleRate::Hz48000;
 const MAGIC: &[u8; 4] = b"CFO1";
 const HEADER_BYTES: usize = 20;
-const MAX_PAYLOAD_BYTES: usize = 256;
+// At 128 kbit/s, 20 ms averages 320 bytes. Leave room for VBR peaks
+// while keeping a frame and its routing header in one QUIC datagram.
+const MAX_PAYLOAD_BYTES: usize = 512;
 
 #[derive(Clone, Copy)]
 pub struct VoiceHeader {
@@ -41,6 +43,7 @@ impl VoiceEncoder {
     pub fn new() -> opus_codec::Result<Self> {
         let mut encoder = Encoder::new(CODEC_SAMPLE_RATE, Channels::Mono, Application::Voip)?;
         encoder.set_bitrate(Bitrate::Custom(TARGET_BITRATE))?;
+        encoder.set_vbr_constraint(true)?;
         Ok(Self(encoder))
     }
 
@@ -135,7 +138,11 @@ mod tests {
                 assert!(samples.iter().map(|sample| sample * sample).sum::<f32>() > 1.0);
             }
         }
-        assert!(total_bytes < 12 * 656 / 4);
+        assert!(total_bytes > 12 * (HEADER_BYTES + 256));
+        assert!(total_bytes <= 12 * (HEADER_BYTES + MAX_PAYLOAD_BYTES));
+        let mut oversized = vec![0; HEADER_BYTES + MAX_PAYLOAD_BYTES + 1];
+        oversized[..MAGIC.len()].copy_from_slice(MAGIC);
+        assert!(VoiceHeader::parse(&oversized).is_none());
         assert!(parse_packet(&Bytes::from(vec![0; 656])).is_none());
         assert!(VoiceHeader::parse(b"CFO1").is_none());
         let discontinuity = decoder.decode(1000, None);

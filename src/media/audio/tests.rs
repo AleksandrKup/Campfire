@@ -249,7 +249,7 @@ fn live_devices_switch_and_invalid_choices_preserve_working_streams() -> Result<
                 let (header, payload) =
                     voice_codec::parse_packet(&packet).context("Expected an Opus voice packet")?;
                 assert_eq!(
-                    opus_codec::packet_sample_count(&payload, opus_codec::SampleRate::Hz16000)?,
+                    opus_codec::packet_sample_count(&payload, voice_codec::CODEC_SAMPLE_RATE)?,
                     VOICE_SAMPLES_PER_PACKET
                 );
                 return Ok(header.session);
@@ -331,40 +331,40 @@ fn voice_activation_filters_packets_and_mute_clears_the_release_tail() {
     capture
         .voice_activation
         .store(preferences.encode(), Ordering::Relaxed);
-    capture.packetize_input(&[0.01; 320], 0, |sample| sample);
+    capture.packetize_input(&[0.01; VOICE_SAMPLES_PER_PACKET], 0, |sample| sample);
     assert!(receiver.try_recv().is_err());
     assert!(!capture.transmitting.load(Ordering::Relaxed));
     assert!(capture.level.load(Ordering::Relaxed) != 0);
-    capture.packetize_input(&[0.5; 320], 0, |sample| sample);
+    capture.packetize_input(&[0.5; VOICE_SAMPLES_PER_PACKET], 0, |sample| sample);
     let packet = receiver.try_recv().unwrap();
     assert_eq!(
         voice_codec::VoiceHeader::parse(&packet).unwrap().sequence,
         0
     );
     for expected_sequence in [1, 2] {
-        capture.packetize_input(&[0.01; 320], 0, |sample| sample);
+        capture.packetize_input(&[0.01; VOICE_SAMPLES_PER_PACKET], 0, |sample| sample);
         let packet = receiver.try_recv().unwrap();
         assert_eq!(
             voice_codec::VoiceHeader::parse(&packet).unwrap().sequence,
             expected_sequence
         );
     }
-    capture.packetize_input(&[0.01; 320], 0, |sample| sample);
+    capture.packetize_input(&[0.01; VOICE_SAMPLES_PER_PACKET], 0, |sample| sample);
     assert!(receiver.try_recv().is_err());
-    capture.packetize_input(&[0.5; 320], 0, |sample| sample);
+    capture.packetize_input(&[0.5; VOICE_SAMPLES_PER_PACKET], 0, |sample| sample);
     assert!(receiver.try_recv().is_ok());
-    capture.packetize_input(&[0.5; 160], 0, |sample| sample);
+    capture.packetize_input(&[0.5; VOICE_SAMPLES_PER_PACKET / 2], 0, |sample| sample);
     capture.muted.store(true, Ordering::Relaxed);
-    capture.packetize_input(&[0.5; 320], 0, |sample| sample);
+    capture.packetize_input(&[0.5; VOICE_SAMPLES_PER_PACKET], 0, |sample| sample);
     capture.muted.store(false, Ordering::Relaxed);
-    capture.packetize_input(&[0.01; 320], 0, |sample| sample);
+    capture.packetize_input(&[0.01; VOICE_SAMPLES_PER_PACKET], 0, |sample| sample);
     assert!(receiver.try_recv().is_err());
     assert!(!capture.transmitting.load(Ordering::Relaxed));
     capture.voice_activation.store(
         crate::media::voice_activation::VoiceActivation::default().encode(),
         Ordering::Relaxed,
     );
-    capture.packetize_input(&[0.01; 320], 0, |sample| sample);
+    capture.packetize_input(&[0.01; VOICE_SAMPLES_PER_PACKET], 0, |sample| sample);
     assert!(voice_codec::VoiceHeader::parse(&receiver.try_recv().unwrap()).is_some());
 }
 
@@ -377,7 +377,7 @@ fn capture_resampling_gain_clipping_and_mute_preserve_packet_format() {
     let (header, payload) = voice_codec::parse_packet(&packet).unwrap();
     assert_eq!(header.sequence, 0);
     assert_eq!(
-        opus_codec::packet_sample_count(&payload, opus_codec::SampleRate::Hz16000).unwrap(),
+        opus_codec::packet_sample_count(&payload, voice_codec::CODEC_SAMPLE_RATE).unwrap(),
         VOICE_SAMPLES_PER_PACKET
     );
     assert_eq!(f32::from_bits(capture.level.load(Ordering::Relaxed)), 0.5);
@@ -410,7 +410,10 @@ fn capture_resampling_gain_clipping_and_mute_preserve_packet_format() {
 #[test]
 fn stream_volume_is_independent_of_voice() {
     let mixer: Mixer = Arc::new(Mutex::new(HashMap::new()));
-    for (key, gain, rate) in [("voice", 1.0, 16_000), ("screen:friend", 0.0, 48_000)] {
+    for (key, gain, rate) in [
+        ("voice", 1.0, VOICE_SAMPLE_RATE),
+        ("screen:friend", 0.0, 48_000),
+    ] {
         mixer.lock().unwrap().insert(
             key.into(),
             PlaybackChannel {
@@ -429,7 +432,7 @@ fn stream_volume_is_independent_of_voice() {
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
         deafened: deafened.clone(),
-        output_rate: VoiceOutputRate::new(16_000),
+        output_rate: VoiceOutputRate::new(VOICE_SAMPLE_RATE),
         channels: 2,
         echo_render: None,
     };
@@ -531,14 +534,19 @@ fn microphone_conversion_rejects_out_of_band_sound_before_opus() {
         let input: Vec<_> = (0..rate * 15 / 1000)
             .map(|index| {
                 let phase = std::f64::consts::TAU * f64::from(index) / f64::from(rate);
-                (0.2 * (phase * 1000.0).sin() + 0.2 * (phase * 12000.0).sin()) as f32
+                (0.2 * (phase * 12000.0).sin()
+                    + if rate > VOICE_SAMPLE_RATE {
+                        0.2 * (phase * 35000.0).sin()
+                    } else {
+                        0.0
+                    }) as f32
             })
             .collect();
         for chunk in input.chunks(37) {
             capture.packetize_input(chunk, 0, |sample| sample);
         }
         // The first 20 ms Opus packet is still accumulating.
-        let samples = &capture.pending[capture.pending.len() - 160..];
+        let samples = &capture.pending[capture.pending.len() - VOICE_SAMPLES_PER_PACKET / 2..];
         let amplitude = |frequency: f64| {
             let (mut real, mut imag) = (0.0, 0.0);
             for (index, sample) in samples.iter().enumerate() {
@@ -549,9 +557,11 @@ fn microphone_conversion_rejects_out_of_band_sound_before_opus() {
             }
             2.0 * real.hypot(imag) / (samples.len() as f64 * 32767.0)
         };
-        let voice = amplitude(1000.0);
-        let alias = amplitude(4000.0);
-        println!("{rate} Hz: wanted 1 kHz {voice:.5}, false 4 kHz {alias:.5}");
-        assert!((0.19..0.21).contains(&voice) && alias < 0.002);
+        let wanted = amplitude(12000.0);
+        let alias = amplitude(13000.0);
+        assert!(
+            (0.13..0.21).contains(&wanted) && alias < 0.004,
+            "{rate} Hz: wanted {wanted:.5}, alias {alias:.5}"
+        );
     }
 }
