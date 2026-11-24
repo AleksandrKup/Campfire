@@ -28,6 +28,13 @@ struct RendererState {
     resources: Option<Resources>,
     destroyed: bool,
 }
+
+#[derive(Default)]
+struct PaintOutcome {
+    frame_id: Option<u64>,
+    pending: bool,
+}
+
 struct Resources {
     program: glow::Program,
     vertex_array: glow::VertexArray,
@@ -38,6 +45,7 @@ struct Resources {
     native: Option<d3d11::NativePresenter>,
     #[cfg(windows)]
     use_native: bool,
+    #[cfg(not(windows))]
     downloaded: Option<(u64, I420)>,
     #[cfg(test)]
     render_timing: timing_fixture::RendererTiming,
@@ -81,6 +89,8 @@ impl Renderer {
         let (rect, _) = interface.allocate_exact_size(size, egui::Sense::hover());
         let state = self.state.clone();
         let stats = self.stats.clone();
+        let context = interface.ctx().clone();
+        let viewport = context.viewport_id();
         interface.painter().add(egui::PaintCallback {
             rect,
             callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| {
@@ -100,11 +110,17 @@ impl Renderer {
                         }
                     }
                 }
-                if let Some(resources) = state.resources.as_mut()
-                    && resources.paint(graphics_context, &frame)
-                    && let Some(stats) = &stats
-                {
-                    stats.record_draw(frame.id);
+                if let Some(resources) = state.resources.as_mut() {
+                    let painted = resources.paint(graphics_context, &frame);
+                    if let (Some(frame_id), Some(stats)) = (painted.frame_id, &stats) {
+                        stats.record_draw(frame_id);
+                    }
+                    if painted.pending {
+                        context.request_repaint_after_for(
+                            std::time::Duration::from_millis(4),
+                            viewport,
+                        );
+                    }
                 }
             })),
         });
@@ -176,6 +192,7 @@ impl Resources {
                     native: None,
                     #[cfg(windows)]
                     use_native: true,
+                    #[cfg(not(windows))]
                     downloaded: None,
                     #[cfg(test)]
                     render_timing: timing_fixture::RendererTiming::default(),
@@ -193,7 +210,11 @@ impl Resources {
             result
         }
     }
-    fn paint(&mut self, graphics_context: &glow::Context, frame: &DecodedVideoFrame) -> bool {
+    fn paint(
+        &mut self,
+        graphics_context: &glow::Context,
+        frame: &DecodedVideoFrame,
+    ) -> PaintOutcome {
         #[cfg(windows)]
         if let Some(surface) = frame.surface.native()
             && self.use_native
@@ -203,14 +224,16 @@ impl Resources {
                 .color()
                 .unwrap_or_else(|| Color::infer(frame.size()));
             match self.paint_native(graphics_context, surface, color, frame.id) {
-                Ok(()) => {
+                Ok(painted) => {
                     #[cfg(test)]
-                    self.render_timing.record_draw(
-                        frame.id,
-                        frame.surface.width(),
-                        frame.surface.height(),
-                    );
-                    return true;
+                    if let Some(frame_id) = painted.frame_id {
+                        self.render_timing.record_draw(
+                            frame_id,
+                            frame.surface.width(),
+                            frame.surface.height(),
+                        );
+                    }
+                    return painted;
                 }
                 Err(error) => {
                     self.use_native = false;
@@ -222,30 +245,48 @@ impl Resources {
             }
         }
         if let crate::media::video::Picture::Local(Surface::I420(pixels)) = &frame.surface {
-            self.downloaded = None;
+            #[cfg(not(windows))]
+            {
+                self.downloaded = None;
+            }
+            #[cfg(windows)]
+            if let Some(native) = self.native.take() {
+                native.destroy(graphics_context);
+            }
             self.paint_planes(graphics_context, pixels, frame.id);
-            return true;
+            return PaintOutcome {
+                frame_id: Some(frame.id),
+                pending: false,
+            };
         }
         frame.request_cpu_presentation();
-        if self
-            .downloaded
-            .as_ref()
-            .is_none_or(|(id, _)| *id != frame.id)
+        // The decoder performs GPU readback on its worker when requested.
+        // Never map a D3D11 staging texture in the window's paint callback.
+        #[cfg(not(windows))]
         {
-            match frame.surface.to_i420() {
-                Ok(pixels) => self.downloaded = Some((frame.id, pixels.into_owned())),
-                Err(error) => {
-                    eprintln!("video texture download: {error}");
-                    return false;
+            if self
+                .downloaded
+                .as_ref()
+                .is_none_or(|(id, _)| *id != frame.id)
+            {
+                match frame.surface.to_i420() {
+                    Ok(pixels) => self.downloaded = Some((frame.id, pixels.into_owned())),
+                    Err(error) => {
+                        eprintln!("video texture download: {error}");
+                        return PaintOutcome::default();
+                    }
                 }
             }
+            if let Some((id, pixels)) = self.downloaded.take() {
+                self.paint_planes(graphics_context, &pixels, id);
+                self.downloaded = Some((id, pixels));
+                return PaintOutcome {
+                    frame_id: Some(id),
+                    pending: false,
+                };
+            }
         }
-        if let Some((id, pixels)) = self.downloaded.take() {
-            self.paint_planes(graphics_context, &pixels, id);
-            self.downloaded = Some((id, pixels));
-            return true;
-        }
-        false
+        PaintOutcome::default()
     }
 
     fn destroy(self, graphics_context: &glow::Context) {
@@ -269,7 +310,7 @@ impl Resources {
         surface: &dyn crate::media::codec_process::NativePicture,
         color: Color,
         frame_id: u64,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<PaintOutcome> {
         if self
             .native
             .as_ref()
@@ -278,12 +319,7 @@ impl Resources {
             if let Some(native) = self.native.take() {
                 native.destroy(graphics_context);
             }
-            self.native = Some(d3d11::NativePresenter::new(
-                graphics_context,
-                surface,
-                color,
-                frame_id,
-            )?);
+            self.native = Some(d3d11::NativePresenter::new(graphics_context, surface)?);
         }
         let program = self.program;
         let vertex_array = self.vertex_array;

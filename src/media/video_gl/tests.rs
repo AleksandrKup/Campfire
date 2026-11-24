@@ -190,14 +190,44 @@ fn present_test_frames(
     }
     let mut presented_frames = 0;
     let mut presentation_time = Duration::ZERO;
-    let mut last_frame = None;
+    let mut last_frame: Option<Arc<DecodedVideoFrame>> = None;
     for decoded in frames {
         ensure!(
             decoded.size() == size && decoded.surface.native().is_some(),
             "Expected a 4K D3D11 surface from the decoder"
         );
+        if presented_frames == 1 {
+            let previous_id = last_frame.as_ref().unwrap().id;
+            let status = renderer.paint(gl, &decoded);
+            ensure!(status.pending && status.frame_id == Some(previous_id));
+            renderer
+                .native
+                .as_mut()
+                .unwrap()
+                .defer_completion(Duration::from_millis(40));
+            let status = renderer.paint(gl, &decoded);
+            ensure!(
+                status.pending && status.frame_id == Some(previous_id),
+                "A pending conversion displaced the last completed image"
+            );
+            let pixel = read_pixel(gl, width / 2, height * 3 / 4);
+            ensure!(
+                pixel[0].abs_diff(75) < 8,
+                "The completed image was not redrawn"
+            );
+        }
         let started = Instant::now();
-        renderer.paint(gl, &decoded);
+        loop {
+            let status = renderer.paint(gl, &decoded);
+            if status.frame_id == Some(decoded.id) {
+                break;
+            }
+            ensure!(
+                status.pending && started.elapsed() < Duration::from_secs(2),
+                "GPU presentation did not finish"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
         unsafe { gl.finish() };
         if presented_frames > 0 {
             presentation_time += started.elapsed();
@@ -223,7 +253,7 @@ fn present_test_frames(
         }
         presented_frames += 1;
         ensure!(
-            renderer.native.is_some() && renderer.downloaded.is_none(),
+            renderer.native.is_some(),
             "Rendering fell back to system-memory pixels"
         );
         last_frame = Some(decoded);
@@ -242,7 +272,17 @@ fn present_test_frames(
     let mut fallback = Resources::new(gl).map_err(anyhow::Error::msg)?;
     fallback.use_native = false;
     let last_frame = last_frame.context("The decoder returned no frames")?;
-    fallback.paint(gl, &last_frame);
+    ensure!(fallback.paint(gl, &last_frame).frame_id.is_none());
+    // The decoder supplies an I420 frame on its worker after that request.
+    let fallback_frame = DecodedVideoFrame::picture(
+        crate::media::video::Picture::Local(Surface::I420(
+            last_frame.surface.to_i420()?.into_owned(),
+        )),
+        Arc::default(),
+        last_frame.session,
+        last_frame.timestamp_us,
+    );
+    ensure!(fallback.paint(gl, &fallback_frame).frame_id == Some(fallback_frame.id));
     let fallback_top = read_pixel(gl, width / 2, height * 3 / 4);
     let fallback_bottom = read_pixel(gl, width / 2, height / 4);
     ensure!(

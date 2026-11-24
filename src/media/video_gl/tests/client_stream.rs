@@ -303,6 +303,9 @@ fn play_sessions(
             let mut saw_cpu = false;
             let mut worker_errors = 0;
             let mut received = 0;
+            let mut latest = None;
+            let mut last_presented = None;
+            let mut pending = false;
             let deadline = Instant::now() + Duration::from_secs(12);
             while presented < 150 && Instant::now() < deadline {
                 if let Ok(err) = sharing.errors.try_recv() {
@@ -316,7 +319,12 @@ fn play_sessions(
                     received += 1;
                     player.submit(bytes)
                 }
-                if let Some(frame) = player.take_latest() {
+                let decoded = player.take_latest();
+                let should_paint = decoded.is_some() || pending;
+                if let Some(decoded) = decoded {
+                    latest = Some(decoded);
+                }
+                if should_paint && let Some(frame) = &latest {
                     ensure!(
                         frame.size() == Size::new(WIDTH as u32, HEIGHT as u32),
                         "Actual capture size {:?}",
@@ -336,13 +344,21 @@ fn play_sessions(
                         gl.disable(glow::SCISSOR_TEST);
                         gl.viewport(0, 0, 32, 32);
                     }
-                    renderer.paint(gl, &frame);
+                    let painted = renderer.paint(gl, frame);
+                    pending = painted.pending;
+                    let Some(painted_id) =
+                        painted.frame_id.filter(|id| Some(*id) != last_presented)
+                    else {
+                        thread::sleep(Duration::from_millis(1));
+                        continue;
+                    };
+                    last_presented = Some(painted_id);
                     ensure!(
                         !native
                             || renderer
                                 .native
                                 .as_ref()
-                                .is_some_and(|native| native.presents(frame.id)),
+                                .is_some_and(|native| native.presents(painted_id)),
                         "No GPU presentation"
                     );
                     let pixel = super::read_pixel(gl, 16, 16);
