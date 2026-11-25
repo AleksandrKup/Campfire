@@ -7,10 +7,10 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, RECT},
     UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, IsWindowVisible, WS_EX_NOACTIVATE,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
+        WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     },
 };
 use winit::platform::windows::EventLoopBuilderExtWindows;
@@ -41,6 +41,7 @@ struct Fixture {
     app: Campfire,
     stage: Stage,
     members: Vec<Member>,
+    interactive: bool,
     ui_calls: usize,
     hidden_ui_calls: usize,
     started: Instant,
@@ -50,7 +51,7 @@ struct Fixture {
 
 impl Fixture {
     fn saved_position_is_applied(&self, context: &egui::Context) -> bool {
-        let Some(position) = self.app.settings.game_overlay.position else {
+        let Some(layout) = &self.app.game_overlay.last_layout else {
             return false;
         };
         context
@@ -61,7 +62,7 @@ impl Fixture {
                     .get(&viewport_id())
                     .and_then(|viewport| viewport.outer_rect)
             })
-            .is_some_and(|rect| rect.min.distance(egui::Pos2::from(position)) < 2.0)
+            .is_some_and(|rect| rect.min.distance(layout.origin) < 2.0)
     }
 
     fn registration(&self) -> Result<&Registration> {
@@ -97,18 +98,36 @@ impl Fixture {
                 if !self.app.game_overlay.editing
                     && visible
                     && self.saved_position_is_applied(context)
-                    && self
-                        .app
-                        .settings
-                        .game_overlay
-                        .position
-                        .is_some_and(|position| {
-                            egui::Pos2::from(position).distance(egui::pos2(120.0, 100.0)) > 20.0
-                        })
+                    && (!self.interactive
+                        || self
+                            .app
+                            .settings
+                            .game_overlay
+                            .position
+                            .is_some_and(|position| {
+                                egui::Pos2::from(position).distance(egui::pos2(120.0, 100.0)) > 20.0
+                            }))
                     && style & WS_EX_TRANSPARENT.0 != 0
                     && style & WS_EX_NOACTIVATE.0 != 0 =>
             {
                 ensure!(style & WS_EX_TOPMOST.0 != 0, "Overlay is not topmost");
+                let mut bounds = RECT::default();
+                unsafe { GetWindowRect(window, &mut bounds) }?;
+                let bounds = egui::Rect::from_min_max(
+                    egui::pos2(bounds.left as f32, bounds.top as f32),
+                    egui::pos2(bounds.right as f32, bounds.bottom as f32),
+                );
+                ensure!(
+                    native::work_area(bounds).expand(1.0).contains_rect(bounds),
+                    "Overlay extends outside the monitor: {bounds:?}"
+                );
+                if !self.interactive {
+                    ensure!(
+                        bounds.min.x > -49_000.0,
+                        "Off-screen position was not recovered"
+                    );
+                    println!("Overlay recovered from an off-screen saved position: {bounds:?}");
+                }
                 self.app.save_settings();
                 let saved = load_settings(&self.app.paths.settings)?.value;
                 ensure!(
@@ -249,7 +268,7 @@ fn run_fixture(interactive: bool) -> Result<()> {
     settings.value.game_overlay.position = Some(if interactive {
         [120.0, 100.0]
     } else {
-        [160.0, 140.0]
+        [-50_000.0, 50_000.0]
     });
     let preferences = crate::ui::window_preferences::WindowPreferences::load(&paths.settings)?;
     let host = room::start_automatically_approved_fixture(
@@ -339,6 +358,7 @@ fn run_fixture(interactive: bool) -> Result<()> {
                 app,
                 stage: Stage::Move,
                 members,
+                interactive,
                 ui_calls: 0,
                 hidden_ui_calls: 0,
                 started: Instant::now(),

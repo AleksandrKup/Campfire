@@ -123,6 +123,7 @@ impl eframe::App for Campfire {
         self.poll_portable_update();
         self.poll_message_changes();
         self.poll_friend_requests();
+        self.refresh_overlay_monitors(_frame);
         self.update_game_overlay(context);
         context.request_repaint_after(Duration::from_millis(
             if !self.players.is_empty() || self.sharing.is_some() || self.pending_share.is_some() {

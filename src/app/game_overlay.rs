@@ -8,6 +8,9 @@ use std::{
 
 #[cfg(windows)]
 mod native;
+mod placement;
+#[cfg(test)]
+mod render_tests;
 #[cfg(all(test, windows))]
 mod tests;
 const TITLE: &str = "Campfire — игровой оверлей";
@@ -41,6 +44,8 @@ pub(super) struct GameOverlay {
     view: Arc<Mutex<ViewState>>,
     last_layout: Option<WindowLayout>,
     pending_origin: Option<egui::Pos2>,
+    monitors: Vec<placement::Monitor>,
+    monitor_refresh: Option<Instant>,
     #[cfg(test)]
     presented: Arc<Mutex<Option<Snapshot>>>,
 }
@@ -61,7 +66,43 @@ fn default_origin(context: &egui::Context) -> egui::Pos2 {
     })
 }
 
+fn draw_cached_overlay(
+    interface: &mut egui::Ui,
+    view: &ViewState,
+    avatars: &super::profile_avatar::AvatarCache,
+) -> game_overlay::DrawResult {
+    game_overlay::draw(
+        interface,
+        &view.snapshot,
+        &view.preferences,
+        view.layout.editing,
+        |interface, participant| {
+            avatars.show(
+                interface,
+                &participant.name,
+                &participant.identity,
+                24.0,
+                participant.speaking,
+            );
+        },
+    )
+}
+
 impl Campfire {
+    pub(super) fn refresh_overlay_monitors(&mut self, frame: &eframe::Frame) {
+        if (self.settings.game_overlay.enabled
+            || self.game_overlay.editing
+            || self.settings.global_shortcuts.overlay.enabled)
+            && self
+                .game_overlay
+                .monitor_refresh
+                .is_none_or(|last| last.elapsed() >= Duration::from_millis(500))
+        {
+            self.game_overlay.monitors = placement::monitors(frame);
+            self.game_overlay.monitor_refresh = Some(Instant::now());
+        }
+    }
+
     pub(super) fn toggle_game_overlay(&mut self) {
         self.settings.game_overlay.enabled = !self.settings.game_overlay.enabled;
         self.game_overlay.editing = false;
@@ -127,26 +168,21 @@ impl Campfire {
         );
         if commands.finish_editing {
             self.game_overlay.editing = false;
+            self.game_overlay.pending_origin = None;
         }
         if commands.disable {
             self.settings.game_overlay.enabled = false;
             self.game_overlay.editing = false;
             self.settings_changed_at = Some(Instant::now());
         }
-        if let Some(position) = commands.position {
-            let arrived = self
-                .game_overlay
-                .pending_origin
-                .is_none_or(|origin| origin.distance(egui::Pos2::from(position)) < 1.0);
-            if arrived {
-                self.game_overlay.pending_origin = None;
-                if self.settings.game_overlay.position != Some(position) {
-                    self.settings.game_overlay.position = Some(position);
-                    self.settings_changed_at = Some(Instant::now());
-                }
-            }
+        if let Some(position) = commands.position
+            && self.game_overlay.pending_origin.is_none()
+            && self.settings.game_overlay.position != Some(position)
+        {
+            self.settings.game_overlay.position = Some(position);
+            self.settings_changed_at = Some(Instant::now());
         }
-        let preferences = self.settings.game_overlay.normalized();
+        let mut preferences = self.settings.game_overlay.normalized();
         if !preferences.enabled
             && !self.game_overlay.editing
             && !self.settings.global_shortcuts.overlay.enabled
@@ -190,7 +226,7 @@ impl Campfire {
             deafened: self.call.deafened,
         };
         let editing = self.game_overlay.editing;
-        let origin = self
+        let requested_origin = self
             .game_overlay
             .pending_origin
             .or_else(|| preferences.position.map(egui::Pos2::from))
@@ -201,16 +237,52 @@ impl Campfire {
                     .map(|layout| layout.origin)
             })
             .unwrap_or_else(|| default_origin(context));
-        let height = crate::ui::game_overlay::window_height(
-            &preferences,
-            snapshot.participants.len(),
-            editing,
+        let zoom = context.zoom_factor();
+        let pixels_per_point = context
+            .input(|input| {
+                input
+                    .raw
+                    .viewports
+                    .get(&viewport_id())
+                    .and_then(|viewport| viewport.native_pixels_per_point)
+                    .or(input.viewport().native_pixels_per_point)
+            })
+            .unwrap_or(1.0)
+            * zoom;
+        let requested_pixels = (requested_origin.to_vec2() * pixels_per_point).to_pos2();
+        let monitor = placement::nearest(&self.game_overlay.monitors, requested_pixels);
+        let available = monitor.map_or_else(
+            || {
+                context
+                    .input(|input| input.viewport().monitor_size)
+                    .unwrap_or(egui::Vec2::INFINITY)
+            },
+            |monitor| monitor.available(zoom),
         );
+        let participant_count = snapshot.participants.len();
+        game_overlay::limit_rows(&mut preferences, participant_count, editing, available.y);
+        let size = egui::vec2(
+            284.0_f32.min(available.x),
+            game_overlay::window_height(&preferences, participant_count, editing).min(available.y),
+        );
+        let origin = monitor.map_or(requested_origin, |monitor| {
+            (monitor.clamp_origin(requested_pixels, size, zoom).to_vec2() / pixels_per_point)
+                .to_pos2()
+        });
+        if self.game_overlay.pending_origin.is_some()
+            && commands
+                .position
+                .is_some_and(|position| origin.distance(egui::Pos2::from(position)) < 2.0)
+        {
+            self.game_overlay.pending_origin = None;
+            self.settings.game_overlay.position = Some(origin.into());
+            self.settings_changed_at = Some(Instant::now());
+        }
         let layout = WindowLayout {
             visible,
             editing,
             origin,
-            size: egui::vec2(284.0, height),
+            size,
         };
         let view = ViewState {
             snapshot,
@@ -273,6 +345,7 @@ impl Campfire {
             .layout
             .clone();
         let commands = self.game_overlay.commands.clone();
+        let avatars = self.room.avatars.clone();
         #[cfg(test)]
         let presented = self.game_overlay.presented.clone();
         let builder = egui::ViewportBuilder::default()
@@ -308,12 +381,7 @@ impl Campfire {
             let result = egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(interface, |interface| {
-                    game_overlay::draw(
-                        interface,
-                        &view.snapshot,
-                        &view.preferences,
-                        view.layout.editing,
-                    )
+                    draw_cached_overlay(interface, &view, &avatars)
                 })
                 .inner;
             #[cfg(windows)]

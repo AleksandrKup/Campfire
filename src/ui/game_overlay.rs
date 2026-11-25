@@ -97,6 +97,7 @@ pub(crate) fn draw(
     snapshot: &Snapshot,
     preferences: &Preferences,
     editing: bool,
+    mut draw_avatar: impl FnMut(&mut egui::Ui, &Participant),
 ) -> DrawResult {
     let mut result = DrawResult::default();
     egui::Frame::new()
@@ -106,7 +107,7 @@ pub(crate) fn draw(
         .corner_radius(10)
         .inner_margin(12)
         .show(interface, |interface| {
-            interface.set_width(260.0);
+            interface.set_width(interface.available_width());
             if editing {
                 let drag = interface.label("Перетащите оверлей за эту строку");
                 result.drag_region = Some(drag.rect);
@@ -149,13 +150,7 @@ pub(crate) fn draw(
             {
                 interface.push_id(&participant.identity, |interface| {
                     interface.horizontal(|interface| {
-                        controls::avatar(
-                            interface,
-                            &participant.name,
-                            &participant.identity,
-                            24.0,
-                            participant.speaking,
-                        );
+                        draw_avatar(interface, participant);
                         let suffix = if participant.deafened {
                             " · звук выкл."
                         } else if participant.muted {
@@ -209,6 +204,19 @@ pub(crate) fn window_height(preferences: &Preferences, participants: usize, edit
         + if editing { 65.0 } else { 0.0 }
 }
 
+pub(crate) fn limit_rows(
+    preferences: &mut Preferences,
+    participants: usize,
+    editing: bool,
+    height: f32,
+) {
+    while preferences.visible_members > 0
+        && window_height(preferences, participants, editing) > height
+    {
+        preferences.visible_members -= 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,7 +253,21 @@ mod tests {
                         ..Default::default()
                     },
                     |interface| {
-                        draw(interface, &snapshot, &preferences, false);
+                        draw(
+                            interface,
+                            &snapshot,
+                            &preferences,
+                            false,
+                            |interface, participant| {
+                                controls::avatar(
+                                    interface,
+                                    &participant.name,
+                                    &participant.identity,
+                                    24.0,
+                                    participant.speaking,
+                                );
+                            },
+                        );
                         used = interface.min_rect();
                     },
                 );
@@ -256,6 +278,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn short_monitor_keeps_speakers_and_counts_the_rows_that_do_not_fit() {
+        let mut preferences = Preferences {
+            visible_members: 20,
+            font_size: 24.0,
+            ..Default::default()
+        };
+        limit_rows(&mut preferences, 20, false, 680.0);
+        assert!(preferences.visible_members > 0 && preferences.visible_members < 20);
+        let height = window_height(&preferences, 20, false);
+        assert!(height <= 680.0);
+        preferences.visible_members += 1;
+        assert!(window_height(&preferences, 20, false) > 680.0);
     }
 
     #[test]

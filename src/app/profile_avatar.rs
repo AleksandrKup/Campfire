@@ -7,7 +7,7 @@ use crate::{
 use eframe::egui;
 use std::{
     collections::HashMap,
-    sync::mpsc,
+    sync::{Arc, Mutex, MutexGuard, mpsc},
     time::{Duration, Instant},
 };
 
@@ -96,13 +96,13 @@ mod tests {
         cache.observe(id, Some(former.digest()), &mut enqueue);
         cache.observe(id, Some(current.digest()), &mut enqueue);
         cache.receive(id, former.clone());
-        assert!(cache.0[id].image.is_none());
+        assert!(cache.entries()[id].image.is_none());
         cache.receive(id, current.clone());
-        assert_eq!(cache.0[id].image.as_ref(), Some(&current));
+        assert_eq!(cache.entries()[id].image.as_ref(), Some(&current));
         cache.observe(id, Some(current.digest()), &mut enqueue);
         cache.observe(id, None, &mut enqueue);
         cache.receive(id, current.clone());
-        assert!(!cache.0.contains_key(id));
+        assert!(!cache.entries().contains_key(id));
         assert_eq!(requested, [former.digest(), current.digest()]);
     }
 }
@@ -121,10 +121,16 @@ struct CachedAvatar {
     texture: AvatarTexture,
 }
 
-#[derive(Default)]
-pub(super) struct AvatarCache(HashMap<String, CachedAvatar>);
+#[derive(Clone, Default)]
+pub(super) struct AvatarCache(Arc<Mutex<HashMap<String, CachedAvatar>>>);
 
 impl AvatarCache {
+    fn entries(&self) -> MutexGuard<'_, HashMap<String, CachedAvatar>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub(super) fn observe(
         &mut self,
         id: &str,
@@ -136,7 +142,8 @@ impl AvatarCache {
             return;
         };
         let now = Instant::now();
-        let avatar = self.0.entry(id.into()).or_insert_with(|| CachedAvatar {
+        let mut entries = self.entries();
+        let avatar = entries.entry(id.into()).or_insert_with(|| CachedAvatar {
             digest,
             retry_at: now,
             image: None,
@@ -154,7 +161,7 @@ impl AvatarCache {
     }
 
     pub(super) fn receive(&mut self, id: &str, avatar: ProfileAvatar) {
-        if let Some(cached) = self.0.get_mut(id)
+        if let Some(cached) = self.entries().get_mut(id)
             && cached.digest == avatar.digest()
             && cached.image.is_none()
         {
@@ -164,7 +171,7 @@ impl AvatarCache {
 
     fn set_local(&mut self, id: &str, avatar: Option<ProfileAvatar>) {
         if let Some(avatar) = avatar {
-            self.0.insert(
+            self.entries().insert(
                 id.into(),
                 CachedAvatar {
                     digest: avatar.digest(),
@@ -179,11 +186,11 @@ impl AvatarCache {
     }
 
     pub(super) fn remove(&mut self, id: &str) {
-        self.0.remove(id);
+        self.entries().remove(id);
     }
 
     pub(super) fn show(
-        &mut self,
+        &self,
         interface: &mut egui::Ui,
         name: &str,
         id: &str,
@@ -195,14 +202,14 @@ impl AvatarCache {
     }
 
     pub(super) fn paint_at(
-        &mut self,
+        &self,
         painter: &egui::Painter,
         rectangle: egui::Rect,
         name: &str,
         id: &str,
         speaking: bool,
     ) {
-        if let Some(avatar) = self.0.get_mut(id) {
+        if let Some(avatar) = self.entries().get_mut(id) {
             avatar.texture.paint_at(
                 painter,
                 rectangle,
