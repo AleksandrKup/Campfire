@@ -9,3 +9,6 @@ pub use window_activation::{WindowActivation, WindowActivationEvent};
 
 mod main_window;
 pub use main_window::{MainWindowCopy, SavedRoom, run_main_window};
+
+mod room_voice;
+pub use room_voice::VoiceCopy;

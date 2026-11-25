@@ -189,7 +189,7 @@ fn run_iced_profile(paths: storage::DataPaths) -> anyhow::Result<()> {
 }
 
 fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
-    use campfire_presentation::{MainWindowCopy, SavedRoom};
+    use campfire_presentation::{MainWindowCopy, SavedRoom, VoiceCopy};
 
     let _profile_lock = paths.lock_instance()?;
     let mut loaded = load_profile(&paths.settings)?;
@@ -227,6 +227,17 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
             crate::localization::tr!(games),
             crate::localization::tr!(media),
         ],
+        voice: VoiceCopy {
+            voice: crate::localization::tr!(voice),
+            channels: [
+                crate::localization::tr!(general),
+                crate::localization::tr!(games),
+                crate::localization::tr!(chill),
+            ],
+            leave: crate::localization::tr!(leave_call),
+            microphone: crate::localization::tr!(microphone),
+            sound: crate::localization::tr!(sound),
+        },
         room_error: room_workspace_error,
     };
     let workspace =
@@ -261,6 +272,8 @@ fn room_workspace_error(error: &campfire_application::room::RoomError) -> String
         RoomError::MessageTooLong => tr!(message_too_long_shorten_it_or_send_it_as).into(),
         RoomError::AccessRevoked => tr!(the_room_owner_revoked_access_for_this_key).into(),
         RoomError::Disconnected => tr!(room_disconnected).into(),
+        RoomError::Voice(message) => message.clone(),
+        RoomError::PushToTalkUnavailable => tr!(iced_push_to_talk_unavailable).into(),
     }
 }
 

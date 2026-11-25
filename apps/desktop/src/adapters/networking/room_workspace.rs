@@ -1,20 +1,24 @@
-//! Run the default room runtime for the Iced text-chat preview.
+//! Run room chat and voice behind the Application workspace port.
 
 use super::{
     contacts,
     desktop::{ContactsConnection, RoomConnection, start_contacts},
-    room::{Command, Event, InvitationLifetime, Invite},
+    room::{Command, Event, InvitationLifetime, Invite, Presence},
 };
 use crate::{
     chat::{ChatMessage, MAX_CHAT_MESSAGE_BYTES, MessageKey, revisions::MessageChange},
     history::{HistoryService, message_changes::SaveEvent, timeline::Index},
     localization::tr,
+    media::audio::workspace::WorkspaceVoice,
     profile_settings::{self, SavedRoom, Settings},
     storage::DataPaths,
 };
 use campfire_application::{
     history::MessageChangeJob,
-    room::{RoomError, RoomEvent, RoomInfo, RoomMessage, RoomRequest, RoomWorkspace, TextChannel},
+    room::{
+        RoomError, RoomEvent, RoomInfo, RoomMessage, RoomRequest, RoomWorkspace, TextChannel,
+        VoiceChannel, VoiceRequest, VoiceState,
+    },
     session::{EventSource, QueueUnavailable},
 };
 use std::{
@@ -43,6 +47,7 @@ enum Intent {
     Open(RoomRequest),
     Leave,
     Send(TextChannel, String),
+    Voice(VoiceRequest),
 }
 
 impl DesktopRoomWorkspace {
@@ -100,6 +105,10 @@ impl RoomWorkspace for DesktopRoomWorkspace {
 
     fn send(&mut self, channel: TextChannel, text: String) -> Result<(), RoomError> {
         self.queue(Intent::Send(channel, text))
+    }
+
+    fn voice(&mut self, request: VoiceRequest) -> Result<(), RoomError> {
+        self.queue(Intent::Voice(request))
     }
 
     fn poll(&mut self) -> Option<RoomEvent> {
@@ -160,6 +169,14 @@ struct Session {
     publish_invitation: bool,
     changes: VecDeque<(String, MessageChange)>,
     saving_change: Option<Box<dyn MessageChangeJob<Event = SaveEvent>>>,
+    voice: WorkspaceVoice,
+    published_voice: Option<(VoiceState, bool)>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.voice.stop(&self.connection);
+    }
 }
 
 impl Controller {
@@ -187,6 +204,7 @@ impl Controller {
                     };
                     self.output.send(event);
                 }
+                Ok(Intent::Voice(request)) => self.apply_voice(request),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -246,6 +264,8 @@ impl Controller {
             publish_invitation: false,
             changes: VecDeque::new(),
             saving_change: None,
+            voice: WorkspaceVoice::default(),
+            published_voice: None,
         });
         self.output
             .send(RoomEvent::Status(tr!(connecting_to_room).into()));
@@ -293,6 +313,60 @@ impl Controller {
         }
     }
 
+    fn apply_voice(&mut self, request: VoiceRequest) {
+        let Some(session) = self.room.as_mut().filter(|session| session.room.is_some()) else {
+            self.output.send(RoomEvent::VoiceFailed {
+                error: RoomError::NotConnected,
+                state: VoiceState::default(),
+            });
+            return;
+        };
+        let result = if request == VoiceRequest::SetMuted(false) && self.settings.push_to_talk {
+            Err(RoomError::PushToTalkUnavailable)
+        } else {
+            session
+                .voice
+                .apply(request, &session.connection, &self.settings)
+                .map_err(RoomError::Voice)
+        };
+        session.publish_voice(&self.settings);
+        let state = session.voice.state();
+        match result {
+            Ok(()) => {
+                self.output.send(RoomEvent::VoiceChanged(state));
+                if let VoiceRequest::Join(channel) = request {
+                    self.remember_voice_channel(channel);
+                }
+            }
+            Err(error) => self.output.send(RoomEvent::VoiceFailed { error, state }),
+        }
+    }
+
+    fn remember_voice_channel(&mut self, channel: VoiceChannel) {
+        let Some(room) = self.room.as_ref().and_then(|session| session.room.as_ref()) else {
+            return;
+        };
+        if self.settings.selected_voice_channels.get(&room.id) == Some(&channel) {
+            return;
+        }
+        let previous = self
+            .settings
+            .selected_voice_channels
+            .insert(room.id.clone(), channel);
+        if let Err(error) = profile_settings::save(&self.paths.settings, &self.settings) {
+            if let Some(previous) = previous {
+                self.settings
+                    .selected_voice_channels
+                    .insert(room.id.clone(), previous);
+            } else {
+                self.settings.selected_voice_channels.remove(&room.id);
+            }
+            eprintln!("voice channel settings: {error:#}");
+            self.output
+                .send(RoomEvent::Status(tr!(could_not_save_settings).into()));
+        }
+    }
+
     fn poll_room(&mut self) {
         for _ in 0..EVENTS_PER_TICK {
             let Some(session) = &mut self.room else {
@@ -323,6 +397,10 @@ impl Controller {
         }
         if let Some(session) = &mut self.room {
             session.flush_admissions();
+            if let Some(error) = session.voice.poll(&self.settings) {
+                self.output.send(RoomEvent::Status(error));
+            }
+            session.publish_voice(&self.settings);
             session.poll_changes(&self.history, &self.output);
         }
     }
@@ -429,6 +507,34 @@ impl Controller {
 }
 
 impl Session {
+    fn publish_voice(&mut self, settings: &Settings) {
+        let state = self.voice.state();
+        let speaking = self.voice.speaking();
+        let advertised = (state, speaking);
+        if self.published_voice == Some(advertised)
+            || (self.published_voice.is_none() && state.channel.is_none())
+        {
+            return;
+        }
+        let mut profile = settings.profile_presence.clone();
+        profile.activity = None;
+        let presence = Presence {
+            profile,
+            muted: state.muted,
+            deafened: state.deafened,
+            speaking,
+            ..Presence::default()
+        };
+        if self
+            .connection
+            .commands()
+            .try_send(Command::Presence(presence))
+            .is_ok()
+        {
+            self.published_voice = Some(advertised);
+        }
+    }
+
     fn flush_admissions(&mut self) {
         if self.publish_invitation
             && self

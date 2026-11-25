@@ -1,6 +1,7 @@
-use crate::{WindowActivation, WindowActivationEvent};
+use crate::{VoiceCopy, WindowActivation, WindowActivationEvent, room_voice};
 use campfire_application::room::{
     RoomError, RoomEvent, RoomInfo, RoomMessage, RoomRequest, RoomWorkspace, TextChannel,
+    VoiceRequest, VoiceState,
 };
 use iced::{
     Element, Length, Subscription, Task, Theme, clipboard, time,
@@ -39,6 +40,7 @@ pub struct MainWindowCopy {
     pub send: &'static str,
     pub you: &'static str,
     pub channels: [&'static str; 3],
+    pub voice: VoiceCopy,
     pub room_error: fn(&RoomError) -> String,
 }
 
@@ -74,6 +76,8 @@ pub fn run_main_window<Workspace: RoomWorkspace + 'static>(
                 status: notice,
                 transition: None,
                 sending: false,
+                voice: VoiceState::default(),
+                voice_pending: false,
                 window: None,
             }
         },
@@ -107,6 +111,8 @@ struct MainWindow<Workspace> {
     status: Option<String>,
     transition: Option<RoomTransition>,
     sending: bool,
+    voice: VoiceState,
+    voice_pending: bool,
     window: Option<window::Id>,
 }
 
@@ -118,7 +124,7 @@ enum RoomTransition {
 
 impl<Workspace: RoomWorkspace> MainWindow<Workspace> {
     fn open(&mut self, request: RoomRequest) {
-        if self.transition.is_some() || self.sending {
+        if self.transition.is_some() || self.sending || self.voice_pending {
             return;
         }
         match self.workspace.open(request) {
@@ -149,6 +155,8 @@ impl<Workspace: RoomWorkspace> MainWindow<Workspace> {
                 self.channel = TextChannel::default();
                 self.drafts.iter_mut().for_each(String::clear);
                 self.members.clear();
+                self.voice = VoiceState::default();
+                self.voice_pending = false;
                 self.room = Some(room);
                 self.transition = None;
                 self.status = None;
@@ -186,6 +194,16 @@ impl<Workspace: RoomWorkspace> MainWindow<Workspace> {
                 self.transition = None;
                 self.status = Some((self.copy.room_error)(&error));
             }
+            RoomEvent::VoiceChanged(voice) => {
+                self.voice_pending = false;
+                self.voice = voice;
+                self.status = None;
+            }
+            RoomEvent::VoiceFailed { error, state } => {
+                self.voice_pending = false;
+                self.voice = state;
+                self.status = Some((self.copy.room_error)(&error));
+            }
             RoomEvent::SendAccepted => {
                 self.drafts[channel_index(self.channel)].clear();
                 self.sending = false;
@@ -202,6 +220,8 @@ impl<Workspace: RoomWorkspace> MainWindow<Workspace> {
         self.members.clear();
         self.messages.clear();
         self.sending = false;
+        self.voice = VoiceState::default();
+        self.voice_pending = false;
     }
 
     fn can_send(&self) -> bool {
@@ -224,6 +244,7 @@ enum Message {
     Draft(String),
     Send,
     CopyInvitation,
+    Voice(VoiceRequest),
     Tick,
     Activation(WindowActivationEvent),
 }
@@ -262,9 +283,21 @@ fn update<Workspace: RoomWorkspace>(
                 state.open(RoomRequest::Saved(room.id.clone()));
             }
         }
-        Message::Leave if state.transition != Some(RoomTransition::Leaving) && !state.sending => {
+        Message::Leave
+            if state.transition != Some(RoomTransition::Leaving)
+                && !state.sending
+                && !state.voice_pending =>
+        {
             match state.workspace.leave() {
                 Ok(()) => state.transition = Some(RoomTransition::Leaving),
+                Err(error) => state.status = Some((state.copy.room_error)(&error)),
+            }
+        }
+        Message::Voice(request)
+            if state.room.is_some() && state.transition.is_none() && !state.voice_pending =>
+        {
+            match state.workspace.voice(request) {
+                Ok(()) => state.voice_pending = true,
                 Err(error) => state.status = Some((state.copy.room_error)(&error)),
             }
         }
@@ -319,7 +352,7 @@ fn update<Workspace: RoomWorkspace>(
 
 fn view<Workspace: RoomWorkspace>(state: &MainWindow<Workspace>) -> Element<'_, Message> {
     let copy = state.copy;
-    let available = state.transition.is_none() && !state.sending;
+    let available = state.transition.is_none() && !state.sending && !state.voice_pending;
     let saved =
         state
             .saved
@@ -440,7 +473,8 @@ fn chat<'a, Workspace: RoomWorkspace>(
         button(copy.copy_invite)
             .on_press_maybe(room.invitation.is_some().then_some(Message::CopyInvitation)),
         button(copy.leave).on_press_maybe(
-            (state.transition.is_none() && !state.sending).then_some(Message::Leave)
+            (state.transition.is_none() && !state.sending && !state.voice_pending)
+                .then_some(Message::Leave)
         ),
     ]
     .spacing(10);
@@ -450,6 +484,12 @@ fn chat<'a, Workspace: RoomWorkspace>(
     );
     column![
         header,
+        room_voice::controls(
+            state.voice,
+            state.transition.is_none() && !state.voice_pending,
+            copy.voice,
+        )
+        .map(Message::Voice),
         channels,
         row![
             container(scroll)

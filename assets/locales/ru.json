@@ -343,6 +343,7 @@
     "in_voice_chat": "В голосовой комнате",
     "incoming": "Входящая",
     "iced_private_invitation": "Приглашение на приватный звонок открывается в обычном окне Campfire.",
+    "iced_push_to_talk_unavailable": "Push-to-Talk пока доступен в обычном окне Campfire. В Iced микрофон остаётся выключенным.",
     "iced_saved_room_missing": "Сохранённая комната не найдена.",
     "incoming_call": "Входящий вызов",
     "incoming_call_2": "Входящий звонок",

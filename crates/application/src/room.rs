@@ -2,6 +2,7 @@
 
 use crate::session::QueueUnavailable;
 pub use campfire_domain::chat::channels::TextChannel;
+pub use campfire_domain::voice_channels::VoiceChannel;
 use std::{error::Error, fmt};
 
 /// The portable profile's room entry, shared by the desktop shells.
@@ -47,6 +48,33 @@ pub struct RoomMessage {
     pub own: bool,
 }
 
+/// An action on the local voice session of the open room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceRequest {
+    Join(VoiceChannel),
+    Leave,
+    SetMuted(bool),
+    SetDeafened(bool),
+}
+
+/// The state confirmed by the workspace after applying a voice action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoiceState {
+    pub channel: Option<VoiceChannel>,
+    pub muted: bool,
+    pub deafened: bool,
+}
+
+impl Default for VoiceState {
+    fn default() -> Self {
+        Self {
+            channel: None,
+            muted: true,
+            deafened: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RoomError {
     Queue(QueueUnavailable),
@@ -59,12 +87,14 @@ pub enum RoomError {
     MessageTooLong,
     AccessRevoked,
     Disconnected,
+    PushToTalkUnavailable,
+    Voice(String),
 }
 
 impl fmt::Display for RoomError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidInvitation(error) => formatter.write_str(error),
+            Self::InvalidInvitation(error) | Self::Voice(error) => formatter.write_str(error),
             Self::Queue(_) => formatter.write_str("Команда не отправлена. Повторите попытку."),
             Self::InvalidTitle => formatter.write_str("Введите название комнаты"),
             Self::PrivateInvitation => {
@@ -78,6 +108,9 @@ impl fmt::Display for RoomError {
                 formatter.write_str("Владелец комнаты отозвал доступ для этого ключа")
             }
             Self::Disconnected => formatter.write_str("Соединение с комнатой закрыто"),
+            Self::PushToTalkUnavailable => {
+                formatter.write_str("Push-to-Talk недоступен в этом окне. Микрофон выключен.")
+            }
         }
     }
 }
@@ -97,6 +130,11 @@ pub enum RoomEvent {
     Message(RoomMessage),
     SendAccepted,
     SendFailed(RoomError),
+    VoiceChanged(VoiceState),
+    VoiceFailed {
+        error: RoomError,
+        state: VoiceState,
+    },
     Status(String),
     Left,
     Closed(RoomError),
@@ -109,5 +147,9 @@ pub trait RoomWorkspace {
 
     /// Queue a send request. Clear the draft only after SendAccepted.
     fn send(&mut self, channel: TextChannel, text: String) -> Result<(), RoomError>;
+
+    /// Queue a voice action. `VoiceChanged` or `VoiceFailed` reports its result.
+    /// Joining opens playback with the microphone muted.
+    fn voice(&mut self, request: VoiceRequest) -> Result<(), RoomError>;
     fn poll(&mut self) -> Option<RoomEvent>;
 }

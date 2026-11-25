@@ -343,6 +343,7 @@
     "in_voice_chat": "In voice chat",
     "incoming": "Incoming",
     "iced_private_invitation": "Open the private call invitation in the regular Campfire window.",
+    "iced_push_to_talk_unavailable": "Push-to-talk is available in the regular Campfire window. The microphone stays muted in Iced.",
     "iced_saved_room_missing": "The saved room was not found.",
     "incoming_call": "Incoming call",
     "incoming_call_2": "Incoming call",
