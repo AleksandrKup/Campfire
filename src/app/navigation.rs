@@ -1,4 +1,5 @@
 use super::{Action, Campfire, RoomEntry};
+use crate::localization::tr;
 use crate::ui::controls::{self, Icon};
 use crate::ui::keyboard::{self, Panel, menu};
 use crate::ui::theme::{
@@ -119,16 +120,15 @@ impl Campfire {
                         );
                     }
                     menu::on_widget(&response, talk, |interface| {
-                        if unread > 0 && interface.button("Отметить прочитанным").clicked()
-                        {
+                        if unread > 0 && interface.button(tr!(mark_as_read)).clicked() {
                             self.actions.push(Action::MarkRoomRead(room.id.into()));
                             interface.close();
                         }
                         if interface
                             .button(if favorite {
-                                "Убрать из избранного"
+                                tr!(remove_from_favorites)
                             } else {
-                                "В избранное"
+                                tr!(add_to_favorites)
                             })
                             .clicked()
                         {
@@ -136,14 +136,13 @@ impl Campfire {
                                 .push(Action::ToggleFavoriteRoom(room.id.into()));
                             interface.close();
                         }
-                        if interface.button("Убрать комнату из списка").clicked()
-                        {
+                        if interface.button(tr!(remove_room_from_list)).clicked() {
                             self.actions.push(Action::RemoveSavedRoom(room.id.into()));
                             interface.close();
                         }
                     });
                     let tooltip = if unread > 0 {
-                        format!("{} · непрочитанных: {unread}", room.name)
+                        tr!(unread, room.name, unread = unread)
                     } else {
                         room.name.into()
                     };
@@ -152,13 +151,8 @@ impl Campfire {
                     }
                 }
                 interface.add_space(8.0);
-                if controls::icon_button(
-                    interface,
-                    Icon::Plus,
-                    false,
-                    "Создать комнату или присоединиться",
-                )
-                .clicked()
+                if controls::icon_button(interface, Icon::Plus, false, tr!(create_or_join_a_room))
+                    .clicked()
                 {
                     self.room_dialog = true;
                 }
@@ -194,15 +188,15 @@ impl Campfire {
                 egui::Sense::click_and_drag(),
             )
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-            .on_hover_text("Потяни или нажми ← / →. Двойной щелчок или Enter сбрасывает ширину.");
+            .on_hover_text(tr!(drag_or_press_double_click_or_press_enter_to));
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Slider,
                 response.enabled(),
                 if channels {
-                    "Ширина списка каналов"
+                    tr!(channel_list_width)
                 } else {
-                    "Ширина списка участников"
+                    tr!(member_list_width)
                 },
             )
         });
@@ -307,7 +301,7 @@ impl Campfire {
                         interface.spacing_mut().item_spacing.y = 3.0;
                         if controls::navigation_row(
                             interface,
-                            "Друзья",
+                            tr!(friends),
                             Some(Icon::People),
                             self.friends_page,
                         )
@@ -318,7 +312,7 @@ impl Campfire {
                         }
                         if controls::navigation_row(
                             interface,
-                            "Поиск по всем комнатам",
+                            tr!(search_all_rooms),
                             Some(Icon::Search),
                             false,
                         )
@@ -329,7 +323,7 @@ impl Campfire {
                         if self.room.handle.is_some() {
                             interface.add_space(16.0);
                             interface.label(
-                                RichText::new("Каналы")
+                                RichText::new(tr!(channels))
                                     .color(muted_text_color())
                                     .size(12.0)
                                     .strong(),
@@ -390,7 +384,7 @@ impl Campfire {
                         egui::Label::new(RichText::new(title).strong().size(17.0)).truncate(),
                     )
                     .on_hover_text(title);
-                controls::toolbar_icon(interface, Icon::More, false, false, "Комнаты")
+                controls::toolbar_icon(interface, Icon::More, false, false, tr!(rooms))
             })
             .inner;
         Panel::Channels.anchor(&menu);
@@ -400,11 +394,11 @@ impl Campfire {
                 .width(236.0)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
             |interface| {
-                interface.label(RichText::new("Комнаты").strong());
+                interface.label(RichText::new(tr!(rooms)).strong());
                 interface.horizontal(|interface| {
                     for (filter, label) in [
-                        (crate::ui::room_views::RoomFilter::All, "Все"),
-                        (crate::ui::room_views::RoomFilter::Favorites, "Избранные"),
+                        (crate::ui::room_views::RoomFilter::All, tr!(all)),
+                        (crate::ui::room_views::RoomFilter::Favorites, tr!(favorites)),
                     ] {
                         if interface
                             .selectable_value(&mut self.settings.room_filter, filter, label)
@@ -416,7 +410,7 @@ impl Campfire {
                 });
                 interface.add(
                     egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("Найти комнату")
+                        .hint_text(tr!(find_a_room))
                         .desired_width(f32::INFINITY),
                 );
                 let rooms = crate::ui::room_views::visible_rooms(
@@ -435,7 +429,7 @@ impl Campfire {
                     .max_height(245.0)
                     .show(interface, |interface| {
                         if rooms.is_empty() {
-                            interface.small("Комнаты не найдены");
+                            interface.small(tr!(no_rooms_found));
                         }
                         for room in rooms {
                             interface.horizontal(|interface| {
@@ -443,9 +437,9 @@ impl Campfire {
                                 if interface
                                     .small_button(if favorite { "★" } else { "☆" })
                                     .on_hover_text(if favorite {
-                                        "Убрать из избранного"
+                                        tr!(remove_from_favorites)
                                     } else {
-                                        "В избранное"
+                                        tr!(add_to_favorites)
                                     })
                                     .clicked()
                                 {
@@ -467,7 +461,7 @@ impl Campfire {
                             });
                         }
                     });
-                if controls::navigation_row(interface, "Добавить комнату", Some(Icon::Plus), false)
+                if controls::navigation_row(interface, tr!(add_a_room), Some(Icon::Plus), false)
                     .clicked()
                 {
                     self.room_dialog = true;
@@ -481,9 +475,9 @@ impl Campfire {
                         .as_ref()
                         .filter(|id| self.settings.rooms.iter().any(|room| &room.id == *id));
                     let label = if saved_room.is_some() {
-                        "Выйти и убрать из списка"
+                        tr!(leave_and_remove_from_list)
                     } else {
-                        "Выйти из комнаты"
+                        tr!(leave_room)
                     };
                     if interface
                         .button(RichText::new(label).color(danger_color()))

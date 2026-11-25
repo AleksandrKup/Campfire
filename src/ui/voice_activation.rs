@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use crate::media::voice_activation::VoiceActivation;
 use eframe::egui;
 pub fn controls(
@@ -7,23 +8,23 @@ pub fn controls(
 ) -> bool {
     let previous = *preferences;
     interface.add_enabled_ui(!push_to_talk, |interface| {
-        interface.checkbox(&mut preferences.enabled, "Активация по уровню голоса");
+        interface.checkbox(&mut preferences.enabled, tr!(voice_level_activation));
         interface.add_enabled_ui(preferences.enabled, |interface| {
             interface.add(
                 egui::Slider::new(&mut preferences.threshold_decibels, -60..=-10)
-                    .text("Порог, дБFS")
-                    .suffix(" дБ"),
+                    .text(tr!(threshold_dbfs))
+                    .suffix(tr!(db)),
             );
             interface.add(
                 egui::Slider::new(&mut preferences.release_milliseconds, 0..=1000)
-                    .text("Задержка закрытия, мс"),
+                    .text(tr!(hold_time_ms)),
             );
         });
     });
     interface.small(if push_to_talk {
-        "При удержании клавиши порог не применяется."
+        tr!(holding_the_push_to_talk_key_bypasses_the_threshold)
     } else {
-        "Уменьшите порог для тихого голоса; увеличьте, чтобы отсечь фон."
+        tr!(lower_the_threshold_for_quiet_speech_or_raise_it)
     });
     preferences.normalize();
     previous != *preferences

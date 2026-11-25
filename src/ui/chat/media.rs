@@ -1,4 +1,5 @@
 use crate::chat::media::{ChatMedia, MAX_NAME_CHARACTERS, MediaKind, decode_png, read_png};
+use crate::localization::tr;
 use crate::ui::controls::{self, Icon};
 use crate::ui::keyboard::menu;
 use crate::ui::theme::{muted_text_color, surface_color};
@@ -183,7 +184,7 @@ impl ChatMediaPicker {
                         interface.add(egui::Image::new(&texture).max_size(egui::Vec2::splat(28.0)));
                     }
                     interface.label(media.fallback());
-                    interface.small_button("Убрать").clicked()
+                    interface.small_button(tr!(remove)).clicked()
                 })
                 .inner;
             if remove {
@@ -195,8 +196,8 @@ impl ChatMediaPicker {
     pub fn show_toolbar(&mut self, interface: &mut egui::Ui) -> Option<&'static str> {
         let mut anchor = None;
         for (kind, icon, label) in [
-            (MediaKind::Emoji, Icon::Smile, "Эмодзи"),
-            (MediaKind::Sticker, Icon::Sticker, "Стикеры"),
+            (MediaKind::Emoji, Icon::Smile, tr!(emoji)),
+            (MediaKind::Sticker, Icon::Sticker, tr!(stickers)),
         ] {
             let button =
                 controls::toolbar_icon(interface, icon, self.panel == Some(kind), false, label);
@@ -243,9 +244,9 @@ impl ChatMediaPicker {
         interface.horizontal(|interface| {
             interface.label(
                 egui::RichText::new(if kind == MediaKind::Sticker {
-                    "Стикеры"
+                    tr!(stickers)
                 } else {
-                    "Эмодзи"
+                    tr!(emoji)
                 })
                 .strong()
                 .size(17.0),
@@ -258,15 +259,15 @@ impl ChatMediaPicker {
                         Icon::More,
                         false,
                         false,
-                        "Управление паками",
+                        tr!(manage_packs),
                     );
                     let popup = egui::Popup::menu(&menu);
                     menu::button(&menu, popup, |interface| {
-                        if interface.button("Обновить паки").clicked() {
+                        if interface.button(tr!(refresh_packs)).clicked() {
                             self.reload(kind);
                             interface.close();
                         }
-                        if interface.button("Открыть папку с паками").clicked() {
+                        if interface.button(tr!(open_packs_folder)).clicked() {
                             let path = self.personal.join(kind.directory());
                             if fs::create_dir_all(&path).is_ok() {
                                 let _ =
@@ -298,7 +299,7 @@ impl ChatMediaPicker {
             }
         }
         if self.entries.is_empty() {
-            interface.small("Добавьте PNG до 512 × 512 и 96 КиБ, затем обновите набор.");
+            interface.small(tr!(add_png_files_up_to_512_512_and_96));
             return None;
         }
         interface.horizontal(|interface| {
@@ -307,12 +308,16 @@ impl ChatMediaPicker {
                 .width(130.0)
                 .truncate()
                 .selected_text(if self.pack_filter.is_empty() {
-                    "Все паки"
+                    tr!(all_packs)
                 } else {
                     &self.pack_filter
                 })
                 .show_ui(interface, |interface| {
-                    interface.selectable_value(&mut self.pack_filter, String::new(), "Все паки");
+                    interface.selectable_value(
+                        &mut self.pack_filter,
+                        String::new(),
+                        tr!(all_packs),
+                    );
                     for pack in &self.packs {
                         interface.selectable_value(&mut self.pack_filter, pack.clone(), pack);
                     }
@@ -322,7 +327,7 @@ impl ChatMediaPicker {
                     egui::TextEdit::singleline(&mut self.search)
                         .desired_width(interface.available_width())
                         .char_limit(MAX_NAME_CHARACTERS)
-                        .hint_text("Поиск по названию"),
+                        .hint_text(tr!(search_by_name)),
                 )
                 .changed()
                 || previous_pack != self.pack_filter
@@ -341,7 +346,7 @@ impl ChatMediaPicker {
             })
             .collect();
         if matches.is_empty() {
-            interface.small("Нет совпадений");
+            interface.small(tr!(no_matches));
             return None;
         }
         let page_count = matches.len().div_ceil(ENTRIES_PER_PAGE);
@@ -395,7 +400,7 @@ impl ChatMediaPicker {
             interface.horizontal(|interface| {
                 if interface
                     .add_enabled(self.page > 0, egui::Button::new("‹"))
-                    .on_hover_text("Предыдущая страница")
+                    .on_hover_text(tr!(previous_page))
                     .clicked()
                 {
                     self.page -= 1;
@@ -406,7 +411,7 @@ impl ChatMediaPicker {
                 );
                 if interface
                     .add_enabled(self.page + 1 < page_count, egui::Button::new("›"))
-                    .on_hover_text("Следующая страница")
+                    .on_hover_text(tr!(next_page))
                     .clicked()
                 {
                     self.page += 1;
@@ -425,7 +430,7 @@ impl ChatMediaPicker {
         self.preview_textures.0.clear();
         self.entries.clear();
         let directory = self.personal.join(kind.directory());
-        self.entries.extend(pack_entries(&directory, "Без пака"));
+        self.entries.extend(pack_entries(&directory, tr!(no_pack)));
         for folder in fs::read_dir(&directory)
             .into_iter()
             .flatten()

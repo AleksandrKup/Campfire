@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -14,9 +15,9 @@ impl TextChannel {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::General => "Общий",
-            Self::Games => "Игры",
-            Self::Media => "Медиа",
+            Self::General => tr!(general),
+            Self::Games => tr!(games),
+            Self::Media => tr!(media),
         }
     }
 

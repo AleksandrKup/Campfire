@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs::File, io::Read, path::Path};
@@ -23,11 +24,11 @@ impl RetentionPeriod {
     ];
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Forever => "Хранить всегда",
-            Self::SevenDays => "7 дней",
-            Self::ThirtyDays => "30 дней",
-            Self::NinetyDays => "90 дней",
-            Self::OneYear => "1 год",
+            Self::Forever => tr!(keep_forever),
+            Self::SevenDays => tr!(message_7_days),
+            Self::ThirtyDays => tr!(message_30_days),
+            Self::NinetyDays => tr!(message_90_days),
+            Self::OneYear => tr!(message_1_year),
         }
     }
     pub(crate) fn cutoff(self, now: u64) -> Option<u64> {

@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use crate::networking::room::Member;
 use crate::ui::{controls, theme};
 use eframe::egui;
@@ -109,10 +110,10 @@ pub(crate) fn draw(
         .show(interface, |interface| {
             interface.set_width(interface.available_width());
             if editing {
-                let drag = interface.label("Перетащите оверлей за эту строку");
+                let drag = interface.label(tr!(drag_this_line_to_move_the_overlay));
                 result.drag_region = Some(drag.rect);
                 result.finish = interface
-                    .button("Готово · пропускать нажатия в игру")
+                    .button(tr!(done_send_clicks_to_the_game))
                     .clicked();
                 interface.separator();
             }
@@ -126,17 +127,17 @@ pub(crate) fn draw(
                 .truncate(),
             );
             interface.label(
-                egui::RichText::new(format!(
-                    "Микрофон {} · Звук {}",
+                egui::RichText::new(tr!(
+                    microphone_sound,
                     if snapshot.muted {
-                        "выкл."
+                        tr!(off_2)
                     } else {
-                        "вкл."
+                        tr!(on_2)
                     },
                     if snapshot.deafened {
-                        "выкл."
+                        tr!(off_2)
                     } else {
-                        "вкл."
+                        tr!(on_2)
                     }
                 ))
                 .size((preferences.font_size - 2.0).max(10.0))
@@ -152,9 +153,9 @@ pub(crate) fn draw(
                     interface.horizontal(|interface| {
                         draw_avatar(interface, participant);
                         let suffix = if participant.deafened {
-                            " · звук выкл."
+                            tr!(sound_off)
                         } else if participant.muted {
-                            " · микрофон выкл."
+                            tr!(microphone_muted_2)
                         } else {
                             ""
                         };
@@ -179,12 +180,12 @@ pub(crate) fn draw(
                 .saturating_sub(usize::from(preferences.visible_members));
             if hidden > 0 {
                 interface.small(
-                    egui::RichText::new(format!("Ещё участников: {hidden}"))
+                    egui::RichText::new(tr!(more_participants, hidden = hidden))
                         .color(theme::muted_text_color()),
                 );
             }
             if snapshot.participants.is_empty() {
-                interface.label("В голосовой пока только вы");
+                interface.label(tr!(you_are_the_only_person_in_voice_chat));
             }
         });
     result

@@ -1,4 +1,5 @@
 use super::Campfire;
+use crate::localization::tr;
 use crate::ui::game_overlay::{self, Snapshot};
 use eframe::egui;
 use std::{
@@ -13,7 +14,6 @@ mod placement;
 mod render_tests;
 #[cfg(all(test, windows))]
 mod tests;
-const TITLE: &str = "Campfire — игровой оверлей";
 
 #[derive(Clone, Default, PartialEq)]
 struct WindowLayout {
@@ -111,33 +111,35 @@ impl Campfire {
 
     pub(super) fn draw_game_overlay_settings(&mut self, interface: &mut egui::Ui) {
         let previous = self.settings.game_overlay.clone();
-        crate::ui::settings::section(interface, "Игровой оверлей", |interface| {
+        crate::ui::settings::section(interface, tr!(game_overlay), |interface| {
             interface.checkbox(
                 &mut self.settings.game_overlay.enabled,
-                "Показывать участников поверх игры во время звонка",
+                tr!(show_call_participants_over_the_game),
             );
-            interface.label("Оверлей пропускает мышь в игру. Работает поверх оконных игр и игр без рамки; исключительный полноэкранный режим может скрывать его.");
+            interface.label(tr!(the_game_receives_pointer_input_through_the_overlay_the));
             interface.add(
                 egui::Slider::new(&mut self.settings.game_overlay.opacity_percent, 30..=100)
-                    .text("Непрозрачность, %"),
+                    .text(tr!(opacity)),
             );
             interface.add(
                 egui::Slider::new(&mut self.settings.game_overlay.font_size, 10.0..=24.0)
-                    .text("Размер текста"),
+                    .text(tr!(text_size)),
             );
             interface.add(
                 egui::Slider::new(&mut self.settings.game_overlay.visible_members, 1..=20)
-                    .text("Видимых участников"),
+                    .text(tr!(visible_participants)),
             );
-            interface.small("Говорящие показаны первыми. Остальные участники остаются в звонке.");
-            if interface.button("Настроить расположение").clicked() {
+            interface.small(tr!(
+                speakers_appear_first_other_participants_stay_in_the_call
+            ));
+            if interface.button(tr!(adjust_position)).clicked() {
                 self.game_overlay.editing = true;
                 interface
                     .ctx()
                     .send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Focus);
             }
             if interface
-                .button("Вернуть оверлей к главному окну")
+                .button(tr!(move_overlay_back_to_the_main_window))
                 .clicked()
             {
                 self.settings.game_overlay.position = None;
@@ -149,7 +151,7 @@ impl Campfire {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .position = None;
             }
-            interface.small("В режиме настройки можно перетащить окно и нажать «Готово» или Esc. Сочетание для показа и скрытия настраивается ниже в глобальных сочетаниях.");
+            interface.small(tr!(drag_the_overlay_to_its_new_position_then_choose));
         });
         self.settings.game_overlay = self.settings.game_overlay.normalized();
         if previous != self.settings.game_overlay {
@@ -215,7 +217,7 @@ impl Campfire {
             room: if self.call.in_voice {
                 format!("{} / {}", self.room.name, self.call.voice_channel.label())
             } else {
-                "Предпросмотр оверлея".into()
+                tr!(overlay_preview).into()
             },
             participants: if visible && self.call.in_voice {
                 game_overlay::participants(&members)
@@ -349,7 +351,7 @@ impl Campfire {
         #[cfg(test)]
         let presented = self.game_overlay.presented.clone();
         let builder = egui::ViewportBuilder::default()
-            .with_title(TITLE)
+            .with_title(tr!(campfire_game_overlay))
             .with_decorations(false)
             .with_transparent(true)
             .with_resizable(false)

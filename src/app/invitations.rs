@@ -1,4 +1,5 @@
 use super::Campfire;
+use crate::localization::tr;
 use crate::networking::room::{Command, InvitationLifetime, Invite};
 use crate::ui::{message_time, theme::danger_color};
 use eframe::egui;
@@ -8,18 +9,21 @@ pub(super) const INVITATION_PROGRESS: &str = "Создаём приглашен�
 impl Campfire {
     pub(super) fn draw_invitation_dialog(&mut self, context: &egui::Context) {
         let mut open = true;
-        crate::ui::dialog::window(context, "Пригласить друзей")
+        crate::ui::dialog::window(context, tr!(invite_friends))
+            .id(egui::Id::new("room_invitation"))
             .open(&mut open)
             .collapsible(false)
             .default_width(440.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(context, |interface| {
-                interface.label(format!("Комната «{}»", self.room.name));
+                interface.label(tr!(room, self.room.name));
                 if self.room.private_call {
-                    interface.label("Код доступен только первоначально выбранным ключам. Для другого состава создайте новый приватный звонок.");
+                    interface.label(tr!(the_code_is_available_only_to_the_original_invitees));
                 } else {
-                    interface.label("Отправь это приглашение своим друзьям");
-                    interface.label("Действующее приглашение открывает комнату автоматически. Скопируйте ссылку, пока участники в комнате, чтобы добавить их маршруты для входа без владельца.");
+                    interface.label(tr!(send_this_invite_to_your_friends));
+                    interface.label(tr!(
+                        a_valid_invite_grants_access_automatically_copy_the_link
+                    ));
                 }
                 let expired = self.draw_invitation_options(interface);
                 let waiting_for_address = matches!(
@@ -27,13 +31,21 @@ impl Campfire {
                     Some(crate::networking::room::PortMappingStatus::Pending),
                 );
                 if waiting_for_address {
-                    interface.weak("Получаем внешний адрес для приглашения…");
+                    interface.weak(tr!(getting_the_public_address_for_the_invite));
                 }
                 self.draw_room_access_controls(interface);
                 self.draw_admission_delegations(interface);
                 let automatic_admission = Invite::parse(&self.room.invite_output)
                     .is_ok_and(|invite| invite.validity.automatic_admission);
-                if !self.room.private_call && (automatic_admission || self.can_confirm_admission()) && interface.add_enabled(!expired && !waiting_for_address, egui::Button::new("Подготовить приглашение через этот ПК")).clicked() {
+                if !self.room.private_call
+                    && (automatic_admission || self.can_confirm_admission())
+                    && interface
+                        .add_enabled(
+                            !expired && !waiting_for_address,
+                            egui::Button::new(tr!(prepare_an_invite_through_this_pc)),
+                        )
+                        .clicked()
+                {
                     self.actions.push(super::Action::PrepareOrganizerInvitation);
                 }
                 let mut code = self.room.invite_output.clone();
@@ -48,16 +60,21 @@ impl Campfire {
                         );
                     });
                 if interface
-                    .add_enabled(!expired && !waiting_for_address, egui::Button::new("Скопировать приглашение"))
+                    .add_enabled(
+                        !expired && !waiting_for_address,
+                        egui::Button::new(tr!(copy_invite)),
+                    )
                     .clicked()
                 {
                     match Invite::parse(&self.room.invite_output).and_then(|mut invite| {
-                        invite.include_participants(self.room.members.iter().map(|member| &member.address));
+                        invite.include_participants(
+                            self.room.members.iter().map(|member| &member.address),
+                        );
                         invite.encode()
                     }) {
                         Ok(code) => {
                             context.copy_text(code);
-                            self.status = "Приглашение скопировано".into();
+                            self.status = tr!(invite_copied).into();
                         }
                         Err(error) => self.status = error.to_string(),
                     }
@@ -72,26 +89,24 @@ impl Campfire {
         };
         let expired = invite.is_expired();
         if expired {
-            interface.colored_label(danger_color(), "Срок приглашения истёк");
+            interface.colored_label(danger_color(), tr!(invite_expired));
         } else {
             let deadline = message_time::format_local_date_time(
                 invite.validity.expires_at,
                 jiff::tz::TimeZone::system(),
             );
-            interface.label(format!("Действует до {deadline}"));
+            interface.label(tr!(expires, deadline = deadline));
         }
         if invite.host.id.to_string() != self.room.own_id {
-            interface.label("Новое приглашение может выдать создатель комнаты.");
+            interface.label(tr!(the_room_owner_can_issue_a_new_invite));
             return expired;
         }
         if self.room.private_call {
             self.room.invitation_lifetime = InvitationLifetime::OneHour;
-            interface.label(
-                "Новое приглашение действует 1 час и сохраняет первоначальный состав звонка.",
-            );
+            interface.label(tr!(a_new_invite_lasts_1_hour_and_keeps_the));
         } else {
             interface.horizontal(|interface| {
-                interface.label("Срок нового приглашения");
+                interface.label(tr!(new_invite_lifetime));
                 egui::ComboBox::from_id_salt("invitation_lifetime")
                     .selected_text(self.room.invitation_lifetime.label())
                     .show_ui(interface, |interface| {
@@ -105,7 +120,7 @@ impl Campfire {
                     });
             });
         }
-        if interface.button("Выдать новое приглашение").clicked() {
+        if interface.button(tr!(issue_a_new_invite)).clicked() {
             let queued = self.room.handle.as_ref().is_some_and(|handle| {
                 handle
                     .commands
@@ -115,11 +130,11 @@ impl Campfire {
             self.status = if queued {
                 INVITATION_PROGRESS
             } else {
-                "Не удалось создать приглашение. Попробуйте ещё раз"
+                tr!(could_not_create_an_invite_try_again)
             }
             .into();
         }
-        interface.label("Ранее выданные приглашения работают до своего срока.");
+        interface.label(tr!(existing_invites_remain_valid_until_they_expire));
         expired
     }
 }

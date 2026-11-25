@@ -1,4 +1,5 @@
 use super::Campfire;
+use crate::localization::tr;
 use eframe::egui;
 use std::sync::{
     Arc,
@@ -31,7 +32,7 @@ impl Campfire {
         peer_id: String,
     ) -> anyhow::Result<()> {
         if !self.players.contains_key(&peer_id) {
-            anyhow::ensure!(peer_id != self.room.own_id, "Трансляция уже завершилась");
+            anyhow::ensure!(peer_id != self.room.own_id, tr!(the_stream_has_ended));
             self.watch_stream(peer_id.clone())?;
         }
         if self.focus.as_deref() == Some(&peer_id) {
@@ -65,7 +66,7 @@ impl Campfire {
             .members
             .iter()
             .find(|member| member.address.id.to_string() == window.peer_id)
-            .map_or("Трансляция", |member| member.name.as_str());
+            .map_or(tr!(stream), |member| member.name.as_str());
         let id = viewport_id();
         let close_requested = window.close_requested.clone();
         let frame = self.frames.get(&window.peer_id).cloned();
@@ -91,7 +92,7 @@ impl Campfire {
                         renderer.show_fitted(interface, frame.clone(), interface.max_rect());
                     } else {
                         interface.centered_and_justified(|interface| {
-                            interface.label("Подключение…");
+                            interface.label(tr!(connecting));
                         });
                     }
                 });

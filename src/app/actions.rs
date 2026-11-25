@@ -1,5 +1,6 @@
 use super::{Action, Campfire};
 use crate::call_states::{CallOutcome, CallTarget};
+use crate::localization::tr;
 use crate::networking::room::Invite;
 use crate::ui::controls;
 use eframe::egui;
@@ -12,7 +13,7 @@ impl Campfire {
             && self.call.in_voice
             && let Err(error) = self.open_microphone_if_needed()
         {
-            self.status = format!("Не удалось включить микрофон: {error:#}");
+            self.status = tr!(could_not_enable_microphone, error = error);
             return;
         }
         self.call.muted = !self.call.muted;
@@ -41,7 +42,8 @@ impl Campfire {
                     Action::RemoveContact { id, block } => self.remove_contact(&id, block),
                     Action::UnblockContact(id) => {
                         self.settings.blocked_contacts.remove(&id);
-                        self.status = "Контакт разблокирован. Для дружбы нужна новая заявка".into();
+                        self.status =
+                            tr!(contact_unblocked_a_new_friend_request_is_required).into();
                         self.save_settings();
                     }
                     Action::SetMessagePinned {
@@ -110,7 +112,7 @@ impl Campfire {
                             },
                         );
                         self.diagnostic_report = Some(report.save(&self.paths.settings)?);
-                        self.status = "Диагностика сохранена".into();
+                        self.status = tr!(diagnostics_saved).into();
                     }
                     Action::Create => {
                         let name = self
@@ -119,7 +121,7 @@ impl Campfire {
                             .chars()
                             .take(60)
                             .collect::<String>();
-                        anyhow::ensure!(!name.is_empty(), "Введи название комнаты");
+                        anyhow::ensure!(!name.is_empty(), tr!(enter_a_room_name));
                         self.connect(None, Some(name));
                     }
                     Action::Join => {
@@ -137,7 +139,7 @@ impl Campfire {
                         self.room
                             .handle
                             .as_ref()
-                            .ok_or_else(|| anyhow::anyhow!("Сначала войдите в комнату"))?
+                            .ok_or_else(|| anyhow::anyhow!(tr!(join_a_room_first)))?
                             .commands
                             .try_send(
                                 crate::networking::room::Command::PrepareOrganizerInvitation,
@@ -152,12 +154,12 @@ impl Campfire {
                             self.room.id.as_deref() == Some(room_id.as_str())
                                 && self.is_room_creator()
                                 && !self.room.private_call,
-                            "Полномочия изменяет создатель текущей общей комнаты"
+                            tr!(the_current_shared_room_s_owner_manages_permissions)
                         );
                         self.room
                             .handle
                             .as_ref()
-                            .ok_or_else(|| anyhow::anyhow!("Сначала войдите в комнату"))?
+                            .ok_or_else(|| anyhow::anyhow!(tr!(join_a_room_first)))?
                             .commands
                             .try_send(crate::networking::room::Command::SetAdmissionDelegation {
                                 member,
@@ -173,7 +175,7 @@ impl Campfire {
                             self.room.id.as_deref() == Some(room_id.as_str())
                                 && self.chat.history_room.as_deref() == Some(room_id.as_str())
                                 && self.is_room_creator(),
-                            "Общие закрепления изменяет создатель текущей комнаты"
+                            tr!(the_current_room_s_owner_manages_shared_pins)
                         );
                         if pinned {
                             anyhow::ensure!(
@@ -181,13 +183,13 @@ impl Campfire {
                                     .messages
                                     .iter()
                                     .any(|message| key.matches(message) && !message.is_deleted()),
-                                "Сообщение отсутствует или удалено"
+                                tr!(message_missing_or_deleted)
                             );
                         }
                         self.room
                             .handle
                             .as_ref()
-                            .ok_or_else(|| anyhow::anyhow!("Сначала войдите в комнату"))?
+                            .ok_or_else(|| anyhow::anyhow!(tr!(join_a_room_first)))?
                             .commands
                             .try_send(crate::networking::room::Command::SetSharedPin {
                                 key,
@@ -198,13 +200,13 @@ impl Campfire {
                         self.room
                             .handle
                             .as_ref()
-                            .ok_or_else(|| anyhow::anyhow!("Сначала войдите в комнату"))?
+                            .ok_or_else(|| anyhow::anyhow!(tr!(join_a_room_first)))?
                             .commands
                             .try_send(crate::networking::room::Command::SetMemberAccess {
                                 member,
                                 revoked,
                             })?;
-                        self.status = "Изменяем доступ к комнате…".into();
+                        self.status = tr!(updating_room_access).into();
                     }
                     Action::LeaveRoom => {
                         self.cancel_pending_room();
@@ -231,7 +233,7 @@ impl Campfire {
                         self.sources.clear();
                         std::thread::spawn(move || {
                             let _ = sender.send(crate::media::screen::sources().map_err(|error| {
-                                format!("Не удалось получить список экранов и окон: {error}")
+                                tr!(could_not_list_screens_and_windows, error = error)
                             }));
                         });
                         self.selected_source = 0;
@@ -344,7 +346,7 @@ impl Campfire {
                                     memory.request_focus(egui::Id::new(controls::CHAT_COMPOSER_ID));
                                 });
                             } else {
-                                self.status = "Не удалось выбрать исходное сообщение".into();
+                                self.status = tr!(could_not_select_the_original_message).into();
                             }
                         }
                     }
@@ -357,7 +359,7 @@ impl Campfire {
                     }
                     Action::SteamName => {
                         self.settings.name = crate::steam::nickname().ok_or_else(|| {
-                            anyhow::anyhow!("Не удалось найти ник Steam на этом компьютере")
+                            anyhow::anyhow!(tr!(no_steam_nickname_found_on_this_pc))
                         })?;
                         self.save_settings();
                     }

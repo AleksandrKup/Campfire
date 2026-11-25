@@ -1,14 +1,15 @@
+use crate::localization::tr;
 use crate::{networking::room::ChatMessage, ui::theme};
 use eframe::egui::{self, RichText};
 
 pub fn reply_button(interface: &mut egui::Ui) -> bool {
     interface
         .add(
-            egui::Button::new(RichText::new("Ответить").color(theme::muted_text_color()))
+            egui::Button::new(RichText::new(tr!(reply)).color(theme::muted_text_color()))
                 .small()
                 .frame_when_inactive(false),
         )
-        .on_hover_text("Ответить")
+        .on_hover_text(tr!(reply))
         .clicked()
 }
 
@@ -20,10 +21,10 @@ pub fn show_original(interface: &mut egui::Ui, original: Option<&ChatMessage>) -
                     .truncate()
                     .fill(theme::surface_color()),
             )
-            .on_hover_text("Перейти к исходному сообщению")
+            .on_hover_text(tr!(go_to_original_message))
             .clicked()
     } else {
-        interface.small("Исходное сообщение недоступно");
+        interface.small(tr!(original_message_unavailable));
         false
     }
 }
@@ -33,11 +34,11 @@ pub fn show_draft(interface: &mut egui::Ui, original: Option<&ChatMessage>) -> b
         .horizontal(|interface| {
             let cancel = interface
                 .add(egui::Button::new("×").small().frame_when_inactive(false))
-                .on_hover_text("Отменить ответ · Esc")
+                .on_hover_text(tr!(cancel_reply_esc))
                 .clicked();
             let label = original
-                .map(|message| format!("Ответ на {}", summary(message)))
-                .unwrap_or_else(|| "Ответ на сообщение".into());
+                .map(|message| tr!(reply_to, summary(message)))
+                .unwrap_or_else(|| tr!(reply_to_message).into());
             interface.add(egui::Label::new(RichText::new(label).size(12.0)).truncate());
             cancel
         })
@@ -46,13 +47,13 @@ pub fn show_draft(interface: &mut egui::Ui, original: Option<&ChatMessage>) -> b
 
 fn summary(message: &ChatMessage) -> String {
     if message.is_deleted() {
-        return format!("{} · Сообщение удалено", message.name);
+        return tr!(message_deleted, message.name);
     }
     let fallback = message
         .files()
         .next()
         .map(|attachment| attachment.name.as_str())
-        .unwrap_or("Сообщение");
+        .unwrap_or(tr!(message_3));
     let preview = message
         .text
         .lines()

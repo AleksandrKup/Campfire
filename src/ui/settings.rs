@@ -1,7 +1,8 @@
+use crate::localization::tr;
 use crate::ui::theme::{accent_color, muted_text_color, rail_color, sidebar_color, surface_color};
 use eframe::egui::{self, Color32, RichText};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub enum SettingsPage {
     #[default]
     Profile,
@@ -14,11 +15,11 @@ pub enum SettingsPage {
 impl SettingsPage {
     fn label(self) -> &'static str {
         match self {
-            Self::Profile => "Профиль",
-            Self::Application => "Приложение",
-            Self::Voice => "Голос",
-            Self::Notifications => "Уведомления",
-            Self::Storage => "Память и файлы",
+            Self::Profile => tr!(profile),
+            Self::Application => tr!(application),
+            Self::Voice => tr!(voice),
+            Self::Notifications => tr!(notifications),
+            Self::Storage => tr!(storage_and_files),
         }
     }
 }
@@ -49,7 +50,7 @@ pub fn show(
                 .inner_margin(egui::Margin::symmetric(22, 14))
                 .show(interface, |interface| {
                     interface.set_width(width - 44.0);
-                    interface.label(RichText::new("Настройки").strong().size(22.0));
+                    interface.label(RichText::new(tr!(settings)).strong().size(22.0));
                 });
             interface.horizontal_top(|interface| {
                 interface.spacing_mut().item_spacing.x = 0.0;
@@ -97,7 +98,7 @@ pub fn show(
                             interface.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
                             interface.label(RichText::new(page.label()).strong().size(25.0));
                             egui::ScrollArea::vertical()
-                                .id_salt(page.label())
+                                .id_salt(page)
                                 .auto_shrink([false, false])
                                 .show(interface, |interface| draw_page(interface, page));
                         });
@@ -119,7 +120,7 @@ pub fn show(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |interface| {
                                 interface
-                                    .add(crate::ui::controls::primary_button("Готово"))
+                                    .add(crate::ui::controls::primary_button(tr!(done)))
                                     .clicked()
                             },
                         )
@@ -178,11 +179,7 @@ pub fn row<R>(
 }
 
 pub fn toggle(interface: &mut egui::Ui, title: &str, checked: &mut bool) -> bool {
-    let label = if *checked {
-        "Включено"
-    } else {
-        "Выключено"
-    };
+    let label = if *checked { tr!(on) } else { tr!(off) };
     let text = RichText::new(label).strong().color(if *checked {
         rail_color()
     } else {

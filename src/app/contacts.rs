@@ -1,5 +1,6 @@
 use super::Campfire;
 use crate::call_states::{CallOutcome, CallTarget};
+use crate::localization::tr;
 use crate::networking::contacts::{AdvertisedContact, Command as ContactCommand, Friend};
 use std::time::{Duration, Instant};
 
@@ -34,7 +35,7 @@ impl Campfire {
             address: self
                 .contact_address
                 .clone()
-                .ok_or_else(|| anyhow::anyhow!("Список друзей ещё подключается"))?,
+                .ok_or_else(|| anyhow::anyhow!(tr!(friends_list_is_still_connecting)))?,
             room_peer: self.room.own_id.clone(),
             token,
         })

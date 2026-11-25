@@ -1,4 +1,5 @@
 use super::{Action, Campfire};
+use crate::localization::tr;
 use crate::networking::room::{Invite, Member};
 use eframe::egui;
 
@@ -7,8 +8,8 @@ pub(super) fn revoke_button(interface: &mut egui::Ui, member: &Member, creator: 
         return false;
     }
     let clicked = interface
-        .button("Отозвать вход в комнату")
-        .on_hover_text(format!("Ключ: {}", member.address.id))
+        .button(tr!(revoke_room_access))
+        .on_hover_text(tr!(key_2, member.address.id))
         .clicked();
     if clicked {
         interface.close();
@@ -32,14 +33,14 @@ impl Campfire {
         if !creator && revoked.is_empty() {
             return;
         }
-        interface.collapsing("Доступ к комнате", |interface| {
-            interface.label("Устройства получат изменения после восстановления связи.");
+        interface.collapsing(tr!(room_access), |interface| {
+            interface.label(tr!(devices_receive_changes_when_they_reconnect));
             if creator {
-                interface.label("Отозвать доступ по ключу участника");
+                interface.label(tr!(revoke_access_by_member_key));
                 interface.add(
                     egui::TextEdit::singleline(&mut self.room.access_key_input)
                         .char_limit(64)
-                        .hint_text("Публичный ключ из карточки участника"),
+                        .hint_text(tr!(public_key_from_the_member_s_profile)),
                 );
                 let member = self
                     .room
@@ -51,7 +52,7 @@ impl Campfire {
                 if interface
                     .add_enabled(
                         member.is_some(),
-                        egui::Button::new("Отозвать вход для ключа"),
+                        egui::Button::new(tr!(revoke_access_for_key)),
                     )
                     .clicked()
                 {
@@ -63,7 +64,7 @@ impl Campfire {
                 }
             }
             if revoked.is_empty() {
-                interface.weak("Отозванных ключей нет");
+                interface.weak(tr!(no_revoked_keys));
             }
             egui::ScrollArea::vertical()
                 .id_salt("revoked_room_members")
@@ -78,8 +79,7 @@ impl Campfire {
                                 )
                                 .wrap(),
                             );
-                            if creator && interface.button("Восстановить вход для ключа").clicked()
-                            {
+                            if creator && interface.button(tr!(restore_access_for_key)).clicked() {
                                 self.actions.push(Action::SetMemberAccess {
                                     member: decision.member,
                                     revoked: false,

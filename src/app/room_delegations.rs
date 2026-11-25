@@ -1,4 +1,5 @@
 use super::{Action, Campfire};
+use crate::localization::tr;
 use eframe::egui;
 impl Campfire {
     pub(super) fn can_confirm_admission(&self) -> bool {
@@ -22,42 +23,90 @@ impl Campfire {
         if !creator && decisions.is_empty() {
             return;
         }
-        interface.collapsing("Организаторы комнаты", |interface| {
-            interface.label("Создатель может разрешить другому участнику подтверждать вход. Полномочия действуют 7 дней; остальные настройки комнаты остаются у создателя.");
+        interface.collapsing(tr!(room_organizers), |interface| {
+            interface.label(tr!(the_room_owner_can_allow_another_member_to_approve));
             if creator {
-                interface.add(egui::TextEdit::singleline(&mut self.room.delegation_key_input).char_limit(64)
-                    .hint_text("Публичный ключ участника"));
-                let member = self.room.delegation_key_input.trim().parse::<iroh::PublicKey>().ok()
+                interface.add(
+                    egui::TextEdit::singleline(&mut self.room.delegation_key_input)
+                        .char_limit(64)
+                        .hint_text(tr!(member_public_key)),
+                );
+                let member = self
+                    .room
+                    .delegation_key_input
+                    .trim()
+                    .parse::<iroh::PublicKey>()
+                    .ok()
                     .filter(|member| member.to_string() != self.room.own_id)
-                    .filter(|member| !self.room.access_decisions.iter().any(|decision| decision.member == *member && decision.revoked));
-                if interface.add_enabled(member.is_some(), egui::Button::new("Разрешить подтверждать вход на 7 дней")).clicked() {
-                    self.actions.push(Action::SetAdmissionDelegation {room_id:room_id.clone(), member:member.unwrap(), may_admit:true});
+                    .filter(|member| {
+                        !self
+                            .room
+                            .access_decisions
+                            .iter()
+                            .any(|decision| decision.member == *member && decision.revoked)
+                    });
+                if interface
+                    .add_enabled(
+                        member.is_some(),
+                        egui::Button::new(tr!(allow_entry_approval_for_7_days)),
+                    )
+                    .clicked()
+                {
+                    self.actions.push(Action::SetAdmissionDelegation {
+                        room_id: room_id.clone(),
+                        member: member.unwrap(),
+                        may_admit: true,
+                    });
                     self.room.delegation_key_input.clear();
                 }
             }
-            egui::ScrollArea::vertical().id_salt("admission_organizers").max_height(220.0).show(interface, |interface| {
-                for decision in &decisions {
-                    interface.push_id(decision.member, |interface| {
-                        interface.strong(&decision.name);
-                        let remaining = decision.expires_at.saturating_sub(crate::networking::room::timestamp());
-                        interface.weak(if !decision.may_admit {"Полномочия отозваны".to_owned()}
-                            else if remaining == 0 {"Срок полномочий истёк".to_owned()}
-                            else {format!("Может подтверждать вход · ещё {} ч.", remaining.div_ceil(3600))});
-                        interface.add(egui::Label::new(egui::RichText::new(decision.member.to_string()).monospace()).wrap());
-                        if creator {
-                            interface.horizontal(|interface| {
-                                if interface.button("Продлить на 7 дней").clicked() {
-                                    self.actions.push(Action::SetAdmissionDelegation {room_id:room_id.clone(), member:decision.member, may_admit:true});
-                                }
-                                if decision.may_admit && interface.button("Отозвать полномочия").clicked() {
-                                    self.actions.push(Action::SetAdmissionDelegation {room_id:room_id.clone(), member:decision.member, may_admit:false});
-                                }
+            egui::ScrollArea::vertical()
+                .id_salt("admission_organizers")
+                .max_height(220.0)
+                .show(interface, |interface| {
+                    for decision in &decisions {
+                        interface.push_id(decision.member, |interface| {
+                            interface.strong(&decision.name);
+                            let remaining = decision
+                                .expires_at
+                                .saturating_sub(crate::networking::room::timestamp());
+                            interface.weak(if !decision.may_admit {
+                                tr!(permission_revoked).to_owned()
+                            } else if remaining == 0 {
+                                tr!(permission_expired).to_owned()
+                            } else {
+                                tr!(can_approve_entry_h_left, remaining.div_ceil(3600))
                             });
-                        }
-                        interface.separator();
-                    });
-                }
-            });
+                            interface.add(
+                                egui::Label::new(
+                                    egui::RichText::new(decision.member.to_string()).monospace(),
+                                )
+                                .wrap(),
+                            );
+                            if creator {
+                                interface.horizontal(|interface| {
+                                    if interface.button(tr!(extend_for_7_days)).clicked() {
+                                        self.actions.push(Action::SetAdmissionDelegation {
+                                            room_id: room_id.clone(),
+                                            member: decision.member,
+                                            may_admit: true,
+                                        });
+                                    }
+                                    if decision.may_admit
+                                        && interface.button(tr!(revoke_permission)).clicked()
+                                    {
+                                        self.actions.push(Action::SetAdmissionDelegation {
+                                            room_id: room_id.clone(),
+                                            member: decision.member,
+                                            may_admit: false,
+                                        });
+                                    }
+                                });
+                            }
+                            interface.separator();
+                        });
+                    }
+                });
         });
     }
 }
@@ -85,9 +134,9 @@ pub(super) fn member_management_button(
         .add_enabled(
             active || !revoked,
             egui::Button::new(if active {
-                "Отозвать право подтверждать вход"
+                tr!(revoke_entry_approval)
             } else {
-                "Разрешить подтверждать вход на 7 дней"
+                tr!(allow_entry_approval_for_7_days)
             }),
         )
         .clicked()

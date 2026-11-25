@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use crate::media::desktop_audio::AudioApplication;
 
 type AudioApplications = anyhow::Result<Vec<AudioApplication>>;
@@ -20,7 +21,7 @@ impl WaylandAudioApps {
                 Ok(result) => Some(result),
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(anyhow::anyhow!(
-                    "Не удалось прочитать список приложений"
+                    tr!(could_not_read_the_application_list)
                 ))),
             })
         {
@@ -28,7 +29,9 @@ impl WaylandAudioApps {
             match result {
                 Ok(applications) => {
                     if applications.is_empty() {
-                        self.notice = Some("Нет приложений с активным звуковым потоком. Включи звук в приложении и обнови список.".into());
+                        self.notice = Some(
+                            tr!(no_applications_are_playing_audio_start_playback_in_an).into(),
+                        );
                     }
                     self.applications = applications;
                 }
@@ -38,7 +41,7 @@ impl WaylandAudioApps {
         if interface
             .add_enabled(
                 self.loading.is_none(),
-                eframe::egui::Button::new("Обновить список приложений"),
+                eframe::egui::Button::new(tr!(refresh_application_list)),
             )
             .clicked()
         {
@@ -74,7 +77,7 @@ impl WaylandAudioApps {
     pub(super) fn prepare(&self) -> anyhow::Result<crate::media::desktop_audio::PreparedSource> {
         self.selected
             .and_then(|index| self.applications.get(index))
-            .ok_or_else(|| anyhow::anyhow!("Выбери приложение для передачи звука"))?
+            .ok_or_else(|| anyhow::anyhow!(tr!(choose_an_app_to_share_audio_from)))?
             .prepare()
     }
 }

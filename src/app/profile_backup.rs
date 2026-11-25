@@ -1,4 +1,5 @@
 use super::{Action, Campfire};
+use crate::localization::tr;
 use crate::ui::{profile_backup::BackupForm, settings, theme};
 use age::secrecy::SecretString;
 use eframe::egui;
@@ -18,7 +19,7 @@ impl ProfileBackup {
         self.result = match worker.try_recv() {
             Ok(result) => Some(result.map_err(|error| format!("{error:#}"))),
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Some(Err("Экспорт прерван".into())),
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(tr!(export_interrupted).into())),
         };
         self.worker = None;
     }
@@ -27,46 +28,43 @@ impl ProfileBackup {
 impl Campfire {
     pub(super) fn draw_profile_backup(&mut self, interface: &mut egui::Ui) {
         self.profile_backup.poll();
-        settings::section(
-            interface,
-            "Резервная копия профиля",
-            |interface| {
-                interface.label("Настройки и ключи сохраняются в DataCampfire/Backups. Переписки и файлы в копию не входят.");
-                if let Some(password) = self
-                    .profile_backup
-                    .form
-                    .show(interface, self.profile_backup.worker.is_some())
-                {
-                    self.start_profile_backup(interface.ctx(), password);
-                }
-                if self.profile_backup.worker.is_some() {
-                    interface.horizontal(|interface| {
-                        interface.spinner();
-                        interface.label("Шифруем профиль…");
-                    });
-                }
-                match &self.profile_backup.result {
-                    Some(Ok(path)) => {
-                        interface
-                            .colored_label(theme::success_color(), "Зашифрованная копия сохранена");
-                        if interface.button("Показать в папке").clicked() {
-                            self.actions.push(Action::Reveal(path.clone()));
-                        }
+        settings::section(interface, tr!(profile_backup), |interface| {
+            interface.label(tr!(
+                backups_save_settings_and_keys_to_datacampfire_backups_and
+            ));
+            if let Some(password) = self
+                .profile_backup
+                .form
+                .show(interface, self.profile_backup.worker.is_some())
+            {
+                self.start_profile_backup(interface.ctx(), password);
+            }
+            if self.profile_backup.worker.is_some() {
+                interface.horizontal(|interface| {
+                    interface.spinner();
+                    interface.label(tr!(encrypting_profile));
+                });
+            }
+            match &self.profile_backup.result {
+                Some(Ok(path)) => {
+                    interface.colored_label(theme::success_color(), tr!(encrypted_backup_saved));
+                    if interface.button(tr!(show_in_folder)).clicked() {
+                        self.actions.push(Action::Reveal(path.clone()));
                     }
-                    Some(Err(error)) => {
-                        interface.colored_label(theme::danger_color(), error);
-                    }
-                    None => {}
                 }
-            },
-        );
+                Some(Err(error)) => {
+                    interface.colored_label(theme::danger_color(), error);
+                }
+                None => {}
+            }
+        });
     }
 
     fn start_profile_backup(&mut self, context: &egui::Context, password: SecretString) {
         let snapshot = match serde_json::to_string(&self.settings) {
             Ok(snapshot) => Zeroizing::new(snapshot),
             Err(_) => {
-                self.profile_backup.result = Some(Err("Не удалось подготовить настройки".into()));
+                self.profile_backup.result = Some(Err(tr!(could_not_prepare_settings).into()));
                 return;
             }
         };
@@ -82,8 +80,7 @@ impl Campfire {
             }) {
             Ok(_) => self.profile_backup.worker = Some(receiver),
             Err(error) => {
-                self.profile_backup.result =
-                    Some(Err(format!("Не удалось запустить экспорт: {error}")))
+                self.profile_backup.result = Some(Err(tr!(could_not_start_export, error = error)))
             }
         }
     }

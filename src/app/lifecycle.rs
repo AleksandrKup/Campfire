@@ -1,4 +1,5 @@
 use super::{Action, Campfire};
+use crate::localization::tr;
 use crate::ui::controls::{self, Icon};
 use crate::ui::keyboard::{self, Panel};
 use eframe::egui::{self, Color32, Vec2};
@@ -57,11 +58,11 @@ impl eframe::App for Campfire {
                 Ok(true) => {}
                 Ok(false) => {
                     self.microphone_check.take();
-                    self.status = "Проверка микрофона завершена".into();
+                    self.status = tr!(microphone_test_finished).into();
                 }
                 Err(error) => {
                     self.microphone_check.take();
-                    self.status = format!("Проверка микрофона: {error:#}");
+                    self.status = tr!(microphone_test_2, error = error);
                 }
             }
         }
@@ -85,7 +86,7 @@ impl eframe::App for Campfire {
                     if let Err(error) = crate::desktop_integration::set_startup(
                         !crate::desktop_integration::startup_enabled(),
                     ) {
-                        self.status = format!("Не удалось изменить автозапуск: {error:#}");
+                        self.status = tr!(could_not_change_startup_settings, error = error);
                     }
                 }
             }
@@ -249,7 +250,7 @@ impl eframe::App for Campfire {
                                         interface,
                                         Icon::Back,
                                         false,
-                                        "Вернуться к переписке",
+                                        tr!(back_to_chat),
                                     )
                                     .clicked()
                                     {
@@ -377,13 +378,13 @@ impl eframe::App for Campfire {
             {
                 let (queued, unsent) = pending.enqueue(&handle.commands);
                 self.status = if unsent.is_some() {
-                    "Очередь недоступна. Выбор файлов и подпись оставлены в окне отправки; повторите попытку".into()
+                    tr!(the_send_queue_is_unavailable_your_files_and_caption).into()
                 } else {
                     format!("Подготовка сообщения: файлов {queued}…")
                 };
                 self.file_drop.pending = unsent;
             } else {
-                self.status = "Комната сменилась. Файлы не отправлены".into();
+                self.status = tr!(the_room_changed_files_were_not_sent).into();
             }
         }
         if self.missed_calls_dialog

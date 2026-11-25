@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use eframe::egui::{self, Align2, Color32, RichText};
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
@@ -84,11 +85,11 @@ impl FileDrop {
         let attachment_count =
             combined.len() + previous_images + usize::from(clipboard_image.is_some());
         if attachment_count == 0 {
-            return Err("Выберите обычные файлы в файловом менеджере".into());
+            return Err(tr!(choose_regular_files_in_the_file_manager).into());
         }
         if attachment_count > crate::chat::attachments::MAX_ATTACHMENTS {
-            return Err(format!(
-                "В одном сообщении можно отправить до {} файлов",
+            return Err(tr!(
+                you_can_send_up_to_files_in_one_message,
                 crate::chat::attachments::MAX_ATTACHMENTS
             ));
         }
@@ -120,15 +121,14 @@ impl FileDrop {
             })
         }) {
             self.pending = None;
-            status =
-                Some("Комната или канал изменились. Отправка выбранных файлов отменена".into());
+            status = Some(tr!(the_room_or_channel_changed_sending_selected_files_was).into());
         }
         let dropped = context.input(|input| input.raw.dropped_files.clone());
         if dropped.is_empty() {
             return status;
         }
         let Some((room_id, room_name, channel)) = room else {
-            return Some("Сначала откройте комнату для отправки файлов".into());
+            return Some(tr!(open_a_room_before_sending_files).into());
         };
         let paths: Vec<_> = dropped
             .iter()
@@ -137,7 +137,7 @@ impl FileDrop {
             .map(|path| path.to_path_buf())
             .collect();
         if paths.is_empty() {
-            return Some("Перетащите обычные файлы из Проводника".into());
+            return Some(tr!(drag_regular_files_from_your_file_manager).into());
         }
         if let Err(error) = self.select(paths, (room_id, room_name, channel)) {
             return Some(error);
@@ -157,9 +157,9 @@ impl FileDrop {
                         |interface| {
                             interface.label(
                                 RichText::new(if room_open {
-                                    "Отпустите файлы, чтобы выбрать их для отправки"
+                                    tr!(drop_files_to_select_them_for_sending)
                                 } else {
-                                    "Сначала откройте комнату"
+                                    tr!(open_a_room_first)
                                 })
                                 .size(20.0)
                                 .color(Color32::WHITE),
@@ -172,15 +172,16 @@ impl FileDrop {
         let mut open = true;
         let mut send = false;
         let mut cancel = context.input(|input| input.key_pressed(egui::Key::Escape));
-        crate::ui::dialog::window(context, "Отправка файлов")
+        crate::ui::dialog::window(context, tr!(send_files))
+            .id(egui::Id::new("send_dropped_files"))
             .open(&mut open)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(450.0)
             .collapsible(false)
             .resizable(true)
             .show(context, |interface| {
-                interface.label(format!("Комната: {}", pending.room_name));
-                interface.label(format!("Файлов: {}", pending.count()));
+                interface.label(tr!(room_3, pending.room_name));
+                interface.label(tr!(files_3, pending.count()));
                 let mut remove = None;
                 egui::ScrollArea::vertical()
                     .max_height((context.content_rect().height() - 460.0).clamp(48.0, 240.0))
@@ -194,7 +195,7 @@ impl FileDrop {
                                 ),
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |interface| {
-                                    if interface.small_button("Убрать").clicked() {
+                                    if interface.small_button(tr!(remove)).clicked() {
                                         remove = Some(index);
                                     }
                                     interface
@@ -212,8 +213,8 @@ impl FileDrop {
                         }
                         for index in 0..pending.clipboard_images.len() {
                             interface.horizontal(|interface| {
-                                interface.label(format!("Изображение из буфера {}", index + 1));
-                                if interface.small_button("Убрать").clicked() {
+                                interface.label(tr!(clipboard_image, index + 1));
+                                if interface.small_button(tr!(remove)).clicked() {
                                     remove = Some(pending.paths.len() + index);
                                 }
                             });
@@ -226,10 +227,10 @@ impl FileDrop {
                         pending.clipboard_images.remove(index - pending.paths.len());
                     }
                 }
-                interface.label("Все файлы будут в одном сообщении. Папки не поддерживаются.");
+                interface.label(tr!(all_files_will_be_sent_in_one_message_select));
                 let width = interface.available_width();
                 let editor = egui::TextEdit::multiline(&mut pending.caption)
-                    .hint_text("Добавить сообщение к файлам")
+                    .hint_text(tr!(add_a_message_to_the_files))
                     .desired_rows(3)
                     .desired_width(width);
                 crate::ui::controls::bounded_editor(
@@ -242,16 +243,16 @@ impl FileDrop {
                 let caption_valid =
                     pending.caption.len() <= crate::networking::room::MAX_CHAT_MESSAGE_BYTES;
                 if !caption_valid {
-                    interface.colored_label(egui::Color32::LIGHT_RED, "Подпись слишком длинная");
+                    interface.colored_label(egui::Color32::LIGHT_RED, tr!(caption_too_long));
                 }
                 interface.horizontal(|interface| {
                     send = interface
                         .add_enabled(
                             caption_valid && pending.count() != 0,
-                            egui::Button::new("Отправить"),
+                            egui::Button::new(tr!(send)),
                         )
                         .clicked();
-                    cancel |= interface.button("Отмена").clicked();
+                    cancel |= interface.button(tr!(cancel)).clicked();
                 });
             });
         if cancel || !open {

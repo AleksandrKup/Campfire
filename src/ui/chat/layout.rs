@@ -1,4 +1,5 @@
 use super::formatting;
+use crate::localization::tr;
 use crate::{networking::room::ChatMessage, ui::theme};
 use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
@@ -41,10 +42,10 @@ pub fn show_message(
         jiff::tz::TimeZone::system(),
     );
     if message.revision.is_some() && !message.is_deleted() {
-        time.push_str(" · изменено");
+        time.push_str(tr!(edited));
     }
     let text = if message.is_deleted() {
-        Some("Сообщение удалено")
+        Some(tr!(message_deleted_2))
     } else {
         (!message.text.is_empty()
             && message

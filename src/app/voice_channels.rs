@@ -1,4 +1,5 @@
 use super::{Campfire, Settings};
+use crate::localization::tr;
 use crate::voice_channels::VoiceChannel;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,7 @@ impl Campfire {
     pub(super) fn select_voice_channel(&mut self, channel: VoiceChannel) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.room.id.is_some() && self.room.handle.is_some(),
-            "Сначала войдите в комнату"
+            tr!(join_a_room_first)
         );
         self.voice_page = true;
         self.friends_page = false;

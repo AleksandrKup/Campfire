@@ -56,6 +56,7 @@ mod resume;
 mod tests;
 
 use crate::call_states::CallTarget;
+use crate::localization::tr;
 use crate::media::audio::NoiseSuppression;
 use crate::media::screen::ShareResolution;
 use crate::networking::room::{Invite, Member};
@@ -105,6 +106,7 @@ pub(crate) struct Settings {
     extra: HashMap<String, serde_json::Value>,
     close_to_tray: bool,
     reduced_motion: bool,
+    interface_language: String,
     #[serde(rename = "interface_scale_percent")]
     interface_scale: crate::ui::interface_scale::InterfaceScale,
     appearance: crate::ui::theme::Preferences,
@@ -180,6 +182,7 @@ impl Default for Settings {
             extra: HashMap::new(),
             close_to_tray: false,
             reduced_motion: false,
+            interface_language: crate::localization::DEFAULT_LANGUAGE.into(),
             interface_scale: crate::ui::interface_scale::InterfaceScale::default(),
             appearance: crate::ui::theme::Preferences::default(),
             chat_density: crate::ui::chat::layout::ChatDensity::default(),
@@ -249,7 +252,7 @@ impl Settings {
         }
         let Some(profile) = lookup(needs_avatar) else {
             if needs_name {
-                self.name = "Друг".into();
+                self.name = tr!(friend).into();
             }
             return false;
         };
@@ -590,6 +593,7 @@ impl Campfire {
         loaded_settings: crate::storage::LoadedJson<Settings>,
         mut window_preferences: crate::ui::window_preferences::WindowPreferences,
     ) -> Self {
+        crate::localization::select(&loaded_settings.value.interface_language);
         theme::apply_theme(&creation_context.egui_ctx);
         theme::apply_preferences(&creation_context.egui_ctx, loaded_settings.value.appearance);
         let chat = chat::ChatState::new(paths.root.join("Media"));
@@ -679,7 +683,7 @@ impl Campfire {
             &creation_context.egui_ctx,
         ) {
             Ok(desktop) => (Some(desktop), String::new()),
-            Err(error) => (None, format!("Трей недоступен: {error:#}")),
+            Err(error) => (None, tr!(system_tray_unavailable, error = error)),
         };
         let mut application = Self {
             resume_monitor: crate::network_resume::Monitor::new(creation_context.egui_ctx.clone())
@@ -689,7 +693,7 @@ impl Campfire {
                 creation_context,
                 &creation_context.egui_ctx,
             )
-            .map_err(|error| format!("Глобальные клавиши недоступны: {error:#}")),
+            .map_err(|error| tr!(global_shortcuts_unavailable, error = error)),
             desktop,
             game_activity: Default::default(),
             storage_state: Default::default(),
@@ -758,7 +762,7 @@ impl Campfire {
             settings_page: SettingsPage::default(),
             invite_dialog: false,
             share_dialog: false,
-            new_room_name: "Своя компания".into(),
+            new_room_name: tr!(our_room).into(),
             fullscreen: false,
             fullscreen_controls: crate::ui::fullscreen_controls::FullscreenControls::default(),
             focus: None,

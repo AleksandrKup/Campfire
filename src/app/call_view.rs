@@ -2,6 +2,7 @@ use super::call_layout::collect_call_tiles;
 use super::people::voice_volume_controls;
 use super::{Action, Campfire, Tile};
 use crate::call_states::CallPhase;
+use crate::localization::tr;
 use crate::ui::controls::{self, Icon};
 use crate::ui::keyboard::{self, menu};
 use crate::ui::theme::{accent_color, danger_color, muted_text_color, success_color, text_color};
@@ -45,7 +46,7 @@ impl Campfire {
                 interface,
                 Icon::Microphone,
                 self.call.muted,
-                "Включить / выключить микрофон",
+                tr!(toggle_microphone),
             )
             .clicked()
             {
@@ -55,7 +56,7 @@ impl Campfire {
                 interface,
                 Icon::Sound,
                 self.call.deafened,
-                "Включить / выключить весь звук",
+                tr!(toggle_all_sound),
             )
             .clicked()
             {
@@ -67,9 +68,9 @@ impl Campfire {
                 Icon::Share,
                 sharing_or_preparing,
                 if sharing_or_preparing {
-                    "Остановить демонстрацию"
+                    tr!(stop_sharing)
                 } else {
-                    "Демонстрация экрана"
+                    tr!(share_screen)
                 },
             )
             .clicked()
@@ -83,9 +84,8 @@ impl Campfire {
             if self.pending_share.is_some() {
                 interface
                     .spinner()
-                    .on_hover_text("Подготавливаем источник трансляции");
-            } else if self.sharing.is_some() && interface.button("Сменить источник").clicked()
-            {
+                    .on_hover_text(tr!(preparing_the_stream_source));
+            } else if self.sharing.is_some() && interface.button(tr!(change_source)).clicked() {
                 self.actions.push(Action::ShowShare);
             }
             if self.sharing.is_some()
@@ -94,9 +94,9 @@ impl Campfire {
                     Icon::Eye,
                     !self.settings.hide_own_stream,
                     if self.settings.hide_own_stream {
-                        "Показать свою трансляцию у себя"
+                        tr!(show_my_stream_locally)
                     } else {
-                        "Скрыть свою трансляцию у себя"
+                        tr!(hide_my_stream_locally)
                     },
                 )
                 .clicked()
@@ -104,39 +104,38 @@ impl Campfire {
                 self.actions.push(Action::ToggleOwnStream);
             }
             if self.call.in_voice || sharing_or_preparing {
-                if controls::icon_button(interface, Icon::Hangup, true, "Отключиться от звонка")
+                if controls::icon_button(interface, Icon::Hangup, true, tr!(disconnect_from_call))
                     .clicked()
                 {
                     self.actions.push(Action::EndCall);
                 }
-            } else if self.room.handle.is_some()
-                && interface.button("Подключиться к голосовой").clicked()
+            } else if self.room.handle.is_some() && interface.button(tr!(join_voice_chat)).clicked()
             {
                 self.actions.push(Action::JoinVoice);
             }
             interface.separator();
             if interface
-                .selectable_label(self.settings.game_overlay.enabled, "Оверлей")
+                .selectable_label(self.settings.game_overlay.enabled, tr!(overlay))
                 .clicked()
             {
                 self.actions.push(Action::ToggleGameOverlay);
             }
-            interface.checkbox(&mut self.settings.only_streams, "Только трансляции");
+            interface.checkbox(&mut self.settings.only_streams, tr!(streams_only));
             if controls::icon_button(
                 interface,
                 Icon::Fullscreen,
                 false,
                 if self.fullscreen {
-                    "Выйти из полноэкранного режима"
+                    tr!(exit_full_screen)
                 } else {
-                    "На весь экран"
+                    tr!(full_screen)
                 },
             )
             .clicked()
             {
                 self.actions.push(Action::ToggleFull);
             }
-            if self.focus.is_some() && interface.button("Показать все").clicked() {
+            if self.focus.is_some() && interface.button(tr!(show_all)).clicked() {
                 self.focus = None;
             }
         });
@@ -179,14 +178,14 @@ impl Campfire {
                     interface.add_space((size.y * 0.27).max(8.0));
                     interface.label(
                         RichText::new(if self.settings.only_streams {
-                            "Сейчас нет трансляций"
+                            tr!(no_active_streams)
                         } else {
                             self.call.voice_channel.label()
                         })
                         .size(21.0),
                     );
                     interface.label(
-                        RichText::new("Можно общаться, играть и показывать экран друзьям")
+                        RichText::new(tr!(chat_play_and_share_your_screen_with_friends))
                             .color(muted_text_color()),
                     );
                 },
@@ -254,9 +253,9 @@ impl Campfire {
         let own = id == self.room.own_id;
         let in_window = is_stream && self.is_stream_in_window(&id);
         let window_action = if in_window {
-            "Показать окно трансляции"
+            tr!(show_stream_window)
         } else {
-            "Открыть в отдельном окне"
+            tr!(open_in_separate_window)
         };
         let response = interface.interact(
             rect,
@@ -294,19 +293,17 @@ impl Campfire {
                     self.actions.push(Action::OpenStreamWindow(id.clone()));
                     interface.close();
                 }
-                if !in_window && interface.button("Увеличить трансляцию").clicked()
-                {
+                if !in_window && interface.button(tr!(enlarge_stream)).clicked() {
                     self.actions.push(Action::Focus(id.clone()));
                     interface.close();
                 }
-                if own && interface.button("Скрыть трансляцию у себя").clicked()
-                {
+                if own && interface.button(tr!(hide_stream_locally)).clicked() {
                     self.actions.push(Action::ToggleOwnStream);
                     interface.close();
                 }
                 if !own
                     && self.players.contains_key(&id)
-                    && interface.button("Прекратить просмотр").clicked()
+                    && interface.button(tr!(stop_watching)).clicked()
                 {
                     self.actions.push(Action::StopWatch(id.clone()));
                     interface.close();
@@ -320,7 +317,7 @@ impl Campfire {
             interface.painter().with_clip_rect(rect.shrink(4.0)).text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "В отдельном окне",
+                tr!(in_a_separate_window),
                 egui::FontId::proportional(13.0),
                 text_color(),
             );
@@ -347,7 +344,7 @@ impl Campfire {
             );
         }
         let name = if own {
-            format!("{} (ты)", member.name)
+            tr!(you, member.name)
         } else {
             member.name.clone()
         };
@@ -362,9 +359,9 @@ impl Campfire {
                 format!(
                     "{} · {name}",
                     if is_stream {
-                        "Трансляция"
+                        tr!(stream)
                     } else {
-                        "Участник звонка"
+                        tr!(call_participant)
                     }
                 ),
             )
@@ -409,7 +406,7 @@ impl Campfire {
                     rect.left_bottom() + egui::vec2(8.0, -55.0),
                     egui::vec2(88.0, 20.0),
                 ),
-                "Закреплено",
+                tr!(pinned),
                 Color32::from_black_alpha(170),
             );
         }
@@ -421,7 +418,7 @@ impl Campfire {
                         rect.right_top() + egui::vec2(-78.0, 8.0),
                         egui::vec2(70.0, 18.0),
                     ),
-                    "В ЭФИРЕ",
+                    tr!(live),
                     danger_color(),
                 );
             } else {
@@ -482,7 +479,7 @@ impl Campfire {
                     egui::WidgetInfo::labeled(
                         egui::WidgetType::Button,
                         true,
-                        "Статистика трансляции",
+                        tr!(stream_statistics),
                     )
                 });
                 let statistics_button = statistics_button.on_hover_ui(|interface| {
@@ -505,7 +502,7 @@ impl Campfire {
                         .width(600.0)
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
                     |interface| {
-                        interface.label(egui::RichText::new("Статистика трансляции").strong());
+                        interface.label(egui::RichText::new(tr!(stream_statistics)).strong());
                         interface.separator();
                         if !own {
                             interface.label(
@@ -521,7 +518,7 @@ impl Campfire {
                         }
                         interface.label(statistics.details(own));
                         self.draw_viewer_stream_stats(interface, &member, own);
-                        if interface.button("Закрыть").clicked() {
+                        if interface.button(tr!(close)).clicked() {
                             interface.close();
                         }
                     },
@@ -540,7 +537,7 @@ impl Campfire {
                         ))
                         .layout(egui::Layout::top_down(egui::Align::Center)),
                     |interface| {
-                        if interface.button("Смотреть трансляцию").clicked() {
+                        if interface.button(tr!(watch_stream)).clicked() {
                             self.actions.push(Action::Watch(id.clone()));
                         }
                     },
@@ -553,7 +550,7 @@ impl Campfire {
                 interface.painter().text(
                     rect.center() + egui::vec2(0.0, 55.0),
                     egui::Align2::CENTER_CENTER,
-                    "Подключение…",
+                    tr!(connecting),
                     egui::FontId::proportional(12.0),
                     text_color(),
                 );
@@ -601,7 +598,7 @@ impl Campfire {
                             interface,
                             Icon::Sound,
                             muted,
-                            "Звук трансляции · громкость по Shift+F10 или правой кнопке",
+                            tr!(stream_audio_right_click_or_press_shift_f10_for),
                         );
                         if button.clicked() {
                             self.actions.push(Action::StreamMute(id.clone()));
@@ -609,11 +606,11 @@ impl Campfire {
                         menu::on_widget(&button, talk, |interface| {
                             let volume =
                                 self.settings.stream_volumes.entry(id.clone()).or_default();
-                            if interface.checkbox(&mut volume.muted, "Без звука").changed()
+                            if interface.checkbox(&mut volume.muted, tr!(muted)).changed()
                                 || interface
                                     .add(
                                         egui::Slider::new(&mut volume.volume, 0.0..=2.0)
-                                            .text("Громкость"),
+                                            .text(tr!(volume)),
                                     )
                                     .changed()
                             {
@@ -655,9 +652,9 @@ impl Campfire {
         let mut changed = false;
         if interface
             .button(if pinned {
-                "Открепить плитку"
+                tr!(unpin_tile)
             } else {
-                "Закрепить плитку"
+                tr!(pin_tile)
             })
             .clicked()
         {
@@ -667,10 +664,10 @@ impl Campfire {
         if let Some(position) = visible.iter().position(|candidate| candidate == key) {
             for (label, neighbour) in [
                 (
-                    "Переместить раньше",
+                    tr!(move_earlier),
                     position.checked_sub(1).and_then(|index| visible.get(index)),
                 ),
-                ("Переместить позже", visible.get(position + 1)),
+                (tr!(move_later), visible.get(position + 1)),
             ] {
                 let neighbour = neighbour.filter(|neighbour| layout.is_pinned(neighbour) == pinned);
                 if interface
@@ -682,10 +679,7 @@ impl Campfire {
                 }
             }
         }
-        if interface
-            .button("Сбросить порядок плиток комнаты")
-            .clicked()
-        {
+        if interface.button(tr!(reset_room_tile_order)).clicked() {
             self.settings.call_layouts.remove(room_id);
             changed = true;
         }
@@ -699,7 +693,8 @@ impl Campfire {
         if self.call.outgoing_calls.entries.is_empty() {
             return;
         }
-        crate::ui::dialog::window(context, "Приглашения в звонок")
+        crate::ui::dialog::window(context, tr!(call_invites))
+            .id(egui::Id::new("outgoing_call_invites"))
             .default_width(360.0)
             .anchor(egui::Align2::RIGHT_TOP, [-18.0, 70.0])
             .resizable(false)
@@ -717,11 +712,10 @@ impl Campfire {
                                 },
                             ));
                             if call.phase.active() {
-                                if interface.small_button("Отменить приглашение").clicked()
-                                {
+                                if interface.small_button(tr!(cancel_invite)).clicked() {
                                     self.actions.push(Action::CancelInvitation(target.clone()));
                                 }
-                            } else if interface.small_button("Скрыть").clicked() {
+                            } else if interface.small_button(tr!(hide)).clicked() {
                                 self.actions.push(Action::DismissInvitation(target.clone()));
                             }
                             interface.separator();
@@ -740,7 +734,8 @@ impl Campfire {
                 .as_ref()
                 .map(|source_index| source_index.name.clone())
                 .unwrap_or_else(|| self.room.name.clone());
-            crate::ui::dialog::window(context, "Входящий звонок")
+            crate::ui::dialog::window(context, tr!(incoming_call_2))
+                .id(egui::Id::new("incoming_call"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -749,20 +744,20 @@ impl Campfire {
                     interface.vertical_centered(|interface| {
                         controls::avatar(interface, &name, &name, 72.0, false);
                         interface.heading(&name);
-                        interface.label(format!("Зовёт в «{room}» · {channel}"));
+                        interface.label(tr!(invites_you_to, room = room, channel = channel));
                         if self.call.in_voice {
-                            interface.label("Принятие завершит текущий голосовой сеанс.");
+                            interface.label(tr!(accepting_will_end_your_current_voice_session));
                         }
                         interface.add_space(14.0);
                         interface.horizontal(|interface| {
                             if interface
-                                .add(egui::Button::new("Принять").fill(success_color()))
+                                .add(egui::Button::new(tr!(accept)).fill(success_color()))
                                 .clicked()
                             {
                                 self.actions.push(Action::AcceptCall);
                             }
                             if interface
-                                .add(egui::Button::new("Отклонить").fill(danger_color()))
+                                .add(egui::Button::new(tr!(decline)).fill(danger_color()))
                                 .clicked()
                             {
                                 self.actions.push(Action::DeclineCall);

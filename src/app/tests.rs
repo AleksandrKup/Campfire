@@ -1,6 +1,30 @@
 use super::{Settings, load_settings};
 
 #[test]
+fn interface_language_defaults_to_russian_and_survives_profile_reload() {
+    use crate::localization::{select, selected_language, tr};
+
+    let mut settings: Settings = serde_json::from_str(r#"{"name":"Campfire"}"#).unwrap();
+    assert_eq!(settings.interface_language, "ru");
+    select(&settings.interface_language);
+    assert_eq!(tr!(settings), "Настройки");
+
+    settings.interface_language = "en".into();
+    let restored: Settings =
+        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert_eq!(restored.interface_language, "en");
+    select(&restored.interface_language);
+    assert_eq!(selected_language().name, "English");
+    assert_eq!(tr!(settings), "Settings");
+    assert_eq!(tr!(welcome_to, "General"), "Welcome to #General");
+    assert_eq!(tr!(unread, "Campfire", unread = 4), "Campfire · unread: 4");
+
+    select("unknown-language");
+    assert_eq!(selected_language().code, "ru");
+    assert_eq!(tr!(settings), "Настройки");
+}
+
+#[test]
 fn steam_startup_fills_missing_fields_and_respects_an_explicit_avatar_removal() {
     let avatar = crate::profile_avatar::ProfileAvatar::solid_for_test([7, 11, 13, 255]);
     let lookup = |include_avatar: bool| {

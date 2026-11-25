@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use crate::ui::controls;
 use crate::ui::theme::{muted_text_color, surface_color};
 use eframe::egui::{self, Color32, RichText};
@@ -56,24 +57,24 @@ impl ProfileCard {
                 });
                 interface.add_space(8.0);
                 if self.room_identity.is_none() && self.contact_identity.is_none() {
-                    interface.label("Отпечаток появится после подключения профиля.");
+                    interface.label(tr!(the_fingerprint_appears_after_the_profile_connects));
                 } else {
                     interface.label(
-                        RichText::new("Сверяйте полный отпечаток ключа с участником.")
+                        RichText::new(tr!(compare_the_full_key_fingerprint_with_the_member))
                             .color(muted_text_color()),
                     );
                     if let Some(identity) = self.room_identity {
-                        show_fingerprint(interface, "Ключ участника комнаты", identity);
+                        show_fingerprint(interface, tr!(room_member_key), identity);
                     }
                     if let Some(identity) = self.contact_identity {
-                        show_fingerprint(interface, "Ключ контакта", identity);
+                        show_fingerprint(interface, tr!(contact_key), identity);
                     }
                 }
                 interface.add_space(8.0);
                 interface
                     .with_layout(
                         egui::Layout::right_to_left(egui::Align::Center),
-                        |interface| interface.add(controls::primary_button("Готово")).clicked(),
+                        |interface| interface.add(controls::primary_button(tr!(done))).clicked(),
                     )
                     .inner
             });
@@ -88,7 +89,7 @@ pub(crate) fn name_button(interface: &mut egui::Ui, name: &str) -> bool {
                 .frame(false)
                 .truncate(),
         )
-        .on_hover_text(format!("{name}\nОткрыть профиль"))
+        .on_hover_text(tr!(open_profile, name = name))
         .clicked()
 }
 
@@ -112,7 +113,7 @@ fn show_fingerprint(interface: &mut egui::Ui, label: &str, identity: EndpointId)
                 interface.set_min_width(interface.available_width());
                 interface.horizontal_wrapped(|interface| {
                     interface.label(RichText::new(label).strong());
-                    if interface.small_button("Копировать").clicked() {
+                    if interface.small_button(tr!(copy)).clicked() {
                         interface.ctx().copy_text(fingerprint);
                     }
                 });

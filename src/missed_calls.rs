@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use crate::{
     call_states::CallTarget,
     ui::{controls, message_time, theme},
@@ -19,9 +20,9 @@ pub enum MissedReason {
 impl MissedReason {
     fn label(self) -> &'static str {
         match self {
-            Self::Expired => "Время ожидания истекло",
-            Self::CallerEnded => "Собеседник завершил звонок",
-            Self::Disconnected => "Соединение прервалось",
+            Self::Expired => tr!(timed_out),
+            Self::CallerEnded => tr!(the_caller_hung_up),
+            Self::Disconnected => tr!(connection_interrupted),
         }
     }
 }
@@ -85,11 +86,10 @@ impl MissedCalls {
             .frame(crate::ui::dialog::frame(20))
             .show(context, |interface| {
                 interface.set_width(width);
-                interface.heading("Пропущенные звонки");
+                interface.heading(tr!(missed_calls));
                 if self.0.is_empty() {
                     interface.label(
-                        RichText::new("Пропущенных звонков пока нет")
-                            .color(theme::muted_text_color()),
+                        RichText::new(tr!(no_missed_calls_yet)).color(theme::muted_text_color()),
                     );
                 } else {
                     egui::ScrollArea::vertical()
@@ -97,7 +97,7 @@ impl MissedCalls {
                         .show(interface, |interface| {
                             for call in &self.0 {
                                 let name = if call.name.is_empty() {
-                                    "Участник"
+                                    tr!(member)
                                 } else {
                                     &call.name
                                 };
@@ -113,8 +113,8 @@ impl MissedCalls {
                                     );
                                 });
                                 let source = match call.target {
-                                    CallTarget::Contact(_) => "Список друзей",
-                                    CallTarget::RoomPeer(_) => "Комната",
+                                    CallTarget::Contact(_) => tr!(friends_list),
+                                    CallTarget::RoomPeer(_) => tr!(room_2),
                                 };
                                 interface.label(
                                     RichText::new(format!("{source} · {}", call.reason.label()))
@@ -128,7 +128,7 @@ impl MissedCalls {
                 interface
                     .with_layout(
                         egui::Layout::right_to_left(egui::Align::Center),
-                        |interface| interface.add(controls::primary_button("Готово")).clicked(),
+                        |interface| interface.add(controls::primary_button(tr!(done))).clicked(),
                     )
                     .inner
             });

@@ -1,4 +1,5 @@
 use super::Campfire;
+use crate::localization::tr;
 use crate::{call_states::CallTarget, networking::room, voice_channels::VoiceChannel};
 use anyhow::{Result, ensure};
 use std::{
@@ -29,7 +30,7 @@ impl Campfire {
 
     pub(super) fn start_private_call(&mut self, friend_ids: Vec<String>) -> Result<()> {
         let friend_ids: BTreeSet<_> = friend_ids.into_iter().collect();
-        ensure!(!friend_ids.is_empty(), "Выберите друзей для звонка");
+        ensure!(!friend_ids.is_empty(), tr!(select_friends_to_call));
         let mut members = BTreeSet::new();
         let mut friends = Vec::new();
         for id in &friend_ids {
@@ -38,10 +39,10 @@ impl Campfire {
                 .friends
                 .iter()
                 .find(|friend| friend.address.id.to_string() == *id)
-                .ok_or_else(|| anyhow::anyhow!("Друг не найден"))?;
+                .ok_or_else(|| anyhow::anyhow!(tr!(friend_not_found)))?;
             ensure!(
                 self.settings.accepts_contact(id) && self.friend_online.get(id) == Some(&true),
-                "Друг недоступен для звонка"
+                tr!(friend_is_unavailable_for_a_call)
             );
             members.insert(friend.room_peer.parse::<iroh::PublicKey>()?);
             friends.push((id.clone(), friend.name.clone()));
@@ -50,7 +51,7 @@ impl Campfire {
         self.chat.clear_history();
         self.room.private_call = true;
         self.room.private_idle_since = Some(Instant::now());
-        self.room.pending_name = Some("Приватный звонок".into());
+        self.room.pending_name = Some(tr!(private_call).into());
         self.room.pending_private_friends = friend_ids.into_iter().collect();
         self.room.handle = Some(room::start_shared(
             self.paths.settings.clone(),
@@ -74,7 +75,7 @@ impl Campfire {
                 None,
             );
         }
-        self.status = "Подготовка приватного звонка…".into();
+        self.status = tr!(preparing_private_call).into();
         self.friends_page = false;
         Ok(())
     }
@@ -89,7 +90,7 @@ impl Campfire {
                 .is_some_and(|since| since.elapsed() >= Duration::from_secs(45))
             {
                 self.leave_room();
-                self.status = "Не удалось подготовить приватный звонок".into();
+                self.status = tr!(could_not_prepare_private_call).into();
             }
             return;
         }
@@ -99,7 +100,7 @@ impl Campfire {
             Instant::now(),
         ) {
             self.leave_room();
-            self.status = "Приватный звонок завершён: других участников нет".into();
+            self.status = tr!(private_call_ended_because_everyone_else_left).into();
         }
     }
 }
@@ -139,14 +140,14 @@ impl Campfire {
             .friends
             .iter()
             .find(|friend| friend.address.id.to_string() == friend_id)
-            .ok_or_else(|| anyhow::anyhow!("Друг не найден"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(friend_not_found)))?;
         let member = friend.room_peer.parse::<iroh::PublicKey>()?;
         ensure!(
             invite
                 .private_call_members
                 .as_ref()
                 .is_some_and(|members| members.contains(&member)),
-            "Для другого состава создайте новый приватный звонок"
+            tr!(start_a_new_private_call_to_invite_a_different)
         );
         Ok(())
     }

@@ -2,6 +2,7 @@ use super::{
     media::ChatMediaPicker,
     preview_cache::{self, TextureCache},
 };
+use crate::localization::tr;
 use crate::{
     networking::{files, room::ChatMessage},
     ui::{controls, message_time, theme},
@@ -26,10 +27,10 @@ enum Filter {
 impl Filter {
     fn label(self) -> &'static str {
         match self {
-            Self::All => "Все вложения",
-            Self::Files => "Файлы",
-            Self::Images => "Изображения PNG/JPEG",
-            Self::Media => "Стикеры и эмодзи",
+            Self::All => tr!(all_attachments),
+            Self::Files => tr!(files),
+            Self::Images => tr!(png_jpeg_images),
+            Self::Media => tr!(stickers_and_emoji),
         }
     }
     fn accepts(self, message: &ChatMessage) -> bool {
@@ -202,7 +203,7 @@ impl RoomAttachments {
                 Ok(result) => result,
                 Err(mpsc::TryRecvError::Empty) => return false,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    Err(anyhow::anyhow!("Загрузка вложений прервана"))
+                    Err(anyhow::anyhow!(tr!(loading_attachments_was_interrupted)))
                 }
             };
             if current == &query {
@@ -257,19 +258,19 @@ impl RoomAttachments {
             .frame(crate::ui::dialog::frame(20))
             .show(context, |interface| {
                 interface.set_width(width);
-                interface.heading("Вложения комнаты");
+                interface.heading(tr!(room_attachments));
                 interface.horizontal(|interface| {
                     if interface
                         .add(
                             egui::TextEdit::singleline(&mut self.query)
-                                .hint_text("Название файла или имя отправителя")
+                                .hint_text(tr!(file_name_or_sender))
                                 .desired_width((width - 150.0).max(140.0)),
                         )
                         .changed()
                     {
                         self.page = 0;
                     }
-                    if interface.button("Обновить").clicked() {
+                    if interface.button(tr!(refresh)).clicked() {
                         self.previews.invalidate(|_| true);
                         self.invalidate_messages();
                     }
@@ -291,7 +292,9 @@ impl RoomAttachments {
                         } else {
                             interface.spinner();
                         }
-                        return interface.add(controls::primary_button("Закрыть")).clicked();
+                        return interface
+                            .add(controls::primary_button(tr!(close)))
+                            .clicked();
                     }
                 } else if self.cached_length != messages.len()
                     || self.cached_filter != self.filter
@@ -304,28 +307,31 @@ impl RoomAttachments {
                 }
                 let total = if history.is_some() {
                     self.archive.as_ref().map_or(0, |(_, page)| page.total)
-                } else { self.matches.len() };
+                } else {
+                    self.matches.len()
+                };
                 let page_count = total.div_ceil(PAGE_SIZE).max(1);
                 self.page = self.page.min(page_count - 1);
-                interface.small(format!(
-                    "Найдено: {} · Страница {} из {}",
-                    total,
-                    self.page + 1,
-                    page_count,
-                ));
+                interface.small(tr!(results_page_of, total, self.page + 1, page_count,));
                 egui::ScrollArea::vertical()
                     .id_salt(("room_attachment_rows", self.page, self.filter as u8))
                     .max_height((context.content_rect().height() - 300.0).clamp(110.0, 500.0))
                     .show(interface, |interface| {
                         if total == 0 {
-                            interface.label("Вложений по этому запросу пока нет");
+                            interface.label(tr!(no_attachments_match_your_search));
                         }
-                        let archived = history.and_then(|_| self.archive.as_ref().map(|(_, page)| page.messages.clone()));
+                        let archived = history.and_then(|_| {
+                            self.archive.as_ref().map(|(_, page)| page.messages.clone())
+                        });
                         let displayed: Vec<_> = if let Some(archived) = &archived {
                             archived.iter().collect()
                         } else {
-                            self.matches.iter().skip(self.page * PAGE_SIZE).take(PAGE_SIZE)
-                                .map(|&index| &messages[index]).collect()
+                            self.matches
+                                .iter()
+                                .skip(self.page * PAGE_SIZE)
+                                .take(PAGE_SIZE)
+                                .map(|&index| &messages[index])
+                                .collect()
                         };
                         for message in displayed {
                             egui::Frame::new()
@@ -333,61 +339,71 @@ impl RoomAttachments {
                                 .corner_radius(8)
                                 .inner_margin(10)
                                 .show(interface, |interface| {
-                                interface.set_width(width - 32.0);
-                                let date = message_time::format_local_date_time(
-                                    message.timestamp,
-                                    jiff::tz::TimeZone::system(),
-                                );
-                                interface.label(
-                                    RichText::new(format!("{} · {date}", message.name))
-                                        .color(theme::muted_text_color())
-                                        .size(12.0),
-                                );
-                                for attachment in message.files() {
-                                    if self.filter == Filter::Images && !is_image(attachment) { continue; }
-                                    let name: String = attachment.name.chars().take(120).collect();
-                                    interface.add(
-                                        egui::Label::new(RichText::new(name).strong()).wrap(),
+                                    interface.set_width(width - 32.0);
+                                    let date = message_time::format_local_date_time(
+                                        message.timestamp,
+                                        jiff::tz::TimeZone::system(),
                                     );
-                                    interface.small(crate::ui::file_transfer::format_bytes(
-                                        attachment.size,
-                                    ));
-                                    if is_image(attachment) && self.filter != Filter::Files {
-                                        self.show_preview(
-                                            interface,
-                                            files_directory,
-                                            attachment,
-                                            message, own_id,
+                                    interface.label(
+                                        RichText::new(format!("{} · {date}", message.name))
+                                            .color(theme::muted_text_color())
+                                            .size(12.0),
+                                    );
+                                    for attachment in message.files() {
+                                        if self.filter == Filter::Images && !is_image(attachment) {
+                                            continue;
+                                        }
+                                        let name: String =
+                                            attachment.name.chars().take(120).collect();
+                                        interface.add(
+                                            egui::Label::new(RichText::new(name).strong()).wrap(),
                                         );
+                                        interface.small(crate::ui::file_transfer::format_bytes(
+                                            attachment.size,
+                                        ));
+                                        if is_image(attachment) && self.filter != Filter::Files {
+                                            self.show_preview(
+                                                interface,
+                                                files_directory,
+                                                attachment,
+                                                message,
+                                                own_id,
+                                            );
+                                        }
                                     }
-                                }
-                                if let Some(embedded) = &message.media {
-                                    media.show_message(interface, &crate::chat::MessageKey::from(message), embedded);
-                                    interface.small(embedded.name());
-                                }
-                                if interface.small_button("К сообщению").clicked() {
-                                    chosen = Some(crate::chat::MessageKey::from(message));
-                                }
-                            });
+                                    if let Some(embedded) = &message.media {
+                                        media.show_message(
+                                            interface,
+                                            &crate::chat::MessageKey::from(message),
+                                            embedded,
+                                        );
+                                        interface.small(embedded.name());
+                                    }
+                                    if interface.small_button(tr!(go_to_message)).clicked() {
+                                        chosen = Some(crate::chat::MessageKey::from(message));
+                                    }
+                                });
                             interface.add_space(6.0);
                         }
                     });
                 interface.horizontal(|interface| {
                     if interface
-                        .add_enabled(self.page > 0, egui::Button::new("Предыдущая"))
+                        .add_enabled(self.page > 0, egui::Button::new(tr!(previous)))
                         .clicked()
                     {
                         self.page -= 1;
                     }
                     if interface
-                        .add_enabled(self.page + 1 < page_count, egui::Button::new("Следующая"))
+                        .add_enabled(self.page + 1 < page_count, egui::Button::new(tr!(next)))
                         .clicked()
                     {
                         self.page += 1;
                     }
                 });
-                interface.small("Показаны вложения из локальной истории этой комнаты. Файл скачивается из сообщения.");
-                interface.add(controls::primary_button("Закрыть")).clicked()
+                interface.small(tr!(this_list_shows_attachments_in_this_room_s_local));
+                interface
+                    .add(controls::primary_button(tr!(close)))
+                    .clicked()
             });
         if modal.inner || modal.should_close() || chosen.is_some() {
             self.open = false;

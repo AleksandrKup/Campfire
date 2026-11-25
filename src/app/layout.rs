@@ -1,4 +1,5 @@
 use super::{Action, Campfire};
+use crate::localization::tr;
 use crate::ui::controls::{self, Icon};
 use crate::ui::keyboard::{Panel, menu};
 use crate::ui::theme::{background_color, muted_text_color, sidebar_color};
@@ -54,9 +55,9 @@ impl Campfire {
                                     let channel_title =
                                         format!("# {}", self.chat.channel.label().to_lowercase());
                                     let title = if self.friends_page {
-                                        "Друзья"
+                                        tr!(friends)
                                     } else if self.room.id.is_none() {
-                                        "Главная"
+                                        tr!(home)
                                     } else {
                                         &channel_title
                                     };
@@ -88,7 +89,7 @@ impl Campfire {
                                             Icon::People,
                                             self.settings.show_members,
                                             false,
-                                            "Показать / скрыть участников",
+                                            tr!(toggle_member_list),
                                         )
                                         .clicked()
                                     {
@@ -100,7 +101,7 @@ impl Campfire {
                                             Icon::Invite,
                                             false,
                                             false,
-                                            "Пригласить друга",
+                                            tr!(invite_a_friend),
                                         )
                                         .clicked()
                                     {
@@ -112,23 +113,22 @@ impl Campfire {
                                             Icon::More,
                                             false,
                                             false,
-                                            "Звонок и вложения",
+                                            tr!(call_and_attachments),
                                         );
                                         let popup = egui::Popup::menu(&menu);
                                         menu::button(&menu, popup, |interface| {
-                                            if interface.button("Позвонить в комнате").clicked()
-                                            {
+                                            if interface.button(tr!(call_room_members)).clicked() {
                                                 self.actions.push(Action::CallRoom);
                                                 interface.close();
                                             }
                                             if !self.friends_page
-                                                && interface.button("Мои закрепления").clicked()
+                                                && interface.button(tr!(my_pins)).clicked()
                                             {
                                                 self.chat.pinned_messages_open = true;
                                                 interface.close();
                                             }
                                             if !self.friends_page
-                                                && interface.button("Вложения комнаты").clicked()
+                                                && interface.button(tr!(room_attachments)).clicked()
                                             {
                                                 self.chat.attachments.open();
                                                 interface.close();
@@ -138,7 +138,7 @@ impl Campfire {
                                     if self.room.id.is_some()
                                         && !compact_toolbar
                                         && interface
-                                            .add(controls::primary_button("Позвонить"))
+                                            .add(controls::primary_button(tr!(call)))
                                             .clicked()
                                     {
                                         self.actions.push(Action::CallRoom);
@@ -146,14 +146,14 @@ impl Campfire {
                                     if self.room.id.is_some()
                                         && !compact_toolbar
                                         && !self.friends_page
-                                        && interface.button("Вложения").clicked()
+                                        && interface.button(tr!(attachments)).clicked()
                                     {
                                         self.chat.attachments.open();
                                     }
                                     if self.room.id.is_some()
                                         && !compact_toolbar
                                         && !self.friends_page
-                                        && interface.button("Закрепления").clicked()
+                                        && interface.button(tr!(pins)).clicked()
                                     {
                                         self.chat.pinned_messages_open = true;
                                     }
@@ -163,7 +163,7 @@ impl Campfire {
                                             Icon::Search,
                                             self.chat.history_search.is_open(),
                                             false,
-                                            "Поиск в истории · Ctrl+F",
+                                            tr!(search_history_ctrl_f),
                                         )
                                         .clicked()
                                     {
@@ -188,14 +188,18 @@ impl Campfire {
                     interface.vertical_centered(|interface| {
                         crate::ui::campfire::show(interface, self.settings.reduced_motion);
                         interface.add_space(6.0);
-                        interface.label(RichText::new("Собирайтесь у костра").strong().size(32.0));
                         interface.label(
-                            RichText::new("Создайте комнату или войдите по приглашению.")
+                            RichText::new(tr!(gather_around_the_campfire))
+                                .strong()
+                                .size(32.0),
+                        );
+                        interface.label(
+                            RichText::new(tr!(create_a_room_or_join_with_an_invite))
                                 .color(muted_text_color()),
                         );
                         interface.add_space(6.0);
                         if interface
-                            .add(controls::primary_button("Добавить комнату"))
+                            .add(controls::primary_button(tr!(add_a_room)))
                             .clicked()
                         {
                             self.room_dialog = true;
@@ -206,7 +210,7 @@ impl Campfire {
                 let call_active = self.call_stage_is_active();
                 if call_active {
                     if interface
-                        .checkbox(&mut self.settings.show_call_chat, "Показывать чат звонка")
+                        .checkbox(&mut self.settings.show_call_chat, tr!(show_call_chat))
                         .changed()
                     {
                         self.settings_changed_at = Some(Instant::now());

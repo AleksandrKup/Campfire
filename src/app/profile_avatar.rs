@@ -1,4 +1,5 @@
 use super::Campfire;
+use crate::localization::tr;
 use crate::{
     networking::room::Command,
     profile_avatar::{AvatarDigest, ProfileAvatar},
@@ -348,20 +349,20 @@ impl Campfire {
     }
 
     pub(super) fn draw_avatar_settings(&mut self, interface: &mut egui::Ui) {
-        settings_ui::section(interface, "Аватар", |interface| {
+        settings_ui::section(interface, tr!(avatar), |interface| {
             interface.horizontal(|interface| {
                 self.draw_own_avatar(interface, 52.0, false);
                 let selecting = self.avatar_editor.selected_image.is_some();
                 interface.vertical(|interface| {
                     if interface
-                        .add_enabled(!selecting, egui::Button::new("Выбрать изображение"))
+                        .add_enabled(!selecting, egui::Button::new(tr!(choose_image)))
                         .clicked()
                     {
                         self.select_avatar();
                     }
                     if self.settings.avatar.is_some()
                         && interface
-                            .add_enabled(!selecting, egui::Button::new("Удалить аватар"))
+                            .add_enabled(!selecting, egui::Button::new(tr!(remove_avatar)))
                             .clicked()
                     {
                         self.save_avatar(None);
@@ -381,12 +382,14 @@ impl Campfire {
         self.avatar_editor.error = None;
         let (sender, receiver) = mpsc::channel();
         let context = self.context.clone();
+        let title = tr!(choose_a_campfire_avatar);
+        let image_filter = tr!(png_and_jpeg_images);
         match std::thread::Builder::new()
             .name("profile-avatar-picker".into())
             .spawn(move || {
                 let image = rfd::FileDialog::new()
-                    .set_title("Выберите аватар Campfire")
-                    .add_filter("Изображения PNG и JPEG", &["png", "jpg", "jpeg"])
+                    .set_title(title)
+                    .add_filter(image_filter, &["png", "jpg", "jpeg"])
                     .pick_file()
                     .as_deref()
                     .map(ProfileAvatar::import)
@@ -395,9 +398,7 @@ impl Campfire {
                 context.request_repaint();
             }) {
             Ok(_) => self.avatar_editor.selected_image = Some(receiver),
-            Err(_) => {
-                self.avatar_editor.error = Some("Не удалось открыть выбор изображения".into())
-            }
+            Err(_) => self.avatar_editor.error = Some(tr!(could_not_open_the_image_picker).into()),
         }
     }
 
@@ -416,7 +417,7 @@ impl Campfire {
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.avatar_editor.selected_image = None;
-                self.avatar_editor.error = Some("Не удалось завершить выбор изображения".into());
+                self.avatar_editor.error = Some(tr!(could_not_finish_picking_an_image).into());
             }
             Err(mpsc::TryRecvError::Empty) => {}
         }
@@ -443,11 +444,11 @@ impl Campfire {
             if !saved {
                 self.settings.avatar = previous;
                 self.settings.steam_avatar_dismissed = previous_dismissed;
-                self.avatar_editor.error = Some("Не удалось сохранить аватар".into());
+                self.avatar_editor.error = Some(tr!(could_not_save_avatar).into());
                 return;
             }
             self.avatar_editor.error =
-                Some("Аватар сохранён. Резервная копия настроек недоступна.".into());
+                Some(tr!(avatar_saved_the_settings_backup_is_unavailable).into());
         }
         self.contact_profile_dirty = true;
     }

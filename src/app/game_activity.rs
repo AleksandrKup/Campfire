@@ -1,12 +1,13 @@
 use super::Campfire;
+use crate::localization::tr;
 use crate::profile_presence::{PresenceMode, ProfilePresence};
 use eframe::egui;
 use std::time::Instant;
 
 fn choose_game_executable() -> Option<std::path::PathBuf> {
-    let dialog = rfd::FileDialog::new().set_title("Выбрать игру для показа активности");
+    let dialog = rfd::FileDialog::new().set_title(tr!(choose_a_game_to_show_as_your_activity));
     #[cfg(windows)]
-    let dialog = dialog.add_filter("Программа", &["exe"]);
+    let dialog = dialog.add_filter(tr!(program), &["exe"]);
     dialog.pick_file()
 }
 
@@ -33,65 +34,61 @@ impl Campfire {
         }
     }
     pub(super) fn draw_game_activity_settings(&mut self, interface: &mut egui::Ui) {
-        crate::ui::settings::section(
-            interface,
-            "Игровая активность",
-            |interface| {
-                let previous = self.settings.game_activity.clone();
-                let preferences = &mut self.settings.game_activity;
-                interface.label("Какую игру показывать друзьям и участникам комнаты?");
-                if interface
-                    .radio(!preferences.enabled, "Не показывать")
-                    .clicked()
-                {
-                    preferences.enabled = false;
-                }
-                #[cfg(windows)]
-                if interface
-                    .radio(
-                        preferences.enabled && preferences.steam_auto,
-                        "Автоматически из Steam",
-                    )
-                    .clicked()
-                {
-                    preferences.enabled = true;
-                    preferences.steam_auto = true;
-                }
-                if interface
-                    .radio(
-                        preferences.enabled && !preferences.steam_auto,
-                        "Выбранный файл игры",
-                    )
-                    .clicked()
-                {
-                    preferences.enabled = true;
-                    preferences.steam_auto = false;
-                }
-                if preferences.enabled && !preferences.steam_auto {
-                    draw_manual_selection(interface, preferences, &mut self.game_activity.error);
-                }
-                if previous != *preferences {
-                    self.settings_changed_at = Some(Instant::now());
-                    self.contact_profile_dirty = true;
-                }
-                if !preferences.enabled {
-                    return;
-                }
-                if self.settings.profile_presence.mode == PresenceMode::Invisible {
-                    interface.small("Игра скрыта режимом «Невидимый».");
-                } else if let Some(name) = self.game_activity.public_name(preferences, true) {
-                    interface.label(format!("Сейчас показывается: {name}"));
-                } else if let Some(error) = &self.game_activity.error {
-                    interface.label(error);
-                } else if preferences.steam_auto && !cfg!(windows) {
-                    interface.small("Автоопределение Steam доступно в Windows.");
-                } else if preferences.steam_auto {
-                    interface.small("Ожидание игры из библиотеки Steam.");
-                } else {
-                    interface.small("Игра не обнаружена или проверка ещё выполняется.");
-                }
-            },
-        );
+        crate::ui::settings::section(interface, tr!(game_activity), |interface| {
+            let previous = self.settings.game_activity.clone();
+            let preferences = &mut self.settings.game_activity;
+            interface.label(tr!(which_game_should_friends_and_room_members_see));
+            if interface
+                .radio(!preferences.enabled, tr!(hide_game_activity))
+                .clicked()
+            {
+                preferences.enabled = false;
+            }
+            #[cfg(windows)]
+            if interface
+                .radio(
+                    preferences.enabled && preferences.steam_auto,
+                    tr!(detect_automatically_from_steam),
+                )
+                .clicked()
+            {
+                preferences.enabled = true;
+                preferences.steam_auto = true;
+            }
+            if interface
+                .radio(
+                    preferences.enabled && !preferences.steam_auto,
+                    tr!(selected_game_file),
+                )
+                .clicked()
+            {
+                preferences.enabled = true;
+                preferences.steam_auto = false;
+            }
+            if preferences.enabled && !preferences.steam_auto {
+                draw_manual_selection(interface, preferences, &mut self.game_activity.error);
+            }
+            if previous != *preferences {
+                self.settings_changed_at = Some(Instant::now());
+                self.contact_profile_dirty = true;
+            }
+            if !preferences.enabled {
+                return;
+            }
+            if self.settings.profile_presence.mode == PresenceMode::Invisible {
+                interface.small(tr!(invisible_mode_hides_your_game_activity));
+            } else if let Some(name) = self.game_activity.public_name(preferences, true) {
+                interface.label(tr!(now_showing, name = name));
+            } else if let Some(error) = &self.game_activity.error {
+                interface.label(error);
+            } else if preferences.steam_auto && !cfg!(windows) {
+                interface.small(tr!(steam_auto_detection_is_available_on_windows));
+            } else if preferences.steam_auto {
+                interface.small(tr!(waiting_for_a_game_from_your_steam_library));
+            } else {
+                interface.small(tr!(no_game_detected_yet));
+            }
+        });
     }
 }
 
@@ -105,7 +102,7 @@ fn draw_manual_selection(
             .add(egui::Label::new(path.display().to_string()).truncate())
             .on_hover_text(path.display().to_string());
     }
-    if interface.button("Выбрать файл игры…").clicked()
+    if interface.button(tr!(choose_game_file)).clicked()
         && let Some(path) = choose_game_executable()
     {
         if path.to_str().is_some() {
@@ -114,15 +111,15 @@ fn draw_manual_selection(
             );
             preferences.executable = Some(path);
         } else {
-            *error = Some("Этот путь не удаётся сохранить как текст".into());
+            *error = Some(tr!(this_path_cannot_be_saved_as_text).into());
         }
     }
     interface.add(
         egui::TextEdit::singleline(&mut preferences.name)
             .char_limit(64)
-            .hint_text("Имя игры, видимое друзьям"),
+            .hint_text(tr!(game_name_shown_to_friends)),
     );
-    if preferences.executable.is_some() && interface.button("Убрать игру").clicked() {
+    if preferences.executable.is_some() && interface.button(tr!(remove_game)).clicked() {
         *preferences = Default::default();
     }
 }

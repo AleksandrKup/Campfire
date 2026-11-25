@@ -1,5 +1,6 @@
 use super::Campfire;
 use crate::chat::channels::TextChannel;
+use crate::localization::tr;
 use std::time::Instant;
 
 impl Campfire {
@@ -52,7 +53,7 @@ impl Campfire {
         let Some(channel) = channel else {
             if self.chat.timeline.index.is_some() {
                 self.chat.message_scroll_target = None;
-                self.status = "Сообщение отсутствует в локальной истории".into();
+                self.status = tr!(message_is_missing_from_local_history).into();
             }
             return;
         };

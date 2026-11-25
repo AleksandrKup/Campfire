@@ -1,12 +1,13 @@
 use super::{Action, Campfire};
+use crate::localization::tr;
 use crate::media::screen::ShareResolution;
 use crate::ui::{controls, theme};
 use eframe::egui::{self, Color32, RichText};
 
 fn share_resolution_label(resolution: ShareResolution) -> String {
     match resolution.maximum_size() {
-        Some(size) => format!("До {}×{}", size.width, size.height),
-        None => "Исходное (до 4K)".into(),
+        Some(size) => tr!(up_to, size.width, size.height),
+        None => tr!(original_up_to_4k).into(),
     }
 }
 
@@ -16,14 +17,14 @@ impl Campfire {
         let body_height = (context.content_rect().height() - 190.0).clamp(180.0, 540.0);
         let replacing = self.sharing.is_some();
         let title = if replacing {
-            "Смена источника"
+            tr!(change_stream_source)
         } else {
-            "Демонстрация экрана"
+            tr!(share_screen)
         };
         let submit = if replacing {
-            "Сменить источник"
+            tr!(change_source)
         } else {
-            "Начать трансляцию"
+            tr!(start_streaming)
         };
         let modal = crate::ui::dialog::modal(egui::Id::new("screen_share_source"))
             .backdrop_color(Color32::from_black_alpha(156))
@@ -83,9 +84,9 @@ impl Campfire {
                                 self.actions.push(Action::StartShare);
                             }
                             let preview_label = if self.share_preview.is_some() {
-                                "Обновить предпросмотр"
+                                tr!(refresh_preview)
                             } else {
-                                "Предпросмотр"
+                                tr!(preview)
                             };
                             let preview_available =
                                 self.selected_share_source().is_ok_and(|source| {
@@ -98,7 +99,7 @@ impl Campfire {
                             {
                                 self.actions.push(Action::PreviewShare);
                             }
-                            close = interface.button("Отмена").clicked();
+                            close = interface.button(tr!(cancel)).clicked();
                         });
                         close
                     })
@@ -109,12 +110,12 @@ impl Campfire {
         }
     }
     fn draw_share_options(&mut self, interface: &mut egui::Ui) {
-        interface.label("Что показать друзьям?");
+        interface.label(tr!(what_do_you_want_to_share));
         if self.sources.is_empty() {
             interface.label(if self.source_loading.is_some() {
-                "Ищем экраны и окна…"
+                tr!(finding_screens_and_windows)
             } else {
-                "Нет доступных экранов или окон"
+                tr!(no_screens_or_windows_available)
             });
         } else {
             let previous_source = self.selected_source;
@@ -132,7 +133,7 @@ impl Campfire {
             }
             self.draw_share_preview(interface);
             interface.add_space(10.0);
-            interface.label("Разрешение трансляции");
+            interface.label(tr!(stream_resolution));
             egui::ComboBox::from_id_salt("share_resolution")
                 .width(180.0)
                 .selected_text(share_resolution_label(self.settings.screen_resolution))
@@ -146,7 +147,7 @@ impl Campfire {
                     }
                 });
             interface.add_space(6.0);
-            interface.label("Кодировщик");
+            interface.label(tr!(encoder));
             egui::ComboBox::from_id_salt("screen_encoder")
                 .selected_text(self.settings.screen_encoder.label())
                 .show_ui(interface, |interface| {
@@ -158,52 +159,55 @@ impl Campfire {
                         );
                     }
                 });
-            interface.small("Аппаратный кодировщик выбирает Windows. Программный использует CPU; 4K60 зависит от мощности ПК. При ошибке режим и разрешение не меняются автоматически.");
-            if interface.button("Показать графические адаптеры").clicked()
-            {
+            interface.small(tr!(
+                windows_selects_the_hardware_encoder_software_encoding_uses_the
+            ));
+            if interface.button(tr!(show_graphics_adapters)).clicked() {
                 self.graphics_diagnostics = Some(
                     crate::media::video::encoder_options::adapters()
-                        .map_err(|error| format!("Не удалось прочитать адаптеры: {error:#}")),
+                        .map_err(|error| tr!(could_not_read_graphics_adapters, error = error)),
                 );
             }
             if let Some(result) = &self.graphics_diagnostics {
                 match result {
                     Ok(adapters) => {
                         for adapter in adapters {
-                            interface.small(format!(
-                                "{} · {} МиБ выделенной памяти{}",
+                            interface.small(tr!(
+                                mib_dedicated_memory,
                                 adapter.name,
                                 adapter.dedicated_mebibytes,
                                 if adapter.software {
-                                    " · программный адаптер"
+                                    tr!(software_adapter)
                                 } else {
                                     ""
                                 }
                             ));
                         }
-                        interface.small("Список адаптеров не подтверждает наличие видеокодера и не определяет, какой из них использует Windows.");
+                        interface.small(tr!(
+                            windows_selects_the_video_encoder_independently_of_this_adapter
+                        ));
                     }
                     Err(error) => {
                         interface.label(error);
                     }
                 }
             }
-            interface.label("Частота кадров");
+            interface.label(tr!(frame_rate));
             interface.horizontal(|interface| {
                 interface.selectable_value(
                     &mut self.settings.screen_frames_per_second,
                     30,
-                    "30 кадров/с",
+                    tr!(message_30_fps),
                 );
                 interface.selectable_value(
                     &mut self.settings.screen_frames_per_second,
                     60,
-                    "60 кадров/с",
+                    tr!(message_60_fps),
                 );
             });
             let mut automatic = self.settings.screen_bitrate_limit().is_none();
             if interface
-                .checkbox(&mut automatic, "Подбирать видеобитрейт автоматически")
+                .checkbox(&mut automatic, tr!(adjust_video_bitrate_automatically))
                 .changed()
             {
                 self.settings.screen_automatic_bitrate = Some(automatic);
@@ -213,19 +217,16 @@ impl Campfire {
                 let ceiling_range = self.settings.screen_ceiling_range();
                 interface.add(
                     egui::Slider::new(&mut self.settings.screen_megabits_per_second, ceiling_range)
-                        .text("Верхний предел, Мбит/с"),
+                        .text(tr!(maximum_mbps)),
                 );
             }
             let floor_range = self.settings.screen_floor_range();
             interface.add(
                 egui::Slider::new(&mut self.settings.screen_minimum_mbps, floor_range)
-                    .text("Нижний предел, Мбит/с"),
+                    .text(tr!(minimum_mbps)),
             );
-            interface.small("Пределы задают суммарный целевой битрейт видео и делятся между зрителями. Нижний предел 0 отключает минимум. На неподвижном изображении фактический трафик может быть ниже.");
-            interface.checkbox(
-                &mut self.settings.share_audio,
-                "Передавать звук демонстрации",
-            );
+            interface.small(tr!(these_limits_apply_to_the_combined_target_video_bitrate));
+            interface.checkbox(&mut self.settings.share_audio, tr!(share_stream_audio));
             if self.settings.share_audio {
                 self.draw_share_audio_source(interface);
             }

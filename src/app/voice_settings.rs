@@ -1,17 +1,11 @@
 use super::Campfire;
+use crate::localization::tr;
 use crate::media::audio::{CaptureEffects, MAX_MICROPHONE_GAIN_PERCENT, NoiseSuppression};
 use crate::ui::settings as settings_ui;
 use crate::ui::theme::danger_color;
 use eframe::egui;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-
-const NOISE_SUPPRESSION_OPTIONS: [(NoiseSuppression, &str); 4] = [
-    (NoiseSuppression::Off, "Выключено"),
-    (NoiseSuppression::Low, "Слабое"),
-    (NoiseSuppression::Moderate, "Среднее"),
-    (NoiseSuppression::High, "Сильное"),
-];
 
 impl Campfire {
     pub(super) fn capture_effects(&self) -> CaptureEffects {
@@ -22,7 +16,7 @@ impl Campfire {
     }
 
     fn draw_microphone_gain(&mut self, interface: &mut egui::Ui) {
-        if settings_ui::row(interface, "Усиление", "", |interface, width| {
+        if settings_ui::row(interface, tr!(gain), "", |interface, width| {
             interface.spacing_mut().slider_width = (width - 52.0).max(45.0);
             interface
                 .add(
@@ -43,13 +37,16 @@ impl Campfire {
             && let Some(audio) = &self.call.audio
         {
             let level = f32::from_bits(audio.level.load(Ordering::Relaxed)).clamp(0.0, 1.0);
-            interface.add(egui::ProgressBar::new(level).text("Уровень микрофона"));
+            interface.add(egui::ProgressBar::new(level).text(tr!(microphone_level)));
         }
         if self
             .last_microphone_clip
             .is_some_and(|time| time.elapsed() < Duration::from_millis(700))
         {
-            interface.colored_label(danger_color(), "Ограничитель сдерживает пики микрофона");
+            interface.colored_label(
+                danger_color(),
+                tr!(the_limiter_is_reducing_microphone_peaks),
+            );
         }
     }
 
@@ -59,28 +56,19 @@ impl Campfire {
         }
         let running = self.microphone_check.is_some();
         let hint = if self.call.in_voice {
-            "Сначала выйдите из голосового канала."
+            tr!(leave_the_voice_channel_first)
         } else {
-            "В наушниках вы услышите себя. Проверка длится до 30 секунд."
+            tr!(you_will_hear_yourself_through_your_headphones_the_test)
         };
-        let clicked = settings_ui::row(
-            interface,
-            "Локальное прослушивание",
-            hint,
-            |interface, _| {
-                interface
-                    .add_enabled(
-                        !self.call.in_voice,
-                        egui::Button::new(if running {
-                            "Остановить"
-                        } else {
-                            "Проверить"
-                        })
+        let clicked = settings_ui::row(interface, tr!(local_monitoring), hint, |interface, _| {
+            interface
+                .add_enabled(
+                    !self.call.in_voice,
+                    egui::Button::new(if running { tr!(stop) } else { tr!(test) })
                         .min_size(egui::vec2(108.0, 32.0)),
-                    )
-                    .clicked()
-            },
-        );
+                )
+                .clicked()
+        });
         if clicked {
             if running {
                 self.microphone_check.take();
@@ -97,66 +85,58 @@ impl Campfire {
         }
         if let Some(check) = &self.microphone_check {
             let text = if check.ready() {
-                "Уровень микрофона"
+                tr!(microphone_level)
             } else {
-                "Подключаем устройство…"
+                tr!(connecting_device)
             };
             interface.add(egui::ProgressBar::new(check.level()).text(text));
         }
     }
 
     pub(super) fn draw_voice_settings(&mut self, interface: &mut egui::Ui) {
-        settings_ui::section(
-            interface,
-            "Обработка микрофона",
-            |interface| {
-                let echo_changed = settings_ui::row(
-                    interface,
-                    "Подавление эха",
-                    "Уменьшает попадание звука Campfire из колонок в микрофон.",
-                    |interface, _| {
-                        settings_ui::toggle(
-                            interface,
-                            "Подавление эха",
-                            &mut self.settings.echo_cancellation,
-                        )
-                    },
-                );
-                interface.separator();
-                let noise_changed = settings_ui::row(
-                    interface,
-                    "Шумоподавление",
-                    "Уменьшает фоновый шум. Результат можно услышать при проверке микрофона.",
-                    |interface, width| {
-                        noise_suppression_picker(
-                            interface,
-                            width,
-                            &mut self.settings.noise_suppression,
-                        )
-                    },
-                );
-                interface.separator();
-                let gain_changed = settings_ui::row(
-                    interface,
-                    "Автоматическое усиление",
-                    "Повышает уровень тихой речи и ограничивает громкие пики.",
-                    |interface, _| {
-                        settings_ui::toggle(
-                            interface,
-                            "Автоматическое усиление",
-                            &mut self.settings.automatic_gain,
-                        )
-                    },
-                );
-                if echo_changed || noise_changed || gain_changed {
-                    self.settings_changed_at = Some(Instant::now());
-                    if let Some(check) = &self.microphone_check {
-                        check.set_capture_effects(self.capture_effects());
-                    }
+        settings_ui::section(interface, tr!(microphone_processing), |interface| {
+            let echo_changed = settings_ui::row(
+                interface,
+                tr!(echo_cancellation),
+                tr!(reduces_campfire_playback_picked_up_by_your_microphone),
+                |interface, _| {
+                    settings_ui::toggle(
+                        interface,
+                        tr!(echo_cancellation),
+                        &mut self.settings.echo_cancellation,
+                    )
+                },
+            );
+            interface.separator();
+            let noise_changed = settings_ui::row(
+                interface,
+                tr!(noise_suppression),
+                tr!(reduces_background_noise_use_the_microphone_test_to_hear),
+                |interface, width| {
+                    noise_suppression_picker(interface, width, &mut self.settings.noise_suppression)
+                },
+            );
+            interface.separator();
+            let gain_changed = settings_ui::row(
+                interface,
+                tr!(automatic_gain),
+                tr!(boosts_quiet_speech_and_limits_loud_peaks),
+                |interface, _| {
+                    settings_ui::toggle(
+                        interface,
+                        tr!(automatic_gain),
+                        &mut self.settings.automatic_gain,
+                    )
+                },
+            );
+            if echo_changed || noise_changed || gain_changed {
+                self.settings_changed_at = Some(Instant::now());
+                if let Some(check) = &self.microphone_check {
+                    check.set_capture_effects(self.capture_effects());
                 }
-            },
-        );
-        settings_ui::section(interface, "Активация голоса", |interface| {
+            }
+        });
+        settings_ui::section(interface, tr!(voice_activation), |interface| {
             if crate::ui::voice_activation::controls(
                 interface,
                 &mut self.settings.voice_activation,
@@ -165,8 +145,8 @@ impl Campfire {
                 self.settings_changed_at = Some(Instant::now());
             }
         });
-        settings_ui::section(interface, "Устройства", |interface| {
-            if settings_ui::row(interface, "Микрофон", "", |interface, width| {
+        settings_ui::section(interface, tr!(devices), |interface| {
+            if settings_ui::row(interface, tr!(microphone), "", |interface, width| {
                 device_picker(
                     interface,
                     "input",
@@ -180,7 +160,7 @@ impl Campfire {
             interface.separator();
             if settings_ui::row(
                 interface,
-                "Наушники или колонки",
+                tr!(headphones_or_speakers),
                 "",
                 |interface, width| {
                     device_picker(
@@ -196,88 +176,79 @@ impl Campfire {
             }
             interface.separator();
             self.draw_microphone_gain(interface);
-            interface.small("Выбор применяется к текущему звонку и звуку трансляций.");
-            if interface.button("Обновить список устройств").clicked() {
+            interface.small(tr!(applies_to_the_current_call_and_stream_audio));
+            if interface.button(tr!(refresh_devices)).clicked() {
                 (self.input_devices, self.output_devices) = crate::media::audio::devices();
             }
         });
-        settings_ui::section(
-            interface,
-            "Режим передачи голоса",
-            |interface| {
-                let previous_shortcut = self.settings.talk_shortcut;
-                let previous_mode = self.settings.push_to_talk;
-                interface.horizontal_wrapped(|interface| {
-                    interface.selectable_value(
-                        &mut self.settings.push_to_talk,
-                        false,
-                        "Открытый микрофон",
-                    );
-                    interface.selectable_value(&mut self.settings.push_to_talk, true, "По клавише");
-                });
-                if self.settings.push_to_talk {
-                    interface.separator();
-                    settings_ui::row(
-                        interface,
-                        "Клавиша",
-                        if cfg!(windows) {
-                            "Сочетание работает и при фокусе на игре."
-                        } else {
-                            "Сочетание работает в активном окне Campfire."
-                        },
-                        |interface, width| {
-                            egui::ComboBox::from_id_salt("talk_key")
-                                .width(width)
-                                .selected_text(self.settings.talk_shortcut.label())
-                                .show_ui(interface, |interface| {
-                                    for (key, label) in crate::talk_shortcut::available_keys() {
-                                        interface.selectable_value(
-                                            &mut self.settings.talk_shortcut.virtual_key,
-                                            key,
-                                            label,
-                                        );
-                                    }
-                                });
-                        },
-                    );
-                    settings_ui::row(interface, "Модификаторы", "", |interface, _| {
-                        interface.horizontal_wrapped(|interface| {
-                            interface.checkbox(&mut self.settings.talk_shortcut.control, "Ctrl");
-                            interface.checkbox(&mut self.settings.talk_shortcut.alt, "Alt");
-                            interface.checkbox(&mut self.settings.talk_shortcut.shift, "Shift");
-                        });
+        settings_ui::section(interface, tr!(voice_transmission_mode), |interface| {
+            let previous_shortcut = self.settings.talk_shortcut;
+            let previous_mode = self.settings.push_to_talk;
+            interface.horizontal_wrapped(|interface| {
+                interface.selectable_value(
+                    &mut self.settings.push_to_talk,
+                    false,
+                    tr!(open_microphone),
+                );
+                interface.selectable_value(
+                    &mut self.settings.push_to_talk,
+                    true,
+                    tr!(push_to_talk),
+                );
+            });
+            if self.settings.push_to_talk {
+                interface.separator();
+                settings_ui::row(
+                    interface,
+                    tr!(key),
+                    if cfg!(windows) {
+                        tr!(the_shortcut_also_works_while_a_game_has_focus)
+                    } else {
+                        tr!(the_shortcut_works_while_campfire_has_focus)
+                    },
+                    |interface, width| {
+                        egui::ComboBox::from_id_salt("talk_key")
+                            .width(width)
+                            .selected_text(self.settings.talk_shortcut.label())
+                            .show_ui(interface, |interface| {
+                                for (key, label) in crate::talk_shortcut::available_keys() {
+                                    interface.selectable_value(
+                                        &mut self.settings.talk_shortcut.virtual_key,
+                                        key,
+                                        label,
+                                    );
+                                }
+                            });
+                    },
+                );
+                settings_ui::row(interface, tr!(modifiers), "", |interface, _| {
+                    interface.horizontal_wrapped(|interface| {
+                        interface.checkbox(&mut self.settings.talk_shortcut.control, "Ctrl");
+                        interface.checkbox(&mut self.settings.talk_shortcut.alt, "Alt");
+                        interface.checkbox(&mut self.settings.talk_shortcut.shift, "Shift");
                     });
-                    settings_ui::row(
-                        interface,
-                        "Задержка отпускания",
-                        "",
-                        |interface, width| {
-                            interface.spacing_mut().slider_width = (width - 58.0).max(45.0);
-                            interface.add(
-                                egui::Slider::new(
-                                    &mut self.settings.talk_shortcut.release_delay_milliseconds,
-                                    0..=500,
-                                )
-                                .suffix(" мс"),
-                            );
-                        },
+                });
+                settings_ui::row(interface, tr!(release_delay), "", |interface, width| {
+                    interface.spacing_mut().slider_width = (width - 58.0).max(45.0);
+                    interface.add(
+                        egui::Slider::new(
+                            &mut self.settings.talk_shortcut.release_delay_milliseconds,
+                            0..=500,
+                        )
+                        .suffix(tr!(ms)),
                     );
-                }
-                self.settings.talk_shortcut.normalize();
-                if previous_shortcut != self.settings.talk_shortcut
-                    || previous_mode != self.settings.push_to_talk
-                {
-                    self.settings_changed_at = Some(Instant::now());
-                }
-            },
-        );
-        settings_ui::section(
-            interface,
-            "Проверка микрофона",
-            |interface| {
-                self.draw_microphone_check(interface);
-            },
-        );
+                });
+            }
+            self.settings.talk_shortcut.normalize();
+            if previous_shortcut != self.settings.talk_shortcut
+                || previous_mode != self.settings.push_to_talk
+            {
+                self.settings_changed_at = Some(Instant::now());
+            }
+        });
+        settings_ui::section(interface, tr!(microphone_test), |interface| {
+            self.draw_microphone_check(interface);
+        });
     }
 }
 
@@ -286,8 +257,14 @@ fn noise_suppression_picker(
     width: f32,
     selected: &mut NoiseSuppression,
 ) -> bool {
+    let options = [
+        (NoiseSuppression::Off, tr!(off)),
+        (NoiseSuppression::Low, tr!(low)),
+        (NoiseSuppression::Moderate, tr!(medium)),
+        (NoiseSuppression::High, tr!(high)),
+    ];
     let previous = *selected;
-    let selected_label = NOISE_SUPPRESSION_OPTIONS
+    let selected_label = options
         .iter()
         .find(|(level, _)| *level == previous)
         .map_or("", |(_, label)| *label);
@@ -295,7 +272,7 @@ fn noise_suppression_picker(
         .width(width)
         .selected_text(selected_label)
         .show_ui(interface, |interface| {
-            for (level, label) in NOISE_SUPPRESSION_OPTIONS {
+            for (level, label) in options {
                 interface.selectable_value(selected, level, label);
             }
         });
@@ -314,13 +291,13 @@ fn device_picker(
         .iter()
         .find(|(id, _)| id == selected)
         .map(|(_, name)| name.as_str())
-        .unwrap_or("По умолчанию");
+        .unwrap_or(tr!(default));
     egui::ComboBox::from_id_salt(id)
         .width(width)
         .truncate()
         .selected_text(name)
         .show_ui(interface, |interface| {
-            interface.selectable_value(selected, String::new(), "По умолчанию");
+            interface.selectable_value(selected, String::new(), tr!(default));
             for (id, name) in devices {
                 interface.selectable_value(selected, id.clone(), name);
             }

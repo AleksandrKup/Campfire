@@ -1,5 +1,6 @@
 use super::{Action, Campfire};
 use crate::chat::MessageKey;
+use crate::localization::tr;
 use crate::ui::{controls, theme};
 use eframe::egui;
 
@@ -12,7 +13,7 @@ impl Campfire {
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.chat.history_room.as_deref() == Some(room_id),
-            "Комната изменилась. Откройте закрепления нужной комнаты"
+            tr!(the_room_changed_open_the_pins_in_the_desired)
         );
         if pinned {
             anyhow::ensure!(
@@ -20,7 +21,7 @@ impl Campfire {
                     .messages
                     .iter()
                     .any(|message| key.matches(message) && !message.is_deleted()),
-                "Сообщение удалено или отсутствует в локальной истории"
+                tr!(message_was_deleted_or_is_missing_from_local_history)
             );
         }
         let previous = self.settings.pinned_messages.clone();
@@ -29,7 +30,7 @@ impl Campfire {
             crate::storage::save_json(&self.paths.settings.join("settings.json"), &self.settings)
         {
             self.settings.pinned_messages = previous;
-            return Err(error.context("Не удалось сохранить закрепление"));
+            return Err(error.context(tr!(could_not_save_pin)));
         }
         Ok(())
     }
@@ -80,15 +81,33 @@ impl Campfire {
             .frame(crate::ui::dialog::frame(20))
             .show(context, |interface| {
                 interface.set_width((context.content_rect().width() - 70.0).clamp(250.0, 620.0));
-                interface.heading("Закреплённые сообщения");
+                interface.heading(tr!(pinned_messages));
                 interface.horizontal(|interface| {
-                    interface.selectable_value(&mut self.chat.shared_pins_selected, true, "Общие");
-                    interface.selectable_value(&mut self.chat.shared_pins_selected, false, "Мои");
+                    interface.selectable_value(
+                        &mut self.chat.shared_pins_selected,
+                        true,
+                        tr!(shared),
+                    );
+                    interface.selectable_value(
+                        &mut self.chat.shared_pins_selected,
+                        false,
+                        tr!(mine),
+                    );
                 });
-                interface.label(if shared { "Общие закрепления изменяет создатель комнаты. Оригиналы берутся из истории этого ПК." } else { "Личные закрепления видны только вам и сохраняются на этом ПК." });
-                if shared && !shared_available { interface.weak("Войдите в комнату, чтобы получить её общие закрепления."); }
+                interface.label(if shared {
+                    tr!(the_room_owner_manages_shared_pins_original_messages_come)
+                } else {
+                    tr!(personal_pins_are_visible_only_to_you_and_are)
+                });
+                if shared && !shared_available {
+                    interface.weak(tr!(join_the_room_to_retrieve_its_shared_pins));
+                }
                 if pins.is_empty() {
-                    interface.label(if shared { "Общих закреплений пока нет." } else { "Нажмите правой кнопкой на сообщение → Закрепить для себя." });
+                    interface.label(if shared {
+                        tr!(no_shared_pins_yet)
+                    } else {
+                        tr!(right_click_a_message_and_choose_pin_for_myself)
+                    });
                 }
                 egui::ScrollArea::vertical()
                     .max_height((context.content_rect().height() - 240.0).max(80.0))
@@ -96,13 +115,20 @@ impl Campfire {
                         for pin in pins {
                             interface.push_id(&pin.key, |interface| {
                                 let message = pin.resolve(&self.chat.messages);
-                                let available = self.chat.timeline.index.as_ref().map_or(
-                                    message.is_some(),
-                                    |index| index.row(&pin.key).is_some_and(|row| !row.deleted),
-                                );
-                                if available && interface.is_rect_visible(egui::Rect::from_min_size(
-                                    interface.next_widget_position(), egui::vec2(1.0, 30.0),
-                                )) {
+                                let available = self
+                                    .chat
+                                    .timeline
+                                    .index
+                                    .as_ref()
+                                    .map_or(message.is_some(), |index| {
+                                        index.row(&pin.key).is_some_and(|row| !row.deleted)
+                                    });
+                                if available
+                                    && interface.is_rect_visible(egui::Rect::from_min_size(
+                                        interface.next_widget_position(),
+                                        egui::vec2(1.0, 30.0),
+                                    ))
+                                {
                                     self.chat.timeline.pin_previews.push(pin.key.clone());
                                     if message.is_none() {
                                         interface.ctx().request_repaint();
@@ -132,23 +158,30 @@ impl Campfire {
                                         interface.label(preview);
                                     }
                                     for file in message.files() {
-                                        interface.label(format!("Файл: {}", file.name));
+                                        interface.label(tr!(file, file.name));
                                     }
                                     if message.media.is_some() {
-                                        interface.small("Медиавложение");
+                                        interface.small(tr!(media_attachment));
                                     }
                                 } else if available {
-                                    interface.weak("Сообщение в локальной истории");
+                                    interface.weak(tr!(message_in_local_history));
                                 } else {
                                     interface.colored_label(
                                         theme::muted_text_color(),
-                                        "Сообщение удалено или отсутствует в локальной истории",
+                                        tr!(message_was_deleted_or_is_missing_from_local_history),
                                     );
-                                    interface.small(format!("Автор: {} · Сообщение: {}", pin.key.author(), pin.key.id()));
+                                    interface.small(tr!(
+                                        author_message,
+                                        pin.key.author(),
+                                        pin.key.id()
+                                    ));
                                 }
                                 interface.horizontal(|interface| {
                                     if interface
-                                        .add_enabled(available, egui::Button::new("К сообщению"))
+                                        .add_enabled(
+                                            available,
+                                            egui::Button::new(tr!(go_to_message)),
+                                        )
                                         .clicked()
                                     {
                                         self.actions.push(Action::JumpToMessage {
@@ -157,15 +190,31 @@ impl Campfire {
                                         });
                                         close = true;
                                     }
-                                    if (!shared || creator) && interface.button("Снять закрепление").clicked() {
-                                        self.actions.push(if shared { Action::SetSharedPin { room_id: room_id.clone(), key: pin.key.clone(), pinned: false } } else { Action::SetMessagePinned { room_id: room_id.clone(), key: pin.key.clone(), pinned: false } });
+                                    if (!shared || creator)
+                                        && interface.button(tr!(unpin)).clicked()
+                                    {
+                                        self.actions.push(if shared {
+                                            Action::SetSharedPin {
+                                                room_id: room_id.clone(),
+                                                key: pin.key.clone(),
+                                                pinned: false,
+                                            }
+                                        } else {
+                                            Action::SetMessagePinned {
+                                                room_id: room_id.clone(),
+                                                key: pin.key.clone(),
+                                                pinned: false,
+                                            }
+                                        });
                                     }
                                 });
                                 interface.separator();
                             });
                         }
                     });
-                close |= interface.add(controls::primary_button("Закрыть")).clicked();
+                close |= interface
+                    .add(controls::primary_button(tr!(close)))
+                    .clicked();
             });
         if close || modal.should_close() {
             self.chat.pinned_messages_open = false;
