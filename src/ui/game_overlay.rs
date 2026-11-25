@@ -99,6 +99,7 @@ pub(crate) fn draw(
         .inner_margin(12)
         .show(interface, |interface| {
             interface.set_width(interface.available_width());
+            interface.take_available_height();
             let header = interface.add_sized(
                 [interface.available_width(), preferences.font_size + 8.0],
                 egui::Label::new(
@@ -251,6 +252,18 @@ mod tests {
                 assert!(
                     used.bottom() <= height,
                     "{count} speakers exceed overlay: {used:?}, height={height}"
+                );
+                let backdrop = egui::Color32::from_black_alpha(
+                    (u16::from(preferences.opacity_percent) * 255 / 100) as u8,
+                );
+                assert!(
+                    output.shapes.iter().any(|shape| {
+                        matches!(&shape.shape, egui::Shape::Rect(rect)
+                            if rect.fill == backdrop
+                                && rect.rect.min.distance(egui::Pos2::ZERO) < 0.1
+                                && rect.rect.max.distance(egui::pos2(284.0, height)) < 0.1)
+                    }),
+                    "Overlay background must cover the full width and height of the window"
                 );
             }
         }
