@@ -4,6 +4,8 @@ use eframe::egui::{self, Color32, Pos2, Stroke, Vec2};
 pub enum Icon {
     Microphone,
     Sound,
+    Speaker,
+    SpeakerMuted,
     Settings,
     Share,
     Eye,
@@ -76,6 +78,37 @@ pub fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Colo
                 2.0,
                 color,
             );
+        }
+        Icon::Speaker | Icon::SpeakerMuted => {
+            painter.add(egui::Shape::closed_line(
+                [
+                    [-9.0, -3.0],
+                    [-5.0, -3.0],
+                    [0.0, -7.0],
+                    [0.0, 7.0],
+                    [-5.0, 3.0],
+                    [-9.0, 3.0],
+                ]
+                .map(|[x, y]| center + egui::vec2(x, y))
+                .to_vec(),
+                stroke,
+            ));
+            if matches!(icon, Icon::SpeakerMuted) {
+                line([3.0, -3.0], [9.0, 3.0]);
+                line([9.0, -3.0], [3.0, 3.0]);
+            } else {
+                for wave in [
+                    [[3.0, -3.0], [5.0, -2.0], [5.0, 2.0], [3.0, 3.0]],
+                    [[6.0, -6.0], [10.0, -3.0], [10.0, 3.0], [6.0, 6.0]],
+                ] {
+                    painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                        wave.map(|[x, y]| center + egui::vec2(x, y)),
+                        false,
+                        Color32::TRANSPARENT,
+                        stroke,
+                    ));
+                }
+            }
         }
         Icon::Settings => {
             painter.circle_stroke(center, 6.0, stroke);

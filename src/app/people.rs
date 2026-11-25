@@ -513,14 +513,18 @@ impl Campfire {
                                 });
                                 if compact {
                                     interface.add_space(5.0);
-                                    interface.horizontal_wrapped(|interface| {
-                                        self.draw_friend_actions(
-                                            interface,
-                                            &friend,
-                                            is_online,
-                                            is_favorite,
-                                        );
-                                    });
+                                    interface.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center)
+                                            .with_main_wrap(true),
+                                        |interface| {
+                                            self.draw_friend_actions(
+                                                interface,
+                                                &friend,
+                                                is_online,
+                                                is_favorite,
+                                            );
+                                        },
+                                    );
                                 }
                             });
                         interface.separator();

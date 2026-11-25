@@ -250,12 +250,11 @@ impl Campfire {
                     Action::Watch(id) => self.watch_stream(id)?,
                     Action::StopWatch(id) => self.remove_view(&id),
                     Action::OpenStreamWindow(id) => self.open_stream_window(context, id)?,
-                    Action::StreamMute(id) => {
-                        let state = self.settings.stream_volumes.entry(id.clone()).or_default();
-                        state.muted = !state.muted;
+                    Action::StreamVolume(id, volume) => {
+                        self.settings.stream_volumes.insert(id.clone(), volume);
                         self.apply_stream_volume(&id);
+                        self.settings_changed_at = Some(Instant::now());
                     }
-                    Action::StreamVolume(id) => self.apply_stream_volume(&id),
                     Action::VoiceVolume(id) => {
                         let volume = self.settings.voice_volumes.get(&id).copied().unwrap_or(100);
                         if let Some(audio) = &self.call.audio {

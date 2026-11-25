@@ -1,6 +1,6 @@
 use super::call_layout::collect_call_tiles;
 use super::people::voice_volume_controls;
-use super::{Action, Campfire, Tile};
+use super::{Action, Campfire, StreamVolume, Tile};
 use crate::call_states::CallPhase;
 use crate::localization::tr;
 use crate::ui::controls::{self, Icon};
@@ -8,11 +8,68 @@ use crate::ui::keyboard::{self, menu};
 use crate::ui::theme::{accent_color, danger_color, muted_text_color, success_color, text_color};
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 
+const STREAM_BUTTON_SIZE: f32 = 34.0;
+const STREAM_SLIDER_WIDTH: f32 = 56.0;
+const STREAM_CONTROL_GAP: f32 = 4.0;
+const STREAM_AUDIO_WIDTH: f32 = STREAM_BUTTON_SIZE + STREAM_CONTROL_GAP + STREAM_SLIDER_WIDTH + 6.0;
+
+fn stream_audio_controls(
+    interface: &mut egui::Ui,
+    area: egui::Rect,
+    volume: &mut StreamVolume,
+) -> bool {
+    interface
+        .painter()
+        .rect_filled(area, 7.0, Color32::from_black_alpha(190));
+    interface
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |interface| {
+                interface.spacing_mut().item_spacing.x = STREAM_CONTROL_GAP;
+                interface.spacing_mut().slider_width = STREAM_SLIDER_WIDTH;
+                let (icon, tooltip) = if volume.muted {
+                    (Icon::SpeakerMuted, tr!(stream_audio_unmute))
+                } else {
+                    (Icon::Speaker, tr!(stream_audio_mute))
+                };
+                let mute_clicked =
+                    controls::icon_button(interface, icon, volume.muted, tooltip).clicked();
+                if mute_clicked {
+                    volume.muted = !volume.muted;
+                }
+                let mut percent = (volume.volume.clamp(0.0, 2.0) * 100.0).round() as u16;
+                let slider = interface.add(
+                    egui::Slider::new(&mut percent, 0..=200)
+                        .show_value(false)
+                        .trailing_fill(true),
+                );
+                slider.widget_info(|| {
+                    egui::WidgetInfo::slider(
+                        slider.enabled(),
+                        f64::from(percent),
+                        tr!(stream_audio_volume),
+                    )
+                });
+                let changed = slider
+                    .on_hover_text(tr!(stream_audio_volume_percent, percent = percent))
+                    .changed();
+                if changed {
+                    volume.volume = f32::from(percent) / 100.0;
+                }
+                mute_clicked || changed
+            },
+        )
+        .inner
+}
+
 fn placeholder_avatar_rect(
     rect: egui::Rect,
     name_height: f32,
     stream: bool,
     pinned: bool,
+    status_area: Option<egui::Rect>,
 ) -> Option<egui::Rect> {
     let top = if stream && rect.width() >= 160.0 && rect.height() >= 84.0 {
         58.0
@@ -28,9 +85,10 @@ fn placeholder_avatar_rect(
     } else {
         name_height + 8.0
     };
+    let lower_edge = status_area.map_or(rect.bottom() - bottom, |area| area.top() - 6.0);
     let available = egui::Rect::from_min_max(
         rect.min + egui::vec2(6.0, top),
-        rect.max - egui::vec2(6.0, bottom),
+        egui::pos2(rect.right() - 6.0, lower_edge),
     );
     let size = (rect.height() * 0.3)
         .clamp(8.0, 90.0)
@@ -39,9 +97,39 @@ fn placeholder_avatar_rect(
     (size >= 8.0).then(|| egui::Rect::from_center_size(available.center(), Vec2::splat(size)))
 }
 
+fn centered_call_toolbar<R>(
+    interface: &mut egui::Ui,
+    mut draw: impl FnMut(&mut egui::Ui) -> R,
+) -> R {
+    let available = interface.available_rect_before_wrap();
+    let mut measurement = interface.new_child(
+        egui::UiBuilder::new()
+            .id_salt("call_toolbar_measurement")
+            .max_rect(available)
+            .invisible(),
+    );
+    let measured_width = measurement
+        .horizontal_wrapped(&mut draw)
+        .response
+        .rect
+        .width();
+    let mut centered = available;
+    centered.min.x += (available.width() - measured_width).max(0.0) / 2.0;
+    interface
+        .scope_builder(egui::UiBuilder::new().max_rect(centered), |interface| {
+            interface.horizontal_wrapped(draw).inner
+        })
+        .inner
+}
+
 impl Campfire {
     pub(super) fn call_controls(&mut self, interface: &mut egui::Ui) {
-        interface.horizontal_wrapped(|interface| {
+        centered_call_toolbar(interface, |interface| {
+            if self.fullscreen
+                && controls::icon_button(interface, Icon::Back, false, tr!(back_to_chat)).clicked()
+            {
+                self.actions.push(Action::ToggleFull);
+            }
             if controls::icon_button(
                 interface,
                 Icon::Microphone,
@@ -251,7 +339,28 @@ impl Campfire {
             .and_then(|room_id| self.settings.call_layouts.get(room_id))
             .is_some_and(|layout| layout.is_pinned(&tile_key));
         let own = id == self.room.own_id;
+        let has_stream_controls = is_stream && rect.width() >= 200.0 && rect.height() >= 84.0;
+        let show_stream_audio = has_stream_controls && !own && self.players.contains_key(&id);
         let in_window = is_stream && self.is_stream_in_window(&id);
+        let show_watch = is_stream
+            && !own
+            && !in_window
+            && !self.players.contains_key(&id)
+            && rect.width() >= 180.0
+            && rect.height() >= 140.0;
+        let show_connecting = is_stream
+            && (own || self.players.contains_key(&id))
+            && !in_window
+            && !self.frames.contains_key(&id)
+            && rect.height() >= 140.0;
+        let status_area = (show_watch || show_connecting).then(|| {
+            let width = (rect.width() - 16.0).clamp(1.0, 220.0);
+            let footer = if pinned { 59.0 } else { name_height + 10.0 };
+            egui::Rect::from_min_size(
+                egui::pos2(rect.center().x - width / 2.0, rect.bottom() - footer - 28.0),
+                egui::vec2(width, 28.0),
+            )
+        });
         let window_action = if in_window {
             tr!(show_stream_window)
         } else {
@@ -326,7 +435,9 @@ impl Campfire {
             && let Some(renderer) = self.renderers.get(&id)
         {
             renderer.show_fitted(interface, frame.clone(), rect);
-        } else if let Some(avatar) = placeholder_avatar_rect(rect, name_height, is_stream, pinned) {
+        } else if let Some(avatar) =
+            placeholder_avatar_rect(rect, name_height, is_stream, pinned, status_area)
+        {
             self.room.avatars.paint_at(
                 interface.painter(),
                 avatar,
@@ -367,12 +478,13 @@ impl Campfire {
             )
         });
         keyboard::focus_outline(interface, &response, 7.0, accent_color());
-        let footer_buttons = if is_stream && rect.width() >= 200.0 && rect.height() >= 84.0 {
-            if !own && self.players.contains_key(&id) {
-                82.0
-            } else {
-                44.0
-            }
+        let audio_space = if show_stream_audio {
+            STREAM_AUDIO_WIDTH + STREAM_CONTROL_GAP
+        } else {
+            0.0
+        };
+        let footer_buttons = if has_stream_controls {
+            6.0 + STREAM_BUTTON_SIZE + STREAM_CONTROL_GAP + audio_space
         } else {
             0.0
         };
@@ -524,46 +636,28 @@ impl Campfire {
                     },
                 );
             }
-            if !own
-                && !self.players.contains_key(&id)
-                && rect.width() >= 180.0
-                && rect.height() >= 140.0
-            {
-                interface.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(egui::Rect::from_center_size(
-                            rect.center() + egui::vec2(0.0, 24.0),
-                            egui::vec2(150.0, 28.0),
-                        ))
-                        .layout(egui::Layout::top_down(egui::Align::Center)),
-                    |interface| {
-                        if interface.button(tr!(watch_stream)).clicked() {
-                            self.actions.push(Action::Watch(id.clone()));
-                        }
-                    },
-                );
-            } else if (own || self.players.contains_key(&id))
-                && !in_window
-                && !self.frames.contains_key(&id)
-                && rect.height() >= 140.0
-            {
-                interface.painter().text(
-                    rect.center() + egui::vec2(0.0, 55.0),
-                    egui::Align2::CENTER_CENTER,
-                    tr!(connecting),
-                    egui::FontId::proportional(12.0),
-                    text_color(),
-                );
-            }
-            if rect.width() >= 200.0 && rect.height() >= 84.0 {
-                let horizontal_offset = if !own && self.players.contains_key(&id) {
-                    -82.0
+            if let Some(area) = status_area {
+                if show_watch {
+                    if interface
+                        .put(area, egui::Button::new(tr!(watch_stream)).truncate())
+                        .clicked()
+                    {
+                        self.actions.push(Action::Watch(id.clone()));
+                    }
                 } else {
-                    -44.0
-                };
+                    interface.painter().with_clip_rect(area).text(
+                        area.center(),
+                        egui::Align2::CENTER_CENTER,
+                        tr!(connecting),
+                        egui::FontId::proportional(12.0),
+                        text_color(),
+                    );
+                }
+            }
+            if has_stream_controls {
                 let button_area = egui::Rect::from_min_size(
-                    rect.right_bottom() + egui::vec2(horizontal_offset, -42.0),
-                    Vec2::splat(34.0),
+                    rect.right_bottom() + egui::vec2(-footer_buttons, -42.0),
+                    Vec2::splat(STREAM_BUTTON_SIZE),
                 );
                 interface.scope_builder(
                     egui::UiBuilder::new()
@@ -578,47 +672,22 @@ impl Campfire {
                     },
                 );
             }
-            if !own
-                && self.players.contains_key(&id)
-                && rect.width() >= 200.0
-                && rect.height() >= 84.0
-            {
-                let muted = self
+            if show_stream_audio {
+                let area = egui::Rect::from_min_size(
+                    rect.right_bottom() + egui::vec2(-10.0 - STREAM_AUDIO_WIDTH, -42.0),
+                    egui::vec2(STREAM_AUDIO_WIDTH, STREAM_BUTTON_SIZE),
+                );
+                let mut volume = self
                     .settings
                     .stream_volumes
                     .get(&id)
-                    .is_some_and(|volume_settings| volume_settings.muted);
-                interface.scope_builder(
-                    egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
-                        rect.right_bottom() + egui::vec2(-44.0, -42.0),
-                        Vec2::splat(34.0),
-                    )),
-                    |interface| {
-                        let button = controls::icon_button(
-                            interface,
-                            Icon::Sound,
-                            muted,
-                            tr!(stream_audio_right_click_or_press_shift_f10_for),
-                        );
-                        if button.clicked() {
-                            self.actions.push(Action::StreamMute(id.clone()));
-                        }
-                        menu::on_widget(&button, talk, |interface| {
-                            let volume =
-                                self.settings.stream_volumes.entry(id.clone()).or_default();
-                            if interface.checkbox(&mut volume.muted, tr!(muted)).changed()
-                                || interface
-                                    .add(
-                                        egui::Slider::new(&mut volume.volume, 0.0..=2.0)
-                                            .text(tr!(volume)),
-                                    )
-                                    .changed()
-                            {
-                                self.actions.push(Action::StreamVolume(id.clone()));
-                            }
-                        });
-                    },
-                );
+                    .cloned()
+                    .unwrap_or_default();
+                interface.push_id(("stream_audio", &id), |interface| {
+                    if stream_audio_controls(interface, area, &mut volume) {
+                        self.actions.push(Action::StreamVolume(id.clone(), volume));
+                    }
+                });
             }
             let keyboard_activate =
                 response.clicked() && !response.clicked_by(egui::PointerButton::Primary);
@@ -774,14 +843,116 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stream_audio_controls_change_volume_and_mute_without_opening_the_tile_menu() {
+        let context = egui::Context::default();
+        let tile = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(240.0, 135.0));
+        let area = egui::Rect::from_min_size(
+            tile.right_bottom() + egui::vec2(-10.0 - STREAM_AUDIO_WIDTH, -42.0),
+            egui::vec2(STREAM_AUDIO_WIDTH, STREAM_BUTTON_SIZE),
+        );
+        let mut volume = StreamVolume::default();
+        let mut draw = |events| {
+            let mut tile_menu_opened = false;
+            let mut changed = false;
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |interface| {
+                    let tile =
+                        interface.interact(tile, egui::Id::new("tile"), egui::Sense::click());
+                    menu::on_widget(&tile, None, |_| tile_menu_opened = true);
+                    changed |= stream_audio_controls(interface, area, &mut volume);
+                },
+            );
+            output.textures_delta.clear();
+            (changed, tile_menu_opened, volume.clone())
+        };
+        let speaker = egui::pos2(area.left() + STREAM_BUTTON_SIZE / 2.0, area.center().y);
+        let slider_right = egui::pos2(area.right() - 8.0, area.center().y);
+        let pointer = |pos, button, pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        draw(Vec::new());
+        for pressed in [true, false] {
+            let (changed, menu_opened, _) =
+                draw(pointer(speaker, egui::PointerButton::Secondary, pressed));
+            assert!(!changed && !menu_opened);
+        }
+        draw(pointer(speaker, egui::PointerButton::Primary, true));
+        let (changed, _, muted) = draw(pointer(speaker, egui::PointerButton::Primary, false));
+        assert!(changed && muted.muted);
+        draw(pointer(slider_right, egui::PointerButton::Primary, true));
+        let (_, _, louder) = draw(pointer(slider_right, egui::PointerButton::Primary, false));
+        assert!(louder.muted);
+        assert!(louder.volume > 1.5 && louder.volume <= 2.0);
+
+        let mut settings = super::super::Settings::default();
+        settings
+            .stream_volumes
+            .insert("peer".into(), louder.clone());
+        let restored: super::super::Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        let saved = &restored.stream_volumes["peer"];
+        assert!(saved.muted);
+        assert_eq!(saved.volume, louder.volume);
+        assert!(!restored.stream_volumes.contains_key("another peer"));
+    }
+
+    #[test]
+    fn call_toolbar_centers_the_button_group_and_wraps_at_narrow_widths() {
+        for width in [180.0, 720.0] {
+            let context = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0));
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |interface| {
+                    let buttons = centered_call_toolbar(interface, |row| {
+                        [52.0, 52.0, 52.0, 52.0, 52.0]
+                            .map(|width| row.add_sized([width, 30.0], egui::Button::new("•")).rect)
+                    });
+                    let bounds = buttons.into_iter().reduce(egui::Rect::union).unwrap();
+                    assert!(
+                        (bounds.center().x - screen.center().x).abs() <= 1.0,
+                        "Group at {bounds:?} is not centered in {screen:?}"
+                    );
+                    assert!(screen.contains_rect(bounds));
+                    assert_eq!(buttons[0].top() < buttons[4].top(), width == 180.0);
+                },
+            );
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
     fn waiting_stream_avatars_leave_room_for_badges_viewers_and_names() {
         let small = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(160.0, 90.0));
-        assert!(placeholder_avatar_rect(small, 23.0, true, false).is_none());
+        assert!(placeholder_avatar_rect(small, 23.0, true, false, None).is_none());
         for dimensions in [[110.0, 62.0], [220.0, 125.0], [500.0, 280.0]] {
             let rect = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), dimensions.into());
             let name_height = if rect.height() < 70.0 { 16.0 } else { 23.0 };
             for pinned in [false, true] {
-                if let Some(avatar) = placeholder_avatar_rect(rect, name_height, true, pinned) {
+                let status_area = (rect.height() >= 140.0).then(|| {
+                    egui::Rect::from_center_size(
+                        egui::pos2(rect.center().x, rect.bottom() - 74.0),
+                        egui::vec2(150.0, 28.0),
+                    )
+                });
+                if let Some(avatar) =
+                    placeholder_avatar_rect(rect, name_height, true, pinned, status_area)
+                {
                     let ring = avatar.expand(4.5);
                     assert!(rect.contains_rect(ring));
                     let name = egui::Rect::from_min_max(
@@ -789,6 +960,7 @@ mod tests {
                         rect.max,
                     );
                     assert!(!ring.intersects(name));
+                    assert!(status_area.is_none_or(|area| !ring.intersects(area)));
                     if rect.width() >= 160.0 && rect.height() >= 84.0 {
                         let badges = egui::Rect::from_min_size(
                             rect.right_top() + egui::vec2(-102.0, 8.0),

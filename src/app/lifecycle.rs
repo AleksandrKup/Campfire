@@ -1,6 +1,5 @@
 use super::{Action, Campfire};
 use crate::localization::tr;
-use crate::ui::controls::{self, Icon};
 use crate::ui::keyboard::{self, Panel};
 use eframe::egui::{self, Color32, Vec2};
 use std::time::{Duration, Instant};
@@ -228,10 +227,15 @@ impl eframe::App for Campfire {
             let controls_visible =
                 self.fullscreen_controls
                     .visible(Instant::now(), activity, keep_visible);
+            let toolbar_height = self
+                .fullscreen_controls
+                .toolbar_rectangle
+                .map_or(72.0, |rect| (rect.height() + 14.0).max(72.0));
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(10))
                 .show(interface, |interface| {
-                    self.draw_call_stage(interface, interface.available_size());
+                    let size = interface.available_size();
+                    self.draw_call_stage(interface, Vec2::new(size.x, size.y - toolbar_height));
                 });
             if controls_visible {
                 let toolbar = egui::Area::new(egui::Id::new("full_controls"))
@@ -244,20 +248,9 @@ impl eframe::App for Campfire {
                             .corner_radius(10)
                             .inner_margin(10)
                             .show(interface, |interface| {
-                                interface.set_width(720.0);
-                                interface.horizontal(|interface| {
-                                    if controls::icon_button(
-                                        interface,
-                                        Icon::Back,
-                                        false,
-                                        tr!(back_to_chat),
-                                    )
-                                    .clicked()
-                                    {
-                                        self.actions.push(Action::ToggleFull);
-                                    }
-                                    self.call_controls(interface);
-                                });
+                                let available = interface.ctx().content_rect().width();
+                                interface.set_width((available - 24.0).clamp(1.0, 720.0));
+                                self.call_controls(interface);
                             });
                     });
                 self.fullscreen_controls.toolbar_rectangle = Some(toolbar.response.rect);
