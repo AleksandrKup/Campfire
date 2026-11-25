@@ -1,0 +1,9 @@
+[package]
+name = "campfire-application"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+campfire-domain.workspace = true
+serde.workspace = true

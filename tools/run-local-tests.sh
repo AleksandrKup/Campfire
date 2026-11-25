@@ -16,7 +16,7 @@ exec 9>"$slot/.runner.lock"
 flock -n 9
 build_output=$(mktemp)
 trap 'rm -f -- "$build_output"' EXIT
-cargo test --locked --no-run --bin campfire --message-format=json > "$build_output"
+cargo test --locked --no-run --package campfire --bin campfire --message-format=json > "$build_output"
 executable=$(python3 - "$build_output" <<'PYTHON'
 import json
 import sys

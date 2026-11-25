@@ -1,0 +1,249 @@
+use super::{
+    HistoryRecord, HistoryStorage, RecordLine, decode_record, ensure_regular_or_missing,
+    read_record_line,
+};
+use crate::chat::{ChatMessage, MessageKey, channels::TextChannel};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, VecDeque},
+    fs::File,
+    io::{BufReader, Read, Seek, SeekFrom},
+};
+
+mod checkpoint;
+pub(super) use checkpoint::CheckpointCache;
+
+const RECENT_PER_CHANNEL: usize = 40;
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Row {
+    pub(crate) key: MessageKey,
+    pub(crate) offset: Option<u64>,
+    pub(crate) received_at: u64,
+    pub(crate) deleted: bool,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub(crate) struct Index {
+    channels: [Vec<Row>; 3],
+    #[serde(skip)]
+    positions: HashMap<MessageKey, (TextChannel, usize)>,
+}
+
+pub(crate) fn slot(channel: TextChannel) -> usize {
+    match channel {
+        TextChannel::General => 0,
+        TextChannel::Games => 1,
+        TextChannel::Media => 2,
+    }
+}
+
+impl Index {
+    pub(crate) fn rows(&self, channel: TextChannel) -> &[Row] {
+        &self.channels[slot(channel)]
+    }
+
+    pub(crate) fn location(&self, key: &MessageKey) -> Option<(TextChannel, usize)> {
+        self.positions.get(key).copied()
+    }
+
+    pub(crate) fn row(&self, key: &MessageKey) -> Option<&Row> {
+        let (channel, ordinal) = self.location(key)?;
+        self.rows(channel).get(ordinal)
+    }
+
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &MessageKey> {
+        self.positions.keys()
+    }
+
+    pub(crate) fn add(
+        &mut self,
+        message: &ChatMessage,
+        offset: Option<u64>,
+        received_at: u64,
+    ) -> bool {
+        let key = MessageKey::from(message);
+        let rows = &mut self.channels[slot(message.channel)];
+        if self.positions.contains_key(&key) {
+            return false;
+        }
+        self.positions
+            .insert(key.clone(), (message.channel, rows.len()));
+        rows.push(Row {
+            key,
+            offset,
+            received_at,
+            deleted: message.is_deleted(),
+        });
+        true
+    }
+
+    pub(crate) fn mark_deleted(&mut self, key: &MessageKey) {
+        if let Some((channel, ordinal)) = self.location(key) {
+            self.channels[slot(channel)][ordinal].deleted = true;
+        }
+    }
+
+    pub(crate) fn prune(&mut self, cutoff: u64) {
+        for rows in &mut self.channels {
+            rows.retain(|row| row.received_at >= cutoff);
+        }
+        self.rebuild_positions();
+    }
+
+    fn rebuild_positions(&mut self) {
+        self.positions.clear();
+        for channel in TextChannel::ALL {
+            for (ordinal, row) in self.channels[slot(channel)].iter().enumerate() {
+                self.positions.insert(row.key.clone(), (channel, ordinal));
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Startup {
+    pub(crate) index: Index,
+    pub(crate) recent: [VecDeque<HistoryRecord>; 3],
+}
+
+impl HistoryStorage {
+    fn timeline_reader(&self, room: &str) -> Result<Option<BufReader<File>>> {
+        let path = self.room_path(room)?;
+        ensure_regular_or_missing(&path)?;
+        match File::open(path) {
+            Ok(file) => Ok(Some(BufReader::new(file))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(crate) fn build_timeline(&self, room: &str) -> Result<Startup> {
+        // Snapshot queued messages before opening the file. A retry can commit
+        // in the meantime, in which case the disk record takes precedence.
+        let pending = self.pending_room_messages(room);
+        let mut startup = Startup::default();
+        let reader = match self.timeline_reader(room) {
+            Ok(reader) => reader,
+            Err(error) if pending.is_empty() => return Err(error),
+            Err(error) => {
+                eprintln!("history read while messages are pending: {error:#}");
+                None
+            }
+        };
+        if let Some(mut reader) = reader {
+            let checkpoint = self.timeline_checkpoint(room, &mut reader)?;
+            startup.index = checkpoint.index.clone();
+            for channel in TextChannel::ALL {
+                let rows = startup.index.rows(channel);
+                for row in &rows[rows.len().saturating_sub(RECENT_PER_CHANNEL)..] {
+                    if let Some(record) = read_row(&mut reader, row)? {
+                        startup.recent[slot(channel)].push_back(record);
+                    }
+                }
+            }
+        }
+        for record in pending {
+            if startup
+                .index
+                .add(&record.message, None, record.received_at())
+            {
+                let recent = &mut startup.recent[slot(record.message.channel)];
+                if recent.len() == RECENT_PER_CHANNEL {
+                    recent.pop_front();
+                }
+                recent.push_back((*record).clone());
+            }
+        }
+        Ok(startup)
+    }
+
+    pub(crate) fn timeline_rows(&self, room: &str, rows: &[Row]) -> Result<Vec<HistoryRecord>> {
+        let pending = self.pending_room_messages(room);
+        let mut reader = match self.timeline_reader(room) {
+            Ok(reader) => reader,
+            Err(error) if pending.is_empty() => return Err(error),
+            Err(_) => None,
+        };
+        let mut checkpoint = None;
+        let mut found = Vec::new();
+        for row in rows {
+            if let Some(record) = pending
+                .iter()
+                .find(|record| row.key.matches(&record.message))
+            {
+                found.push((**record).clone());
+                continue;
+            }
+            let Some(reader) = &mut reader else { continue };
+            let refreshed =
+                checkpoint
+                    .as_ref()
+                    .and_then(|index: &std::sync::Arc<checkpoint::Checkpoint>| {
+                        index.index.row(&row.key)
+                    });
+            if let Some(record) = read_row(reader, refreshed.unwrap_or(row))? {
+                found.push(record);
+                continue;
+            }
+            // Refresh once after a journal replacement or a delayed append,
+            // then share the new offsets across subsequent viewport reads.
+            if checkpoint.is_none() {
+                let index = self.timeline_checkpoint(room, reader)?;
+                if let Some(current) = index.index.row(&row.key)
+                    && let Some(record) = read_row(reader, current)?
+                {
+                    found.push(record);
+                }
+                checkpoint = Some(index);
+            }
+        }
+        Ok(found)
+    }
+}
+
+fn read_row(reader: &mut BufReader<File>, row: &Row) -> Result<Option<HistoryRecord>> {
+    let Some(offset) = row.offset else {
+        return Ok(None);
+    };
+    reader.seek(SeekFrom::Start(offset))?;
+    Ok(match read_record_line(reader, &mut |_| Ok(()), None)? {
+        RecordLine::Bytes(bytes) => {
+            decode_record(&bytes).filter(|record| row.key.matches(&record.message))
+        }
+        _ => None,
+    })
+}
+
+impl Index {
+    fn scan_tail(
+        &mut self,
+        reader: &mut BufReader<File>,
+        mut offset: u64,
+        length: u64,
+    ) -> Result<()> {
+        reader.seek(SeekFrom::Start(offset))?;
+        let mut reader = reader.take(length - offset);
+        loop {
+            let position = offset;
+            match read_record_line(
+                &mut reader,
+                &mut |chunk| {
+                    offset += chunk.len() as u64;
+                    Ok(())
+                },
+                None,
+            )? {
+                RecordLine::Bytes(bytes) => {
+                    offset += bytes.len() as u64;
+                    if let Some(record) = decode_record(&bytes) {
+                        self.add(&record.message, Some(position), record.received_at());
+                    }
+                }
+                RecordLine::Oversized => {}
+                RecordLine::End => return Ok(()),
+            }
+        }
+    }
+}

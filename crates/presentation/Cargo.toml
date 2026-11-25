@@ -1,0 +1,9 @@
+[package]
+name = "campfire-presentation"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+campfire-application.workspace = true
+iced.workspace = true

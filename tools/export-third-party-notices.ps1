@@ -8,6 +8,8 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
     $metadata = $metadataText | ConvertFrom-Json
     $resolved = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($node in $metadata.resolve.nodes) { [void]$resolved.Add($node.id) }
+    $workspacePackages = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($member in $metadata.workspace_members) { [void]$workspacePackages.Add($member) }
     $texts = @{}
     $upstream = if (Test-Path -LiteralPath assets/licenses/upstream.json) { Get-Content -LiteralPath assets/licenses/upstream.json -Raw | ConvertFrom-Json } else { $null }
     if ($upstream) {
@@ -22,7 +24,7 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
     $missing = @()
     $packages = @(
         foreach ($package in ($metadata.packages | Sort-Object name,version)) {
-            if (-not $resolved.Contains($package.id) -or $package.id -eq $metadata.resolve.root) { continue }
+            if (-not $resolved.Contains($package.id) -or $workspacePackages.Contains($package.id)) { continue }
             $root = [IO.Path]::GetFullPath((Split-Path -Parent $package.manifest_path)).TrimEnd('\','/')
             $patchRoot = [IO.Path]::GetFullPath((Join-Path $repository "vendor/$($package.name)"))
             $isLocalPatch = -not $package.source -and $patchedVersions[$package.name] -ceq $package.version -and
@@ -32,7 +34,7 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
             }
             $prefix = $root + [IO.Path]::DirectorySeparatorChar
             $files = @(
-                Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object {
+                Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object {
                     $_.Name -match '(?i)(^|[._-])(licen[cs]e|copying|notice|copyright|unlicense|ofl|ufl)([._-]|$)' -and
                     $_.Extension -notin @('.rs','.c','.h','.cpp','.cc','.py','.sh','.js','.ts','.ttf','.woff','.png','.json','.toml') -and
                     -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)

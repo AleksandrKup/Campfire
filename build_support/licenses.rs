@@ -1,23 +1,26 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, env, fs, io};
+use std::{collections::HashSet, env, fs, io, path::Path};
 
-pub fn validate() -> Result<(), Box<dyn std::error::Error>> {
+pub fn validate(workspace: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let target = env::var("TARGET")?;
     let catalog_path = match target.as_str() {
         "x86_64-pc-windows-msvc" => "assets/licenses/third-party.json",
         "x86_64-unknown-linux-gnu" => "assets/licenses/third-party-linux.json",
         _ => return Err(io::Error::other(format!("No notices catalog for {target}")).into()),
     };
-    println!("cargo:rerun-if-changed={catalog_path}");
-    let bytes = fs::read(catalog_path)?;
+    let bytes = fs::read(workspace.join(catalog_path))?;
     if bytes.len() > 32 * 1024 * 1024 {
         return Err(io::Error::other("Notices exceed 32 MiB").into());
     }
     let catalog: Value = serde_json::from_slice(&bytes)?;
     if catalog["schema_version"] != 1
         || catalog["target"] != target
-        || catalog["cargo_lock_sha256"] != format!("{:x}", Sha256::digest(fs::read("Cargo.lock")?))
+        || catalog["cargo_lock_sha256"]
+            != format!(
+                "{:x}",
+                Sha256::digest(fs::read(workspace.join("Cargo.lock"))?)
+            )
     {
         return Err(io::Error::other(
             "Notices catalog is stale; run tools/export-third-party-notices.ps1",

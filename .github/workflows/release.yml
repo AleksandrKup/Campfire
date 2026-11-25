@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("apps/desktop/Cargo.toml", "rb"))["package"]["version"])')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           revision=$(git rev-parse HEAD)
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
@@ -91,8 +91,8 @@ jobs:
             --mount "type=bind,source=$RUNNER_TEMP/packages,target=/packages" \
             "campfire-$RELEASE_PLATFORM" bash -euc '
               if [[ "$CAMPFIRE_RELEASE_PLATFORM" == debian-13 || "$CAMPFIRE_RELEASE_PLATFORM" == ubuntu-24.04 ]]; then
-                cargo fmt --check
-                cargo clippy --all-targets --locked -- -D warnings
+                cargo fmt --all --check
+                cargo clippy --workspace --all-targets --locked -- -D warnings
                 CAMPFIRE_TEST_RUNNER_ROOT=/build/ui-fixtures bash tools/run-local-tests.sh --test-threads=4
               fi
               if [[ "$CAMPFIRE_RELEASE_PLATFORM" == ubuntu-24.04 ]]; then

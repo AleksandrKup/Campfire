@@ -1,0 +1,14 @@
+//! Use cases and outbound ports exposed to the desktop presentation.
+
+pub mod activation;
+pub mod capture_catalog;
+pub mod chat;
+pub mod devices;
+pub mod history;
+pub mod media_statistics;
+pub mod playback;
+pub mod profile;
+pub mod room;
+pub mod screen_share;
+pub mod session;
+pub mod voice;

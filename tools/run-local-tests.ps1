@@ -45,7 +45,7 @@ try {
         . (Join-Path $PSScriptRoot 'test-runner-build.ps1')
         Clear-CampfireTestPackage $buildTarget $BuildProfile
     }
-    $build = @('test', '--locked', '--no-run', '--message-format=json', '--target-dir', $buildTarget)
+    $build = @('test', '--package', 'campfire', '--bin', 'campfire', '--locked', '--no-run', '--message-format=json', '--target-dir', $buildTarget)
     if ($BuildProfile -eq 'release') { $build += '--release' }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $messages = @(cargo @build)

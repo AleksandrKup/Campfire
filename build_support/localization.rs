@@ -1,9 +1,8 @@
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt::Write as _, fs, io, path::Path};
 
-pub fn generate(output: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let directory = "assets/locales";
-    println!("cargo:rerun-if-changed={directory}");
+pub fn generate(workspace: &Path, output: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let directory = workspace.join("assets/locales");
     let mut catalogs = BTreeMap::new();
     for entry in fs::read_dir(directory)? {
         let path = entry?.path();
