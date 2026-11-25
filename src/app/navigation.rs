@@ -358,7 +358,7 @@ impl Campfire {
                                         &member.name,
                                         &member.address.id.to_string(),
                                         21.0,
-                                        member.presence.speaking,
+                                        member.presence.shows_speaking(),
                                     );
                                 },
                             ) {

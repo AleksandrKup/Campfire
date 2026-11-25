@@ -286,6 +286,62 @@ fn lower_key_guest_can_dial_the_other_guest_while_both_see_the_creator() {
 }
 
 #[test]
+fn three_clients_recover_after_a_temporary_admission_refusal_without_restart() {
+    let fixture = Fixture::new();
+    let existing_path = fixture.settings("existing");
+    let newcomer_path = fixture.settings("newcomer");
+    let mut identities = [iroh::SecretKey::generate(), iroh::SecretKey::generate()];
+    identities.sort_by_key(|identity| identity.public().to_string());
+    std::fs::write(existing_path.join("identity.key"), identities[0].to_bytes()).unwrap();
+    std::fs::write(newcomer_path.join("identity.key"), identities[1].to_bytes()).unwrap();
+
+    let creator = connect(&fixture.settings("creator"), "Creator", None);
+    let (invitation, _) = ready(&creator);
+    let existing = connect(&existing_path, "Existing", Some(invitation.clone()));
+    let (_, existing_id) = ready(&existing);
+    approve(&creator, &existing_id);
+    members(&creator, 2);
+    members(&existing, 2);
+
+    let newcomer_key = identities[1].public();
+    let (completed, blocked) = std::sync::mpsc::channel();
+    existing
+        .commands
+        .blocking_send(Command::BlockFixtureDial {
+            peer: newcomer_key,
+            completed,
+        })
+        .unwrap();
+    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (armed, armed_result) = std::sync::mpsc::channel();
+    let (observed, refused) = std::sync::mpsc::channel();
+    existing
+        .commands
+        .blocking_send(Command::RetryFixtureAdmissionOnce {
+            peer: newcomer_key,
+            armed,
+            observed,
+        })
+        .unwrap();
+    armed_result.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let newcomer = connect(&newcomer_path, "Newcomer", Some(invitation));
+    let (_, newcomer_id) = ready(&newcomer);
+    approve(&creator, &newcomer_id);
+    members(&creator, 3);
+    refused
+        .recv_timeout(Duration::from_secs(12))
+        .expect("The first direct attempt must be refused");
+    members(&existing, 3);
+    members(&newcomer, 3);
+    message(&newcomer, &existing, "Message after an automatic retry");
+    message(&existing, &newcomer, "Reply on the recovered link");
+    stop(newcomer);
+    stop(existing);
+    stop(creator);
+}
+
+#[test]
 fn surviving_mesh_recovers_one_dropped_edge_without_restarting_members() {
     let fixture = Fixture::new();
     let creator = connect(&fixture.settings("creator"), "Creator", None);

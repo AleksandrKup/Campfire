@@ -54,7 +54,7 @@ pub struct Audio {
     input_gain: Arc<AtomicU32>,
     capture_effects: Arc<AtomicU8>,
     voice_activation: Arc<AtomicU32>,
-    pub transmitting: Arc<AtomicBool>,
+    pub speech_activity: Arc<AtomicBool>,
     pub input_clipped: Arc<AtomicBool>,
     pub errors: std::sync::mpsc::Receiver<String>,
     error_sender: std::sync::mpsc::Sender<String>,
@@ -111,7 +111,7 @@ impl Audio {
             voice_activation: Arc::new(AtomicU32::new(
                 crate::media::voice_activation::VoiceActivation::default().encode(),
             )),
-            transmitting: Arc::new(AtomicBool::new(false)),
+            speech_activity: Arc::new(AtomicBool::new(false)),
             input_clipped: Arc::new(AtomicBool::new(false)),
             errors,
             error_sender,
@@ -200,7 +200,7 @@ impl Audio {
             self.input.take();
             self.input_device_id = None;
             self.level.store(0, Ordering::Relaxed);
-            self.transmitting.store(false, Ordering::Relaxed);
+            self.speech_activity.store(false, Ordering::Relaxed);
             self.input_clipped.store(false, Ordering::Relaxed);
             return Ok(());
         }
@@ -211,7 +211,7 @@ impl Audio {
             self.input = Some(stream);
             self.input_device_id = Some(input_id.to_owned());
             self.level.store(0, Ordering::Relaxed);
-            self.transmitting.store(false, Ordering::Relaxed);
+            self.speech_activity.store(false, Ordering::Relaxed);
             self.input_clipped.store(false, Ordering::Relaxed);
             Ok(())
         })();

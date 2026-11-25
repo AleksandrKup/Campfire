@@ -211,6 +211,10 @@ pub struct Presence {
 }
 
 impl Presence {
+    pub(crate) fn shows_speaking(&self) -> bool {
+        self.speaking && !self.muted && !self.deafened
+    }
+
     pub(crate) fn is_in_voice_channel(&self, channel: crate::voice_channels::VoiceChannel) -> bool {
         self.voice && self.voice_channel == Some(channel)
     }
@@ -294,6 +298,8 @@ pub(super) enum RoomMessage {
     AccessRevoked(super::AccessDecision),
     AdmissionRejected {
         expired_invitation: bool,
+        #[serde(default)]
+        retryable: bool,
     },
     InvitationUpdated(Invite),
     SecureHello {

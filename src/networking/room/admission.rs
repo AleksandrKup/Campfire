@@ -12,6 +12,17 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 
 pub(super) const REQUEST_LIFETIME: Duration = Duration::from_secs(120);
+
+#[derive(Debug)]
+pub(super) struct RetryAdmission;
+
+impl std::fmt::Display for RetryAdmission {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Допуск ещё не готов. Campfire повторит подключение")
+    }
+}
+
+impl std::error::Error for RetryAdmission {}
 const PERMIT_LIFETIME: u64 = 7 * 24 * 60 * 60;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -160,6 +171,8 @@ pub(super) struct Admission {
     directory: PathBuf,
     approved: Mutex<BTreeMap<PublicKey, ApprovalAuthority>>,
     own_permit: Mutex<Option<Permit>>,
+    #[cfg(test)]
+    pub(super) retry_once: Mutex<BTreeMap<PublicKey, std::sync::mpsc::Sender<()>>>,
 }
 
 impl Admission {
@@ -216,6 +229,8 @@ impl Admission {
             directory,
             approved: Mutex::new(approved),
             own_permit: Mutex::new(own_permit),
+            #[cfg(test)]
+            retry_once: Mutex::default(),
         };
         if let Some(certificate) = admission.own_permit().and_then(|permit| permit.delegation) {
             admission.delegations.apply_many(vec![*certificate])?;
@@ -420,6 +435,11 @@ impl Admission {
         );
         self.ensure_access(member.address.id)?;
         self.invite.ensure_private_call_member(member.address.id)?;
+        #[cfg(test)]
+        if let Some(observed) = self.retry_once.lock().unwrap().remove(&member.address.id) {
+            let _ = observed.send(());
+            return Err(RetryAdmission.into());
+        }
         if self.invite.private_call_members.is_some() {
             invitation.ensure_unexpired_at(clock())?;
         }
@@ -440,10 +460,7 @@ impl Admission {
                 invitation.ensure_unexpired_at(clock())?;
                 return Ok(None);
             }
-            self.verify_permit(
-                permit.context("Вход ещё не подтверждён организатором комнаты")?,
-                member.address.id,
-            )?;
+            self.verify_permit(permit.ok_or(RetryAdmission)?, member.address.id)?;
             return Ok(None);
         }
         let authority = self
@@ -475,10 +492,11 @@ impl Admission {
                 let _ = internal
                     .send(InternalRoomEvent::AdmissionFinished(id))
                     .await;
-                ensure!(
-                    matches!(allowed, Ok(Ok(true))),
-                    "Вход не подтверждён организатором комнаты"
-                );
+                match allowed {
+                    Ok(Ok(true)) => {}
+                    Ok(Ok(false)) => anyhow::bail!("Вход не подтверждён организатором комнаты"),
+                    _ => return Err(RetryAdmission.into()),
+                }
                 invitation.ensure_unexpired_at(clock())?;
             }
             ensure!(
