@@ -1,5 +1,6 @@
 use super::voice_output::VoiceOutputRate;
 use anyhow::{Context, Result, bail};
+#[cfg(test)]
 use campfire_application::devices::{AudioDevice, AudioDevices};
 use cpal::{
     InputCallbackInfo, OutputCallbackInfo, SampleFormat, Stream,
@@ -179,6 +180,7 @@ fn capture_delay(info: &InputCallbackInfo) -> i32 {
         .as_millis()
         .min(500) as i32
 }
+#[cfg(test)]
 pub(crate) fn devices() -> AudioDevices {
     let host = cpal::default_host();
     let inputs = host

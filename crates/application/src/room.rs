@@ -1,6 +1,10 @@
 //! Bounded command and event port for the room and chat workspace.
 
-use crate::session::QueueUnavailable;
+use crate::{
+    chat::drafts::RoomDraftSnapshot,
+    chat::room_actions::{ChatAction, ChatActionError, ChatActionResult, MessageTarget},
+    session::QueueUnavailable,
+};
 pub use campfire_domain::chat::channels::TextChannel;
 pub use campfire_domain::voice_channels::VoiceChannel;
 use std::{error::Error, fmt};
@@ -46,6 +50,9 @@ pub struct RoomMessage {
     pub text: String,
     pub channel: TextChannel,
     pub own: bool,
+    pub deleted: bool,
+    pub editable: bool,
+    pub reply_to: Option<MessageTarget>,
 }
 
 /// An action on the local voice session of the open room.
@@ -85,6 +92,7 @@ pub enum RoomError {
     NotConnected,
     EmptyMessage,
     MessageTooLong,
+    ReplyUnavailable,
     AccessRevoked,
     Disconnected,
     PushToTalkUnavailable,
@@ -98,12 +106,13 @@ impl fmt::Display for RoomError {
             Self::Queue(_) => formatter.write_str("Команда не отправлена. Повторите попытку."),
             Self::InvalidTitle => formatter.write_str("Введите название комнаты"),
             Self::PrivateInvitation => {
-                formatter.write_str("Приватные звонки открываются в основном окне")
+                formatter.write_str("Приватные звонки недоступны в этой сборке")
             }
             Self::MissingSavedRoom => formatter.write_str("Сохранённая комната не найдена"),
             Self::NotConnected => formatter.write_str("Сначала войдите в комнату"),
             Self::EmptyMessage => formatter.write_str("Введите сообщение"),
             Self::MessageTooLong => formatter.write_str("Сообщение слишком длинное"),
+            Self::ReplyUnavailable => formatter.write_str("Исходное сообщение недоступно"),
             Self::AccessRevoked => {
                 formatter.write_str("Владелец комнаты отозвал доступ для этого ключа")
             }
@@ -122,6 +131,7 @@ pub enum RoomEvent {
     Opened {
         room: RoomInfo,
         history: Vec<RoomMessage>,
+        drafts: RoomDraftSnapshot,
     },
     OpenFailed(RoomError),
     Invitation(String),
@@ -130,6 +140,7 @@ pub enum RoomEvent {
     Message(RoomMessage),
     SendAccepted,
     SendFailed(RoomError),
+    ChatAction(Result<ChatActionResult, ChatActionError>),
     VoiceChanged(VoiceState),
     VoiceFailed {
         error: RoomError,
@@ -145,8 +156,23 @@ pub trait RoomWorkspace {
     fn open(&mut self, request: RoomRequest) -> Result<(), RoomError>;
     fn leave(&mut self) -> Result<(), RoomError>;
 
+    /// Queue a snapshot for the profile owner, including when replacing a room.
+    fn save_drafts(
+        &mut self,
+        room_id: String,
+        drafts: RoomDraftSnapshot,
+    ) -> Result<(), QueueUnavailable>;
+
     /// Queue a send request. Clear the draft only after SendAccepted.
-    fn send(&mut self, channel: TextChannel, text: String) -> Result<(), RoomError>;
+    fn send(
+        &mut self,
+        channel: TextChannel,
+        text: String,
+        reply_to: Option<MessageTarget>,
+    ) -> Result<(), RoomError>;
+
+    /// A completed action is delivered as `RoomEvent::ChatAction`.
+    fn chat_action(&mut self, action: ChatAction) -> Result<(), ChatActionError>;
 
     /// Queue a voice action. `VoiceChanged` or `VoiceFailed` reports its result.
     /// Joining opens playback with the microphone muted.

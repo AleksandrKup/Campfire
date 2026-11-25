@@ -1,5 +1,9 @@
 use crate::localization::tr;
-use crate::{chat::ChatMessage, history::HistoryService};
+use crate::{
+    chat::ChatMessage,
+    history::{HistoryService, search_query::SearchPredicate},
+};
+use campfire_application::chat::history_search::{FileFilter, Filters as Query, SearchError};
 pub(crate) mod all_rooms;
 use crate::ui::controls::{self, Icon};
 use crate::ui::theme::{control_surface_color, danger_color, muted_text_color};
@@ -7,134 +11,34 @@ use eframe::egui::{self, Color32, RichText};
 
 const RESULTS_PER_PAGE: usize = 50;
 
-#[derive(Clone, Copy, Default, PartialEq)]
-enum FileFilter {
-    #[default]
-    All,
-    WithFiles,
-    WithoutFiles,
-}
-impl FileFilter {
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => tr!(all_messages),
-            Self::WithFiles => tr!(with_files),
-            Self::WithoutFiles => tr!(without_files),
-        }
-    }
-}
-#[derive(Clone, Default, PartialEq)]
-struct Query {
-    text: String,
-    author: String,
-    after: String,
-    before: String,
-    files: FileFilter,
-}
-impl Query {
-    fn active_filters(&self) -> usize {
-        usize::from(!self.author.trim().is_empty())
-            + usize::from(!self.after.trim().is_empty() || !self.before.trim().is_empty())
-            + usize::from(self.files != FileFilter::All)
-    }
-
-    fn predicate(&self, time_zone: jiff::tz::TimeZone) -> Result<SearchPredicate, String> {
-        let parse_date = |text: &str| -> Result<Option<jiff::civil::Date>, String> {
-            if text.trim().is_empty() {
-                Ok(None)
-            } else {
-                text.trim()
-                    .parse()
-                    .map(Some)
-                    .map_err(|_| tr!(enter_a_date_in_yyyy_mm_dd_format).into())
-            }
-        };
-        let after = parse_date(&self.after)?;
-        let before = parse_date(&self.before)?;
-        if after
-            .zip(before)
-            .is_some_and(|(after, before)| after > before)
-        {
-            return Err(tr!(the_start_date_must_be_on_or_before_the).into());
-        }
-        Ok(SearchPredicate {
-            terms: self
-                .text
-                .to_lowercase()
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect(),
-            author: self.author.trim().to_lowercase(),
-            after,
-            before,
-            files: self.files,
-            time_zone,
-        })
-    }
-
-    fn find(
-        &self,
-        messages: &[ChatMessage],
-        time_zone: jiff::tz::TimeZone,
-    ) -> Result<Vec<usize>, String> {
-        let predicate = self.predicate(time_zone)?;
-        Ok(messages
-            .iter()
-            .enumerate()
-            .rev()
-            .filter_map(|(index, message)| predicate.matches(message).then_some(index))
-            .collect())
+fn file_filter_label(filter: FileFilter) -> &'static str {
+    match filter {
+        FileFilter::All => tr!(all_messages),
+        FileFilter::WithFiles => tr!(with_files),
+        FileFilter::WithoutFiles => tr!(without_files),
     }
 }
 
-struct SearchPredicate {
-    terms: Vec<String>,
-    author: String,
-    after: Option<jiff::civil::Date>,
-    before: Option<jiff::civil::Date>,
-    files: FileFilter,
+fn predicate(query: &Query, time_zone: jiff::tz::TimeZone) -> Result<SearchPredicate, String> {
+    SearchPredicate::new(query, time_zone).map_err(|error| match error {
+        SearchError::InvalidDate => tr!(enter_a_date_in_yyyy_mm_dd_format).into(),
+        SearchError::InvalidRange => tr!(the_start_date_must_be_on_or_before_the).into(),
+        _ => tr!(search_interrupted).into(),
+    })
+}
+
+fn find(
+    query: &Query,
+    messages: &[ChatMessage],
     time_zone: jiff::tz::TimeZone,
-}
-
-impl SearchPredicate {
-    fn matches(&self, message: &ChatMessage) -> bool {
-        if message.is_deleted() {
-            return false;
-        }
-        if (self.files == FileFilter::WithFiles && !message.has_files())
-            || (self.files == FileFilter::WithoutFiles && message.has_files())
-        {
-            return false;
-        }
-        if !self.author.is_empty()
-            && !message.name.to_lowercase().contains(&self.author)
-            && !message.author.to_lowercase().contains(&self.author)
-        {
-            return false;
-        }
-        if self.after.is_some() || self.before.is_some() {
-            let Some(timestamp) = i64::try_from(message.timestamp)
-                .ok()
-                .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
-            else {
-                return false;
-            };
-            let date = timestamp.to_zoned(self.time_zone.clone()).date();
-            if self.after.is_some_and(|after| date < after)
-                || self.before.is_some_and(|before| date > before)
-            {
-                return false;
-            }
-        }
-        let attachment = message.file_names();
-        let media = message.media.as_ref().map_or("", |media| media.name());
-        let content = format!(
-            "{}\n{}\n{}\n{}",
-            message.text, message.name, attachment, media
-        )
-        .to_lowercase();
-        self.terms.iter().all(|term| content.contains(term))
-    }
+) -> Result<Vec<usize>, String> {
+    let predicate = predicate(query, time_zone)?;
+    Ok(messages
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(index, message)| predicate.matches(message).then_some(index))
+        .collect())
 }
 
 #[derive(Default)]
@@ -192,7 +96,7 @@ impl ChatSearch {
         {
             self.page = 0;
         }
-        match self.query.find(messages, jiff::tz::TimeZone::system()) {
+        match find(&self.query, messages, jiff::tz::TimeZone::system()) {
             Ok(matches) => {
                 self.matches = matches;
                 self.error = None;
@@ -345,7 +249,7 @@ impl ChatSearch {
                             .hint_text(tr!(author_name_or_id)),
                     );
                     egui::ComboBox::from_id_salt("search_file_filter")
-                        .selected_text(query.files.label())
+                        .selected_text(file_filter_label(query.files))
                         .show_ui(interface, |interface| {
                             for filter in [
                                 FileFilter::All,
@@ -355,7 +259,7 @@ impl ChatSearch {
                                 interface.selectable_value(
                                     &mut query.files,
                                     filter,
-                                    filter.label(),
+                                    file_filter_label(filter),
                                 );
                             }
                         });
@@ -505,32 +409,30 @@ mod tests {
             files: FileFilter::WithFiles,
         };
         assert_eq!(
-            query.find(&messages, jiff::tz::TimeZone::UTC).unwrap(),
+            find(&query, &messages, jiff::tz::TimeZone::UTC).unwrap(),
             vec![0]
         );
         query.text = "второй".into();
         assert_eq!(
-            query.find(&messages, jiff::tz::TimeZone::UTC).unwrap(),
+            find(&query, &messages, jiff::tz::TimeZone::UTC).unwrap(),
             vec![0]
         );
         query.files = FileFilter::WithoutFiles;
         assert!(
-            query
-                .find(&messages, jiff::tz::TimeZone::UTC)
+            find(&query, &messages, jiff::tz::TimeZone::UTC)
                 .unwrap()
                 .is_empty()
         );
         query.after = "2026-11-20".into();
-        assert!(query.find(&messages, jiff::tz::TimeZone::UTC).is_err());
+        assert!(find(&query, &messages, jiff::tz::TimeZone::UTC).is_err());
         query.after = "bad-date".into();
-        assert!(query.find(&messages, jiff::tz::TimeZone::UTC).is_err());
+        assert!(find(&query, &messages, jiff::tz::TimeZone::UTC).is_err());
         let mut messages = messages;
         messages[0].timestamp = u64::MAX;
         query.after.clear();
         query.files = FileFilter::WithFiles;
         assert!(
-            query
-                .find(&messages, jiff::tz::TimeZone::UTC)
+            find(&query, &messages, jiff::tz::TimeZone::UTC)
                 .unwrap()
                 .is_empty()
         );

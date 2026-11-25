@@ -1,9 +1,17 @@
 use anyhow::{Context, Result, ensure};
 use campfire_application::activation::{ActivationRequests, NextActivation};
+#[cfg(test)]
 use eframe::egui;
+#[cfg(test)]
 use ksni::TrayMethods;
+#[cfg(test)]
 use raw_window_handle::HasWindowHandle;
 use sha2::{Digest, Sha256};
+#[cfg(test)]
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::{
     fs, io,
     os::{
@@ -11,12 +19,9 @@ use std::{
         unix::net::{SocketAddr, UnixListener, UnixStream},
     },
     path::PathBuf,
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, Weak},
 };
+#[cfg(test)]
 use tokio::sync::{mpsc as asynchronous, watch};
 
 static INSTANCE: Mutex<Option<Weak<UnixListener>>> = Mutex::new(None);
@@ -108,6 +113,7 @@ impl ActivationRequests for NativeActivation {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub enum DesktopAction {
     Show,
@@ -115,11 +121,13 @@ pub enum DesktopAction {
     ToggleStartup,
 }
 
+#[cfg(test)]
 struct Tray {
     actions: mpsc::Sender<DesktopAction>,
     context: egui::Context,
 }
 
+#[cfg(test)]
 impl Tray {
     fn send(&self, action: DesktopAction) {
         let _ = self.actions.send(action);
@@ -127,6 +135,7 @@ impl Tray {
     }
 }
 
+#[cfg(test)]
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
         "campfire".into()
@@ -181,11 +190,13 @@ impl ksni::Tray for Tray {
     }
 }
 
+#[cfg(test)]
 enum Notification {
     Show(String),
     Dismiss,
 }
 
+#[cfg(test)]
 pub struct DesktopIntegration {
     listener: Option<Arc<UnixListener>>,
     actions: mpsc::Receiver<DesktopAction>,
@@ -195,6 +206,7 @@ pub struct DesktopIntegration {
     _shutdown: watch::Sender<()>,
 }
 
+#[cfg(test)]
 impl DesktopIntegration {
     pub fn new(_window: &impl HasWindowHandle, context: &egui::Context) -> Result<Self> {
         let listener = instance_listener();
@@ -271,6 +283,7 @@ impl DesktopIntegration {
     }
 }
 
+#[cfg(test)]
 async fn process_notifications(
     mut incoming: asynchronous::Receiver<Notification>,
 ) -> zbus::Result<()> {
@@ -326,6 +339,10 @@ fn startup_file() -> Result<PathBuf> {
     Ok(config.join("autostart/campfire.desktop"))
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the Iced desktop has no startup controls yet")
+)]
 pub fn startup_enabled() -> bool {
     startup_file().is_ok_and(|file| file.is_file())
 }
@@ -337,6 +354,10 @@ pub(crate) fn package_launcher() -> Option<&'static std::path::Path> {
     .then_some(launcher)
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the Iced desktop has no startup controls yet")
+)]
 pub fn set_startup(enabled: bool) -> Result<()> {
     let entry = startup_file()?;
     if enabled {

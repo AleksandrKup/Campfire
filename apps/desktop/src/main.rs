@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 // Preserve fully qualified fixture names while relocating legacy modules.
+#[cfg(test)]
 #[path = "legacy_ui/app/mod.rs"]
 mod app;
+#[cfg(test)]
 #[path = "legacy_ui/application_shortcuts.rs"]
 mod application_shortcuts;
 #[cfg(test)]
@@ -11,12 +13,17 @@ mod attachment_fixture;
 mod bootstrap;
 #[path = "support/build_info.rs"]
 mod build_info;
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "Call layout preferences remain readable while the Iced call grid is pending"
+    )
+)]
 #[path = "features/call_layout.rs"]
 mod call_layout;
 #[path = "features/chat/mod.rs"]
 mod chat;
-#[path = "features/chat_drafts.rs"]
-mod chat_drafts;
 #[path = "support/clock.rs"]
 mod clock;
 #[path = "features/contacts.rs"]
@@ -27,16 +34,27 @@ mod desktop_integration;
 #[cfg(target_os = "linux")]
 #[path = "adapters/platform/desktop_integration/linux.rs"]
 mod desktop_integration;
+#[cfg(test)]
 #[path = "legacy_ui/desktop_notifications.rs"]
 mod desktop_notifications;
+#[cfg(test)]
 #[path = "support/diagnostics.rs"]
 mod diagnostics;
+#[cfg(test)]
 #[path = "legacy_ui/file_drop.rs"]
 mod file_drop;
 #[path = "features/friend_requests.rs"]
 mod friend_requests;
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "Preserve serialized game preferences and the platform probe for the Iced settings migration"
+    )
+)]
 #[path = "adapters/platform/game_activity/mod.rs"]
 mod game_activity;
+#[cfg(test)]
 #[path = "adapters/platform/global_shortcuts/mod.rs"]
 mod global_shortcuts;
 #[path = "adapters/history/mod.rs"]
@@ -52,6 +70,7 @@ mod localization;
 mod media;
 #[path = "legacy_ui/missed_calls.rs"]
 mod missed_calls;
+#[cfg(test)]
 #[path = "adapters/network_resume.rs"]
 mod network_resume;
 #[path = "adapters/networking/mod.rs"]
@@ -68,28 +87,67 @@ mod portable_update;
 mod process_resources;
 #[path = "features/profile_avatar.rs"]
 mod profile_avatar;
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "Reuse the backup adapter when portable profile settings move to Iced"
+    )
+)]
 #[path = "adapters/profile/profile_backup.rs"]
 mod profile_backup;
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "The startup restore path shares this adapter with the pending Iced import form"
+    )
+)]
 #[path = "adapters/profile/profile_import.rs"]
 mod profile_import;
 #[path = "adapters/profile/profile_keys/mod.rs"]
 mod profile_keys;
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "Preserve profile presence and call controls for subsequent Iced screens"
+    )
+)]
 #[path = "features/profile_presence.rs"]
 mod profile_presence;
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "Keep profile fields and accessors for media and contacts settings pending Iced controls"
+    )
+)]
 #[path = "adapters/profile/profile_settings.rs"]
 mod profile_settings;
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "Unread markers retain their portable profile representation until the Iced inbox is migrated"
+    )
+)]
 #[path = "features/read_markers.rs"]
 mod read_markers;
 #[path = "adapters/platform/steam/mod.rs"]
 mod steam;
 #[path = "adapters/filesystem/storage.rs"]
 mod storage;
+#[cfg(test)]
 #[path = "adapters/filesystem/storage_usage/mod.rs"]
 mod storage_usage;
+#[cfg(test)]
 #[path = "legacy_ui/talk_shortcut.rs"]
 mod talk_shortcut;
+#[cfg(test)]
 #[path = "adapters/third_party_notices/mod.rs"]
 mod third_party_notices;
+#[cfg(test)]
 #[path = "legacy_ui/ui/mod.rs"]
 mod ui;
 #[cfg(all(test, windows))]

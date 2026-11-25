@@ -14,6 +14,7 @@ pub(crate) struct PinnedMessage {
     pub(crate) key: MessageKey,
 }
 
+#[cfg(test)]
 impl PinnedMessage {
     pub(crate) fn resolve<'history>(
         &self,

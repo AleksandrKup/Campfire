@@ -5,6 +5,13 @@ pub(crate) const DEFAULT_LANGUAGE: &str = "ru";
 #[derive(Clone, Copy)]
 pub(crate) struct Language {
     pub(crate) code: &'static str,
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "The generated catalog also supplies names to legacy localization fixtures"
+        )
+    )]
     pub(crate) name: &'static str,
 }
 
@@ -17,8 +24,7 @@ pub(crate) use render;
 include!(concat!(env!("OUT_DIR"), "/localization.rs"));
 pub(crate) use tr;
 
-// Eframe draws the root and child viewports on the event-loop thread.
-// Separate UI fixtures and background work keep the default language.
+// Each event loop or background worker selects its own interface language.
 thread_local! {
     static CURRENT: Cell<usize> = const { Cell::new(0) };
 }
@@ -35,6 +41,7 @@ pub(crate) fn current() -> usize {
     CURRENT.get()
 }
 
+#[cfg(test)]
 pub(crate) fn selected_language() -> Language {
     LANGUAGES[current()]
 }

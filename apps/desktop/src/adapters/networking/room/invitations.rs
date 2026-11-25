@@ -1,4 +1,5 @@
 use super::{Invite, timestamp};
+#[cfg(test)]
 use crate::localization::tr;
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -8,13 +9,19 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum InvitationLifetime {
     OneHour,
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the Iced invitation lifetime picker is pending")
+    )]
     OneDay,
     #[default]
     SevenDays,
 }
 
 impl InvitationLifetime {
+    #[cfg(test)]
     pub const ALL: [Self; 3] = [Self::OneHour, Self::OneDay, Self::SevenDays];
+    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             Self::OneHour => tr!(message_1_hour),
@@ -172,6 +179,7 @@ impl Invite {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn is_expired(&self) -> bool {
         self.validity.expires_at <= timestamp()
     }

@@ -1,31 +1,42 @@
+#[cfg(test)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{path::PathBuf, sync::mpsc};
+use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::mpsc;
+#[cfg(test)]
+use windows::Win32::{
+    Foundation::{HWND, LRESULT},
+    UI::{
+        Shell::{
+            DefSubclassProc, ExtractIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_REALTIME, NIF_TIP,
+            NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK,
+            NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
+        },
+        WindowsAndMessaging::*,
+    },
+};
 use windows::{
     Win32::{
-        Foundation::{
-            CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
-        },
+        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM},
         System::Threading::CreateMutexW,
-        UI::{
-            Shell::{
-                DefSubclassProc, ExtractIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_REALTIME,
-                NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-                NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass,
-                Shell_NotifyIconW,
-            },
-            WindowsAndMessaging::*,
+        UI::WindowsAndMessaging::{
+            ASFW_ANY, AllowSetForegroundWindow, HWND_BROADCAST, PostMessageW,
+            RegisterWindowMessageW,
         },
     },
     core::{PCWSTR, w},
 };
 
+#[cfg(test)]
 const SUBCLASS_ID: usize = 0x43414D50;
 const INSTANCE_NAME: PCWSTR = w!("Local\\Campfire.Desktop.Instance.v1");
 mod activation;
 #[cfg(test)]
 mod notification_tests;
+#[cfg(test)]
 mod tray_menu;
 pub(crate) use activation::NativeActivation;
+#[cfg(test)]
 const TRAY_MESSAGE: u32 = WM_APP + 71;
 const STARTUP_LINK: &str = "Campfire.lnk";
 #[cfg(not(test))]
@@ -91,12 +102,14 @@ fn window_activation_message() -> u32 {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub enum DesktopAction {
     Show,
     Exit,
     ToggleStartup,
 }
+#[cfg(test)]
 struct CallbackState {
     sender: mpsc::Sender<DesktopAction>,
     context: eframe::egui::Context,
@@ -104,6 +117,7 @@ struct CallbackState {
     activation: u32,
     icon_data: NOTIFYICONDATAW,
 }
+#[cfg(test)]
 impl CallbackState {
     fn send(&self, action: DesktopAction) {
         let _ = self.sender.send(action);
@@ -112,11 +126,13 @@ impl CallbackState {
 }
 /// The callback and its state live on the GUI thread. Drop removes the subclass
 /// before releasing the boxed state, so Windows never retains a dangling pointer.
+#[cfg(test)]
 pub struct DesktopIntegration {
     window: HWND,
     state: Box<CallbackState>,
     receiver: mpsc::Receiver<DesktopAction>,
 }
+#[cfg(test)]
 impl DesktopIntegration {
     pub fn new(
         window: &impl HasWindowHandle,
@@ -142,14 +158,11 @@ impl DesktopIntegration {
             hIcon: icon,
             ..Default::default()
         };
-        for (destination, source) in icon_data.szTip.iter_mut().zip(
-            if cfg!(test) {
-                "Campfire · проверка"
-            } else {
-                "Campfire"
-            }
-            .encode_utf16(),
-        ) {
+        for (destination, source) in icon_data
+            .szTip
+            .iter_mut()
+            .zip("Campfire · проверка".encode_utf16())
+        {
             *destination = source;
         }
         let (sender, receiver) = mpsc::channel();
@@ -188,7 +201,6 @@ impl DesktopIntegration {
         true
     }
 
-    #[cfg(test)]
     pub(crate) fn show_fixture_menu(&self) {
         unsafe {
             show_menu(self.window, &self.state);
@@ -218,6 +230,7 @@ impl DesktopIntegration {
     }
 }
 
+#[cfg(test)]
 fn notification_text(destination: &mut [u16], text: &str) {
     destination.fill(0);
     let mut used = 0;
@@ -231,6 +244,7 @@ fn notification_text(destination: &mut [u16], text: &str) {
         used += encoded.len();
     }
 }
+#[cfg(test)]
 impl Drop for DesktopIntegration {
     fn drop(&mut self) {
         unsafe {
@@ -240,6 +254,7 @@ impl Drop for DesktopIntegration {
         }
     }
 }
+#[cfg(test)]
 unsafe extern "system" fn window_callback(
     window: HWND,
     message: u32,
@@ -274,12 +289,14 @@ unsafe extern "system" fn window_callback(
     }
     unsafe { DefSubclassProc(window, message, word, parameter) }
 }
+#[cfg(test)]
 unsafe fn show_menu(window: HWND, state: &CallbackState) {
     if let Some(action) = unsafe { tray_menu::show(window, &state.context) } {
         state.send(action);
     }
 }
 
+#[cfg(test)]
 fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     value.encode_wide().chain(Some(0)).collect()
@@ -307,6 +324,7 @@ pub fn startup_enabled() -> bool {
     startup_link().is_ok_and(|path| path.is_file())
 }
 #[cfg(not(test))]
+#[expect(dead_code, reason = "the Iced desktop has no startup controls yet")]
 pub fn startup_enabled() -> bool {
     if !startup_link().is_ok_and(|path| path.is_file()) {
         return false;
@@ -319,6 +337,10 @@ pub fn startup_enabled() -> bool {
         Err(_) => true,
     }
 }
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the Iced desktop has no startup controls yet")
+)]
 pub fn set_startup(enabled: bool) -> anyhow::Result<()> {
     let link = startup_link()?;
     if enabled {

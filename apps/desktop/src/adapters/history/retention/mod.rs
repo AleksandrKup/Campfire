@@ -1,5 +1,8 @@
+#[cfg(test)]
 mod policy;
-pub(crate) use policy::{JsonRetentionSettings, RetentionPeriod};
+pub(crate) use campfire_domain::chat::retention::RetentionPeriod;
+#[cfg(test)]
+pub(crate) use policy::JsonRetentionSettings;
 
 use super::{HistoryRecord, HistoryStorage, is_room_id};
 use anyhow::Result;
@@ -22,6 +25,10 @@ pub(crate) struct CleanupSummary {
     pub(crate) failed_files: u64,
     pub(crate) cancelled: bool,
 }
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "the Iced retention screen is pending")
+)]
 pub(crate) enum CleanupEvent {
     Pruned { room_id: String, cutoff: u64 },
     Finished(CleanupSummary),

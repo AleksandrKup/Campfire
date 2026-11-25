@@ -59,7 +59,7 @@ fn detect(_: Option<&AdapterChoice>) -> Result<PhysicalInterface, String> {
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) use linux::adapters;
 #[cfg(target_os = "linux")]
 use linux::detect;

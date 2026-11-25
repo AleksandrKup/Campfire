@@ -11,8 +11,13 @@ use std::time::Instant;
 use tokio::sync::{oneshot, watch};
 
 mod bitrate;
+#[allow(
+    dead_code,
+    reason = "Iced has not connected the capture catalog or preview dialog"
+)]
 mod catalog;
 mod process;
+#[cfg(test)]
 pub(crate) use catalog::DesktopCaptureCatalog;
 pub(crate) use process::CaptureServer;
 mod preview;
@@ -122,6 +127,7 @@ impl AwaitingActivation {
 }
 
 impl Sharing {
+    #[allow(dead_code, reason = "Iced has not connected live capture statistics")]
     pub(crate) fn statistics(
         &self,
     ) -> &dyn campfire_application::media_statistics::VideoStatistics {

@@ -1,6 +1,7 @@
 pub(crate) mod archive;
 #[cfg(test)]
 mod direct_messages;
+pub(crate) mod iced_search;
 pub(crate) mod message_changes;
 mod pending;
 mod ports;
@@ -8,6 +9,7 @@ pub(crate) mod reactions;
 mod records;
 pub(crate) mod retention;
 mod rewrite;
+pub(crate) mod search_query;
 pub(crate) mod timeline;
 pub(crate) use ports::{DesktopHistory, HistoryService, start};
 

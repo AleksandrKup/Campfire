@@ -95,10 +95,12 @@ pub(super) fn github_manifest(data: &Path, bytes: &[u8]) -> anyhow::Result<Updat
     Ok(release)
 }
 
+#[cfg(test)]
 pub fn publisher_is_pinned(data: &Path) -> bool {
     data.join(UPDATE_DIRECTORY).join(TRUST_STATE_NAME).exists()
 }
 
+#[cfg(test)]
 pub fn pin_publisher(data: &Path, key_file: &Path) -> anyhow::Result<()> {
     let public_key =
         read_small_file(key_file, 128).context("Не удалось прочитать ключ издателя")?;
@@ -116,12 +118,14 @@ pub fn pin_publisher(data: &Path, key_file: &Path) -> anyhow::Result<()> {
     .write(&directory)
 }
 
+#[cfg(test)]
 pub fn checked_release(data: &Path, manifest: &Path) -> anyhow::Result<UpdateRelease> {
     let release = UpdateTrust::read(&data.join(UPDATE_DIRECTORY))?.verify(manifest)?;
     release.verify_executable(&manifest.with_file_name(EXECUTABLE_NAME), &mut io::sink())?;
     Ok(release)
 }
 
+#[cfg(test)]
 pub fn launch_installer(
     data: &Path,
     manifest: &Path,

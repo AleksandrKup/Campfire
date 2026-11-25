@@ -93,6 +93,7 @@ impl ProfileAvatar {
         &self.png
     }
 
+    #[cfg(test)]
     pub(crate) fn rgba(&self) -> Option<RgbaImage> {
         decode_png(&self.png)
     }

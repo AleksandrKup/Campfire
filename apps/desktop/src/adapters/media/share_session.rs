@@ -14,6 +14,10 @@ use tokio::sync::mpsc::Sender;
 pub(crate) struct EncoderPool(Arc<CodecWorkers<VideoEncoder>>);
 
 impl EncoderPool {
+    #[allow(
+        dead_code,
+        reason = "Iced has not connected the screen sharing controls"
+    )]
     pub(crate) fn release_idle(&self) {
         self.0.release_idle();
     }
@@ -52,6 +56,10 @@ impl PreparedShare {
         }
     }
 
+    #[allow(
+        dead_code,
+        reason = "Iced has not connected the screen sharing controls"
+    )]
     pub(crate) fn activate(self) -> (Sharing, Option<PreparedAudio>) {
         (self.video.activate(), self.audio)
     }
@@ -68,6 +76,10 @@ impl CapturePreparation for PreparedShare {
 pub(crate) struct PreparedAudio(PreparedSource, Sender<Bytes>);
 
 impl PreparedAudio {
+    #[allow(
+        dead_code,
+        reason = "Iced has not connected the screen sharing controls"
+    )]
     pub(crate) fn start(self) -> Capture {
         Capture::start(self.0, self.1)
     }

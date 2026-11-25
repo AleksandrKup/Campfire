@@ -88,6 +88,13 @@ impl ContactEndpoint {
 
 pub(crate) use direct_messages::DirectEvent;
 
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the contact actor retains the legacy call, avatar, and presence command interface while Iced uses a subset"
+    )
+)]
 pub enum Command {
     NetworkChanged,
     Friends(Vec<Friend>),
@@ -113,11 +120,25 @@ pub enum Command {
         digest: AvatarDigest,
     },
 }
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "contact probes retain the peer advertisement alongside online status"
+    )
+)]
 pub struct AdvertisedContact {
     pub name: String,
     pub address: EndpointAddr,
     pub avatar_digest: Option<AvatarDigest>,
 }
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "authenticated contact events remain available while Iced handles status and private text"
+    )
+)]
 pub enum Event {
     Ready(EndpointAddr),
     Online {

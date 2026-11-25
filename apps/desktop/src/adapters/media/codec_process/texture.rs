@@ -18,6 +18,10 @@ use windows::{
     core::{HSTRING, Interface},
 };
 
+#[allow(
+    dead_code,
+    reason = "The Iced renderer will access native decoded surfaces through this port"
+)]
 pub(crate) trait NativePicture {
     fn width(&self) -> u32;
     fn height(&self) -> u32;

@@ -16,7 +16,6 @@ base64 = "0.22"
 bytes = "1"
 cpal = "0.18.2"
 jiff = "0.2"
-eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 igd-next = { version = "=0.18.0", default-features = false, features = ["aio_tokio"] }
 netdev = { version = "=0.47.0", features = ["gateway"] }
@@ -33,14 +32,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 moq-video = { version = "=0.1.23", default-features = false, features = ["capture", "openh264"] }
 moq-net = "=0.3.23"
 moq-mux = "=0.10.24"
-pulldown-cmark = { version = "0.13", default-features = false }
 opus-codec = "0.2.0"
 sonora = "0.3"
 zeroize = "1"
 raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
-arboard = "3.7"
 mslnk = "0.1.8"
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Diagnostics_ToolHelp", "Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_Graphics_Gdi", "Win32_Graphics_Dxgi"] }
 wasapi = "0.27.0"
@@ -48,14 +45,10 @@ windows-registry = "0.6.1"
 noq-udp = "1.4.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "0.13.13", default-features = false, features = ["tokio", "global_shortcuts"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 noq-udp = "1.4.1"
-eframe = { version = "0.36.2", default-features = false, features = ["wayland", "x11"] }
 rustix = { version = "1.1", features = ["event", "fs", "process", "time"] }
 moq-video = { version = "=0.1.23", default-features = false, features = ["pipewire", "vaapi"] }
-ksni = "0.3"
-global-hotkey = "0.10"
 x11rb = "0.14"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
@@ -66,6 +59,9 @@ sha2 = "0.10"
 toml = "1.2"
 
 [dev-dependencies]
+# Legacy native GUI fixtures use their original window and GPU renderer.
+eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 campfire-infrastructure = { workspace = true, features = ["test-support"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
@@ -77,8 +73,13 @@ tokio = { version = "1", features = ["net"] }
 winit = { version = "=0.30.13", default-features = false }
 
 [target.'cfg(windows)'.dev-dependencies]
+arboard = "3.7"
 windows = { version = "0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ProcessSnapshotting"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+ashpd = { version = "0.13.13", default-features = false, features = ["tokio", "global_shortcuts"] }
+eframe = { version = "0.36.2", default-features = false, features = ["wayland", "x11"] }
+global-hotkey = "0.10"
+ksni = "0.3"
 socket2 = { version = "0.6", features = ["all"] }

@@ -7,6 +7,7 @@ mod package;
 pub(crate) use github::{check_latest, download};
 #[cfg(not(test))]
 pub use install::remove_installer;
+#[cfg(test)]
 pub use install::{checked_release, launch_installer, pin_publisher, publisher_is_pinned};
 
 #[cfg(test)]

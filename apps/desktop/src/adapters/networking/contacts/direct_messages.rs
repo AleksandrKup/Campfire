@@ -19,6 +19,7 @@ pub(crate) enum DirectEvent {
     },
     Sent {
         contact: EndpointId,
+        #[cfg(test)]
         message_id: String,
         entry: Result<Entry, String>,
     },
@@ -55,6 +56,7 @@ pub(super) fn send_text(
     events: mpsc::Sender<Event>,
 ) {
     tokio::spawn(async move {
+        #[cfg(test)]
         let message_id = message.id.clone();
         let entry = match recipient {
             Some(friend) => deliver_text(&endpoint, history, &friend, message, presence)
@@ -65,6 +67,7 @@ pub(super) fn send_text(
         let _ = events
             .send(Event::Direct(DirectEvent::Sent {
                 contact,
+                #[cfg(test)]
                 message_id,
                 entry,
             }))

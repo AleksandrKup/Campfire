@@ -1,6 +1,8 @@
+#[cfg(test)]
 use crate::localization::tr;
 pub(crate) use campfire_domain::chat::channels::TextChannel;
 
+#[cfg(test)]
 pub(crate) fn label(channel: TextChannel) -> &'static str {
     match channel {
         TextChannel::General => tr!(general),
@@ -86,7 +88,7 @@ mod tests {
     }
     #[test]
     fn channel_scopes_preserve_general_history_and_isolate_other_drafts() {
-        let mut drafts = crate::chat_drafts::ChatDrafts::default();
+        let mut drafts = campfire_application::chat::drafts::ChatDrafts::default();
         drafts.remember("room", "Legacy draft");
         drafts.remember(&TextChannel::Games.scope("room"), "Game draft");
         drafts.remember(&TextChannel::Media.scope("room"), "Media draft");

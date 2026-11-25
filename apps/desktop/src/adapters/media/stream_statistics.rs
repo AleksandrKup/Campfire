@@ -112,6 +112,10 @@ pub struct StreamStatistics {
     encoder: Mutex<Option<String>>,
 }
 impl StreamStatistics {
+    #[allow(
+        dead_code,
+        reason = "Iced video rendering has not been connected to frame statistics"
+    )]
     pub(crate) fn record_draw(&self, id: u64) {
         self.meter.lock().unwrap().draw(id, Instant::now());
     }

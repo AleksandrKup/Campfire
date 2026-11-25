@@ -1,5 +1,7 @@
 use super::{AdmissionDelegation, StoredDelegations};
-use anyhow::{Context, Result, ensure};
+#[cfg(test)]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -47,6 +49,7 @@ fn read_file(path: &Path, room: &str) -> Result<Vec<AdmissionDelegation>> {
     );
     Ok(stored.decisions)
 }
+#[cfg(test)]
 pub(crate) fn export_profile_delegations(settings: &Path) -> Result<Vec<AdmissionDelegation>> {
     let directory = settings.join("RoomAdmission");
     let entries = match std::fs::read_dir(directory) {

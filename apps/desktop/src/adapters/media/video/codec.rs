@@ -218,6 +218,10 @@ pub struct DecodedVideoFrame {
 }
 
 impl DecodedVideoFrame {
+    #[allow(
+        dead_code,
+        reason = "Iced video rendering has not been connected to frame statistics"
+    )]
     pub(crate) fn frame_id(&self) -> u64 {
         self.id
     }
@@ -238,10 +242,18 @@ impl DecodedVideoFrame {
         })
     }
     #[cfg(any(test, windows))]
+    #[allow(
+        dead_code,
+        reason = "Iced video rendering will use the decoded frame dimensions"
+    )]
     pub fn size(&self) -> moq_video::Size {
         moq_video::Size::new(self.surface.width(), self.surface.height())
     }
 
+    #[allow(
+        dead_code,
+        reason = "Retain explicit renderer control of the CPU presentation fallback"
+    )]
     pub(crate) fn request_cpu_presentation(&self) {
         self.cpu_presentation.store(true, Ordering::Relaxed);
     }

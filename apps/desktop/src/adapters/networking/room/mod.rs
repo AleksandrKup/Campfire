@@ -20,7 +20,9 @@ use std::{
 };
 use tokio::sync::mpsc;
 mod access;
-pub(crate) use access::{AccessDecision, export_profile_access, validate_profile_access};
+#[cfg(test)]
+pub(crate) use access::export_profile_access;
+pub(crate) use access::{AccessDecision, validate_profile_access};
 mod admission;
 #[cfg(test)]
 mod admission_tests;
@@ -28,13 +30,14 @@ mod admission_tests;
 mod avatar_tests;
 mod connections;
 mod delegations;
-pub(crate) use delegations::{
-    AdmissionDelegation, export_profile_delegations, validate_profile_delegations,
-};
+#[cfg(test)]
+pub(crate) use delegations::export_profile_delegations;
+pub(crate) use delegations::{AdmissionDelegation, validate_profile_delegations};
 mod discovery;
 #[cfg(test)]
 mod discovery_tests;
 mod event_bridge;
+#[cfg(test)]
 pub(crate) use event_bridge::HISTORY_WRITE_PENDING;
 #[cfg(test)]
 mod fixture_activity;
@@ -59,6 +62,7 @@ mod voice;
 pub use invitations::InvitationLifetime;
 use protocol::RoomMessage;
 pub use protocol::{Invite, Member, Presence, default_room_name};
+#[cfg(test)]
 pub(crate) use protocol::{StreamPressure, ViewerStreamDrops, ViewerStreamSample, VoiceLinkSample};
 pub(crate) const MAX_VIEWER_STREAM_SAMPLES: usize = 512;
 pub(crate) use voice::VoiceSubscription;
@@ -75,6 +79,13 @@ pub(crate) fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
         .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))?)
 }
 
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "room commands are shared with the pending Iced controls"
+    )
+)]
 pub enum Command {
     NetworkChanged,
     #[cfg(test)]
@@ -169,6 +180,13 @@ pub enum Command {
     #[cfg(test)]
     Stop,
 }
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "room events are retained while Iced gains their consumers"
+    )
+)]
 pub enum Event {
     AdmissionDelegations(Vec<AdmissionDelegation>),
     SharedPins(Vec<SharedPin>),
@@ -251,6 +269,10 @@ pub enum Event {
     },
 }
 #[derive(Clone)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "the Iced network status panel is pending")
+)]
 pub(crate) enum PortMappingStatus {
     Pending,
     Active {
@@ -274,6 +296,10 @@ pub struct RoomHandle {
     #[cfg(test)]
     pub system_audio_events: standard_channel::Receiver<(String, Bytes)>,
     pub screen: mpsc::Sender<Bytes>,
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the Iced stream viewer is pending")
+    )]
     pub(crate) screen_delivery: screens::ScreenDelivery,
     #[cfg(test)]
     pub screen_events: standard_channel::Receiver<(String, Bytes)>,

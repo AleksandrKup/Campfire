@@ -1,20 +1,25 @@
 //! Run room chat and voice behind the Application workspace port.
 
 use super::{
-    contacts,
+    contacts as contacts_actor,
     desktop::{ContactsConnection, RoomConnection, start_contacts},
     room::{Command, Event, InvitationLifetime, Invite, Presence},
 };
 use crate::{
-    chat::{ChatMessage, MAX_CHAT_MESSAGE_BYTES, MessageKey, revisions::MessageChange},
-    history::{HistoryService, message_changes::SaveEvent, timeline::Index},
+    chat::{
+        ChatMessage, MAX_CHAT_MESSAGE_BYTES, MessageKey, replies::ReplyReference,
+        revisions::MessageChange,
+    },
+    history::{HistoryService, timeline::Index},
     localization::tr,
     media::audio::workspace::WorkspaceVoice,
     profile_settings::{self, SavedRoom, Settings},
     storage::DataPaths,
 };
 use campfire_application::{
-    history::MessageChangeJob,
+    chat::drafts::RoomDraftSnapshot,
+    chat::room_actions::{ChatAction, ChatActionError, MessageTarget},
+    contacts as contact_workspace,
     profile::{Preferences, SaveError, Workspace as ProfileWorkspace},
     room::{
         RoomError, RoomEvent, RoomInfo, RoomMessage, RoomRequest, RoomWorkspace, TextChannel,
@@ -22,8 +27,10 @@ use campfire_application::{
     },
     session::{EventSource, QueueUnavailable},
 };
+
+mod chat_actions;
+mod contacts;
 use std::{
-    collections::VecDeque,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -35,11 +42,11 @@ use std::{
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const EVENTS_PER_TICK: usize = 24;
-const MAX_MESSAGE_CHANGES: usize = 64;
 
 pub(crate) struct DesktopRoomWorkspace {
     commands: SyncSender<Intent>,
     events: Receiver<RoomEvent>,
+    contact_events: Receiver<contact_workspace::Event>,
     preferences_save: Option<Receiver<Result<(), SaveError>>>,
     stopping: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -48,8 +55,14 @@ pub(crate) struct DesktopRoomWorkspace {
 enum Intent {
     Open(RoomRequest),
     Leave,
-    Send(TextChannel, String),
+    SaveDrafts {
+        room_id: String,
+        drafts: RoomDraftSnapshot,
+    },
+    Send(TextChannel, String, Option<MessageTarget>),
+    ChatAction(ChatAction),
     Voice(VoiceRequest),
+    Contact(contact_workspace::Request),
     SavePreferences {
         preferences: Preferences,
         complete: SyncSender<Result<(), SaveError>>,
@@ -57,12 +70,21 @@ enum Intent {
 }
 
 impl DesktopRoomWorkspace {
-    pub(crate) fn new(paths: DataPaths, settings: Settings) -> std::io::Result<Self> {
+    pub(crate) fn new(
+        paths: DataPaths,
+        settings: Settings,
+        history: HistoryService,
+    ) -> std::io::Result<Self> {
         let (commands, requests) = mpsc::sync_channel(16);
         let (sender, events) = mpsc::sync_channel(64);
+        let (contact_sender, contact_events) = mpsc::sync_channel(64);
         let stopping = Arc::new(AtomicBool::new(false));
         let output = Output {
             sender,
+            stopping: stopping.clone(),
+        };
+        let contact_output = Output {
+            sender: contact_sender,
             stopping: stopping.clone(),
         };
         let worker = thread::Builder::new()
@@ -70,14 +92,15 @@ impl DesktopRoomWorkspace {
             .spawn(move || {
                 crate::localization::select(&settings.interface_language);
                 let contacts = start_contacts(&paths.settings, &settings);
-                let history = crate::history::start(paths.chats.clone());
                 Controller {
                     output,
+                    contact_output,
                     paths,
                     settings,
                     contacts,
                     contact_address: None,
                     contact_profile_pending: false,
+                    drafts_need_write: false,
                     history,
                     room: None,
                 }
@@ -86,6 +109,7 @@ impl DesktopRoomWorkspace {
         Ok(Self {
             commands,
             events,
+            contact_events,
             preferences_save: None,
             stopping,
             worker: Some(worker),
@@ -109,9 +133,27 @@ impl RoomWorkspace for DesktopRoomWorkspace {
         self.queue(Intent::Leave).map_err(RoomError::Queue)
     }
 
-    fn send(&mut self, channel: TextChannel, text: String) -> Result<(), RoomError> {
-        self.queue(Intent::Send(channel, text))
+    fn save_drafts(
+        &mut self,
+        room_id: String,
+        drafts: RoomDraftSnapshot,
+    ) -> Result<(), QueueUnavailable> {
+        self.queue(Intent::SaveDrafts { room_id, drafts })
+    }
+
+    fn send(
+        &mut self,
+        channel: TextChannel,
+        text: String,
+        reply_to: Option<MessageTarget>,
+    ) -> Result<(), RoomError> {
+        self.queue(Intent::Send(channel, text, reply_to))
             .map_err(RoomError::Queue)
+    }
+
+    fn chat_action(&mut self, action: ChatAction) -> Result<(), ChatActionError> {
+        self.queue(Intent::ChatAction(action))
+            .map_err(ChatActionError::Queue)
     }
 
     fn voice(&mut self, request: VoiceRequest) -> Result<(), RoomError> {
@@ -157,17 +199,17 @@ impl Drop for DesktopRoomWorkspace {
     }
 }
 
-struct Output {
-    sender: SyncSender<RoomEvent>,
+struct Output<Event> {
+    sender: SyncSender<Event>,
     stopping: Arc<AtomicBool>,
 }
 
-impl Output {
+impl<Event> Output<Event> {
     fn stopping(&self) -> bool {
         self.stopping.load(Ordering::Relaxed)
     }
 
-    fn send(&self, mut event: RoomEvent) {
+    fn send(&self, mut event: Event) {
         while !self.stopping() {
             match self.sender.try_send(event) {
                 Ok(()) | Err(TrySendError::Disconnected(_)) => return,
@@ -181,12 +223,14 @@ impl Output {
 }
 
 struct Controller {
-    output: Output,
+    output: Output<RoomEvent>,
+    contact_output: Output<contact_workspace::Event>,
     paths: DataPaths,
     settings: Settings,
     contacts: ContactsConnection,
     contact_address: Option<iroh::EndpointAddr>,
     contact_profile_pending: bool,
+    drafts_need_write: bool,
     history: HistoryService,
     room: Option<Session>,
 }
@@ -199,8 +243,7 @@ struct Session {
     own_id: String,
     index: Index,
     publish_invitation: bool,
-    changes: VecDeque<(String, MessageChange)>,
-    saving_change: Option<Box<dyn MessageChangeJob<Event = SaveEvent>>>,
+    message_changes: chat_actions::Changes,
     voice: WorkspaceVoice,
     published_voice: Option<(VoiceState, bool)>,
     room_name_pending: bool,
@@ -214,6 +257,7 @@ impl Drop for Session {
 
 impl Controller {
     fn run(mut self, requests: Receiver<Intent>) {
+        self.send_contacts_snapshot();
         while !self.output.stopping() {
             let timeout = if self.room.is_some() {
                 POLL_INTERVAL
@@ -230,14 +274,20 @@ impl Controller {
                     self.room.take();
                     self.output.send(RoomEvent::Left);
                 }
-                Ok(Intent::Send(channel, text)) => {
-                    let event = match self.send(channel, text) {
+                Ok(Intent::SaveDrafts { room_id, drafts }) => {
+                    self.remember_drafts(room_id, drafts);
+                    self.persist_drafts();
+                }
+                Ok(Intent::Send(channel, text, reply_to)) => {
+                    let event = match self.send(channel, text, reply_to) {
                         Ok(()) => RoomEvent::SendAccepted,
                         Err(error) => RoomEvent::SendFailed(error),
                     };
                     self.output.send(event);
                 }
+                Ok(Intent::ChatAction(action)) => self.apply_chat_action(action),
                 Ok(Intent::Voice(request)) => self.apply_voice(request),
+                Ok(Intent::Contact(request)) => self.contact_request(request),
                 Ok(Intent::SavePreferences {
                     preferences,
                     complete,
@@ -250,6 +300,14 @@ impl Controller {
             self.poll_contacts();
             self.poll_room();
         }
+        // Native close may follow immediately after accepting a draft snapshot.
+        // Drain those snapshots before releasing ownership of the profile.
+        for request in requests.try_iter() {
+            if let Intent::SaveDrafts { room_id, drafts } = request {
+                self.remember_drafts(room_id, drafts);
+            }
+        }
+        self.persist_drafts();
         self.room.take();
         let _ = self.contacts.stop_and_wait();
     }
@@ -300,8 +358,7 @@ impl Controller {
             own_id: String::new(),
             index: Default::default(),
             publish_invitation: false,
-            changes: VecDeque::new(),
-            saving_change: None,
+            message_changes: chat_actions::Changes::default(),
             voice: WorkspaceVoice::default(),
             published_voice: None,
             room_name_pending: false,
@@ -311,7 +368,43 @@ impl Controller {
         Ok(())
     }
 
-    fn send(&self, channel: TextChannel, mut text: String) -> Result<(), RoomError> {
+    fn remember_drafts(&mut self, room_id: String, drafts: RoomDraftSnapshot) {
+        let previous_channel = self
+            .settings
+            .selected_text_channels
+            .get(&room_id)
+            .copied()
+            .unwrap_or_default();
+        let selected = drafts.selected;
+        self.drafts_need_write |= self.settings.drafts.remember_room(&room_id, drafts);
+        if selected != previous_channel {
+            self.settings
+                .selected_text_channels
+                .insert(room_id, selected);
+            self.drafts_need_write = true;
+        }
+    }
+
+    fn persist_drafts(&mut self) {
+        if !self.drafts_need_write {
+            return;
+        }
+        match profile_settings::save(&self.paths.settings, &self.settings) {
+            Ok(()) => self.drafts_need_write = false,
+            Err(error) => {
+                eprintln!("chat drafts: {error:#}");
+                self.output
+                    .send(RoomEvent::Status(tr!(could_not_save_settings).into()));
+            }
+        }
+    }
+
+    fn send(
+        &self,
+        channel: TextChannel,
+        mut text: String,
+        reply_to: Option<MessageTarget>,
+    ) -> Result<(), RoomError> {
         let Some(session) = self.room.as_ref().filter(|session| session.room.is_some()) else {
             return Err(RoomError::NotConnected);
         };
@@ -322,6 +415,17 @@ impl Controller {
         if text.len() > MAX_CHAT_MESSAGE_BYTES {
             return Err(RoomError::MessageTooLong);
         }
+        let reply_to = reply_to
+            .map(|target| {
+                let key = MessageKey::from_parts(&target.author_id, &target.message_id);
+                let reference = ReplyReference::new(&target.author_id, &target.message_id);
+                if session.index.row(&key).is_some_and(|row| !row.deleted) && reference.is_valid() {
+                    Ok(reference)
+                } else {
+                    Err(RoomError::ReplyUnavailable)
+                }
+            })
+            .transpose()?;
         session
             .connection
             .commands()
@@ -329,7 +433,7 @@ impl Controller {
                 channel,
                 text,
                 media: None,
-                reply_to: None,
+                reply_to,
             })
             .map_err(RoomError::Queue)
     }
@@ -338,23 +442,23 @@ impl Controller {
         if self.contact_profile_pending {
             self.contact_profile_pending = matches!(
                 self.contacts.commands().try_send_with(&mut || {
-                    contacts::Command::Profile(self.settings.contact_profile())
+                    contacts_actor::Command::Profile(self.settings.contact_profile())
                 }),
                 Err(QueueUnavailable::Full)
             );
         }
         for _ in 0..EVENTS_PER_TICK {
             match self.contacts.try_event() {
-                Some(contacts::Event::Ready(address)) => {
+                Some(contacts_actor::Event::Ready(address)) => {
                     if let Some(session) = &self.room {
                         session.connection.publish_contact(address.clone());
                     }
                     self.contact_address = Some(address);
                 }
-                Some(contacts::Event::Status(status)) => {
+                Some(contacts_actor::Event::Status(status)) => {
                     self.output.send(RoomEvent::Status(status))
                 }
-                Some(_) => {}
+                Some(event) => self.forward_contact_event(event),
                 None => break,
             }
         }
@@ -515,7 +619,18 @@ impl Controller {
                     None => (Vec::new(), None),
                 };
                 session.room = Some(room.clone());
-                self.output.send(RoomEvent::Opened { room, history });
+                let selected = self
+                    .settings
+                    .selected_text_channels
+                    .get(&id)
+                    .copied()
+                    .unwrap_or_default();
+                let drafts = self.settings.drafts.restore_room(&id, selected);
+                self.output.send(RoomEvent::Opened {
+                    room,
+                    history,
+                    drafts,
+                });
                 if let Some(error) = save.error.or(history_error) {
                     self.output.send(RoomEvent::Status(error));
                 }
@@ -561,7 +676,10 @@ impl Controller {
                     session.queue_change(message.author, change);
                 }
             }
-            Event::MessageChanged { author, change } => session.queue_change(author, change),
+            // Local changes are already saved before they are published.
+            Event::MessageChanged { author, change } if author != session.own_id => {
+                session.queue_change(author, change);
+            }
             Event::Status(status) => {
                 if session.room.is_none() {
                     session.opening_status = (!status.is_empty()).then(|| status.clone());
@@ -621,41 +739,6 @@ impl Session {
         }
         self.connection.retry_automatic_admissions();
     }
-
-    fn queue_change(&mut self, author: String, change: MessageChange) {
-        if self.changes.len() < MAX_MESSAGE_CHANGES
-            && self
-                .index
-                .row(&MessageKey::from_parts(&author, &change.message_id))
-                .is_some()
-        {
-            self.changes.push_back((author, change));
-        }
-    }
-
-    fn poll_changes(&mut self, history: &HistoryService, output: &Output) {
-        if let Some(event) = self.saving_change.as_ref().and_then(|job| job.poll()) {
-            self.saving_change = None;
-            match event {
-                SaveEvent::Saved(message) => {
-                    if message.is_deleted() {
-                        self.index.mark_deleted(&MessageKey::from(message.as_ref()));
-                    }
-                    output.send(RoomEvent::Message(message_view(*message, &self.own_id)));
-                }
-                SaveEvent::Failed(error) => output.send(RoomEvent::Status(error)),
-            }
-        }
-        if self.saving_change.is_none()
-            && let Some(room) = &self.room
-            && let Some((author, change)) = self.changes.pop_front()
-        {
-            match history.save_message_change(room.id.clone(), author, change) {
-                Ok(job) => self.saving_change = Some(job),
-                Err(error) => output.send(RoomEvent::Status(error.to_string())),
-            }
-        }
-    }
 }
 
 struct RememberedInvitation {
@@ -693,7 +776,10 @@ fn remember_invitation(
 }
 
 fn message_view(message: ChatMessage, own_id: &str) -> RoomMessage {
-    let text = if message.is_deleted() {
+    let deleted = message.is_deleted();
+    let own = message.author == own_id;
+    let editable = own && !deleted && !message.text.is_empty();
+    let text = if deleted {
         tr!(message_deleted_2).into()
     } else if message.text.is_empty() {
         message.file_names()
@@ -701,7 +787,16 @@ fn message_view(message: ChatMessage, own_id: &str) -> RoomMessage {
         message.text
     };
     RoomMessage {
-        own: message.author == own_id,
+        own,
+        deleted,
+        editable,
+        reply_to: message.reply_to.map(|reference| {
+            let (author, id) = reference.key();
+            MessageTarget {
+                author_id: author.into(),
+                message_id: id.into(),
+            }
+        }),
         author_id: message.author,
         id: message.id,
         author: message.name,

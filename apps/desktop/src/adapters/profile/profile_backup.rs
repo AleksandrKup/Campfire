@@ -1,24 +1,34 @@
+#[cfg(test)]
 use crate::{
     profile_keys::{self, Identity},
     storage::DataPaths,
 };
+#[cfg(test)]
 use age::secrecy::{ExposeSecret, SecretString};
+#[cfg(test)]
 use anyhow::{Context, Result, ensure};
+#[cfg(test)]
 use serde::Serialize;
+#[cfg(test)]
 use serde_json::value::RawValue;
+#[cfg(test)]
 use std::{fs, path::PathBuf};
 
+#[cfg(test)]
 const FORMAT_VERSION: u32 = 3;
 pub(crate) const MAX_PROFILE_PLAINTEXT_BYTES: u64 = 16 * 1024 * 1024;
 // The encrypted stream adds an age header and authentication tags to the payload.
 pub(crate) const MAX_PROFILE_CIPHERTEXT_BYTES: u64 = MAX_PROFILE_PLAINTEXT_BYTES + 64 * 1024;
 pub(crate) const MAX_SCRYPT_WORK_FACTOR: u8 = 20;
+#[cfg(test)]
 const EXPORT_SCRYPT_WORK_FACTOR: u8 = 18;
 
+#[cfg(test)]
 struct BoundedSizeCounter {
     written: u64,
 }
 
+#[cfg(test)]
 impl std::io::Write for BoundedSizeCounter {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if bytes.len() as u64 > MAX_PROFILE_PLAINTEXT_BYTES.saturating_sub(self.written) {
@@ -35,6 +45,7 @@ impl std::io::Write for BoundedSizeCounter {
     }
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 struct BackupPayload<'a> {
     format: &'static str,
@@ -46,10 +57,12 @@ struct BackupPayload<'a> {
     admission_delegations: &'a [crate::networking::room::AdmissionDelegation],
 }
 
+#[cfg(test)]
 pub(crate) fn valid_passphrase(passphrase: &str) -> bool {
     passphrase.trim().chars().count() >= 12
 }
 
+#[cfg(test)]
 pub(crate) fn export(
     paths: &DataPaths,
     settings_json: &str,

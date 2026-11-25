@@ -1,6 +1,8 @@
+#[cfg(test)]
+use crate::{app, ui};
 use crate::{
-    app, build_info, desktop_integration, media, portable_update, profile_import, profile_keys,
-    profile_settings, storage, ui,
+    build_info, desktop_integration, media, portable_update, profile_import, profile_keys,
+    profile_settings, storage,
 };
 use campfire_application::profile::{Language, Preferences};
 use std::path::Path;
@@ -51,17 +53,15 @@ fn launch() -> anyhow::Result<()> {
         .and_then(std::ffi::OsStr::to_str)
     {
         Some("--iced-profile") => run_iced_profile(paths),
-        Some("--iced-main") => run_iced_main(paths),
-        _ => run_interface(paths),
+        _ => run_iced_main(paths),
     }
 }
 
+#[cfg(test)]
 pub(crate) fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
     let _instance_lock = paths.lock_instance()?;
     let loaded_settings = load_profile(&paths.settings)?;
     let window_preferences = ui::window_preferences::WindowPreferences::load(&paths.settings)?;
-    #[cfg(not(test))]
-    portable_update::remove_installer(&paths.root);
     let options = eframe::NativeOptions {
         persist_window: false,
         persistence_path: Some(paths.settings.join("interface.ron")),
@@ -82,7 +82,6 @@ pub(crate) fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
             .with_min_inner_size([1000.0, 650.0]),
         ..Default::default()
     };
-    #[cfg(test)]
     let options = eframe::NativeOptions {
         event_loop_builder: Some(Box::new(configure_test_event_loop)),
         ..options
@@ -104,6 +103,7 @@ pub(crate) fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
     .map_err(|error| anyhow::anyhow!("Не удалось открыть окно: {error}"))
 }
 
+#[cfg(test)]
 pub(crate) fn desktop_services(
     paths: &storage::DataPaths,
     creation: &eframe::CreationContext<'_>,
@@ -197,6 +197,8 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
 
     let _profile_lock = paths.lock_instance()?;
     let mut loaded = load_profile(&paths.settings)?;
+    #[cfg(not(test))]
+    portable_update::remove_installer(&paths.root);
     crate::localization::select(&loaded.value.interface_language);
     loaded
         .value
@@ -210,6 +212,7 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
             title: room.name.clone(),
         })
         .collect();
+    let history = crate::history::start(paths.chats.clone());
     let setup = MainWindowSetup {
         saved,
         notice: loaded.notice,
@@ -217,10 +220,13 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         profile_copy: profile_copy(),
         copy_for_language: main_window_copy,
         build_information: build_info::information,
+        history_search: Box::new(crate::history::iced_search::DesktopHistorySearch::new(
+            history.clone(),
+        )),
     };
     let report_exporter = build_info::ReportExport::new(paths.settings.clone());
     let workspace =
-        crate::networking::room_workspace::DesktopRoomWorkspace::new(paths, loaded.value)?;
+        crate::networking::room_workspace::DesktopRoomWorkspace::new(paths, loaded.value, history)?;
     campfire_presentation::run_main_window(
         workspace,
         report_exporter,
@@ -295,6 +301,97 @@ fn main_window_copy(language: Language) -> campfire_presentation::MainWindowCopy
             },
         },
         room_error: room_workspace_error,
+        chat_actions: chat_actions_copy(),
+        contacts: contacts_copy(),
+        history_search: history_search_copy(),
+    }
+}
+
+fn chat_actions_copy() -> campfire_presentation::ChatActionsCopy {
+    use crate::localization::tr;
+    use campfire_application::chat::room_actions::ChatActionError;
+
+    campfire_presentation::ChatActionsCopy {
+        reply: tr!(reply),
+        edit: tr!(edit_message),
+        delete: tr!(delete_message),
+        delete_notice: tr!(a_deletion_marker_will_replace_the_message_this_action),
+        pin: tr!(pin_for_myself),
+        unpin: tr!(remove_my_pin),
+        pinned: tr!(pinned_messages),
+        save: tr!(save),
+        cancel: tr!(cancel),
+        close: tr!(close),
+        no_pins: tr!(no_messages_yet),
+        error: |error| match error {
+            ChatActionError::Queue(_) => tr!(the_send_queue_is_unavailable_you_can_retry).into(),
+            ChatActionError::NotConnected => tr!(join_a_room_first).into(),
+            ChatActionError::Unavailable => {
+                tr!(message_was_deleted_or_is_missing_from_local_history).into()
+            }
+            ChatActionError::InvalidChange => tr!(iced_chat_change_invalid).into(),
+            ChatActionError::Persist => tr!(iced_chat_change_failed).into(),
+        },
+    }
+}
+
+fn contacts_copy() -> campfire_presentation::ContactsCopy {
+    use crate::localization::tr;
+    campfire_presentation::ContactsCopy {
+        friends: tr!(friends),
+        close: tr!(close),
+        no_friends: tr!(no_friends_yet),
+        direct_messages: tr!(direct_messages),
+        choose_friend: tr!(iced_choose_contact),
+        loading: tr!(reading_saved_history),
+        no_messages: tr!(no_messages_yet),
+        draft: tr!(direct_message),
+        send: tr!(send),
+        sending: tr!(sending),
+        you: tr!(you_2),
+        online: tr!(online),
+        offline: tr!(offline),
+        awaiting_delivery: tr!(awaiting_delivery),
+        retry: tr!(retry),
+        message_too_long: tr!(message_too_long),
+        queue_unavailable: tr!(the_send_queue_is_unavailable_you_can_retry),
+        history_failed: tr!(could_not_read_message_history),
+        send_failed: tr!(message_failed_to_send_check_your_connection),
+        older: tr!(older),
+        newer: tr!(newer),
+    }
+}
+
+fn history_search_copy() -> campfire_presentation::HistorySearchCopy {
+    use crate::localization::tr;
+    campfire_presentation::HistorySearchCopy {
+        room: tr!(search_room_history),
+        all_rooms: tr!(search_all_rooms),
+        close: tr!(close),
+        query: tr!(message_text_or_file_name),
+        submit: tr!(refresh),
+        filters: tr!(filters),
+        author: tr!(author_name_or_id),
+        from: tr!(from),
+        to: tr!(to),
+        all_messages: tr!(all_messages),
+        with_files: tr!(with_files),
+        without_files: tr!(without_files),
+        hint: tr!(enter_search_terms_or_set_filters_to_search_messages),
+        loading: tr!(reading_saved_history),
+        no_results: tr!(no_results_found),
+        newer: tr!(newer),
+        older: tr!(older),
+        saved_room: tr!(saved_room),
+        back: tr!(back_to_results),
+        context: tr!(show_context),
+        message: tr!(message_3),
+        invalid_date: tr!(enter_a_date_in_yyyy_mm_dd_format),
+        invalid_range: tr!(the_start_date_must_be_on_or_before_the),
+        start_failed: tr!(could_not_start_search),
+        interrupted: tr!(search_interrupted),
+        results: |total, page| tr!(results_page, total, page),
+        skipped: |lines, files| tr!(corrupt_lines_skipped_files_unavailable, lines, files),
     }
 }
 
@@ -312,6 +409,7 @@ fn room_workspace_error(error: &campfire_application::room::RoomError) -> String
         RoomError::NotConnected => tr!(join_a_room_first).into(),
         RoomError::EmptyMessage => tr!(message).into(),
         RoomError::MessageTooLong => tr!(message_too_long_shorten_it_or_send_it_as).into(),
+        RoomError::ReplyUnavailable => tr!(could_not_select_the_original_message).into(),
         RoomError::AccessRevoked => tr!(the_room_owner_revoked_access_for_this_key).into(),
         RoomError::Disconnected => tr!(room_disconnected).into(),
         RoomError::Voice(message) => message.clone(),

@@ -105,6 +105,7 @@ impl VoiceSender {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_presence(&self, presence: &mut super::Presence) {
         presence.set_voice_route(self.route.current());
     }

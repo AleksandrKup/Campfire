@@ -282,8 +282,10 @@ impl std::fmt::Display for RevokedAccess {
 impl std::error::Error for RevokedAccess {}
 
 mod profile_backup;
+#[cfg(test)]
+pub(crate) use profile_backup::export_profile_access;
 pub(super) use profile_backup::merge_profile_access;
-pub(crate) use profile_backup::{export_profile_access, validate_profile_access};
+pub(crate) use profile_backup::validate_profile_access;
 
 #[cfg(test)]
 mod tests;

@@ -1,5 +1,7 @@
 use super::{AccessDecision, StoredAccess};
-use anyhow::{Context, Result, ensure};
+#[cfg(test)]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 use std::{collections::BTreeMap, path::Path};
 
 pub(crate) fn validate_profile_access(decisions: &[AccessDecision]) -> Result<()> {
@@ -44,6 +46,7 @@ fn read_access_file(path: &Path, room: &str) -> Result<Vec<AccessDecision>> {
     );
     Ok(stored.decisions)
 }
+#[cfg(test)]
 pub(crate) fn export_profile_access(settings: &Path) -> Result<Vec<AccessDecision>> {
     let directory = settings.join("RoomAdmission");
     let entries = match std::fs::read_dir(&directory) {

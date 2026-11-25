@@ -11,7 +11,8 @@ pub use window_activation::{WindowActivation, WindowActivationEvent};
 
 mod main_window;
 pub use main_window::{
-    MainWindowCopy, MainWindowSetup, RoomEntryCopy, SavedRoom, SettingsCopy, run_main_window,
+    ChatActionsCopy, ContactsCopy, HistorySearchCopy, MainWindowCopy, MainWindowSetup,
+    RoomEntryCopy, SavedRoom, SettingsCopy, run_main_window,
 };
 
 mod room_voice;

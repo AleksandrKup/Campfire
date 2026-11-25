@@ -127,6 +127,7 @@ pub(super) fn reset_voice_channels(channels: &mut HashMap<String, PlaybackChanne
         }
     }
 }
+#[cfg(test)]
 pub(super) fn set_notification_gains(
     channels: &mut HashMap<String, PlaybackChannel>,
     volume_percent: u16,
@@ -257,6 +258,10 @@ impl OutputMixer {
         }
     }
 }
+#[allow(
+    dead_code,
+    reason = "Screen audio, participant volume and notification controls await Iced wiring"
+)]
 impl Audio {
     pub fn receive_with_volume(&self, peer: String, packet: &Bytes, volume_percent: u16) {
         if self.deafened.load(Ordering::Relaxed) {
@@ -326,6 +331,7 @@ impl Audio {
             reset_voice_channels(&mut mixer);
         }
     }
+    #[cfg(test)]
     pub fn ringtone(&self, volume_percent: u16) {
         self.play_notification(
             "__ring",
@@ -333,6 +339,7 @@ impl Audio {
             volume_percent,
         );
     }
+    #[cfg(test)]
     pub fn participant_sound(
         &self,
         kind: crate::notification_sounds::ActivitySound,
@@ -344,6 +351,7 @@ impl Audio {
             volume_percent,
         );
     }
+    #[cfg(test)]
     fn play_notification(&self, channel: &str, samples: Vec<[f32; 2]>, volume_percent: u16) {
         if volume_percent == 0 {
             self.remove_peer(channel);
@@ -361,6 +369,7 @@ impl Audio {
             );
         }
     }
+    #[cfg(test)]
     pub fn notification_volume(&self, volume_percent: u16) {
         if let Ok(mut channels) = self.mixer.lock() {
             set_notification_gains(&mut channels, volume_percent);

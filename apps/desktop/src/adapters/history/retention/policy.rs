@@ -1,6 +1,6 @@
+use super::RetentionPeriod;
 use anyhow::{Result, ensure};
 use campfire_application::history::{HistoryError, RetentionSettings};
-pub(crate) use campfire_domain::chat::retention::RetentionPeriod;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,

@@ -1,6 +1,6 @@
 use crate::localization::tr;
 
-use super::{ChatSearch, Query};
+use super::{ChatSearch, Query, predicate};
 use crate::history::{
     HistoryService,
     archive::{ArchiveHit, ArchiveKey, ArchivePage, SearchMatches},
@@ -170,7 +170,7 @@ impl AllRoomsSearch {
             let matches = match matches {
                 Some(matches) => matches,
                 None => {
-                    let predicate = query.predicate(jiff::tz::TimeZone::system())?;
+                    let predicate = predicate(&query, jiff::tz::TimeZone::system())?;
                     Arc::new(
                         history
                             .find_archive_matches(
@@ -525,7 +525,7 @@ mod tests {
         };
         let history = crate::history::start(root.clone());
         let cancelled = AtomicBool::new(false);
-        let predicate = query.predicate(jiff::tz::TimeZone::system()).unwrap();
+        let predicate = predicate(&query, jiff::tz::TimeZone::system()).unwrap();
         let matches = history
             .find_archive_matches(&|message| predicate.matches(message), &cancelled, None)
             .unwrap();

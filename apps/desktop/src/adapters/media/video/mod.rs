@@ -5,13 +5,20 @@ use bytes::{BufMut, Bytes, BytesMut};
 mod codec;
 pub(crate) mod encoder_options;
 mod picture;
+#[allow(
+    dead_code,
+    reason = "Retain the frame decoder, queue and playout for the Iced video renderer"
+)]
 mod player;
 pub(crate) use picture::Picture;
 #[cfg(test)]
 mod tests;
 pub use codec::{DecodedVideoFrame, VideoDecoder, VideoEncoder};
+#[cfg(test)]
 pub use player::Player;
-pub(crate) use player::{PlayerInput, PlayerWorkers};
+pub(crate) use player::PlayerInput;
+#[cfg(test)]
+pub(crate) use player::PlayerWorkers;
 #[cfg(all(test, windows))]
 pub(crate) use tests::joined_video_room;
 pub const MAX_VIDEO_PACKET_BYTES: usize = 16 * 1024 * 1024;

@@ -1,6 +1,9 @@
+#[cfg(test)]
 use base64::{Engine, engine::general_purpose::STANDARD};
+#[cfg(test)]
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use std::{
     fs::File,
     io::{Cursor, Read},
@@ -64,6 +67,7 @@ impl ChatMedia {
         .expect("valid bundled sticker")
     }
 
+    #[cfg(test)]
     pub(crate) fn from_png(kind: MediaKind, name: &str, bytes: &[u8]) -> Option<Self> {
         if bytes.len() > MAX_IMAGE_BYTES {
             return None;
@@ -80,10 +84,12 @@ impl ChatMedia {
         Some(media)
     }
 
+    #[cfg(test)]
     pub(crate) fn kind(&self) -> MediaKind {
         self.kind
     }
 
+    #[cfg(test)]
     pub(crate) fn rgba(&self) -> Option<RgbaImage> {
         if !self.has_valid_metadata() {
             return None;
@@ -93,6 +99,7 @@ impl ChatMedia {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn decode_png(bytes: &[u8]) -> Option<RgbaImage> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
     let mut limits = Limits::default();
@@ -103,6 +110,7 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Option<RgbaImage> {
     Some(reader.decode().ok()?.into_rgba8())
 }
 
+#[cfg(test)]
 pub(crate) fn read_png(path: &Path) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     File::open(path)

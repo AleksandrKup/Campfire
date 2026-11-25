@@ -174,6 +174,7 @@ impl From<campfire_application::media_statistics::VideoDropCounts> for ViewerStr
     }
 }
 
+#[cfg(test)]
 impl ViewerStreamDrops {
     pub(crate) fn since(self, previous: Self) -> Self {
         Self {
@@ -225,6 +226,7 @@ pub struct Presence {
 }
 
 impl Presence {
+    #[cfg(test)]
     pub(crate) fn is_in_voice_channel(&self, channel: crate::voice_channels::VoiceChannel) -> bool {
         self.voice && self.voice_channel == Some(channel)
     }

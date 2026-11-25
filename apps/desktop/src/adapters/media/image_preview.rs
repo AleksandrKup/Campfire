@@ -1,4 +1,7 @@
-use crate::chat::image_previews::{MAX_ENCODED_BYTES, MAX_THUMBNAIL_BYTES};
+#[cfg(test)]
+use crate::chat::image_previews::MAX_ENCODED_BYTES;
+use crate::chat::image_previews::MAX_THUMBNAIL_BYTES;
+#[cfg(test)]
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 use sha2::{Digest, Sha256};
@@ -60,6 +63,7 @@ pub(crate) fn encode_thumbnail(image: RgbaImage) -> Option<Vec<u8>> {
     None
 }
 
+#[cfg(test)]
 pub(crate) fn decode_attachment_thumbnail(encoded: &str) -> Option<RgbaImage> {
     if encoded.len() > MAX_ENCODED_BYTES {
         return None;

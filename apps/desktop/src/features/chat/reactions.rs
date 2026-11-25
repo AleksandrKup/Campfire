@@ -15,6 +15,7 @@ pub(crate) enum ReactionEmoji {
     Fire,
 }
 
+#[cfg(test)]
 impl ReactionEmoji {
     pub(crate) const ALL: [Self; 6] = [
         Self::ThumbsUp,
@@ -121,6 +122,7 @@ impl ReactionBook {
         Ok(removed)
     }
 
+    #[cfg(test)]
     pub(crate) fn retain_messages(&mut self, retained: &HashSet<MessageKey>) {
         self.messages.retain(|key, _| retained.contains(key));
         self.active_count = self

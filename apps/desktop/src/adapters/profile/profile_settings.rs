@@ -2,6 +2,7 @@ use crate::call_layout::CallLayout;
 use crate::contacts::{Friend, Profile, normalized_display_name};
 use crate::friend_requests::FriendRequests;
 use crate::localization::tr;
+use campfire_application::chat::drafts::ChatDrafts;
 use campfire_application::profile::preferences::{
     Appearance, ChatDensity, FriendFilter, GlobalShortcuts, InterfaceScale,
     NotificationPreferences, OverlayPreferences, PanelWidths, RoomFilter, TalkShortcut,
@@ -104,7 +105,7 @@ pub(crate) struct Settings {
     pub(crate) show_members: bool,
     pub(crate) stream_volumes: HashMap<String, StreamVolume>,
     pub(crate) voice_volumes: HashMap<String, u16>,
-    pub(crate) drafts: crate::chat_drafts::ChatDrafts,
+    pub(crate) drafts: ChatDrafts,
     pub(crate) selected_text_channels: HashMap<String, crate::chat::channels::TextChannel>,
     pub(crate) selected_voice_channels: HashMap<String, crate::voice_channels::VoiceChannel>,
     pub(crate) favorite_friends: HashSet<String>,
@@ -175,7 +176,7 @@ impl Default for Settings {
             show_members: true,
             stream_volumes: HashMap::new(),
             voice_volumes: HashMap::new(),
-            drafts: crate::chat_drafts::ChatDrafts::default(),
+            drafts: ChatDrafts::default(),
             selected_text_channels: HashMap::new(),
             selected_voice_channels: HashMap::new(),
             favorite_friends: HashSet::new(),

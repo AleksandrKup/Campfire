@@ -14,6 +14,7 @@ pub(crate) struct SteamProfile {
     pub(crate) avatar: Option<ProfileAvatar>,
 }
 
+#[cfg(test)]
 pub(crate) fn nickname() -> Option<String> {
     local_profile(false).map(|profile| profile.nickname)
 }

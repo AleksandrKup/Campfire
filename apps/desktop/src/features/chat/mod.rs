@@ -4,6 +4,7 @@ pub(crate) mod direct_messages;
 mod identity;
 pub(crate) mod image_previews;
 pub(crate) mod media;
+#[cfg(test)]
 pub(crate) mod mentions;
 mod message;
 pub(crate) mod pins;

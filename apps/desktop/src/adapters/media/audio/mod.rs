@@ -28,14 +28,17 @@ pub(crate) mod workspace;
 pub(crate) use packet_sender::AudioPacketSender;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use campfire_application::voice::settings::NoiseSuppression;
 pub(crate) use campfire_application::voice::settings::{
-    CaptureEffects, InputProcessing, MAX_MICROPHONE_GAIN_PERCENT, NoiseSuppression,
+    CaptureEffects, InputProcessing, MAX_MICROPHONE_GAIN_PERCENT,
 };
 #[cfg(test)]
 use capture::MicrophonePacketizer;
 #[cfg(all(test, windows))]
 pub(crate) use capture::probe_tone_packets;
 use devices::PreparedOutput;
+#[cfg(test)]
 pub(crate) use devices::devices;
 use playback::Mixer;
 #[cfg(test)]
@@ -71,6 +74,10 @@ impl Audio {
         self.input_clipped.swap(false, Ordering::Relaxed)
     }
 
+    #[allow(
+        dead_code,
+        reason = "Iced has not connected per-participant voice statistics"
+    )]
     pub(crate) fn voice_playout_statistics(
         &self,
         now: std::time::Instant,
@@ -128,6 +135,10 @@ impl Audio {
             error_sender,
         })
     }
+    #[allow(
+        dead_code,
+        reason = "Iced has not connected live audio device selection"
+    )]
     pub fn output_device_id(&self) -> &str {
         &self.output_device_id
     }
@@ -172,9 +183,17 @@ impl Audio {
                 && (channel.gain - f32::from(volume_percent) / 100.0).abs() < 0.001
         })
     }
+    #[allow(
+        dead_code,
+        reason = "Iced has not connected live audio device selection"
+    )]
     pub fn input_device_id(&self) -> Option<&str> {
         self.input_device_id.as_deref()
     }
+    #[allow(
+        dead_code,
+        reason = "Iced has not connected live audio device selection"
+    )]
     pub fn change_output(&mut self, output_id: &str) -> Result<()> {
         if self.output_device_id == output_id {
             return Ok(());

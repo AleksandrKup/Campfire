@@ -8,7 +8,7 @@ mod source;
 #[cfg(target_os = "linux")]
 #[path = "desktop_audio/linux.rs"]
 mod source;
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) use source::DesktopScreenAudioCatalog;
 pub(crate) use source::PreparedSource;
 #[cfg(target_os = "linux")]

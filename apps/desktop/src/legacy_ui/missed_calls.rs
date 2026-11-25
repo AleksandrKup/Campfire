@@ -1,8 +1,10 @@
-use crate::localization::tr;
+use crate::call_states::CallTarget;
+#[cfg(test)]
 use crate::{
-    call_states::CallTarget,
+    localization::tr,
     ui::{controls, message_time, theme},
 };
+#[cfg(test)]
 use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -17,6 +19,7 @@ pub enum MissedReason {
     Disconnected,
 }
 
+#[cfg(test)]
 impl MissedReason {
     fn label(self) -> &'static str {
         match self {
@@ -46,12 +49,14 @@ impl MissedCalls {
         self.0.truncate(MAX_MISSED_CALLS);
     }
 
+    #[cfg(test)]
     pub fn contains(&self, target: &CallTarget, call_id: &str) -> bool {
         self.0
             .iter()
             .any(|call| &call.target == target && call.call_id.as_deref() == Some(call_id))
     }
 
+    #[cfg(test)]
     pub fn record(
         &mut self,
         target: &CallTarget,
@@ -79,6 +84,7 @@ impl MissedCalls {
         true
     }
 
+    #[cfg(test)]
     pub fn show(&self, context: &egui::Context) -> bool {
         let width = (context.content_rect().width() - 80.0).clamp(250.0, 490.0);
         let time_zone = jiff::tz::TimeZone::system();

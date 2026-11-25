@@ -4,6 +4,7 @@ pub mod activation;
 pub mod build_information;
 pub mod capture_catalog;
 pub mod chat;
+pub mod contacts;
 pub mod devices;
 pub mod history;
 pub mod media_statistics;
