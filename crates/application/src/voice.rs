@@ -1,9 +1,21 @@
+use bytes::Bytes;
 use campfire_domain::voice_channels::VoiceChannel;
 use settings::InputProcessing;
 
 pub mod settings;
 
 const SPEAKING_LEVEL: f32 = 0.025;
+
+/// Nonblocking delivery from the device callback. A busy destination drops its frame.
+pub trait AudioPacketSender: Send + 'static {
+    fn try_send_packet(&self, packet: Bytes) -> bool;
+}
+
+impl<F: Fn(Bytes) -> bool + Send + 'static> AudioPacketSender for F {
+    fn try_send_packet(&self, packet: Bytes) -> bool {
+        self(packet)
+    }
+}
 
 /// The audio device and processing port used by the call workflow.
 pub trait AudioOutput: Sized {

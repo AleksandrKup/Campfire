@@ -61,8 +61,9 @@ impl Iterator for MutationCorpus {
 }
 
 fn exercise_media(cases: usize, seed: u64) {
-    use crate::media::{video::EncodedVideoPacket, voice_codec};
+    use crate::media::video::EncodedVideoPacket;
     use bytes::Bytes;
+    use campfire_audio::voice_codec;
     let video = EncodedVideoPacket {
         session: 1,
         sequence: u64::MAX,

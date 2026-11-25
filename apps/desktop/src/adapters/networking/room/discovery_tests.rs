@@ -177,14 +177,14 @@ fn admitted_peers_recover_after_individual_and_simultaneous_restarts_without_the
         members(handle, 2);
     }
     message(&first, &second, "Оба перезапущены");
-    let packet = crate::media::voice_codec::VoiceEncoder::new()
+    let packet = campfire_audio::voice_codec::VoiceEncoder::new()
         .unwrap()
         .encode(
-            crate::media::voice_codec::VoiceHeader {
+            campfire_audio::voice_codec::VoiceHeader {
                 session: 500,
                 sequence: 0,
             },
-            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+            &[0; campfire_audio::voice_codec::FRAME_SAMPLES],
         )
         .unwrap();
     super::tests::join_fixture_voice(&[&first, &second]);
@@ -345,14 +345,14 @@ fn surviving_mesh_recovers_one_dropped_edge_without_restarting_members() {
     );
     // Voice membership survives reconnection; selecting an unchanged channel
     // emits no new roster, so retain the existing route and verify actual packets.
-    let packet = crate::media::voice_codec::VoiceEncoder::new()
+    let packet = campfire_audio::voice_codec::VoiceEncoder::new()
         .unwrap()
         .encode(
-            crate::media::voice_codec::VoiceHeader {
+            campfire_audio::voice_codec::VoiceHeader {
                 session: 501,
                 sequence: 0,
             },
-            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+            &[0; campfire_audio::voice_codec::FRAME_SAMPLES],
         )
         .unwrap();
     for (sender, receiver) in [(0, 1), (1, 0)] {
@@ -396,12 +396,12 @@ fn resume_notifications_keep_the_live_room_and_voice_route() -> anyhow::Result<(
     // Text commands follow the resume commands in the same actor queues.
     message(&host, &guest, "После уведомления возобновления");
     message(&guest, &host, "Ответ без нового приглашения");
-    let packet = crate::media::voice_codec::VoiceEncoder::new()?.encode(
-        crate::media::voice_codec::VoiceHeader {
+    let packet = campfire_audio::voice_codec::VoiceEncoder::new()?.encode(
+        campfire_audio::voice_codec::VoiceHeader {
             session: 502,
             sequence: 0,
         },
-        &[0; crate::media::voice_codec::FRAME_SAMPLES],
+        &[0; campfire_audio::voice_codec::FRAME_SAMPLES],
     )?;
     for (sender, receiver, expected) in [(&host, &guest, host_id), (&guest, &host, guest_id)] {
         sender.audio.blocking_send(packet.clone())?;
@@ -615,14 +615,14 @@ fn run_guest_recovery(
     message(&guest, &host, "Без нового приглашения и нового допуска");
     super::tests::join_fixture_voice(&[&host, &guest]);
     assert_eq!(host.audio.local_route().current(), original_voice_route);
-    let packet = crate::media::voice_codec::VoiceEncoder::new()
+    let packet = campfire_audio::voice_codec::VoiceEncoder::new()
         .unwrap()
         .encode(
-            crate::media::voice_codec::VoiceHeader {
+            campfire_audio::voice_codec::VoiceHeader {
                 session: 503,
                 sequence: 0,
             },
-            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+            &[0; campfire_audio::voice_codec::FRAME_SAMPLES],
         )
         .unwrap();
     for (sender, receiver, expected) in [(&host, &guest, host_id), (&guest, &host, guest_id)] {

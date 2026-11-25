@@ -13,17 +13,22 @@ apps/
       adapters/
         filesystem/       выбор профиля рядом с EXE
         history/          связывание журнала комнат с ключами и ссылками Iroh
-        media/            голос, захват, кодеки потоков, воспроизведение и GPU
+        media/            захват экрана, кодеки трансляций, нативное видео и GPU
         networking/       Iroh, протоколы комнат, контакты и управление передачами
         platform/         трей, активация, горячие клавиши, Steam
         portable_update/  проверка и применение переносимых обновлений
-        profile/          JSON-схема профиля, ключи, резервное копирование и импорт
+        profile/          JSON-схема профиля, ключи, снимок и восстановление
       features/           модели desktop-сценариев и форматы, ещё связанные с адаптерами
-      fixtures/           отдельные desktop-сценарии для постоянного тестового EXE
+      fixtures/           сценарии для постоянного тестового EXE, включая audio/
       support/            диагностика, локализация, время и сведения о сборке
 crates/
-  domain/                 правила звонков и чата, сообщения, реакции и отметки прочтения
-  application/            порты сценариев, настройки профиля и сетки звонка
+  domain/                 правила звонков, голосовые маршруты, сообщения и реакции
+  application/            порты и сценарии доставки сообщений и очистки, настройки
+  audio/                  адаптеры CPAL, обработка микрофона, Opus и микшер
+    src/devices.rs        выбор, открытие и перечисление устройств
+    src/voice_wire.rs     заголовки голосовых кадров CFO1 и пакетов CFVC
+    src/voice_buffer.rs   буфер, компенсация задержек и статистика голоса
+    src/playback.rs       микшер голоса, звука трансляций и уведомлений
   infrastructure/         переносимые пути, атомарный JSON, история переписки,
                           файловые адаптеры ОС и нативные события возобновления
     src/history/          JSON для личной переписки, JSONL для комнат
@@ -31,6 +36,7 @@ crates/
     src/attachments/      исходящие снимки, запись с докачкой, локальная проверка
     src/storage_usage/    инвентаризация и проверенное удаление локальных копий
     src/profile_avatar.rs  переносимый формат и кодек аватара
+    src/profile_backup.rs  формат, шифрование и чтение резервной копии
     src/attachment_preview.rs  проверка и кодек предпросмотра вложения
     src/notifications/    публикация уведомлений Windows и Linux
     src/reports.rs        запись отчётов в диагностику профиля
@@ -73,7 +79,8 @@ Presentation. `apps/desktop/src/bootstrap.rs` связывает эти част
 
 Команды Iced для чата и голосовых каналов входят через `application::room`.
 `crates/presentation/src/main_window/navigation.rs` отображает управление голосом,
-`adapters/networking/room_workspace.rs` обрабатывает команды в фоне, а
-`adapters/media/audio/workspace.rs` владеет захватом и воспроизведением.
+`adapters/networking/room_workspace.rs` обрабатывает команды в фоне.
+`adapters/networking/room_workspace/voice.rs` связывает подписку Iroh
+и настройки комнаты с потоками `campfire-audio`.
 `support/build_info.rs` читает встроенный манифест и передаёт ресурсы адаптеру
 `crates/infrastructure/src/reports.rs` для экспорта.

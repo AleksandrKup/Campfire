@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+bytes.workspace = true
 campfire-domain.workspace = true
 serde.workspace = true
 zeroize.workspace = true

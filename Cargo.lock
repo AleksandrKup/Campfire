@@ -601,23 +601,21 @@ dependencies = [
 name = "campfire"
 version = "0.1.12"
 dependencies = [
- "age",
  "anyhow",
  "ashpd",
  "base64 0.22.1",
  "bytes",
  "campfire-application",
+ "campfire-audio",
  "campfire-domain",
  "campfire-infrastructure",
  "campfire-presentation",
- "cpal",
  "futures-util",
  "global-hotkey",
  "igd-next",
  "image",
  "iroh",
  "iroh-base",
- "jiff",
  "moq-mux",
  "moq-net",
  "moq-video",
@@ -625,7 +623,6 @@ dependencies = [
  "n0-watcher",
  "netdev",
  "noq-udp",
- "opus-codec",
  "pulldown-cmark",
  "rand 0.9.5",
  "raw-window-handle",
@@ -637,7 +634,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "socket2",
- "sonora",
  "tokio",
  "toml 1.2.1+spec-1.1.0",
  "tracing",
@@ -656,9 +652,27 @@ dependencies = [
 name = "campfire-application"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "campfire-domain",
  "serde",
  "zeroize",
+]
+
+[[package]]
+name = "campfire-audio"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "campfire-application",
+ "campfire-domain",
+ "cpal",
+ "opus-codec",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sonora",
+ "tokio",
 ]
 
 [[package]]
@@ -672,6 +686,7 @@ dependencies = [
 name = "campfire-infrastructure"
 version = "0.1.0"
 dependencies = [
+ "age",
  "anyhow",
  "base64 0.22.1",
  "campfire-application",
@@ -687,6 +702,7 @@ dependencies = [
  "tokio",
  "windows",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]

@@ -127,14 +127,14 @@ mod tests {
             .clone();
         room::admission_tests::members(&guest, 2);
         room::tests::join_fixture_voice(&[&host, &guest]);
-        let packet = crate::media::voice_codec::VoiceEncoder::new()
+        let packet = campfire_audio::voice_codec::VoiceEncoder::new()
             .unwrap()
             .encode(
-                crate::media::voice_codec::VoiceHeader {
+                campfire_audio::voice_codec::VoiceHeader {
                     session: 77,
                     sequence: 0,
                 },
-                &[0; crate::media::voice_codec::FRAME_SAMPLES],
+                &[0; campfire_audio::voice_codec::FRAME_SAMPLES],
             )
             .unwrap();
         guest.audio.blocking_send(packet.clone()).unwrap();

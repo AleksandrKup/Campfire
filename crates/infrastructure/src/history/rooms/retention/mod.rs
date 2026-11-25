@@ -6,6 +6,7 @@ pub use policy::JsonRetentionSettings;
 
 use super::{HistoryRecord, HistoryStorage, Reply, is_room_id};
 use anyhow::Result;
+use campfire_application::history::retention::{CleanupEvent, CleanupSummary};
 use std::{
     fs,
     sync::{
@@ -17,20 +18,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Default)]
-pub struct CleanupSummary {
-    pub removed_messages: u64,
-    pub updated_files: u64,
-    pub busy_rooms: Vec<String>,
-    pub preserved_unknown_lines: u64,
-    pub failed_files: u64,
-    pub cancelled: bool,
-}
-pub enum CleanupEvent {
-    Pruned { room_id: String },
-    Finished(CleanupSummary),
-    Failed(String),
-}
 pub struct CleanupJob {
     cancelled: Arc<AtomicBool>,
     events: mpsc::Receiver<CleanupEvent>,
@@ -59,9 +46,11 @@ impl CleanupJob {
                 );
                 let event = match result {
                     Ok(summary) => CleanupEvent::Finished(summary),
-                    Err(error) => {
-                        CleanupEvent::Failed(format!("Не удалось очистить историю: {error}"))
-                    }
+                    Err(error) => CleanupEvent::Failed(
+                        error
+                            .context("Не удалось очистить историю")
+                            .into_boxed_dyn_error(),
+                    ),
                 };
                 let _ = events.send(event);
             })?;

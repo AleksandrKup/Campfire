@@ -4,7 +4,6 @@ use crate::{
     profile_import::{self, PreparedProfile},
     profile_settings,
 };
-use age::secrecy::SecretString;
 use campfire_application::{
     profile::backup::{Error, Event, Passphrase, Preview, Request, Workspace},
     session::{QueueUnavailable, SessionId},
@@ -106,7 +105,7 @@ impl Workspace for DesktopRoomWorkspace {
                     .filter(|_| passphrase.supports_inspection())
                 {
                     spawn(complete, Error::Inspect, move || {
-                        profile_import::inspect(&path, age_passphrase(passphrase))
+                        profile_import::inspect(&path, passphrase.into_secret())
                             .map(Outcome::Inspected)
                     });
                 } else {
@@ -222,7 +221,7 @@ impl Controller {
                 let paths = self.paths.clone();
                 spawn(complete, Error::Export, move || {
                     let snapshot = snapshot?;
-                    crate::profile_backup::export(&paths, &snapshot, age_passphrase(passphrase))
+                    crate::profile_backup::export(&paths, &snapshot, passphrase.into_secret())
                         .map(Outcome::Exported)
                 });
             }
@@ -268,11 +267,6 @@ fn spawn(
     {
         let _ = failed.try_send(Err(failure));
     }
-}
-
-fn age_passphrase(passphrase: Passphrase) -> SecretString {
-    let mut value = passphrase.into_secret();
-    SecretString::from(std::mem::take(&mut *value))
 }
 
 #[cfg(test)]

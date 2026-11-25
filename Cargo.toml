@@ -3,6 +3,7 @@ members = [
     "apps/desktop",
     "crates/domain",
     "crates/application",
+    "crates/audio",
     "crates/infrastructure",
     "crates/presentation",
 ]
@@ -16,6 +17,7 @@ edition = "2024"
 campfire-domain = { path = "crates/domain" }
 campfire-infrastructure = { path = "crates/infrastructure" }
 campfire-application = { path = "crates/application" }
+campfire-audio = { path = "crates/audio" }
 campfire-presentation = { path = "crates/presentation" }
 bytes = "1"
 iced = { version = "=0.14.0", default-features = false, features = ["canvas", "image-without-codecs", "tiny-skia", "tokio", "x11", "wayland"] }

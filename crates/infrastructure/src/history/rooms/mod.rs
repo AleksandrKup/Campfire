@@ -14,7 +14,7 @@ mod timeline;
 
 pub use message_changes::SaveEvent;
 pub use reactions::LoadedReactions;
-pub use retention::{CleanupEvent, CleanupSummary, JsonRetentionSettings};
+pub use retention::JsonRetentionSettings;
 pub use search::FilesystemHistorySearch;
 pub use timeline::{Index, Row, Startup};
 

@@ -1,8 +1,6 @@
-use crate::{
-    media::voice_codec::{FRAME_SAMPLES, VoiceEncoder, VoiceHeader},
-    networking::room::RoomHandle,
-};
+use crate::networking::room::RoomHandle;
 use anyhow::{Result, ensure};
+use campfire_audio::voice_codec::{FRAME_SAMPLES, VoiceEncoder, VoiceHeader};
 use std::{
     sync::mpsc::RecvTimeoutError,
     time::{Duration, Instant},

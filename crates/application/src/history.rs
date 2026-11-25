@@ -1,6 +1,7 @@
 //! Room history ports used by the desktop and room event adapters.
 
 use campfire_domain::chat::retention::RetentionPeriod;
+use retention::CleanupEvent;
 use std::error::Error;
 
 pub mod archive;
@@ -63,17 +64,24 @@ pub trait MessageChangeJob {
     fn poll(&self) -> Option<Self::Event>;
 }
 
+/// A running cleanup task. Stopping it waits for any current archive replacement.
 pub trait CleanupJob {
-    type Event;
-
-    fn poll(&self) -> Result<Option<Self::Event>, HistoryError>;
-    fn stop_and_drain(self: Box<Self>) -> Vec<Self::Event>;
+    fn poll(&self) -> Result<Option<CleanupEvent>, HistoryError>;
+    fn stop_and_drain(self: Box<Self>) -> Vec<CleanupEvent>;
 }
 
-pub trait HistoryJobs: Send + Sync {
+pub trait CleanupHistory: Send + Sync {
+    fn clean_history(
+        &self,
+        period: RetentionPeriod,
+        rooms: Option<Vec<String>>,
+        excluded_room: Option<String>,
+    ) -> Result<Box<dyn CleanupJob>, HistoryError>;
+}
+
+pub trait HistoryJobs: CleanupHistory {
     type Change;
     type SaveEvent;
-    type CleanupEvent;
 
     fn save_message_change(
         &self,
@@ -81,11 +89,4 @@ pub trait HistoryJobs: Send + Sync {
         author: String,
         change: Self::Change,
     ) -> Result<Box<dyn MessageChangeJob<Event = Self::SaveEvent>>, HistoryError>;
-
-    fn clean_history(
-        &self,
-        period: RetentionPeriod,
-        rooms: Option<Vec<String>>,
-        excluded_room: Option<String>,
-    ) -> Result<Box<dyn CleanupJob<Event = Self::CleanupEvent>>, HistoryError>;
 }

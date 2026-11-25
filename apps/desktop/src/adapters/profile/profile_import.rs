@@ -1,39 +1,17 @@
-use age::secrecy::SecretString;
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
-use serde_json::value::RawValue;
-use std::{fs, io::Read, path::Path};
-use zeroize::{Zeroize, Zeroizing};
-
-use crate::profile_backup::{
-    MAX_PROFILE_CIPHERTEXT_BYTES, MAX_PROFILE_PLAINTEXT_BYTES, MAX_SCRYPT_WORK_FACTOR,
+use campfire_infrastructure::profile_backup::{
+    self as backup, DecodedProfile, MAX_PROFILE_PLAINTEXT_BYTES,
 };
+use std::{fs, path::Path};
+use zeroize::Zeroizing;
+
+use crate::networking::room::{AccessDecision, AdmissionDelegation};
 use crate::profile_keys::{self, Identity};
 pub(crate) const SCHEDULED_PROFILE: &str = "profile-import.scheduled.json";
 // Older versions could already have written part of the profile under this name.
 pub(crate) const PENDING_PROFILE: &str = "profile-import.pending.json";
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Payload<'a> {
-    format: &'a str,
-    version: u32,
-    #[serde(borrow)]
-    settings: &'a RawValue,
-    room_key: [u8; 32],
-    contacts_key: [u8; 32],
-    #[serde(default)]
-    access_decisions: Vec<crate::networking::room::AccessDecision>,
-    #[serde(default)]
-    admission_delegations: Vec<crate::networking::room::AdmissionDelegation>,
-}
-
-impl Drop for Payload<'_> {
-    fn drop(&mut self) {
-        self.room_key.zeroize();
-        self.contacts_key.zeroize();
-    }
-}
+type Payload<'a> = DecodedProfile<'a, AccessDecision, AdmissionDelegation>;
 
 pub(crate) struct PreparedProfile {
     payload: Zeroizing<String>,
@@ -63,76 +41,15 @@ impl PreparedProfile {
 }
 
 fn decode(payload: &str) -> Result<Payload<'_>> {
-    ensure!(
-        payload.len() as u64 <= MAX_PROFILE_PLAINTEXT_BYTES,
-        "Профиль слишком большой"
-    );
-    let decoded: Payload<'_> =
-        serde_json::from_str(payload).context("Повреждено содержимое профиля")?;
-    ensure!(
-        decoded.format == "campfire-profile",
-        "Это не резервная копия Campfire"
-    );
-    ensure!(
-        matches!(decoded.version, 1..=3),
-        "Неподдерживаемая версия резервной копии. Обновите Campfire"
-    );
-    ensure!(
-        decoded.version != 1 || decoded.access_decisions.is_empty(),
-        "Решения доступа требуют новую версию резервной копии"
-    );
-    ensure!(
-        decoded.version == 3 || decoded.admission_delegations.is_empty(),
-        "Старый формат профиля не содержит полномочий организаторов"
-    );
+    let decoded: Payload<'_> = backup::decode(payload)?;
     crate::networking::room::validate_profile_access(&decoded.access_decisions)?;
     crate::networking::room::validate_profile_delegations(&decoded.admission_delegations)?;
     Ok(decoded)
 }
 
 /// Decrypt and authenticate the entire stream before exposing a preview.
-pub(crate) fn inspect(path: &Path, password: SecretString) -> Result<PreparedProfile> {
-    let ciphertext = read_bounded(
-        fs::File::open(path).context("Не удалось открыть копию")?,
-        MAX_PROFILE_CIPHERTEXT_BYTES,
-    )?;
-    let decryptor =
-        age::Decryptor::new(&ciphertext[..]).context("Не удалось прочитать зашифрованную копию")?;
-    ensure!(
-        decryptor.is_scrypt(),
-        "Для этой копии требуется пароль Campfire"
-    );
-    let mut identity = age::scrypt::Identity::new(password);
-    identity.set_max_work_factor(MAX_SCRYPT_WORK_FACTOR);
-    let reader = match decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)) {
-        Ok(reader) => reader,
-        Err(age::DecryptError::ExcessiveWork { required, .. }) => {
-            anyhow::bail!(
-                "Сложность шифрования этой копии превышает поддерживаемый предел ({required} вместо максимум {MAX_SCRYPT_WORK_FACTOR}). Пароль не проверялся; профиль не изменён"
-            );
-        }
-        Err(error) => return Err(error).context("Неверный пароль или повреждённая копия"),
-    };
-    let mut plaintext = read_bounded(reader, MAX_PROFILE_PLAINTEXT_BYTES)
-        .context("Не удалось проверить целостность копии")?;
-    let text = match String::from_utf8(std::mem::take(&mut *plaintext)) {
-        Ok(text) => Zeroizing::new(text),
-        Err(error) => {
-            error.into_bytes().zeroize();
-            anyhow::bail!("Неверный формат профиля");
-        }
-    };
-    PreparedProfile::validate(text)
-}
-
-fn read_bounded(reader: impl Read, maximum_bytes: u64) -> Result<Zeroizing<Vec<u8>>> {
-    let mut bytes = Zeroizing::new(Vec::new());
-    reader.take(maximum_bytes + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= maximum_bytes,
-        "Профиль слишком большой"
-    );
-    Ok(bytes)
+pub(crate) fn inspect(path: &Path, password: Zeroizing<String>) -> Result<PreparedProfile> {
+    PreparedProfile::validate(backup::read_authenticated(path, password)?)
 }
 
 /// The running session keeps its old identity until it exits. A complete journal
@@ -325,7 +242,7 @@ mod tests {
         fs::write(paths.files.join("attachment.bin"), b"keep-file")?;
         fs::write(paths.settings.join("identity.key"), [11; 32])?;
         fs::write(paths.settings.join("contacts.key"), [13; 32])?;
-        let password = || SecretString::from("synthetic-import-password".to_owned());
+        let password = || Zeroizing::new("synthetic-import-password".to_owned());
         let backup = crate::profile_backup::export(
             &paths,
             r#"{"name":"Восстановленный профиль","voice_volumes":{"friend":170}}"#,
@@ -337,7 +254,7 @@ mod tests {
             paths.settings.join("settings.json"),
             br#"{"name":"current"}"#,
         )?;
-        assert!(inspect(&backup, SecretString::from("incorrect-password".to_owned())).is_err());
+        assert!(inspect(&backup, Zeroizing::new("incorrect-password".to_owned())).is_err());
         let mut damaged = fs::read(&backup)?;
         *damaged.last_mut().unwrap() ^= 1;
         let damaged_path = paths.root.join("damaged.age");

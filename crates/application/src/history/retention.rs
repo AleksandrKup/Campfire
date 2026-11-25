@@ -1,6 +1,10 @@
 //! Settings and progress for background pruning of local room history.
 
+use super::HistoryError;
 use crate::session::QueueUnavailable;
+
+mod workflow;
+pub use workflow::{ActiveRoom, Controller, Output};
 
 pub use campfire_domain::chat::retention::RetentionPeriod;
 
@@ -51,4 +55,21 @@ pub enum Event {
 /// Submit an operation to the workspace that owns the history and its indexes.
 pub trait Workspace {
     fn submit_retention(&mut self, request: Request) -> Result<(), QueueUnavailable>;
+}
+
+/// Worker results carry the room IDs that the schedule must retry.
+#[derive(Default)]
+pub struct CleanupSummary {
+    pub removed_messages: u64,
+    pub updated_files: u64,
+    pub busy_rooms: Vec<String>,
+    pub preserved_unknown_lines: u64,
+    pub failed_files: u64,
+    pub cancelled: bool,
+}
+
+pub enum CleanupEvent {
+    Pruned { room_id: String },
+    Finished(CleanupSummary),
+    Failed(HistoryError),
 }

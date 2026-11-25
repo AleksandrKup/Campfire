@@ -36,6 +36,51 @@ fn next_direct(service: &Service) -> Result<DirectEvent> {
     }
 }
 
+#[tokio::test]
+async fn direct_delivery_requires_the_matching_receipt_and_a_durable_confirmation() -> Result<()> {
+    use std::{cell::Cell, future::ready};
+
+    let message = compose_message("Синтетическое подтверждение")?;
+    for (receipt, fail_confirmation, expected, expected_writes) in [
+        (Some("another-id"), false, Delivery::Pending, 1),
+        (Some(message.id.as_str()), true, Delivery::Pending, 2),
+        (Some(message.id.as_str()), false, Delivery::Delivered, 2),
+    ] {
+        let writes = Cell::new(0);
+        let entry = deliver(
+            message.clone(),
+            |entry| {
+                let write = writes.get() + 1;
+                writes.set(write);
+                let result = match write {
+                    1 => {
+                        assert_eq!(entry.delivery, Delivery::Pending);
+                        Ok(entry)
+                    }
+                    _ => {
+                        assert_eq!(entry.delivery, Delivery::Delivered);
+                        if fail_confirmation {
+                            Err(anyhow::anyhow!("synthetic confirmation write failure"))
+                        } else {
+                            Ok(entry)
+                        }
+                    }
+                };
+                ready(result)
+            },
+            |outgoing| {
+                assert_eq!(writes.get(), 1);
+                assert_eq!(outgoing, message);
+                ready(receipt.map(str::to_owned))
+            },
+        )
+        .await?;
+        assert_eq!(entry.delivery, expected);
+        assert_eq!(writes.get(), expected_writes);
+    }
+    Ok(())
+}
+
 #[test]
 fn offline_direct_text_stays_pending_and_confirms_on_retry_with_the_same_id() -> Result<()> {
     let root = fixture_root()?;

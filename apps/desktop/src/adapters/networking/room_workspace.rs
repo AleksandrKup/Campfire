@@ -12,7 +12,6 @@ use crate::{
     },
     history::{HistoryService, Index},
     localization::tr,
-    media::audio::workspace::WorkspaceVoice,
     profile_settings::{self, SavedRoom, Settings},
     storage::DataPaths,
 };
@@ -22,7 +21,7 @@ use campfire_application::{
     chat::room_files::{FileError, FileRequest},
     chat::room_reactions::{ReactionError, ReactionRequest, ReactionSummary},
     contacts as contact_workspace,
-    history::RetentionSettings,
+    history::{RetentionSettings, retention::Controller as RetentionController},
     profile::{Avatar, SaveError},
     room::{
         RoomError, RoomEvent, RoomInfo, RoomMessage, RoomRequest, RoomWorkspace, TextChannel,
@@ -43,6 +42,8 @@ mod profile_backup;
 mod profile_preferences;
 mod reactions;
 mod retention;
+mod voice;
+use voice::WorkspaceVoice;
 mod voice_preferences;
 use campfire_infrastructure::attachments::LocalAttachments;
 pub(crate) use network_settings::read as read_network_preferences;
@@ -55,7 +56,7 @@ use std::{
         mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 pub(crate) use voice_preferences::read as read_voice_preferences;
 
@@ -130,7 +131,11 @@ impl DesktopRoomWorkspace {
             .name("campfire-room-workspace".into())
             .spawn(move || {
                 crate::localization::select(&settings.interface_language);
-                let retention = retention::Controller::load(retention_settings);
+                let retention = RetentionController::load(
+                    retention_settings,
+                    Instant::now(),
+                    retention::emit(&output),
+                );
                 let active_vpn_adapter = settings
                     .bypass_vpn
                     .then(|| {
@@ -277,7 +282,7 @@ struct Controller {
     active_vpn_adapter: Option<String>,
     notification_audio: Option<notifications::Playing>,
     last_ringtone: Option<std::time::Instant>,
-    retention: retention::Controller,
+    retention: RetentionController,
     contacts: ContactsConnection,
     contact_address: Option<iroh::EndpointAddr>,
     contact_profile_pending: bool,

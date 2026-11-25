@@ -286,14 +286,14 @@ fn real_quic_organizer_admits_a_new_key_after_creator_stops_and_preserves_chat_a
         );
     }
     room::tests::join_fixture_voice(&[&organizer, &neighbor, &guest]);
-    let packet = crate::media::voice_codec::VoiceEncoder::new()
+    let packet = campfire_audio::voice_codec::VoiceEncoder::new()
         .unwrap()
         .encode(
-            crate::media::voice_codec::VoiceHeader {
+            campfire_audio::voice_codec::VoiceHeader {
                 session: 903,
                 sequence: 0,
             },
-            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+            &[0; campfire_audio::voice_codec::FRAME_SAMPLES],
         )
         .unwrap();
     guest.audio.blocking_send(packet.clone()).unwrap();
@@ -307,14 +307,14 @@ fn real_quic_organizer_admits_a_new_key_after_creator_stops_and_preserves_chat_a
             packet
         );
     }
-    let reply = crate::media::voice_codec::VoiceEncoder::new()
+    let reply = campfire_audio::voice_codec::VoiceEncoder::new()
         .unwrap()
         .encode(
-            crate::media::voice_codec::VoiceHeader {
+            campfire_audio::voice_codec::VoiceHeader {
                 session: 904,
                 sequence: 0,
             },
-            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+            &[0; campfire_audio::voice_codec::FRAME_SAMPLES],
         )
         .unwrap();
     neighbor.audio.blocking_send(reply.clone()).unwrap();
@@ -555,8 +555,7 @@ fn encrypted_profile_restore_preserves_delegations_access_policy_and_windows_key
         chats: directory.join("Chats"),
         files: directory.join("Files"),
     };
-    let password =
-        || age::secrecy::SecretString::from("synthetic-delegation-backup-passphrase".to_owned());
+    let password = || zeroize::Zeroizing::new("synthetic-delegation-backup-passphrase".to_owned());
     let backup = crate::profile_backup::export(
         &paths,
         r#"{"schema_version":1,"name":"Organizer backup"}"#,

@@ -1,6 +1,6 @@
 use super::{Command, Event, Fixture, Invite, RoomHandle};
-use crate::media::voice_codec::{FRAME_SAMPLES, VoiceEncoder, VoiceHeader};
 use anyhow::{Result, ensure};
+use campfire_audio::voice_codec::{FRAME_SAMPLES, VoiceEncoder, VoiceHeader};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{

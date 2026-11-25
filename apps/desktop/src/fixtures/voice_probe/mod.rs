@@ -1,9 +1,7 @@
 //! Explicitly opted-in voice transport + process-only playback loopback checks.
-use crate::{
-    media::audio,
-    networking::{mode::EndpointMode, room},
-};
+use crate::networking::{mode::EndpointMode, room};
 use anyhow::{Context, Result, ensure};
+use campfire_audio::Audio;
 use std::{
     collections::{HashSet, VecDeque},
     sync::{
@@ -243,7 +241,7 @@ fn run_peer() -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    let output = audio::Audio::open(data["output_device"].as_str().unwrap_or(""))?;
+    let output = Audio::open(data["output_device"].as_str().unwrap_or(""))?;
     let loopback = OutputCapture::start()?;
     let name = format!("CF probe {run} {role}");
     let peer_name = format!(
@@ -281,12 +279,12 @@ fn run_peer() -> Result<()> {
         }
     };
     let peer_connected_at = Instant::now();
-    let packets = audio::probe_tone_packets();
+    let packets = campfire_audio::test_support::probe_tone_packets();
     let mut session = if role == "initiator" {
         Some(
             packets
                 .first()
-                .and_then(|packet| crate::media::voice_codec::VoiceHeader::parse(packet))
+                .and_then(|packet| campfire_audio::voice_codec::VoiceHeader::parse(packet))
                 .context("The initiator generated no voice packets")?
                 .session,
         )
@@ -307,7 +305,7 @@ fn run_peer() -> Result<()> {
             let mut maximum_queue_wait = Duration::ZERO;
             for (sequence, packet) in packets.into_iter().enumerate() {
                 std::thread::sleep(
-                    (started + crate::media::voice_codec::FRAME_DURATION * sequence as u32)
+                    (started + campfire_audio::voice_codec::FRAME_DURATION * sequence as u32)
                         .saturating_duration_since(Instant::now()),
                 );
                 let queued_at = Instant::now();
@@ -342,7 +340,7 @@ fn run_peer() -> Result<()> {
             if from != peer {
                 continue;
             }
-            let header = crate::media::voice_codec::VoiceHeader::parse(&bytes)
+            let header = campfire_audio::voice_codec::VoiceHeader::parse(&bytes)
                 .context("Expected an Opus frame")?;
             if session.is_some_and(|session| session != header.session) {
                 continue;

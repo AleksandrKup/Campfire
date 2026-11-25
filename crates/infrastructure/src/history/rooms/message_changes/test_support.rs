@@ -433,11 +433,13 @@ pub fn future_revision_records_survive_edit_attempts_and_retention_cleanup(fixtu
     loop {
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         match job.poll().unwrap() {
-            Some(super::super::retention::CleanupEvent::Finished(summary)) => {
+            Some(campfire_application::history::retention::CleanupEvent::Finished(summary)) => {
                 assert_eq!(summary.removed_messages, 1);
                 break;
             }
-            Some(super::super::retention::CleanupEvent::Failed(error)) => panic!("{error}"),
+            Some(campfire_application::history::retention::CleanupEvent::Failed(error)) => {
+                panic!("{error}")
+            }
             _ => std::thread::sleep(std::time::Duration::from_millis(5)),
         }
     }

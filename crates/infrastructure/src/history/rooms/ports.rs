@@ -2,13 +2,13 @@ use super::{
     HistoryRecord, HistoryStorage, Reply,
     message_changes::{MessageChangeJob, SaveEvent},
     reactions::LoadedReactions,
-    retention::{CleanupEvent, CleanupJob},
+    retention::CleanupJob,
     timeline::{Row, Startup},
 };
 use anyhow::Error;
 use campfire_application::history::{
-    CleanupJob as Cleanup, HistoryError, HistoryJobs, MessageChangeJob as Edit, ReactionHistory,
-    RoomHistory,
+    CleanupHistory, CleanupJob as Cleanup, HistoryError, HistoryJobs, MessageChangeJob as Edit,
+    ReactionHistory, RoomHistory, retention::CleanupEvent,
 };
 use campfire_domain::chat::{
     ChatMessage, identity::MessageKey, reactions::ReactionChange, retention::RetentionPeriod,
@@ -87,7 +87,6 @@ impl<R: Reply> ReactionHistory for HistoryStorage<R> {
 impl<R: Reply> HistoryJobs for HistoryStorage<R> {
     type Change = MessageChange;
     type SaveEvent = SaveEvent<R>;
-    type CleanupEvent = CleanupEvent;
 
     fn save_message_change(
         &self,
@@ -100,13 +99,15 @@ impl<R: Reply> HistoryJobs for HistoryStorage<R> {
                 .map_err(Error::into_boxed_dyn_error)?,
         ))
     }
+}
 
+impl<R: Reply> CleanupHistory for HistoryStorage<R> {
     fn clean_history(
         &self,
         period: RetentionPeriod,
         rooms: Option<Vec<String>>,
         excluded_room: Option<String>,
-    ) -> Result<Box<dyn Cleanup<Event = CleanupEvent>>, HistoryError> {
+    ) -> Result<Box<dyn Cleanup>, HistoryError> {
         Ok(Box::new(
             CleanupJob::start_excluding(self.clone(), period, rooms, excluded_room)
                 .map_err(Error::into_boxed_dyn_error)?,
@@ -123,8 +124,6 @@ impl<R: Reply> Edit for MessageChangeJob<R> {
 }
 
 impl Cleanup for CleanupJob {
-    type Event = CleanupEvent;
-
     fn poll(&self) -> Result<Option<CleanupEvent>, HistoryError> {
         self.poll().map_err(Error::into_boxed_dyn_error)
     }

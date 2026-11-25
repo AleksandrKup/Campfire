@@ -175,14 +175,14 @@ fn real_quic_revocation_disconnects_the_key_rejects_its_old_permit_and_allows_a_
     room::admission_tests::members(&guest, 3);
     room::admission_tests::members(&neighbor, 3);
     room::tests::join_fixture_voice(&[&host, &guest, &neighbor]);
-    let packet = crate::media::voice_codec::VoiceEncoder::new()
+    let packet = campfire_audio::voice_codec::VoiceEncoder::new()
         .unwrap()
         .encode(
-            crate::media::voice_codec::VoiceHeader {
+            campfire_audio::voice_codec::VoiceHeader {
                 session: 901,
                 sequence: 0,
             },
-            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+            &[0; campfire_audio::voice_codec::FRAME_SAMPLES],
         )
         .unwrap();
     guest.audio.blocking_send(packet.clone()).unwrap();
@@ -463,8 +463,7 @@ fn encrypted_profile_backup_keeps_signed_access_decisions_when_imported() {
     };
     let settings =
         serde_json::json!({"schema_version":1,"name":"Synthetic access backup"}).to_string();
-    let password =
-        || age::secrecy::SecretString::from("synthetic-access-backup-passphrase".to_owned());
+    let password = || zeroize::Zeroizing::new("synthetic-access-backup-passphrase".to_owned());
     let backup = crate::profile_backup::export(&paths, &settings, password()).unwrap();
     let prepared = crate::profile_import::inspect(&backup, password()).unwrap();
     let target = directory.join("restored-profile");

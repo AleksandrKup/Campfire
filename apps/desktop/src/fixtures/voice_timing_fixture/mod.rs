@@ -1,7 +1,7 @@
 //! Opt-in voice metadata for the isolated Windows playback probe.
-use crate::media::voice_codec::VoiceHeader;
 #[cfg(windows)]
 use crate::storage::DataPaths;
+use campfire_audio::voice_codec::VoiceHeader;
 #[cfg(windows)]
 use std::path::PathBuf;
 use std::{
@@ -61,6 +61,7 @@ pub(crate) fn start(paths: &DataPaths, started: Instant) -> io::Result<Option<Re
                 .then(transport::TransportTrace::default),
         })
         .map_err(|_| io::Error::other("Voice timing was already initialized"))?;
+    campfire_audio::test_support::set_voice_trace(record);
     Ok(Some(Recording(directory.join("voice-packet-timing.csv"))))
 }
 

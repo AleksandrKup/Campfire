@@ -24,7 +24,7 @@ pub(super) fn join_fixture_voice(handles: &[&RoomHandle]) {
     }
     let epochs: std::collections::HashSet<_> = handles
         .iter()
-        .map(|handle| handle.audio.local_route().current().epoch)
+        .map(|handle| handle.audio.local_route().current().epoch().unwrap().get())
         .collect();
     for handle in handles {
         event_matching(
@@ -151,10 +151,8 @@ fn real_quic_delivers_one_message_with_all_files_and_downloads_each_snapshot() {
 
 #[test]
 fn outgoing_media_continues_while_chat_history_write_and_room_events_are_blocked() {
-    use crate::media::{
-        video::EncodedVideoPacket,
-        voice_codec::{FRAME_SAMPLES, VoiceEncoder, VoiceHeader},
-    };
+    use crate::media::video::EncodedVideoPacket;
+    use campfire_audio::voice_codec::{FRAME_SAMPLES, VoiceEncoder, VoiceHeader};
     use std::time::Instant;
 
     let root = crate::storage::test_fixture_root().join(format!("slow-chat-{}", random_id()));
@@ -855,14 +853,14 @@ fn local_network_room_requires_admission_and_delivers_chat_and_voice_by_ip() {
         &guest,
         |event| matches!(event, Event::Message(message) if message.text == "Прямое соединение" && message.author == host_id),
     );
-    let packet = crate::media::voice_codec::VoiceEncoder::new()
+    let packet = campfire_audio::voice_codec::VoiceEncoder::new()
         .unwrap()
         .encode(
-            crate::media::voice_codec::VoiceHeader {
+            campfire_audio::voice_codec::VoiceHeader {
                 session: 100,
                 sequence: 0,
             },
-            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+            &[0; campfire_audio::voice_codec::FRAME_SAMPLES],
         )
         .unwrap();
     join_fixture_voice(&[&host, &guest]);

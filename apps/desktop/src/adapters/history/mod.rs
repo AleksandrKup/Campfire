@@ -30,7 +30,7 @@ use campfire_domain::chat::reactions::ReactionChange;
 use campfire_infrastructure::history::rooms::{self, LoadedReactions, Row};
 use std::{path::PathBuf, sync::Arc};
 
-pub(crate) use rooms::{CleanupEvent, CleanupSummary, Index};
+pub(crate) use rooms::Index;
 pub(crate) type HistoryStorage = rooms::HistoryStorage<ReplyReference>;
 type HistoryRecord = rooms::HistoryRecord<ReplyReference>;
 pub(crate) type Startup = rooms::Startup<ReplyReference>;
@@ -44,7 +44,7 @@ pub(crate) trait DesktopHistory:
         Row = Row,
         Timeline = Startup,
     > + ReactionHistory<Key = MessageKey, Change = ReactionChange, Reactions = LoadedReactions>
-    + HistoryJobs<Change = MessageChange, SaveEvent = SaveEvent, CleanupEvent = CleanupEvent>
+    + HistoryJobs<Change = MessageChange, SaveEvent = SaveEvent>
 {
 }
 

@@ -1,5 +1,6 @@
-use crate::media::{audio::ScreenAudioInput, video::PlayerInput};
+use crate::media::video::PlayerInput;
 use bytes::Bytes;
+use campfire_audio::ScreenAudioInput;
 use iroh::endpoint::Connection;
 use std::{
     collections::HashMap,

@@ -10,15 +10,13 @@ ui-fixture = []
 
 [dependencies]
 campfire-application.workspace = true
+campfire-audio.workspace = true
 campfire-domain.workspace = true
 campfire-infrastructure.workspace = true
 campfire-presentation.workspace = true
-age = { version = "0.12.1", default-features = false }
 anyhow = "1"
 base64 = "0.22"
 bytes.workspace = true
-cpal = "0.18.2"
-jiff.workspace = true
 image.workspace = true
 igd-next = { version = "=0.18.0", default-features = false, features = ["aio_tokio"] }
 netdev = { version = "=0.47.0", features = ["gateway"] }
@@ -30,15 +28,13 @@ pulldown-cmark = { version = "0.13", default-features = false }
 rfd = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde.workspace = true
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = "1"
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs", "net"] }
 moq-video = { version = "=0.1.23", default-features = false, features = ["capture", "openh264"] }
 moq-net = "=0.3.23"
 moq-mux = "=0.10.24"
-opus-codec = "0.2.0"
-sonora = "0.3"
-zeroize = "1"
+zeroize.workspace = true
 raw-window-handle.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -63,6 +59,7 @@ sha2.workspace = true
 toml = "1.2"
 
 [dev-dependencies]
+campfire-audio = { workspace = true, features = ["test-support"] }
 campfire-infrastructure = { workspace = true, features = ["test-support"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }

@@ -10,15 +10,17 @@ test-support = []
 [dependencies]
 campfire-application.workspace = true
 campfire-domain.workspace = true
+age = { version = "0.12.1", default-features = false }
 anyhow = "1"
 base64 = "0.22"
 image.workspace = true
 jiff.workspace = true
 rand = "0.9"
 serde.workspace = true
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sha2.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
+zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle.workspace = true

@@ -1,5 +1,5 @@
 use super::*;
-use crate::media::voice_codec::{FRAME_SAMPLES, VoiceEncoder};
+use campfire_audio::voice_codec::{FRAME_SAMPLES, VoiceEncoder};
 
 fn packet() -> Bytes {
     VoiceEncoder::new()
@@ -15,9 +15,56 @@ fn packet() -> Bytes {
 }
 
 fn remote_route() -> VoiceRoute {
-    VoiceRoute {
-        channel: Some(VoiceChannel::General),
-        epoch: 11,
+    route(VoiceChannel::General, 11)
+}
+
+fn route(channel: VoiceChannel, epoch: u64) -> VoiceRoute {
+    VoiceRoute::Joined {
+        channel,
+        epoch: NonZeroU64::new(epoch).unwrap(),
+    }
+}
+
+#[test]
+fn presence_retains_its_legacy_voice_fields_and_normalizes_detached_routes() {
+    use super::super::Presence;
+    use serde_json::{Value, json};
+
+    let mut presence: Presence = serde_json::from_value(json!({
+        "voice": true,
+        "voice_channel": "games",
+        "voice_epoch": 17,
+        "speaking": true
+    }))
+    .unwrap();
+    let joined = route(VoiceChannel::Games, 17);
+    assert_eq!(presence.voice_route(), joined);
+    presence.set_voice_route(joined);
+    let encoded = serde_json::to_value(presence).unwrap();
+    assert_eq!(encoded["voice"], true);
+    assert_eq!(encoded["voice_channel"], "games");
+    assert_eq!(encoded["voice_epoch"], 17);
+    assert_eq!(encoded["speaking"], true);
+
+    for (voice, channel, epoch) in [
+        (false, Some("games"), 17),
+        (true, None, 17),
+        (true, Some("games"), 0),
+    ] {
+        let mut presence: Presence = serde_json::from_value(json!({
+            "voice": voice,
+            "voice_channel": channel,
+            "voice_epoch": epoch,
+            "speaking": true
+        }))
+        .unwrap();
+        assert_eq!(presence.voice_route(), VoiceRoute::Detached);
+        presence.set_voice_route(presence.voice_route());
+        let encoded = serde_json::to_value(presence).unwrap();
+        assert_eq!(encoded["voice"], false);
+        assert_eq!(encoded["voice_channel"], Value::Null);
+        assert_eq!(encoded["voice_epoch"], 0);
+        assert_eq!(encoded["speaking"], false);
     }
 }
 
@@ -197,7 +244,7 @@ fn a_microphone_sender_keeps_its_capture_epoch_after_a_channel_move() {
     );
     sender.select_channel(None);
     sender.select_channel(Some(VoiceChannel::General));
-    assert_ne!(sender.local_route().current().epoch, original.epoch);
+    assert_ne!(sender.local_route().current().epoch(), original.epoch());
 }
 
 #[test]
@@ -268,10 +315,7 @@ fn replacing_or_stopping_a_connection_invalidates_already_received_frames() {
 #[test]
 fn voice_envelopes_reject_legacy_frames_unknown_channels_and_wrong_routes() {
     let source = remote_route();
-    let local = VoiceRoute {
-        channel: Some(VoiceChannel::General),
-        epoch: 22,
-    };
+    let local = route(VoiceChannel::General, 22);
     let gate = PeerVoiceGate::new(source);
     let payload = packet();
     let queued = QueuedVoice {
@@ -279,7 +323,11 @@ fn voice_envelopes_reject_legacy_frames_unknown_channels_and_wrong_routes() {
         packet: payload.clone(),
     };
     let bytes = encode(&queued, local).unwrap();
-    assert!(ReceivedVoice::parse("peer", bytes.clone(), &gate, local).is_some());
+    assert_eq!(&bytes[..6], b"CFVC\x01\x00");
+    assert_eq!(&bytes[6..14], &11_u64.to_be_bytes());
+    assert_eq!(&bytes[14..HEADER_BYTES], &22_u64.to_be_bytes());
+    let received = ReceivedVoice::parse("peer", bytes.clone(), &gate, local).unwrap();
+    assert_eq!(received.packet.as_ptr(), bytes[HEADER_BYTES..].as_ptr());
     assert!(ReceivedVoice::parse("peer", payload, &gate, local).is_none());
     for length in 0..HEADER_BYTES + 21 {
         assert!(ReceivedVoice::parse("peer", bytes.slice(..length), &gate, local).is_none());
@@ -289,19 +337,21 @@ fn voice_envelopes_reject_legacy_frames_unknown_channels_and_wrong_routes() {
         changed[index] = replacement;
         assert!(ReceivedVoice::parse("peer", changed.into(), &gate, local).is_none());
     }
+    for epoch in [6..14, 14..22] {
+        let mut changed = bytes.to_vec();
+        changed[epoch].fill(0);
+        assert!(ReceivedVoice::parse("peer", changed.into(), &gate, local).is_none());
+    }
     assert!(
         ReceivedVoice::parse(
             "peer",
             bytes.clone(),
             &gate,
-            VoiceRoute { epoch: 23, ..local }
+            route(VoiceChannel::General, 23)
         )
         .is_none()
     );
-    let other = VoiceRoute {
-        channel: Some(VoiceChannel::Games),
-        epoch: 22,
-    };
+    let other = route(VoiceChannel::Games, 22);
     assert!(ReceivedVoice::parse("peer", bytes, &gate, other).is_none());
     assert!(encode(&queued, other).is_none());
 }

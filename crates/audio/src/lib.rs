@@ -1,0 +1,300 @@
+//! Audio infrastructure for native devices, capture processing and playback.
+
+use anyhow::Result;
+use bytes::Bytes;
+use campfire_application::voice::{
+    AudioOutput, InputActivity,
+    settings::{CaptureEffects, InputProcessing, MAX_MICROPHONE_GAIN_PERCENT, VoiceActivation},
+};
+use cpal::{Stream, traits::StreamTrait};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
+    },
+};
+
+mod capture;
+mod capture_processing;
+mod devices;
+mod echo;
+mod limiter;
+pub mod microphone_check;
+mod playback;
+mod screen_audio;
+pub mod sounds;
+mod voice_activation;
+pub mod voice_buffer;
+pub mod voice_codec;
+mod voice_inbox;
+mod voice_output;
+mod voice_resampler;
+pub mod voice_wire;
+
+pub use campfire_application::voice::AudioPacketSender;
+use devices::PreparedOutput;
+pub use devices::devices;
+use playback::Mixer;
+pub use screen_audio::ScreenAudioInput;
+
+#[cfg(feature = "test-support")]
+mod audio_tests;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
+    pub use super::audio_tests::*;
+    #[cfg(windows)]
+    pub use super::capture::probe_tone_packets;
+    pub use super::capture_processing::test_support as capture_processing;
+    pub use super::limiter::test_support as limiter;
+    pub use super::sounds::test_support as sounds;
+    pub use super::voice_activation::test_support as voice_activation;
+    pub use super::voice_inbox::test_support as voice_inbox;
+    pub use super::voice_output::test_support as voice_output;
+    pub use super::voice_resampler::test_support as voice_resampler;
+
+    pub fn set_voice_trace(callback: super::VoiceTrace) {
+        let _ = super::VOICE_TRACE.set(callback);
+    }
+
+    pub fn is_input_muted(audio: &super::Audio) -> bool {
+        audio.muted.load(super::Ordering::Relaxed)
+    }
+}
+
+#[cfg(feature = "test-support")]
+type VoiceTrace = fn(voice_wire::VoiceHeader, &'static str);
+#[cfg(feature = "test-support")]
+static VOICE_TRACE: std::sync::OnceLock<VoiceTrace> = std::sync::OnceLock::new();
+
+#[cfg(feature = "test-support")]
+fn trace_voice(header: voice_wire::VoiceHeader, stage: &'static str) {
+    if let Some(trace) = VOICE_TRACE.get() {
+        trace(header, stage);
+    }
+}
+
+pub struct Audio {
+    voice_volumes: Arc<Mutex<HashMap<String, u16>>>,
+    input: Option<Stream>,
+    input_device_id: Option<String>,
+    output: PreparedOutput,
+    output_device_id: String,
+    mixer: Mixer,
+    voice_inbox: voice_inbox::VoiceInbox,
+    echo_reference: Arc<echo::EchoReference>,
+    muted: Arc<AtomicBool>,
+    deafened: Arc<AtomicBool>,
+    level: Arc<AtomicU32>,
+    input_gain: Arc<AtomicU32>,
+    capture_effects: Arc<AtomicU8>,
+    voice_activation: Arc<AtomicU32>,
+    transmitting: Arc<AtomicBool>,
+    input_clipped: Arc<AtomicBool>,
+    errors: std::sync::mpsc::Receiver<String>,
+    error_sender: std::sync::mpsc::Sender<String>,
+}
+impl Audio {
+    pub fn input_level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+
+    pub fn take_input_clip(&self) -> bool {
+        self.input_clipped.swap(false, Ordering::Relaxed)
+    }
+
+    pub fn voice_playout_statistics(
+        &self,
+        now: std::time::Instant,
+    ) -> Option<HashMap<String, voice_buffer::VoicePlayoutStatistics>> {
+        let voices = self.mixer.try_lock().ok()?;
+        Some(
+            voices
+                .iter()
+                .filter_map(|(peer, channel)| {
+                    let statistics = channel.voice_playback.as_ref()?.buffer.statistics(now)?;
+                    Some((peer.clone(), statistics))
+                })
+                .collect(),
+        )
+    }
+
+    pub fn open(output_id: &str) -> Result<Self> {
+        let mixer: Mixer = Arc::new(Mutex::new(HashMap::new()));
+        let voice_inbox = voice_inbox::VoiceInbox::default();
+        let muted = Arc::new(AtomicBool::new(true));
+        let deafened = Arc::new(AtomicBool::new(false));
+        let level = Arc::new(AtomicU32::new(0));
+        let echo_reference = Arc::new(echo::EchoReference::default());
+        let (error_sender, errors) = std::sync::mpsc::channel();
+        let output = PreparedOutput::prepare(
+            output_id,
+            mixer.clone(),
+            voice_inbox.clone(),
+            deafened.clone(),
+            echo_reference.clone(),
+            &error_sender,
+        )?;
+        output.start()?;
+        Ok(Self {
+            voice_volumes: Arc::default(),
+            input: None,
+            input_device_id: None,
+            output,
+            output_device_id: output_id.to_owned(),
+            mixer,
+            voice_inbox,
+            echo_reference,
+            muted,
+            deafened,
+            level,
+            input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            capture_effects: Arc::new(AtomicU8::new(CaptureEffects::default().encode())),
+            voice_activation: Arc::new(AtomicU32::new(VoiceActivation::default().encode())),
+            transmitting: Arc::new(AtomicBool::new(false)),
+            input_clipped: Arc::new(AtomicBool::new(false)),
+            errors,
+            error_sender,
+        })
+    }
+    pub fn output_device_id(&self) -> &str {
+        &self.output_device_id
+    }
+
+    /// Prepare the room's playback callback without taking ownership of its subscription.
+    pub fn voice_sink(
+        &self,
+        volumes: &HashMap<String, u16>,
+    ) -> impl Fn(String, Bytes) + Send + Sync + 'static {
+        *self
+            .voice_volumes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = volumes.clone();
+        let inbox = self.voice_inbox.clone();
+        let deafened = self.deafened.clone();
+        let volumes = self.voice_volumes.clone();
+        move |peer, packet| {
+            if deafened.load(Ordering::Relaxed) {
+                return;
+            }
+            // Keep a volume change ordered with its pending-inbox reset.
+            let volumes = volumes.lock().unwrap_or_else(|error| error.into_inner());
+            let volume = volumes.get(&peer).copied().unwrap_or(100);
+            inbox.receive(peer, &packet, volume);
+        }
+    }
+
+    pub fn input_device_id(&self) -> Option<&str> {
+        self.input_device_id.as_deref()
+    }
+    pub fn change_output(&mut self, output_id: &str) -> Result<()> {
+        if self.output_device_id == output_id {
+            return Ok(());
+        }
+        let replacement = PreparedOutput::prepare(
+            output_id,
+            self.mixer.clone(),
+            self.voice_inbox.clone(),
+            self.deafened.clone(),
+            self.echo_reference.clone(),
+            &self.error_sender,
+        )?;
+        self.output.pause();
+        self.echo_reference.clear();
+        if let Err(error) = replacement.start() {
+            if let Err(rollback) = self.output.start() {
+                return Err(error.context(format!(
+                    "Не удалось восстановить прежнее устройство: {rollback}"
+                )));
+            }
+            return Err(error);
+        }
+        self.output = replacement;
+        self.output_device_id = output_id.to_owned();
+        Ok(())
+    }
+    pub fn microphone(
+        &mut self,
+        sender: impl AudioPacketSender,
+        input_id: &str,
+        enabled: bool,
+    ) -> Result<()> {
+        if !enabled {
+            self.input.take();
+            self.input_device_id = None;
+            self.level.store(0, Ordering::Relaxed);
+            self.transmitting.store(false, Ordering::Relaxed);
+            self.input_clipped.store(false, Ordering::Relaxed);
+            return Ok(());
+        }
+        let was_muted = self.muted.swap(true, Ordering::Relaxed);
+        let result = (|| -> Result<()> {
+            let stream = self.prepare_microphone(sender, input_id)?;
+            stream.play()?;
+            self.input = Some(stream);
+            self.input_device_id = Some(input_id.to_owned());
+            self.level.store(0, Ordering::Relaxed);
+            self.transmitting.store(false, Ordering::Relaxed);
+            self.input_clipped.store(false, Ordering::Relaxed);
+            Ok(())
+        })();
+        self.muted.store(was_muted, Ordering::Relaxed);
+        result
+    }
+    pub fn microphone_gain(&self, percent: u16) {
+        self.input_gain.store(
+            (f32::from(percent.min(MAX_MICROPHONE_GAIN_PERCENT)) / 100.0).to_bits(),
+            Ordering::Relaxed,
+        );
+    }
+    pub fn set_echo_cancellation(&self, enabled: bool) {
+        self.echo_reference.set_enabled(enabled);
+    }
+    pub fn set_capture_effects(&self, effects: CaptureEffects) {
+        self.capture_effects
+            .store(effects.encode(), Ordering::Relaxed);
+    }
+    pub fn set_voice_activation(&self, preferences: VoiceActivation) {
+        self.voice_activation
+            .store(preferences.encode(), Ordering::Relaxed);
+    }
+}
+
+impl AudioOutput for Audio {
+    type OpenError = anyhow::Error;
+    type StreamError = String;
+
+    fn open(device: &str) -> Result<Self, Self::OpenError> {
+        Audio::open(device)
+    }
+
+    fn allow_transmission(&self, allowed: bool) {
+        self.muted.store(!allowed, Ordering::Relaxed);
+    }
+
+    fn set_deafened(&self, deafened: bool) {
+        self.deafened.store(deafened, Ordering::Relaxed);
+    }
+
+    fn configure_capture(&self, processing: InputProcessing) {
+        self.microphone_gain(processing.gain_percent);
+        self.set_echo_cancellation(processing.echo_cancellation);
+        self.set_capture_effects(processing.effects);
+        self.set_voice_activation(processing.activation);
+    }
+
+    fn input_activity(&self) -> InputActivity {
+        InputActivity {
+            clipped: self.take_input_clip(),
+            transmitting_level: self
+                .transmitting
+                .load(Ordering::Relaxed)
+                .then(|| self.input_level()),
+        }
+    }
+
+    fn take_error(&self) -> Option<Self::StreamError> {
+        self.errors.try_recv().ok()
+    }
+}

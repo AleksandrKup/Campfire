@@ -2,7 +2,6 @@ use super::{Controller, DesktopRoomWorkspace, Intent, Settings};
 use crate::{
     chat::{ChatMessage, mentions},
     localization::tr,
-    media::audio::Audio,
     profile_settings::persist_preferences,
 };
 use campfire_application::{
@@ -10,6 +9,7 @@ use campfire_application::{
     room::RoomEvent,
     session::QueueUnavailable,
 };
+use campfire_audio::Audio;
 use std::time::{Duration, Instant};
 
 impl Workspace for DesktopRoomWorkspace {

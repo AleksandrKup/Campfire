@@ -1,39 +1,20 @@
-use crate::{media::voice_codec::VoiceHeader, voice_channels::VoiceChannel};
 use bytes::Bytes;
+use campfire_audio::voice_wire::{
+    ROUTED_VOICE_HEADER_BYTES as HEADER_BYTES, VoiceHeader, encode_route, parse_route,
+};
+use campfire_domain::voice_channels::{VoiceChannel, VoicePacketRoute, VoiceRoute};
 use iroh::{PublicKey, endpoint::Connection};
 #[cfg(test)]
 use std::time::{Duration, Instant};
 use std::{
     collections::HashMap,
+    num::NonZeroU64,
     sync::{Arc, Mutex, mpsc as standard_channel},
 };
 use tokio::sync::{mpsc, watch};
 
-const MAGIC: &[u8; 4] = b"CFVC";
-const HEADER_BYTES: usize = 22;
 #[cfg(test)]
 const MAX_DISCARDED_PER_POLL: usize = 128;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct VoiceRoute {
-    pub(super) channel: Option<VoiceChannel>,
-    pub(super) epoch: u64,
-}
-
-impl VoiceRoute {
-    fn joined(channel: VoiceChannel) -> Self {
-        let epoch = loop {
-            let candidate = rand::random();
-            if candidate != 0 {
-                break candidate;
-            }
-        };
-        Self {
-            channel: Some(channel),
-            epoch,
-        }
-    }
-}
 
 #[derive(Clone)]
 pub(super) struct LocalVoiceRoute(watch::Sender<VoiceRoute>);
@@ -52,12 +33,19 @@ impl LocalVoiceRoute {
     }
 
     fn select(&self, channel: Option<VoiceChannel>) {
-        if self.current().channel == channel {
+        if self.current().channel() == channel {
             return;
         }
-        let replacement = channel.map_or_else(VoiceRoute::default, VoiceRoute::joined);
+        let replacement = channel.map_or(VoiceRoute::Detached, |channel| {
+            let epoch = loop {
+                if let Some(epoch) = NonZeroU64::new(rand::random()) {
+                    break epoch;
+                }
+            };
+            VoiceRoute::Joined { channel, epoch }
+        });
         self.0.send_if_modified(|route| {
-            if route.channel == channel {
+            if route.channel() == channel {
                 return false;
             }
             *route = replacement;
@@ -108,7 +96,7 @@ impl VoiceSender {
     #[cfg(test)]
     pub fn blocking_send(&self, packet: Bytes) -> Result<(), mpsc::error::SendError<Bytes>> {
         let route = self.route.current();
-        if route.channel.is_none() {
+        if route.channel().is_none() {
             return Err(mpsc::error::SendError(packet));
         }
         self.queue
@@ -129,7 +117,7 @@ impl CaptureVoiceSender {
     pub(crate) fn try_send_packet(&self, packet: Bytes) -> bool {
         #[cfg(test)]
         let header = VoiceHeader::parse(&packet);
-        if self.captured.channel.is_none() || self.captured != self.route.current() {
+        if self.captured.channel().is_none() || self.captured != self.route.current() {
             #[cfg(test)]
             if let Some(header) = header {
                 crate::voice_timing_fixture::record(header, "route_rejected");
@@ -153,44 +141,17 @@ impl CaptureVoiceSender {
     }
 }
 
-impl crate::media::audio::AudioPacketSender for CaptureVoiceSender {
+impl campfire_application::voice::AudioPacketSender for CaptureVoiceSender {
     fn try_send_packet(&self, packet: Bytes) -> bool {
         CaptureVoiceSender::try_send_packet(self, packet)
     }
 }
 
-fn channel_tag(channel: VoiceChannel) -> u8 {
-    match channel {
-        VoiceChannel::General => 0,
-        VoiceChannel::Games => 1,
-        VoiceChannel::Chill => 2,
-    }
-}
-
-fn channel_from_tag(tag: u8) -> Option<VoiceChannel> {
-    match tag {
-        0 => Some(VoiceChannel::General),
-        1 => Some(VoiceChannel::Games),
-        2 => Some(VoiceChannel::Chill),
-        _ => None,
-    }
-}
-
 pub(super) fn encode(packet: &QueuedVoice, destination: VoiceRoute) -> Option<Bytes> {
-    let channel = packet.route.channel?;
-    if destination.channel != Some(channel)
-        || packet.route.epoch == 0
-        || destination.epoch == 0
-        || VoiceHeader::parse(&packet.packet).is_none()
-    {
-        return None;
-    }
+    let route = VoicePacketRoute::between(packet.route, destination)?;
+    VoiceHeader::parse(&packet.packet)?;
     let mut bytes = Vec::with_capacity(HEADER_BYTES + packet.packet.len());
-    bytes.extend_from_slice(MAGIC);
-    bytes.push(1);
-    bytes.push(channel_tag(channel));
-    bytes.extend_from_slice(&packet.route.epoch.to_be_bytes());
-    bytes.extend_from_slice(&destination.epoch.to_be_bytes());
+    bytes.extend_from_slice(&encode_route(route));
     bytes.extend_from_slice(&packet.packet);
     Some(bytes.into())
 }
@@ -290,7 +251,7 @@ impl VoiceEgress {
             crate::voice_timing_fixture::record(header, "dequeued");
         }
         if packet.route != voice_route.current()
-            || packet.route.channel.is_none()
+            || packet.route.channel().is_none()
             || admission.access.is_revoked(own_id)
         {
             return;
@@ -358,9 +319,7 @@ impl Drop for PeerVoiceGates {
 
 pub(super) struct ReceivedVoice {
     peer: String,
-    channel: VoiceChannel,
-    source_epoch: u64,
-    destination_epoch: u64,
+    route: VoicePacketRoute,
     packet: Bytes,
     gate: PeerVoiceGate,
 }
@@ -372,24 +331,20 @@ impl ReceivedVoice {
         gate: &PeerVoiceGate,
         local: VoiceRoute,
     ) -> Option<Self> {
-        if bytes.len() <= HEADER_BYTES || !bytes.starts_with(MAGIC) || bytes[4] != 1 {
-            return None;
-        }
+        let route = parse_route(&bytes)?;
         let received = Self {
             peer: peer.into(),
-            channel: channel_from_tag(bytes[5])?,
-            source_epoch: u64::from_be_bytes(bytes[6..14].try_into().ok()?),
-            destination_epoch: u64::from_be_bytes(bytes[14..22].try_into().ok()?),
+            route,
             packet: bytes.slice(HEADER_BYTES..),
             gate: gate.clone(),
         };
-        let accepted =
-            received.accepted_by(local) && VoiceHeader::parse(&received.packet).is_some();
-        #[cfg(test)]
-        if accepted && let Some(header) = VoiceHeader::parse(&received.packet) {
-            crate::voice_timing_fixture::record(header, "network");
+        if !received.accepted_by(local) {
+            return None;
         }
-        accepted.then_some(received)
+        let _header = VoiceHeader::parse(&received.packet)?;
+        #[cfg(test)]
+        crate::voice_timing_fixture::record(_header, "network");
+        Some(received)
     }
 
     fn accepted_by(&self, local: VoiceRoute) -> bool {
@@ -402,13 +357,7 @@ impl ReceivedVoice {
     }
 
     fn matches_routes(&self, local: VoiceRoute, peer: &PeerVoiceState) -> bool {
-        peer.active
-            && local.channel == Some(self.channel)
-            && peer.route.channel == Some(self.channel)
-            && self.source_epoch != 0
-            && self.source_epoch == peer.route.epoch
-            && self.destination_epoch != 0
-            && self.destination_epoch == local.epoch
+        peer.active && self.route.matches(peer.route, local)
     }
 }
 

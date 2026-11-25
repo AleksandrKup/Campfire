@@ -4,7 +4,7 @@ use crate::{
     profile_presence::ProfilePresence,
 };
 use anyhow::{Context, Result};
-use campfire_application::chat::direct_messages::History;
+use campfire_application::chat::direct_messages::{History, deliver};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -74,29 +74,23 @@ async fn deliver_text(
     presence: ProfilePresence,
 ) -> Result<Entry> {
     let contact = friend.address.id;
-    let (pending, _) = persist(history.clone(), contact, message, Delivery::Pending).await?;
-    if pending.delivery == Delivery::Delivered {
-        return Ok(pending);
-    }
-    let reply = protocol::exchange_contact_message_with_profile(
-        endpoint,
-        friend,
-        protocol::ContactMessage::DirectText(pending.message.clone()),
-        None,
-        presence,
-    )
-    .await;
-    if !reply.is_ok_and(|reply| reply.direct_receipt.as_deref() == Some(&pending.message.id)) {
-        return Ok(pending);
-    }
-    Ok(persist(
-        history,
-        contact,
-        pending.message.clone(),
-        Delivery::Delivered,
+    deliver(
+        message,
+        |entry| persist(history.clone(), contact, entry),
+        |message| async move {
+            protocol::exchange_contact_message_with_profile(
+                endpoint,
+                friend,
+                protocol::ContactMessage::DirectText(message),
+                None,
+                presence,
+            )
+            .await
+            .ok()
+            .and_then(|reply| reply.direct_receipt)
+        },
     )
     .await
-    .map_or(pending, |(delivered, _)| delivered))
 }
 
 pub(super) async fn receive_text(
@@ -128,16 +122,10 @@ pub(super) async fn receive_text(
 #[cfg(test)]
 mod tests;
 
-async fn persist(
-    history: Arc<dyn History>,
-    contact: EndpointId,
-    message: Message,
-    delivery: Delivery,
-) -> Result<(Entry, bool)> {
-    tokio::task::spawn_blocking(move || {
-        history.record(contact.as_bytes(), Entry { message, delivery })
-    })
-    .await
-    .context("Не удалось сохранить личную переписку")?
-    .map_err(anyhow::Error::from_boxed)
+async fn persist(history: Arc<dyn History>, contact: EndpointId, entry: Entry) -> Result<Entry> {
+    tokio::task::spawn_blocking(move || history.record(contact.as_bytes(), entry))
+        .await
+        .context("Не удалось сохранить личную переписку")?
+        .map(|(entry, _)| entry)
+        .map_err(anyhow::Error::from_boxed)
 }

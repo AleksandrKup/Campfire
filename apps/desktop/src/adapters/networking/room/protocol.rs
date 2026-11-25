@@ -3,6 +3,7 @@ use crate::call_states::CallSignal;
 use crate::chat::ChatMessage;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use campfire_domain::voice_channels::VoiceRoute;
 use campfire_infrastructure::profile_avatar::{AvatarDigest, ProfileAvatar};
 use iroh::{
     EndpointAddr,
@@ -148,7 +149,7 @@ pub(crate) struct ViewerStreamSample {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct VoiceLinkSample {
     pub speaker: iroh::EndpointId,
-    pub playout: crate::media::voice_buffer::VoicePlayoutStatistics,
+    pub playout: campfire_audio::voice_buffer::VoicePlayoutStatistics,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtt_ms: Option<u32>,
 }
@@ -211,21 +212,14 @@ pub struct Presence {
 }
 
 impl Presence {
-    pub(super) fn voice_route(&self) -> super::voice::VoiceRoute {
-        if self.voice && self.voice_channel.is_some() && self.voice_epoch != 0 {
-            super::voice::VoiceRoute {
-                channel: self.voice_channel,
-                epoch: self.voice_epoch,
-            }
-        } else {
-            Default::default()
-        }
+    pub(super) fn voice_route(&self) -> VoiceRoute {
+        VoiceRoute::from_presence(self.voice, self.voice_channel, self.voice_epoch)
     }
 
-    pub(super) fn set_voice_route(&mut self, route: super::voice::VoiceRoute) {
-        self.voice = route.channel.is_some();
-        self.voice_channel = route.channel;
-        self.voice_epoch = route.epoch;
+    pub(super) fn set_voice_route(&mut self, route: VoiceRoute) {
+        self.voice_channel = route.channel();
+        self.voice = self.voice_channel.is_some();
+        self.voice_epoch = route.epoch().map_or(0, std::num::NonZeroU64::get);
         if !self.voice {
             self.speaking = false;
         }

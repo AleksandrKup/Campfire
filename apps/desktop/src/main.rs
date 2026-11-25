@@ -58,22 +58,8 @@ mod portable_update;
 #[cfg(test)]
 #[path = "fixtures/process_resources/mod.rs"]
 mod process_resources;
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Reuse the backup adapter when portable profile settings move to Iced"
-    )
-)]
 #[path = "adapters/profile/profile_backup.rs"]
 mod profile_backup;
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "The startup restore path shares this adapter with the pending Iced import form"
-    )
-)]
 #[path = "adapters/profile/profile_import.rs"]
 mod profile_import;
 #[path = "adapters/profile/profile_keys/mod.rs"]

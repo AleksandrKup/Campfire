@@ -1232,7 +1232,7 @@ pub(super) async fn run_room_service(
                                 }
                             } else if let Some(received) = voice::ReceivedVoice::parse(&audio_id, packet.clone(), &peer_gate, receiver_route.current()) {
                                 audio_sender.send(received);
-                            } else if crate::media::audio::ScreenAudioInput::is_packet(&packet) {
+                            } else if campfire_audio::ScreenAudioInput::is_packet(&packet) {
                                 incoming_screen_audio.deliver_audio(&audio_id, packet);
                             }
                         }

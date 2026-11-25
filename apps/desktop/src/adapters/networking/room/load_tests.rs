@@ -105,14 +105,14 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
         std::thread::sleep(Duration::from_millis(20));
     }
     crate::load_profile::record_phase(crate::load_profile::Phase::ChatReady);
-    let packet = crate::media::voice_codec::VoiceEncoder::new()
+    let packet = campfire_audio::voice_codec::VoiceEncoder::new()
         .unwrap()
         .encode(
-            crate::media::voice_codec::VoiceHeader {
+            campfire_audio::voice_codec::VoiceHeader {
                 session: 42,
                 sequence: 0,
             },
-            &[0; crate::media::voice_codec::FRAME_SAMPLES],
+            &[0; campfire_audio::voice_codec::FRAME_SAMPLES],
         )
         .unwrap();
     super::tests::join_fixture_voice(&handles.iter().collect::<Vec<_>>());
@@ -128,14 +128,14 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
     // voice path without opening microphones or assuming lossless datagrams.
     let voice_packets: Vec<_> = (0..peer_count)
         .map(|index| {
-            crate::media::voice_codec::VoiceEncoder::new()
+            campfire_audio::voice_codec::VoiceEncoder::new()
                 .unwrap()
                 .encode(
-                    crate::media::voice_codec::VoiceHeader {
+                    campfire_audio::voice_codec::VoiceHeader {
                         session: 1000 + index as u64,
                         sequence: 0,
                     },
-                    &[0; crate::media::voice_codec::FRAME_SAMPLES],
+                    &[0; campfire_audio::voice_codec::FRAME_SAMPLES],
                 )
                 .unwrap()
         })

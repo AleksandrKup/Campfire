@@ -28,8 +28,9 @@
   Domain хранит правила без GUI, внешних клиентов и системных API.
   Application объявляет порты. Presentation получает зависимости от
   `apps/desktop/src/bootstrap.rs`. Infrastructure реализует порты Application
-  и не зависит от Presentation. Адаптеры со связями с Iroh и медиапайплайном
-  пока находятся в `apps/desktop/src/adapters`.
+  и не зависит от Presentation. `campfire-audio` владеет устройствами,
+  обработкой и воспроизведением звука. Адаптеры Iroh и нативного видео
+  находятся в `apps/desktop/src/adapters`.
 - Размещать новый код по функциональным областям. Выделять crate там, где
   граница компиляции нужна реальным сценариям. Не вводить глобальный DI,
   Event Bus или общий мьютекс состояния.
