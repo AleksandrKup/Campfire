@@ -545,7 +545,7 @@ pub struct Campfire {
     attachment_picker: attachment_picker::AttachmentPicker,
     profile_card: Option<crate::ui::profile_card::ProfileCard>,
     avatar_editor: profile_avatar::AvatarEditor,
-    friend_avatars: profile_avatar::AvatarCache,
+    friend_avatars: profile_avatar::FriendAvatars,
     room_dialog: bool,
     room_entry: RoomEntry,
     invalid_room_invite: bool,
@@ -596,6 +596,10 @@ impl Campfire {
         let history_storage = crate::history::HistoryStorage::new(paths.chats.clone());
         let history_retention = history_retention::HistoryRetentionState::load(&paths.settings);
         let mut settings = loaded_settings.value;
+        let friend_avatars = profile_avatar::FriendAvatars::open(
+            &paths.settings,
+            settings.friends.iter().map(|friend| friend.address.id),
+        );
         let notice_browser = crate::third_party_notices::NoticeBrowser::load(&paths.settings);
         crate::ui::motion::apply(&creation_context.egui_ctx, settings.reduced_motion);
         settings
@@ -746,7 +750,7 @@ impl Campfire {
             attachment_picker: Default::default(),
             profile_card: None,
             avatar_editor: Default::default(),
-            friend_avatars: Default::default(),
+            friend_avatars,
             room_dialog: false,
             room_entry: RoomEntry::default(),
             invalid_room_invite: false,
