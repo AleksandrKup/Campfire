@@ -416,7 +416,7 @@ impl Campfire {
                     egui::Frame::new().inner_margin(12).show(interface, |interface| {
                         let compact = interface.available_width() < 720.0;
                         interface.horizontal(|interface| {
-                            self.friend_avatars.show(interface, &friend.name, &friend_id, 42.0, false);
+                            self.friend_avatars.images.show(interface, &friend.name, &friend_id, 42.0, false);
                             let identity_width = (interface.available_width()
                                 - if compact { 0.0 } else { 380.0 }).max(1.0);
                             interface.allocate_ui_with_layout(

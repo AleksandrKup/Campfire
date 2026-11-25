@@ -67,6 +67,7 @@ impl Campfire {
     }
 
     pub(super) fn poll_contacts(&mut self, context: &eframe::egui::Context) {
+        self.friend_avatars.poll_restored();
         if self.contact_profile_dirty
             && self
                 .contacts

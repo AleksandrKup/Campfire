@@ -11,6 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod friends;
+pub(super) use friends::FriendAvatars;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +140,16 @@ impl AvatarCache {
         digest: Option<AvatarDigest>,
         request: impl FnOnce(AvatarDigest) -> bool,
     ) {
+        self.observe_digest(id, digest, false, request);
+    }
+
+    fn observe_digest(
+        &mut self,
+        id: &str,
+        digest: Option<AvatarDigest>,
+        keep_previous: bool,
+        request: impl FnOnce(AvatarDigest) -> bool,
+    ) {
         let Some(digest) = digest else {
             self.remove(id);
             return;
@@ -152,20 +165,35 @@ impl AvatarCache {
         if avatar.digest != digest {
             avatar.digest = digest;
             avatar.retry_at = now;
-            avatar.image = None;
-            avatar.texture = Default::default();
+            if !keep_previous {
+                avatar.image = None;
+                avatar.texture = Default::default();
+            }
         }
-        if avatar.image.is_none() && avatar.retry_at <= now && request(digest) {
+        if avatar
+            .image
+            .as_ref()
+            .is_none_or(|image| image.digest() != digest)
+            && avatar.retry_at <= now
+            && request(digest)
+        {
             avatar.retry_at = now + Duration::from_secs(10);
         }
     }
 
-    pub(super) fn receive(&mut self, id: &str, avatar: ProfileAvatar) {
+    pub(super) fn receive(&mut self, id: &str, avatar: ProfileAvatar) -> bool {
         if let Some(cached) = self.entries().get_mut(id)
             && cached.digest == avatar.digest()
-            && cached.image.is_none()
+            && cached
+                .image
+                .as_ref()
+                .is_none_or(|image| image.digest() != cached.digest)
         {
             cached.image = Some(avatar);
+            cached.texture = Default::default();
+            true
+        } else {
+            false
         }
     }
 
@@ -185,8 +213,8 @@ impl AvatarCache {
         }
     }
 
-    pub(super) fn remove(&mut self, id: &str) {
-        self.entries().remove(id);
+    pub(super) fn remove(&mut self, id: &str) -> bool {
+        self.entries().remove(id).is_some()
     }
 
     pub(super) fn show(
@@ -300,6 +328,7 @@ impl Campfire {
                 );
             } else if let Some(contact) = contact_identity {
                 self.friend_avatars
+                    .images
                     .show(interface, name, &contact.to_string(), 42.0, false);
             } else {
                 self.room.avatars.show(interface, name, key, 42.0, false);

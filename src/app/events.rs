@@ -316,7 +316,9 @@ impl Campfire {
                     self.room.members = members;
                     self.fetch_room_avatars();
                 }
-                Event::Avatar { peer, avatar } => self.room.avatars.receive(&peer, avatar),
+                Event::Avatar { peer, avatar } => {
+                    self.room.avatars.receive(&peer, avatar);
+                }
                 Event::MessageChanged { author, change } => {
                     self.receive_message_change(author, change)
                 }
