@@ -292,6 +292,10 @@ impl Campfire {
                         egui::Frame::new()
                             .fill(surface_color())
                             .corner_radius(12)
+                            .outer_margin(egui::Margin {
+                                top: 6,
+                                ..egui::Margin::ZERO
+                            })
                             .inner_margin(9),
                     )
                     .show(interface, |interface| self.draw_profile_dock(interface));

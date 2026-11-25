@@ -57,7 +57,9 @@ impl Campfire {
                 let scale = (interface.available_width() / size.x)
                     .min(max_height / size.y)
                     .min(1.0);
-                interface.image((texture.id(), size * scale));
+                interface.vertical_centered(|interface| {
+                    interface.image((texture.id(), size * scale));
+                });
             }
             Some(SharePreview::Failed(error)) => {
                 interface.colored_label(crate::ui::theme::danger_color(), error);
