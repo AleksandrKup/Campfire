@@ -88,6 +88,14 @@ impl Campfire {
         if remaining_room_events == 0 || Instant::now() >= room_event_deadline {
             context.request_repaint_of(eframe::egui::ViewportId::ROOT);
         }
+        if let Some(handle) = self.room.handle.as_mut()
+            && handle.retry_automatic_admissions()
+        {
+            context.request_repaint_after_for(
+                Duration::from_millis(20),
+                eframe::egui::ViewportId::ROOT,
+            );
+        }
         if self.room.presence_tick.elapsed() >= Duration::from_millis(100) {
             let source_rates = self
                 .sharing
@@ -181,24 +189,20 @@ impl Campfire {
                 // The room runtime emits this only after validating the invite,
                 // authenticated member and organizer authority.
                 #[cfg(test)]
-                let auto_admit = self.settings.approve_room_invites_automatically;
-                #[cfg(not(test))]
-                let auto_admit = true;
-                let admitted = auto_admit
-                    && self.room.handle.as_ref().is_some_and(|handle| {
-                        handle
-                            .commands()
-                            .try_send(Command::AdmissionDecision {
-                                id: id.clone(),
-                                allow: true,
-                            })
-                            .is_ok()
-                    });
-                if !admitted {
+                if !self.settings.approve_room_invites_automatically {
                     self.room.admission_requests.push((id, member));
+                    return;
+                }
+                #[cfg(not(test))]
+                drop(member);
+                if let Some(handle) = self.room.handle.as_mut() {
+                    handle.queue_automatic_admission(id);
                 }
             }
             Event::AdmissionFinished(id) => {
+                if let Some(handle) = self.room.handle.as_mut() {
+                    handle.finish_admission(&id);
+                }
                 self.room
                     .admission_requests
                     .retain(|(request_id, _)| request_id != &id);

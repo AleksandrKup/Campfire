@@ -6,6 +6,8 @@ use crate::ui::theme::{danger_color, muted_text_color};
 use eframe::egui::{self, RichText};
 use std::time::Instant;
 
+mod build_information;
+
 impl Campfire {
     pub(super) fn set_interface_scale(&mut self, context: &egui::Context, scale: InterfaceScale) {
         if self.settings.interface_scale != scale {
@@ -192,7 +194,7 @@ impl Campfire {
         }
         self.draw_network_settings(interface);
         settings_ui::section(interface, tr!(build_information), |interface| {
-            match crate::build_info::draw(interface, &self.paths.settings) {
+            match build_information::draw(interface, &self.paths.settings) {
                 Ok(Some(path)) => {
                     self.status = tr!(build_information_saved).into();
                     self.diagnostic_report = Some(path);

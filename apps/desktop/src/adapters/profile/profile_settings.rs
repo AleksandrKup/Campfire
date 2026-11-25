@@ -9,6 +9,7 @@ use campfire_application::profile::preferences::{
 use campfire_application::screen_share::EncoderMode;
 use campfire_application::screen_share::ShareResolution;
 use campfire_application::voice::settings::{NoiseSuppression, VoiceActivation};
+use campfire_infrastructure::storage::{JsonSaveOutcome, save_json_with_outcome};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -344,6 +345,35 @@ pub(crate) fn save(directory: &Path, settings: &Settings) -> anyhow::Result<()> 
     crate::storage::save_json(&directory.join("settings.json"), settings)
 }
 
+/// Update only the editor's fields while the caller exclusively owns the profile.
+/// Return whether the committed name changed and needs to be republished.
+pub(crate) fn save_preferences(
+    directory: &Path,
+    settings: &mut Settings,
+    preferences: campfire_application::profile::Preferences,
+) -> anyhow::Result<bool> {
+    let name_changed = settings.name != preferences.name;
+    let language = preferences.language.code();
+    if !name_changed && settings.interface_language == language {
+        return Ok(false);
+    }
+
+    let previous_name = std::mem::replace(&mut settings.name, preferences.name);
+    let previous_language = std::mem::replace(&mut settings.interface_language, language.into());
+    match save_json_with_outcome(&directory.join("settings.json"), settings) {
+        Ok(JsonSaveOutcome::Saved) => {}
+        Ok(JsonSaveOutcome::BackupRefreshFailed(error)) => {
+            eprintln!("profile backup: {error:#}");
+        }
+        Err(error) => {
+            settings.name = previous_name;
+            settings.interface_language = previous_language;
+            return Err(error);
+        }
+    }
+    Ok(name_changed)
+}
+
 #[derive(Clone)]
 pub(crate) struct JsonProfileStore(pub(crate) std::path::PathBuf);
 
@@ -354,9 +384,8 @@ impl campfire_application::profile::Store for JsonProfileStore {
     ) -> Result<(), campfire_application::profile::StoreError> {
         let write = || -> anyhow::Result<()> {
             let mut loaded = load(&self.0)?;
-            loaded.value.name = preferences.name;
-            loaded.value.interface_language = preferences.language.code().into();
-            save(&self.0, &loaded.value)
+            save_preferences(&self.0, &mut loaded.value, preferences)?;
+            Ok(())
         };
         write().map_err(|error| {
             eprintln!("profile settings: {error:#}");
@@ -397,6 +426,47 @@ mod tests {
             serde_json::to_value(saved.value)?,
             serde_json::to_value(settings)?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn profile_preferences_track_the_committed_primary_after_write_errors() -> anyhow::Result<()> {
+        let directory = storage::initialize()?
+            .settings
+            .join("Diagnostics")
+            .join(crate::identifiers::random_id());
+        let primary_unavailable = directory.join("primary-unavailable");
+        let backup_unavailable = directory.join("backup-unavailable");
+        std::fs::create_dir_all(primary_unavailable.join("settings.json"))?;
+        std::fs::create_dir_all(backup_unavailable.join("settings.backup.json"))?;
+
+        let mut settings = Settings {
+            name: "Old name".into(),
+            interface_language: "ru".into(),
+            ..Default::default()
+        };
+        let preferences = Preferences {
+            name: "New name".into(),
+            language: Language::English,
+        };
+        assert!(
+            save_preferences(&primary_unavailable, &mut settings, preferences.clone()).is_err()
+        );
+        assert_eq!(settings.name, "Old name");
+        assert_eq!(settings.interface_language, "ru");
+
+        assert!(save_preferences(
+            &backup_unavailable,
+            &mut settings,
+            preferences
+        )?);
+        let saved = load(&backup_unavailable)?.value;
+        assert_eq!(saved.name, settings.name);
+        assert_eq!(saved.interface_language, settings.interface_language);
+        assert_eq!(settings.name, "New name");
+        assert_eq!(settings.interface_language, "en");
+
+        std::fs::remove_dir_all(directory)?;
         Ok(())
     }
 }

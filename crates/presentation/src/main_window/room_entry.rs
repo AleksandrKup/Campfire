@@ -1,0 +1,229 @@
+//! Room-entry dialog state and messages. The shell executes room requests.
+
+use campfire_application::room::RoomRequest;
+use iced::{
+    Element, Subscription, Task, Theme,
+    keyboard::{Key, key::Named},
+    widget::{Id, button, column, container, row, text, text_editor, text_input},
+};
+
+const FIELD_ID: &str = "room-entry-field";
+
+#[derive(Clone, Copy)]
+pub struct RoomEntryCopy {
+    pub add_room: &'static str,
+    pub create_tab: &'static str,
+    pub join_tab: &'static str,
+    pub room_name: &'static str,
+    pub room_name_example: &'static str,
+    pub create_room_hint: &'static str,
+    pub invitation_label: &'static str,
+    pub invite: &'static str,
+    pub create: &'static str,
+    pub join: &'static str,
+    pub cancel: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Tab {
+    #[default]
+    Create,
+    Join,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Message {
+    Open,
+    Select(Tab),
+    Title(String),
+    Invitation(text_editor::Action),
+    Submit,
+    Cancel,
+}
+
+pub(super) enum Effect {
+    Focus,
+    OpenRoom(RoomRequest),
+    CancelOpening,
+}
+
+#[derive(Default)]
+pub(super) struct Dialog {
+    open: bool,
+    tab: Tab,
+    title: String,
+    invitation: text_editor::Content,
+    has_invitation: bool,
+    error: Option<String>,
+}
+
+impl Dialog {
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub(super) fn dismiss(&mut self) {
+        self.open = false;
+        self.error = None;
+    }
+
+    pub(super) fn show_error(&mut self, error: String) {
+        self.error = Some(error);
+    }
+
+    pub(super) fn update(
+        &mut self,
+        message: Message,
+        available: bool,
+        opening: bool,
+    ) -> Option<Effect> {
+        match message {
+            Message::Open if available && !self.open => {
+                self.open = true;
+                Some(Effect::Focus)
+            }
+            Message::Cancel if self.open && opening => Some(Effect::CancelOpening),
+            Message::Cancel if self.open => {
+                self.dismiss();
+                None
+            }
+            _ if !self.open || !available => None,
+            Message::Select(tab) if tab != self.tab => {
+                self.tab = tab;
+                self.error = None;
+                Some(Effect::Focus)
+            }
+            Message::Title(title) if self.tab == Tab::Create => {
+                self.title = title;
+                self.error = None;
+                None
+            }
+            Message::Invitation(action) if self.tab == Tab::Join => {
+                let edited = action.is_edit();
+                self.invitation.perform(action);
+                if edited {
+                    self.has_invitation = self
+                        .invitation
+                        .lines()
+                        .any(|line| !line.text.trim().is_empty());
+                    self.error = None;
+                }
+                None
+            }
+            Message::Submit if self.can_submit() => Some(Effect::OpenRoom(match self.tab {
+                Tab::Create => RoomRequest::Create(self.title.clone()),
+                Tab::Join => RoomRequest::Join(self.invitation.text()),
+            })),
+            _ => None,
+        }
+    }
+
+    fn can_submit(&self) -> bool {
+        match self.tab {
+            Tab::Create => !self.title.trim().is_empty(),
+            Tab::Join => self.has_invitation,
+        }
+    }
+
+    pub(super) fn view<'a>(
+        &'a self,
+        copy: RoomEntryCopy,
+        opening: Option<&'a str>,
+    ) -> Element<'a, Message> {
+        let editing = opening.is_none();
+        let tabs = [(Tab::Create, copy.create_tab), (Tab::Join, copy.join_tab)]
+            .into_iter()
+            .fold(row![].spacing(8), |tabs, (tab, label)| {
+                let selected = self.tab == tab;
+                tabs.push(
+                    button(label)
+                        .style(if selected {
+                            button::primary
+                        } else {
+                            button::secondary
+                        })
+                        .on_press_maybe((editing && !selected).then_some(Message::Select(tab))),
+                )
+            });
+        let submit = (editing && self.can_submit()).then_some(Message::Submit);
+        let (fields, submit_label): (Element<'_, Message>, _) = match self.tab {
+            Tab::Create => (
+                column![
+                    text(copy.room_name),
+                    text_input(copy.room_name_example, &self.title)
+                        .id(Id::new(FIELD_ID))
+                        .padding(10)
+                        .on_input_maybe(editing.then_some(Message::Title))
+                        .on_submit_maybe(submit.clone()),
+                    text(copy.create_room_hint).size(14),
+                ]
+                .spacing(8)
+                .into(),
+                copy.create,
+            ),
+            Tab::Join => {
+                let field = text_editor(&self.invitation)
+                    .id(Id::new(FIELD_ID))
+                    .placeholder(copy.invite)
+                    .height(86)
+                    .padding(10)
+                    .key_binding(|press| {
+                        if press.key == Key::Named(Named::Enter) && press.modifiers.command() {
+                            return Some(text_editor::Binding::Custom(Message::Submit));
+                        }
+                        text_editor::Binding::from_key_press(press)
+                    });
+                let field = if editing {
+                    field.on_action(Message::Invitation)
+                } else {
+                    field
+                };
+                (
+                    column![text(copy.invitation_label), field]
+                        .spacing(8)
+                        .into(),
+                    copy.join,
+                )
+            }
+        };
+        let mut content = column![text(copy.add_room).size(24), tabs, fields].spacing(14);
+        if let Some(opening) = opening {
+            content = content.push(text(opening));
+        }
+        if let Some(error) = self.error.as_deref() {
+            content = content.push(text(error).style(|theme: &Theme| text::Style {
+                color: Some(theme.palette().danger),
+            }));
+        }
+        container(
+            content.push(
+                row![
+                    button(copy.cancel)
+                        .style(button::secondary)
+                        .on_press(Message::Cancel),
+                    button(submit_label).on_press_maybe(submit),
+                ]
+                .spacing(8),
+            ),
+        )
+        .width(460)
+        .padding(22)
+        .style(container::bordered_box)
+        .into()
+    }
+}
+
+pub(super) fn focus<ParentMessage: 'static>() -> Task<ParentMessage> {
+    iced::widget::operation::focus(Id::new(FIELD_ID))
+}
+
+pub(super) fn shortcuts() -> Subscription<Message> {
+    iced::event::listen_with(|event, _, _| match event {
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            repeat: false,
+            ..
+        }) => Some(Message::Cancel),
+        _ => None,
+    })
+}

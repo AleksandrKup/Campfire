@@ -1,6 +1,7 @@
 //! Use cases and outbound ports exposed to the desktop presentation.
 
 pub mod activation;
+pub mod build_information;
 pub mod capture_catalog;
 pub mod chat;
 pub mod devices;

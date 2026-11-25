@@ -72,6 +72,7 @@
     "both_members_must_be_in_the_original_room_to": "Both members must be in the original room to accept the request",
     "build_dependencies": "Build dependencies",
     "build_information": "Build information",
+    "build_information_save_failed": "Could not save build information",
     "build_information_saved": "Build information saved",
     "busy": "Busy",
     "by_viewer": "By viewer",

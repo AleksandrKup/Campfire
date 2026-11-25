@@ -15,6 +15,7 @@ use crate::{
 };
 use campfire_application::{
     history::MessageChangeJob,
+    profile::{Preferences, SaveError, Workspace as ProfileWorkspace},
     room::{
         RoomError, RoomEvent, RoomInfo, RoomMessage, RoomRequest, RoomWorkspace, TextChannel,
         VoiceChannel, VoiceRequest, VoiceState,
@@ -39,6 +40,7 @@ const MAX_MESSAGE_CHANGES: usize = 64;
 pub(crate) struct DesktopRoomWorkspace {
     commands: SyncSender<Intent>,
     events: Receiver<RoomEvent>,
+    preferences_save: Option<Receiver<Result<(), SaveError>>>,
     stopping: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -48,6 +50,10 @@ enum Intent {
     Leave,
     Send(TextChannel, String),
     Voice(VoiceRequest),
+    SavePreferences {
+        preferences: Preferences,
+        complete: SyncSender<Result<(), SaveError>>,
+    },
 }
 
 impl DesktopRoomWorkspace {
@@ -71,6 +77,7 @@ impl DesktopRoomWorkspace {
                     settings,
                     contacts,
                     contact_address: None,
+                    contact_profile_pending: false,
                     history,
                     room: None,
                 }
@@ -79,40 +86,65 @@ impl DesktopRoomWorkspace {
         Ok(Self {
             commands,
             events,
+            preferences_save: None,
             stopping,
             worker: Some(worker),
         })
     }
 
-    fn queue(&self, intent: Intent) -> Result<(), RoomError> {
-        self.commands.try_send(intent).map_err(|error| {
-            RoomError::Queue(match error {
-                TrySendError::Full(_) => QueueUnavailable::Full,
-                TrySendError::Disconnected(_) => QueueUnavailable::Closed,
-            })
+    fn queue(&self, intent: Intent) -> Result<(), QueueUnavailable> {
+        self.commands.try_send(intent).map_err(|error| match error {
+            TrySendError::Full(_) => QueueUnavailable::Full,
+            TrySendError::Disconnected(_) => QueueUnavailable::Closed,
         })
     }
 }
 
 impl RoomWorkspace for DesktopRoomWorkspace {
     fn open(&mut self, request: RoomRequest) -> Result<(), RoomError> {
-        self.queue(Intent::Open(request))
+        self.queue(Intent::Open(request)).map_err(RoomError::Queue)
     }
 
     fn leave(&mut self) -> Result<(), RoomError> {
-        self.queue(Intent::Leave)
+        self.queue(Intent::Leave).map_err(RoomError::Queue)
     }
 
     fn send(&mut self, channel: TextChannel, text: String) -> Result<(), RoomError> {
         self.queue(Intent::Send(channel, text))
+            .map_err(RoomError::Queue)
     }
 
     fn voice(&mut self, request: VoiceRequest) -> Result<(), RoomError> {
-        self.queue(Intent::Voice(request))
+        self.queue(Intent::Voice(request)).map_err(RoomError::Queue)
     }
 
     fn poll(&mut self) -> Option<RoomEvent> {
         self.events.try_recv().ok()
+    }
+}
+
+impl ProfileWorkspace for DesktopRoomWorkspace {
+    fn save_preferences(&mut self, preferences: Preferences) -> Result<(), QueueUnavailable> {
+        if self.preferences_save.is_some() {
+            return Err(QueueUnavailable::Full);
+        }
+        let (complete, result) = mpsc::sync_channel(1);
+        self.queue(Intent::SavePreferences {
+            preferences,
+            complete,
+        })?;
+        self.preferences_save = Some(result);
+        Ok(())
+    }
+
+    fn poll_preferences_save(&mut self) -> Option<Result<(), SaveError>> {
+        let result = match self.preferences_save.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(SaveError::WorkspaceClosed),
+        };
+        self.preferences_save = None;
+        Some(result)
     }
 }
 
@@ -154,6 +186,7 @@ struct Controller {
     settings: Settings,
     contacts: ContactsConnection,
     contact_address: Option<iroh::EndpointAddr>,
+    contact_profile_pending: bool,
     history: HistoryService,
     room: Option<Session>,
 }
@@ -165,12 +198,12 @@ struct Session {
     opening_status: Option<String>,
     own_id: String,
     index: Index,
-    pending_admissions: VecDeque<String>,
     publish_invitation: bool,
     changes: VecDeque<(String, MessageChange)>,
     saving_change: Option<Box<dyn MessageChangeJob<Event = SaveEvent>>>,
     voice: WorkspaceVoice,
     published_voice: Option<(VoiceState, bool)>,
+    room_name_pending: bool,
 }
 
 impl Drop for Session {
@@ -205,6 +238,12 @@ impl Controller {
                     self.output.send(event);
                 }
                 Ok(Intent::Voice(request)) => self.apply_voice(request),
+                Ok(Intent::SavePreferences {
+                    preferences,
+                    complete,
+                }) => {
+                    let _ = complete.try_send(self.save_preferences(preferences));
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -260,12 +299,12 @@ impl Controller {
             opening_status: None,
             own_id: String::new(),
             index: Default::default(),
-            pending_admissions: VecDeque::new(),
             publish_invitation: false,
             changes: VecDeque::new(),
             saving_change: None,
             voice: WorkspaceVoice::default(),
             published_voice: None,
+            room_name_pending: false,
         });
         self.output
             .send(RoomEvent::Status(tr!(connecting_to_room).into()));
@@ -296,6 +335,14 @@ impl Controller {
     }
 
     fn poll_contacts(&mut self) {
+        if self.contact_profile_pending {
+            self.contact_profile_pending = matches!(
+                self.contacts.commands().try_send_with(&mut || {
+                    contacts::Command::Profile(self.settings.contact_profile())
+                }),
+                Err(QueueUnavailable::Full)
+            );
+        }
         for _ in 0..EVENTS_PER_TICK {
             match self.contacts.try_event() {
                 Some(contacts::Event::Ready(address)) => {
@@ -311,6 +358,26 @@ impl Controller {
                 None => break,
             }
         }
+    }
+
+    fn save_preferences(&mut self, preferences: Preferences) -> Result<(), SaveError> {
+        let name_changed = profile_settings::save_preferences(
+            &self.paths.settings,
+            &mut self.settings,
+            preferences,
+        )
+        .map_err(|error| {
+            eprintln!("profile settings: {error:#}");
+            SaveError::Persist
+        })?;
+        crate::localization::select(&self.settings.interface_language);
+        if name_changed {
+            self.contact_profile_pending = true;
+            if let Some(room) = &mut self.room {
+                room.room_name_pending = true;
+            }
+        }
+        Ok(())
     }
 
     fn apply_voice(&mut self, request: VoiceRequest) {
@@ -329,7 +396,7 @@ impl Controller {
                 .apply(request, &session.connection, &self.settings)
                 .map_err(RoomError::Voice)
         };
-        session.publish_voice(&self.settings);
+        session.publish_presence(&self.settings);
         let state = session.voice.state();
         match result {
             Ok(()) => {
@@ -400,7 +467,7 @@ impl Controller {
             if let Some(error) = session.voice.poll(&self.settings) {
                 self.output.send(RoomEvent::Status(error));
             }
-            session.publish_voice(&self.settings);
+            session.publish_presence(&self.settings);
             session.poll_changes(&self.history, &self.output);
         }
     }
@@ -471,10 +538,10 @@ impl Controller {
                     self.output.send(RoomEvent::Status(error));
                 }
             }
-            Event::AdmissionRequested { id, .. } => session.pending_admissions.push_back(id),
-            Event::AdmissionFinished(id) => {
-                session.pending_admissions.retain(|request| request != &id)
+            Event::AdmissionRequested { id, .. } => {
+                session.connection.queue_automatic_admission(id)
             }
+            Event::AdmissionFinished(id) => session.connection.finish_admission(&id),
             Event::Members(members) => self.output.send(RoomEvent::Members(
                 members.into_iter().map(|member| member.name).collect(),
             )),
@@ -507,31 +574,38 @@ impl Controller {
 }
 
 impl Session {
-    fn publish_voice(&mut self, settings: &Settings) {
+    fn publish_presence(&mut self, settings: &Settings) {
         let state = self.voice.state();
         let speaking = self.voice.speaking();
         let advertised = (state, speaking);
-        if self.published_voice == Some(advertised)
-            || (self.published_voice.is_none() && state.channel.is_none())
+        let named_room = self.room.as_ref().filter(|_| self.room_name_pending);
+        if named_room.is_none()
+            && (self.published_voice == Some(advertised)
+                || (self.published_voice.is_none() && state.channel.is_none()))
         {
             return;
         }
-        let mut profile = settings.profile_presence.clone();
-        profile.activity = None;
-        let presence = Presence {
-            profile,
-            muted: state.muted,
-            deafened: state.deafened,
-            speaking,
-            ..Presence::default()
-        };
         if self
             .connection
             .commands()
-            .try_send(Command::Presence(presence))
+            .try_send_with(&mut || {
+                let mut profile = settings.profile_presence.clone();
+                profile.activity = None;
+                Command::Presence(Presence {
+                    profile,
+                    display_name: named_room.map(|room| settings.room_display_name(Some(&room.id))),
+                    muted: state.muted,
+                    deafened: state.deafened,
+                    speaking,
+                    ..Presence::default()
+                })
+            })
             .is_ok()
         {
             self.published_voice = Some(advertised);
+            if named_room.is_some() {
+                self.room_name_pending = false;
+            }
         }
     }
 
@@ -545,20 +619,7 @@ impl Session {
         {
             self.publish_invitation = false;
         }
-        while let Some(id) = self.pending_admissions.front() {
-            if self
-                .connection
-                .commands()
-                .try_send_with(&mut || Command::AdmissionDecision {
-                    id: id.clone(),
-                    allow: true,
-                })
-                .is_err()
-            {
-                break;
-            }
-            self.pending_admissions.pop_front();
-        }
+        self.connection.retry_automatic_admissions();
     }
 
     fn queue_change(&mut self, author: String, change: MessageChange) {

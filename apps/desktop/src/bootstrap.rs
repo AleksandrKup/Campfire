@@ -154,18 +154,33 @@ fn load_profile(
 }
 
 fn run_iced_profile(paths: storage::DataPaths) -> anyhow::Result<()> {
-    use crate::localization::{self, tr};
-    use campfire_presentation::ProfileCopy;
-
     let _instance_lock = paths.lock_instance()?;
     let loaded = load_profile(&paths.settings)?;
-    let language = match loaded.value.interface_language.as_str() {
-        "en" => Language::English,
-        _ => Language::Russian,
-    };
-    let copy = [Language::Russian, Language::English].map(|language| {
+    campfire_presentation::run_profile_editor(
+        editor_preferences(&loaded.value),
+        profile_settings::JsonProfileStore(paths.settings),
+        profile_copy(),
+        loaded.notice,
+        iced_activation(),
+    )
+    .map_err(|error| anyhow::anyhow!("Не удалось открыть редактор профиля: {error}"))
+}
+
+fn editor_preferences(settings: &profile_settings::Settings) -> Preferences {
+    Preferences {
+        name: settings.name.clone(),
+        language: match settings.interface_language.as_str() {
+            "en" => Language::English,
+            _ => Language::Russian,
+        },
+    }
+}
+
+fn profile_copy() -> [campfire_presentation::ProfileCopy; 2] {
+    use crate::localization::{self, tr};
+    [Language::Russian, Language::English].map(|language| {
         localization::select(language.code());
-        ProfileCopy {
+        campfire_presentation::ProfileCopy {
             title: tr!(profile),
             name: tr!(campfire_name),
             name_placeholder: tr!(enter_your_name),
@@ -174,22 +189,11 @@ fn run_iced_profile(paths: storage::DataPaths) -> anyhow::Result<()> {
             saved: tr!(profile_settings_saved),
             save_failed: tr!(could_not_save_settings),
         }
-    });
-    campfire_presentation::run_profile_editor(
-        Preferences {
-            name: loaded.value.name,
-            language,
-        },
-        profile_settings::JsonProfileStore(paths.settings),
-        copy,
-        loaded.notice,
-        iced_activation(),
-    )
-    .map_err(|error| anyhow::anyhow!("Не удалось открыть редактор профиля: {error}"))
+    })
 }
 
 fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
-    use campfire_presentation::{MainWindowCopy, SavedRoom, VoiceCopy};
+    use campfire_presentation::{MainWindowSetup, SavedRoom};
 
     let _profile_lock = paths.lock_instance()?;
     let mut loaded = load_profile(&paths.settings)?;
@@ -206,47 +210,21 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
             title: room.name.clone(),
         })
         .collect();
-    let copy = MainWindowCopy {
-        rooms: crate::localization::tr!(rooms),
-        room_name: crate::localization::tr!(room_name),
-        create: crate::localization::tr!(create_room),
-        invite: crate::localization::tr!(paste_a_campfire_invite),
-        join: crate::localization::tr!(join_room),
-        leave: crate::localization::tr!(leave_room),
-        cancel: crate::localization::tr!(cancel),
-        copy_invite: crate::localization::tr!(copy_invite),
-        choose_room: crate::localization::tr!(create_a_room_or_join_with_an_invite),
-        opening: crate::localization::tr!(connecting_to_room),
-        members: |count| crate::localization::tr!(members, count),
-        no_messages: crate::localization::tr!(no_messages_yet),
-        write_message: crate::localization::tr!(message),
-        send: crate::localization::tr!(send),
-        you: crate::localization::tr!(you_2),
-        channels: [
-            crate::localization::tr!(general),
-            crate::localization::tr!(games),
-            crate::localization::tr!(media),
-        ],
-        voice: VoiceCopy {
-            voice: crate::localization::tr!(voice),
-            channels: [
-                crate::localization::tr!(general),
-                crate::localization::tr!(games),
-                crate::localization::tr!(chill),
-            ],
-            leave: crate::localization::tr!(leave_call),
-            microphone: crate::localization::tr!(microphone),
-            sound: crate::localization::tr!(sound),
-        },
-        room_error: room_workspace_error,
+    let setup = MainWindowSetup {
+        saved,
+        notice: loaded.notice,
+        preferences: editor_preferences(&loaded.value),
+        profile_copy: profile_copy(),
+        copy_for_language: main_window_copy,
+        build_information: build_info::information,
     };
+    let report_exporter = build_info::ReportExport::new(paths.settings.clone());
     let workspace =
         crate::networking::room_workspace::DesktopRoomWorkspace::new(paths, loaded.value)?;
     campfire_presentation::run_main_window(
         workspace,
-        saved,
-        loaded.notice,
-        copy,
+        report_exporter,
+        setup,
         iced_activation(),
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -254,6 +232,70 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         )),
     )
     .map_err(|error| anyhow::anyhow!("Не удалось открыть окно Campfire на Iced: {error}"))
+}
+
+fn main_window_copy(language: Language) -> campfire_presentation::MainWindowCopy {
+    use crate::localization::{self, tr};
+    use campfire_presentation::{
+        BuildInformationCopy, MainWindowCopy, RoomEntryCopy, SettingsCopy, VoiceCopy,
+    };
+
+    localization::select(language.code());
+    MainWindowCopy {
+        rooms: tr!(rooms),
+        room_entry: RoomEntryCopy {
+            add_room: tr!(add_a_room),
+            create_tab: tr!(create),
+            join_tab: tr!(use_an_invite),
+            room_name: tr!(room_name),
+            room_name_example: tr!(for_example_campfire_evening),
+            create_room_hint: tr!(anyone_with_a_valid_invite_can_join_automatically),
+            invitation_label: tr!(invite),
+            invite: tr!(paste_a_campfire_invite),
+            create: tr!(create_room),
+            join: tr!(join_room),
+            cancel: tr!(cancel),
+        },
+        leave: tr!(leave_room),
+        cancel: tr!(cancel),
+        copy_invite: tr!(copy_invite),
+        choose_room: tr!(create_a_room_or_join_with_an_invite),
+        opening: tr!(connecting_to_room),
+        members: |count| tr!(members, count),
+        no_messages: tr!(no_messages_yet),
+        write_message: tr!(message),
+        send: tr!(send),
+        you: tr!(you_2),
+        channels: [tr!(general), tr!(games), tr!(media)],
+        voice: VoiceCopy {
+            voice: tr!(voice),
+            channels: [tr!(general), tr!(games), tr!(chill)],
+            leave: tr!(leave_call),
+            microphone: tr!(microphone),
+            sound: tr!(sound),
+        },
+        settings: SettingsCopy {
+            profile: tr!(profile),
+            close: tr!(close),
+            build: BuildInformationCopy {
+                title: tr!(build_information),
+                commit: |revision| tr!(commit, revision),
+                modified_checkout: tr!(tracked_git_files_were_modified_at_build_time),
+                unknown_checkout: tr!(the_state_of_tracked_git_files_is_unknown),
+                unknown: tr!(unknown),
+                platform: |target, profile| tr!(platform, target, profile),
+                dependencies: tr!(build_dependencies),
+                inventory_scope: tr!(cargo_lock_also_lists_build_and_test_tools_and),
+                previous: tr!(previous),
+                next: tr!(next),
+                save: tr!(save_build_information),
+                saved: tr!(build_information_saved),
+                save_failed: tr!(build_information_save_failed),
+                close: tr!(close),
+            },
+        },
+        room_error: room_workspace_error,
+    }
 }
 
 fn room_workspace_error(error: &campfire_application::room::RoomError) -> String {

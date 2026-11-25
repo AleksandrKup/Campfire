@@ -1,12 +1,85 @@
-use crate::localization::tr;
 use anyhow::{Context, Result};
+use campfire_application::build_information::{
+    BuildInformation, BuildPackage, ExportError, ReportExporter,
+};
+use serde::Deserialize;
 use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::{Arc, LazyLock},
 };
 
 pub const MANIFEST: &str = include_str!(concat!(env!("OUT_DIR"), "/build-manifest.json"));
+
+#[derive(Deserialize)]
+struct EmbeddedManifest {
+    version: String,
+    git_revision: Option<String>,
+    modified_checkout: Option<bool>,
+    rustc: String,
+    target: String,
+    profile: String,
+    packages: Vec<EmbeddedPackage>,
+}
+
+#[derive(Deserialize)]
+struct EmbeddedPackage {
+    name: String,
+    version: String,
+}
+
+pub(crate) fn information() -> &'static BuildInformation {
+    static INFORMATION: LazyLock<BuildInformation> = LazyLock::new(|| {
+        // This manifest is generated and embedded by the build script.
+        let manifest: EmbeddedManifest = serde_json::from_str(MANIFEST)
+            .expect("build script emitted an invalid provenance manifest");
+        BuildInformation {
+            version: manifest.version,
+            revision: manifest.git_revision,
+            modified_checkout: manifest.modified_checkout,
+            compiler: manifest.rustc,
+            target: manifest.target,
+            profile: manifest.profile,
+            packages: manifest
+                .packages
+                .into_iter()
+                .map(|package| BuildPackage {
+                    name: package.name,
+                    version: package.version,
+                })
+                .collect(),
+        }
+    });
+    &INFORMATION
+}
+
+pub(crate) struct ReportExport {
+    settings: PathBuf,
+}
+
+impl ReportExport {
+    pub(crate) fn new(settings: PathBuf) -> Self {
+        Self { settings }
+    }
+}
+
+impl ReportExporter for ReportExport {
+    fn export(&self) -> impl Future<Output = Result<PathBuf, ExportError>> + Send + 'static {
+        let settings = self.settings.clone();
+        async move {
+            tokio::task::spawn_blocking(move || save(&settings))
+                .await
+                .map_err(|error| ExportError::WorkerStopped(Arc::new(error)))
+                .and_then(|result| {
+                    result.map_err(|error| {
+                        ExportError::Write(Arc::from(error.into_boxed_dyn_error()))
+                    })
+                })
+                .inspect_err(|error| eprintln!("build information: {error}"))
+        }
+    }
+}
 
 pub fn save(settings: &Path) -> Result<PathBuf> {
     let directory = settings.join("Diagnostics");
@@ -30,49 +103,6 @@ pub fn save(settings: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn draw(interface: &mut eframe::egui::Ui, settings: &Path) -> Result<Option<PathBuf>> {
-    static PARSED: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-    // This JSON is generated and embedded by our build script, never read
-    // from the profile or network. Parse the inventory once per process.
-    let manifest = PARSED.get_or_init(|| {
-        serde_json::from_str(MANIFEST).expect("Build script generated invalid provenance JSON")
-    });
-    let text = |field: &str| manifest[field].as_str().unwrap_or(tr!(unknown));
-    interface.label(format!("Campfire {}", text("version")));
-    interface.label(tr!(commit, text("git_revision")));
-    match manifest["modified_checkout"].as_bool() {
-        Some(true) => {
-            interface.label(tr!(tracked_git_files_were_modified_at_build_time));
-        }
-        None => {
-            interface.label(tr!(the_state_of_tracked_git_files_is_unknown));
-        }
-        Some(false) => {}
-    }
-    interface.label(text("rustc"));
-    interface.label(tr!(platform, text("target"), text("profile")));
-    interface.collapsing(tr!(build_dependencies), |interface| {
-        interface.label(tr!(cargo_lock_also_lists_build_and_test_tools_and));
-        eframe::egui::ScrollArea::vertical()
-            .max_height(220.0)
-            .show(interface, |interface| {
-                if let Some(packages) = manifest["packages"].as_array() {
-                    for package in packages {
-                        interface.label(format!(
-                            "{} {}",
-                            package["name"].as_str().unwrap_or("?"),
-                            package["version"].as_str().unwrap_or("?")
-                        ));
-                    }
-                }
-            });
-    });
-    if interface.button(tr!(save_build_information)).clicked() {
-        return save(settings).map(Some);
-    }
-    Ok(None)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,6 +111,11 @@ mod tests {
         let manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
         assert_eq!(manifest["schema_version"], 1);
         assert_eq!(manifest["cargo_lock_sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(
+            information().revision.as_deref(),
+            manifest["git_revision"].as_str()
+        );
+        assert_eq!(information().target, manifest["target"].as_str().unwrap());
         use sha2::{Digest, Sha256};
         assert_eq!(
             manifest["cargo_lock_sha256"],
@@ -93,6 +128,7 @@ mod tests {
             )
         );
         let packages = manifest["packages"].as_array().unwrap();
+        assert_eq!(information().packages.len(), packages.len());
         assert_eq!(
             packages.len(),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))

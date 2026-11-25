@@ -1,4 +1,5 @@
-use std::error::Error;
+use crate::session::QueueUnavailable;
+use std::{error::Error, fmt};
 
 pub mod preferences;
 
@@ -36,6 +37,31 @@ pub type StoreError = Box<dyn Error + Send + Sync>;
 /// Save the editor's fields using the active, exclusively locked profile.
 pub trait Store {
     fn save(&self, preferences: Preferences) -> Result<(), StoreError>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveError {
+    Persist,
+    WorkspaceClosed,
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output.write_str(match self {
+            Self::Persist => "could not persist profile preferences",
+            Self::WorkspaceClosed => "profile workspace stopped during save",
+        })
+    }
+}
+
+impl Error for SaveError {}
+
+/// Edit preferences through the worker that owns the running profile.
+pub trait Workspace {
+    /// Queue one save. The next save may be queued after polling its result.
+    fn save_preferences(&mut self, preferences: Preferences) -> Result<(), QueueUnavailable>;
+
+    fn poll_preferences_save(&mut self) -> Option<Result<(), SaveError>>;
 }
 
 #[cfg(test)]

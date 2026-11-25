@@ -73,6 +73,23 @@ pub fn save_json<T: serde::Serialize + serde::de::DeserializeOwned>(
     path: &std::path::Path,
     value: &T,
 ) -> anyhow::Result<()> {
+    match save_json_with_outcome(path, value)? {
+        JsonSaveOutcome::Saved => Ok(()),
+        JsonSaveOutcome::BackupRefreshFailed(error) => Err(error),
+    }
+}
+
+pub enum JsonSaveOutcome {
+    Saved,
+    /// The primary file was committed before refreshing the backup failed.
+    BackupRefreshFailed(anyhow::Error),
+}
+
+/// Preserve the distinction between a failed write and a failed backup refresh.
+pub fn save_json_with_outcome<T: serde::Serialize + serde::de::DeserializeOwned>(
+    path: &std::path::Path,
+    value: &T,
+) -> anyhow::Result<JsonSaveOutcome> {
     let bytes = serde_json::to_vec_pretty(value)?;
     // A serializer must not produce a profile that its own type cannot read.
     let _: T = serde_json::from_slice(&bytes)?;
@@ -84,7 +101,12 @@ pub fn save_json<T: serde::Serialize + serde::de::DeserializeOwned>(
         }
     }
     write_atomically(path, &bytes)?;
-    write_atomically(&path.with_extension("backup.json"), &bytes)
+    Ok(
+        match write_atomically(&path.with_extension("backup.json"), &bytes) {
+            Ok(()) => JsonSaveOutcome::Saved,
+            Err(error) => JsonSaveOutcome::BackupRefreshFailed(error),
+        },
+    )
 }
 
 pub fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {

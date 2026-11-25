@@ -6,7 +6,7 @@ use campfire_application::{
     session::{CommandSink, EventSource, QueueUnavailable, SessionId},
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     net::SocketAddrV4,
     path::PathBuf,
     sync::{Arc, Weak},
@@ -128,6 +128,7 @@ impl EventSource<contacts::Event> for ContactsConnection {
 pub(crate) struct RoomConnection {
     runtime: room::RoomHandle,
     identity: SessionId,
+    pending_admissions: VecDeque<String>,
 }
 
 impl From<room::RoomHandle> for RoomConnection {
@@ -135,6 +136,7 @@ impl From<room::RoomHandle> for RoomConnection {
         Self {
             runtime,
             identity: SessionId::unique(),
+            pending_admissions: VecDeque::new(),
         }
     }
 }
@@ -150,6 +152,20 @@ impl RoomConnection {
 
     pub(crate) fn identity(&self) -> SessionId {
         self.identity
+    }
+
+    pub(crate) fn queue_automatic_admission(&mut self, id: String) {
+        // The room actor bounds concurrent authenticated admission requests.
+        self.pending_admissions.push_back(id);
+    }
+
+    pub(crate) fn finish_admission(&mut self, id: &str) {
+        self.pending_admissions.retain(|pending| pending != id);
+    }
+
+    /// Return whether the command queue is full and needs another poll.
+    pub(crate) fn retry_automatic_admissions(&mut self) -> bool {
+        send_pending_admissions(&mut self.pending_admissions, &Queue(&self.runtime.commands))
     }
 
     pub(crate) fn publish_contact(&self, address: iroh::EndpointAddr) {
@@ -219,6 +235,28 @@ impl RoomConnection {
     }
 }
 
+fn send_pending_admissions(
+    pending: &mut VecDeque<String>,
+    commands: &dyn CommandSink<room::Command>,
+) -> bool {
+    while let Some(id) = pending.front() {
+        match commands.try_send_with(&mut || room::Command::AdmissionDecision {
+            id: id.clone(),
+            allow: true,
+        }) {
+            Ok(()) => {
+                pending.pop_front();
+            }
+            Err(QueueUnavailable::Full) => return true,
+            Err(QueueUnavailable::Closed) => {
+                pending.clear();
+                break;
+            }
+        }
+    }
+    false
+}
+
 impl CommandSink<room::Command> for RoomConnection {
     fn try_send(&self, command: room::Command) -> Result<(), QueueUnavailable> {
         Queue(&self.runtime.commands).try_send(command)
@@ -259,5 +297,39 @@ impl campfire_application::screen_share::ShareTarget<crate::media::share_session
             &self.runtime.system_audio,
             self.runtime.video_send_pressure.clone(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_admission_waits_for_command_capacity() {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        let commands = Queue(&sender);
+        commands
+            .try_send(room::Command::CreateInvitation(Default::default()))
+            .unwrap();
+        let mut pending = VecDeque::from([String::from("request")]);
+
+        assert!(send_pending_admissions(&mut pending, &commands));
+        assert_eq!(pending.front().map(String::as_str), Some("request"));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(room::Command::CreateInvitation(_))
+        ));
+
+        assert!(!send_pending_admissions(&mut pending, &commands));
+        assert!(pending.is_empty());
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(room::Command::AdmissionDecision { id, allow: true }) if id == "request"
+        ));
+
+        drop(receiver);
+        pending.push_back(String::from("disconnected"));
+        assert!(!send_pending_admissions(&mut pending, &commands));
+        assert!(pending.is_empty());
     }
 }

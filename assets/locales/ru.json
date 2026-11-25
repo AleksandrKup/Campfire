@@ -72,6 +72,7 @@
     "both_members_must_be_in_the_original_room_to": "Для принятия заявки оба участника должны быть в исходной комнате",
     "build_dependencies": "Зависимости сборки",
     "build_information": "О сборке",
+    "build_information_save_failed": "Не удалось сохранить сведения о сборке",
     "build_information_saved": "Сведения о сборке сохранены",
     "busy": "Занято",
     "by_viewer": "По зрителям",
