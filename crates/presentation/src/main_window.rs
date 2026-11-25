@@ -1,6 +1,7 @@
 use crate::{VoiceCopy, WindowActivation, WindowActivationEvent};
 use campfire_application::{
     build_information::ReportExporter,
+    calls::{self as call_workspace, Request as CallRequest},
     chat::history_search::{HistorySearch, Scope, SearchRoom},
     chat::room_files::Destination as FileDestination,
     contacts::{RoomParticipant, Workspace as ContactWorkspace},
@@ -12,41 +13,53 @@ use campfire_application::{
         avatar_settings::Workspace as AvatarWorkspace, backup::Workspace as BackupWorkspace,
     },
     room::{
-        RoomError, RoomEvent, RoomInfo, RoomMessage, RoomRequest, RoomWorkspace, TextChannel,
-        VoiceRequest, VoiceState,
+        RoomError, RoomEvent, RoomInfo, RoomRequest, RoomWorkspace, TextChannel, VoiceRequest,
+        VoiceState,
     },
-    session::QueueUnavailable,
+    screen_share::Workspace as ScreenShareWorkspace,
+    session::{EventSignal, QueueUnavailable},
     voice::settings::Workspace as VoiceWorkspace,
 };
 use iced::{
-    Color, Element, Length, Subscription, Task, clipboard, time,
-    widget::{Id, button, column, container, image, opaque, row, stack, text},
+    Element, Length, Subscription, Task, clipboard,
+    futures::stream,
+    time,
+    widget::{Id, button, column, container, image, row, stack, text},
     window,
 };
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
+    hash::{Hash, Hasher},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 mod appearance;
+mod call_window;
 mod chat;
 mod chat_actions;
 mod contacts;
 mod history_search;
 mod navigation;
+mod participant_voice;
 mod reactions;
 mod room_drafts;
 mod room_entry;
 mod room_files;
+mod screen_share;
 mod settings;
+mod stream_window;
+mod talk_input;
+pub use call_window::CallCopy;
 pub use chat_actions::ChatActionsCopy;
 pub use contacts::ContactsCopy;
 pub use history_search::HistorySearchCopy;
+pub use participant_voice::ParticipantVoiceCopy;
 pub use reactions::ReactionCopy;
 pub use room_entry::RoomEntryCopy;
 pub use room_files::RoomFilesCopy;
+pub use screen_share::ScreenShareCopy;
 pub use settings::{
     AvatarCopy, BackupCopy, InterfaceCopy, NetworkCopy, NotificationCopy, RetentionCopy,
     SettingsCopy, SettingsSetup, StatusCopy, StorageCopy, VoiceSettingsCopy,
@@ -54,6 +67,7 @@ pub use settings::{
 
 const MAX_VISIBLE_MESSAGES: usize = 240;
 const MAX_EVENTS_PER_TICK: usize = 24;
+const PENDING_WORK_INTERVAL: Duration = Duration::from_millis(90);
 const DEFAULT_WINDOW_WIDTH: f32 = 1380.0;
 
 pub struct SavedRoom {
@@ -63,6 +77,7 @@ pub struct SavedRoom {
 
 #[derive(Clone, Copy)]
 pub struct MainWindowCopy {
+    pub screen_share: ScreenShareCopy,
     pub rooms: &'static str,
     pub room_entry: RoomEntryCopy,
     pub leave: &'static str,
@@ -80,13 +95,14 @@ pub struct MainWindowCopy {
     pub composer_placeholder: fn(&str) -> String,
     pub participants_toggle: &'static str,
     pub online: &'static str,
-    pub voice_join: &'static str,
+    pub place_call: &'static str,
     pub dismiss_notice: &'static str,
     pub room_attachments_short: &'static str,
     pub room_pins_short: &'static str,
     pub message_deleted: &'static str,
     pub channels: [&'static str; 3],
     pub voice: VoiceCopy,
+    pub call: CallCopy,
     pub settings: SettingsCopy,
     pub chat_actions: ChatActionsCopy,
     pub reactions: ReactionCopy,
@@ -94,14 +110,17 @@ pub struct MainWindowCopy {
     pub contacts: ContactsCopy,
     pub history_search: HistorySearchCopy,
     pub room_error: fn(&RoomError) -> String,
+    pub room_notice: fn(campfire_application::room::notice::Notice) -> Option<String>,
 }
 
 pub struct MainWindowSetup {
+    pub screen_share: campfire_application::screen_share::Preferences,
     pub saved: Vec<SavedRoom>,
     pub notice: Option<String>,
     pub settings: SettingsSetup,
     pub local_avatar: Option<Avatar>,
     pub participants_visible: bool,
+    pub call_streams_only: bool,
     pub notification_publisher: Arc<dyn notifications::Publisher>,
     pub copy_for_language: fn(Language) -> MainWindowCopy,
     pub history_search: Box<dyn HistorySearch>,
@@ -111,6 +130,7 @@ pub fn run_main_window<
     Workspace: RoomWorkspace
         + ProfileWorkspace
         + VoiceWorkspace
+        + ScreenShareWorkspace
         + ContactWorkspace
         + AvatarWorkspace
         + BackupWorkspace
@@ -122,21 +142,33 @@ pub fn run_main_window<
     workspace: Workspace,
     report_exporter: impl ReportExporter + 'static,
     setup: MainWindowSetup,
+    live_frames: Arc<dyn crate::live_video::VideoSource>,
     activation: WindowActivation,
     icon: &[u8; 64 * 64 * 4],
 ) -> iced::Result {
     let window_icon = window::icon::from_rgba(icon.to_vec(), 64, 64).ok();
     let time_zone = jiff::tz::TimeZone::system();
-    // Application::run initializes this single native window once.
+    // The daemon owns the main window and opens call windows from state.
     let initial = RefCell::new(Some((workspace, report_exporter, setup)));
-    iced::application(
+    iced::daemon(
         move || {
             let (workspace, report_exporter, setup) = initial
                 .borrow_mut()
                 .take()
                 .expect("Iced initializes the desktop window once");
             let copy = (setup.copy_for_language)(setup.settings.identity.language);
-            MainWindow {
+            let (window, opened) = window::open(window::Settings {
+                size: iced::Size::new(DEFAULT_WINDOW_WIDTH, 900.0),
+                min_size: Some(iced::Size::new(1000.0, 650.0)),
+                icon: window_icon.clone(),
+                exit_on_close_request: false,
+                ..window::Settings::default()
+            });
+            let state = MainWindow {
+                focused_talk: talk_input::FocusedTalk::default(),
+                live_video: crate::live_video::LiveVideo::new(live_frames.clone()),
+                stream_window: stream_window::Panel::default(),
+                event_signal: Events(workspace.event_signal()),
                 workspace,
                 copy,
                 copy_for_language: setup.copy_for_language,
@@ -160,41 +192,50 @@ pub fn run_main_window<
                 sending: false,
                 voice: VoiceState::default(),
                 voice_pending: false,
+                screen_share: screen_share::Panel::new(copy.screen_share, setup.screen_share),
+                participant_voice: participant_voice::Panel::default(),
+                call_window: call_window::Panel::new(setup.call_streams_only),
                 menu: None,
                 participants_visible: setup.participants_visible,
                 window_width: DEFAULT_WINDOW_WIDTH,
                 focused: true,
                 notification_policy: notifications::Policy::default(),
                 notification_publisher: setup.notification_publisher,
-                window: None,
+                window: Some(window),
                 close_request: None,
                 settings: settings::Panels::new(setup.settings, report_exporter, copy.settings),
-            }
+            };
+            (state, opened.discard())
         },
         update,
-        view,
+        window_view,
     )
-    .title("Campfire")
-    .window(window::Settings {
-        size: iced::Size::new(DEFAULT_WINDOW_WIDTH, 900.0),
-        min_size: Some(iced::Size::new(1000.0, 650.0)),
-        icon: window_icon,
-        exit_on_close_request: false,
-        ..window::Settings::default()
+    .title(|state: &MainWindow<Workspace, _>, id| {
+        if let Some(title) = stream_window::title(state, id) {
+            title
+        } else if state.call_window.id == Some(id) {
+            format!("Campfire · {}", state.copy.call.title)
+        } else {
+            "Campfire".into()
+        }
     })
-    .theme(|state: &MainWindow<Workspace, _>| state.settings.theme().clone())
-    .scale_factor(|state| state.settings.interface_preferences().scale.factor())
+    .theme(|state: &MainWindow<Workspace, _>, _| state.settings.theme().clone())
+    .scale_factor(|state, _| state.settings.interface_preferences().scale.factor())
     .subscription(subscriptions)
     .run()
 }
 
 struct MainWindow<Workspace, Exporter> {
+    focused_talk: talk_input::FocusedTalk,
+    live_video: crate::live_video::LiveVideo,
+    stream_window: stream_window::Panel,
     workspace: Workspace,
+    event_signal: Events,
     copy: MainWindowCopy,
     copy_for_language: fn(Language) -> MainWindowCopy,
     activation: WindowActivation,
     room: Option<RoomInfo>,
-    messages: VecDeque<RoomMessage>,
+    messages: VecDeque<chat::TimelineEntry>,
     members: Vec<RoomParticipant>,
     member_avatars: HashMap<String, image::Handle>,
     account_avatar: Option<image::Handle>,
@@ -212,6 +253,9 @@ struct MainWindow<Workspace, Exporter> {
     sending: bool,
     voice: VoiceState,
     voice_pending: bool,
+    screen_share: screen_share::Panel,
+    participant_voice: participant_voice::Panel,
+    call_window: call_window::Panel,
     menu: Option<navigation::Menu>,
     participants_visible: bool,
     window_width: f32,
@@ -236,11 +280,12 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && !self.chat_actions.is_busy()
             && !self.reactions.is_busy()
             && !self.files.is_sending()
-            && let Some(id) = self.close_request
+            && !self.call_window.layout_pending
+            && self.close_request.is_some()
             && self.drafts.flush(&mut self.workspace, true) != Err(QueueUnavailable::Full)
         {
             self.close_request = None;
-            return window::close(id);
+            return iced::exit();
         }
         Task::none()
     }
@@ -256,13 +301,54 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
 
     fn room_input_available(&self) -> bool {
         !self.room_entry.is_open()
+            && self.call_window.selection.is_none()
             && self.panels_are_closed()
             && !self.chat_actions.dialog_open()
             && !self.files.dialog_open()
     }
 
     fn panels_are_closed(&self) -> bool {
-        !self.settings.is_open() && !self.contacts.is_open() && !self.history_search.is_open()
+        !self.settings.is_open()
+            && !self.contacts.is_open()
+            && !self.history_search.is_open()
+            && !self.screen_share.dialog_open()
+    }
+
+    fn request_call(&mut self, request: CallRequest) {
+        self.call_window.error = None;
+        let switching_room = matches!(
+            request,
+            CallRequest::CallContacts(_) | CallRequest::Answer { accept: true, .. }
+        );
+        let result = if switching_room {
+            self.drafts
+                .flush(&mut self.workspace, true)
+                .and_then(|()| self.workspace.call(request))
+        } else {
+            self.workspace.call(request)
+        };
+        if let Err(error) = result {
+            self.report_call_error(call_workspace::Error::Queue(error));
+        }
+    }
+
+    fn report_call_error(&mut self, error: call_workspace::Error) {
+        self.call_window.error = Some(error);
+        self.status = Some((self.copy.call.error)(error).into());
+    }
+
+    fn request_call_layout(&mut self, request: campfire_application::room::layout::Request) {
+        if self.call_window.layout_pending {
+            return;
+        }
+        self.call_window.layout_error = None;
+        match self.workspace.call(CallRequest::Layout(request)) {
+            Ok(()) => self.call_window.layout_pending = true,
+            Err(error) => {
+                self.call_window.layout_error =
+                    Some(campfire_application::room::layout::Error::Queue(error))
+            }
+        }
     }
 
     fn open(&mut self, request: RoomRequest) {
@@ -314,17 +400,21 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     | RoomEvent::NotificationsChanged(_)
                     | RoomEvent::HistoryRetention(_)
                     | RoomEvent::Attention(_)
+                    | RoomEvent::Call(_)
             )
         {
             return None;
         }
         match event {
             RoomEvent::Opened {
-                room,
+                mut room,
                 history,
                 drafts,
             } => {
-                if let Some(saved) = self.saved.iter_mut().find(|saved| saved.id == room.id) {
+                if room.private_call {
+                    room.title = self.copy.call.private_call.into();
+                } else if let Some(saved) = self.saved.iter_mut().find(|saved| saved.id == room.id)
+                {
                     saved.title.clone_from(&room.title);
                 } else {
                     self.saved.push(SavedRoom {
@@ -333,7 +423,11 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     });
                 }
                 let count = history.len().saturating_sub(MAX_VISIBLE_MESSAGES);
-                self.messages = history.into_iter().skip(count).collect();
+                self.messages = history
+                    .into_iter()
+                    .skip(count)
+                    .map(|message| chat::TimelineEntry::new(message, &self.time_zone))
+                    .collect();
                 self.drafts.restore(room.id.clone(), drafts);
                 self.chat_actions = chat_actions::State::new(room.can_manage_shared_pins);
                 self.reactions = reactions::Controls::default();
@@ -346,6 +440,10 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 self.member_avatars.clear();
                 self.voice = VoiceState::default();
                 self.voice_pending = false;
+                self.call_window.selection = None;
+                self.call_window.reset_stage();
+                self.screen_share.reset();
+                self.participant_voice.close();
                 self.room_entry.dismiss();
                 self.room = Some(room);
                 self.transition = None;
@@ -377,17 +475,23 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 self.member_avatars = images;
                 self.members = members;
             }
+            RoomEvent::MemberActivity { peer, activity } => {
+                if let Some(member) = self.members.iter_mut().find(|member| member.id == peer) {
+                    member.apply_activity(activity);
+                }
+            }
             RoomEvent::Message(message) => {
                 self.chat_actions.message_changed(&message);
-                if let Some(previous) = self.messages.iter_mut().find(|previous| {
-                    previous.author_id == message.author_id && previous.id == message.id
+                if let Some(previous) = self.messages.iter_mut().find(|entry| {
+                    entry.message.author_id == message.author_id && entry.message.id == message.id
                 }) {
-                    *previous = message;
+                    previous.replace(message, &self.time_zone);
                 } else {
                     if self.messages.len() == MAX_VISIBLE_MESSAGES {
                         self.messages.pop_front();
                     }
-                    self.messages.push_back(message);
+                    self.messages
+                        .push_back(chat::TimelineEntry::new(message, &self.time_zone));
                 }
             }
             RoomEvent::NetworkSettings(event) => self.settings.apply_network(event),
@@ -402,6 +506,31 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     self.history_search.archive_changed(room_id);
                 }
                 self.settings.apply_retention(event);
+            }
+            RoomEvent::Call(call_workspace::Event::Changed(snapshot)) => {
+                self.call_window.snapshot = snapshot
+            }
+            RoomEvent::Call(call_workspace::Event::Failed(error)) => self.report_call_error(error),
+            RoomEvent::Call(call_workspace::Event::Ended(reason)) => {
+                self.status = Some((self.copy.call.ended)(reason).into())
+            }
+            RoomEvent::Call(call_workspace::Event::Missed(calls)) => {
+                self.call_window.missed = Some(calls)
+            }
+            RoomEvent::Call(call_workspace::Event::Layout(event)) => {
+                use campfire_application::room::layout::Event;
+                self.call_window.layout_pending = false;
+                match event {
+                    Event::Room { session, layout } => {
+                        if let Some(room) =
+                            self.room.as_mut().filter(|room| room.session_id == session)
+                        {
+                            room.call_layout = layout;
+                        }
+                    }
+                    Event::StreamsOnly(enabled) => self.call_window.streams_only = enabled,
+                    Event::Failed(error) => self.call_window.layout_error = Some(error),
+                }
             }
             RoomEvent::Attention(attention) => {
                 let visible = match attention.origin {
@@ -433,7 +562,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     Instant::now(),
                 );
             }
-            RoomEvent::Status(status) => self.status = (!status.is_empty()).then_some(status),
+            RoomEvent::Status(status) => self.status = (self.copy.room_notice)(status),
             RoomEvent::OpenFailed(error) => {
                 self.transition = None;
                 self.show_open_error(error);
@@ -457,6 +586,29 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 self.voice = voice;
                 self.status = None;
             }
+            RoomEvent::ScreenShare { session, event } => {
+                if self
+                    .room
+                    .as_ref()
+                    .is_some_and(|room| room.session_id == session)
+                {
+                    use campfire_application::screen_share::Event;
+                    if let Event::MonitorFailed { peer, .. } | Event::MonitorStopped(peer) = &event
+                    {
+                        self.stream_window.monitor_ended(session, peer);
+                    }
+                    self.screen_share.apply(event);
+                }
+            }
+            RoomEvent::PeerVoiceGain { session, result } => {
+                if self
+                    .room
+                    .as_ref()
+                    .is_some_and(|room| room.session_id == session)
+                {
+                    self.participant_voice.apply(&mut self.members, result);
+                }
+            }
             RoomEvent::VoiceFailed { error, state } => {
                 self.voice_pending = false;
                 self.voice = state;
@@ -468,6 +620,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 if let Some(message) = self
                     .messages
                     .iter_mut()
+                    .map(|entry| &mut entry.message)
                     .find(|message| update.target.matches(message))
                 {
                     message.reactions = update.summary;
@@ -506,6 +659,10 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         self.sending = false;
         self.voice = VoiceState::default();
         self.voice_pending = false;
+        self.call_window.selection = None;
+        self.call_window.reset_stage();
+        self.screen_share.reset();
+        self.participant_voice.close();
     }
 
     fn can_send(&self) -> bool {
@@ -531,13 +688,23 @@ fn same_avatar(image: &image::Handle, avatar: &Avatar) -> bool {
 
 #[derive(Clone, Debug)]
 enum Message {
+    TalkInput(
+        campfire_application::profile::preferences::TalkShortcut,
+        talk_input::Input,
+    ),
+    #[cfg(windows)]
+    VideoWindow(window::Id, Option<isize>),
+    ScreenShare(screen_share::Message),
+    ParticipantVoice(participant_voice::Message),
     RoomEntry(room_entry::Message),
     Settings(settings::Message),
     ChatActions(chat_actions::Message),
     Reactions(reactions::Message),
     Files(room_files::Message),
     Contacts(contacts::Message),
-    OpenHistory { all_rooms: bool },
+    OpenHistory {
+        all_rooms: bool,
+    },
     HistorySearch(history_search::Message),
     OpenSaved(usize),
     Leave,
@@ -550,9 +717,21 @@ enum Message {
     ToggleParticipants,
     DismissStatus,
     Voice(VoiceRequest),
+    CallVoice(VoiceRequest),
+    Call(CallRequest),
+    ChooseCall,
+    CallSelection(call_window::selection::Action),
+    CallStreamsOnly(bool),
+    CallStage(call_window::stage::Action),
+    OpenStreamWindow(String),
+    CloseMissedCalls,
+    ShowCall,
+    CallFullscreen,
+    CallEscape(window::Id),
+    EventsReady,
     Tick,
-    WindowResized(iced::Size),
-    WindowFocused(bool),
+    WindowResized(window::Id, iced::Size),
+    WindowFocused(window::Id, bool),
     CloseRequested(window::Id),
     Activation(WindowActivationEvent),
 }
@@ -561,10 +740,12 @@ impl Message {
     fn dismisses_menu(&self) -> bool {
         !matches!(
             self,
-            Self::ToggleMenu(_)
+            Self::TalkInput(..)
+                | Self::ToggleMenu(_)
+                | Self::EventsReady
                 | Self::Tick
-                | Self::WindowResized(_)
-                | Self::WindowFocused(_)
+                | Self::WindowResized(..)
+                | Self::WindowFocused(..)
                 | Self::Activation(_)
         )
     }
@@ -578,35 +759,63 @@ fn channel_index(channel: TextChannel) -> usize {
     }
 }
 
+#[derive(Clone)]
+struct Events(Arc<dyn EventSignal>);
+
+impl Hash for Events {
+    fn hash<H: Hasher>(&self, hasher: &mut H) {
+        Arc::as_ptr(&self.0).hash(hasher);
+    }
+}
+
 fn subscriptions<Workspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
 ) -> Subscription<Message> {
-    let interval = if state.transition.is_some()
-        || state.room.is_some()
-        || state.settings.is_writing()
-        || state.contacts.is_open()
+    let pending_work = state.settings.needs_poll()
         || state.history_search.is_busy()
-    {
-        Duration::from_millis(90)
-    } else {
-        Duration::from_millis(350)
-    };
+        || state.chat_actions.needs_pin_refresh()
+        || state.screen_share.needs_poll()
+        || state.close_request.is_some();
     Subscription::batch([
+        Subscription::run_with(state.event_signal.clone(), |events| {
+            stream::unfold(events.clone(), |events| async {
+                events.0.next().await;
+                Some((Message::EventsReady, events))
+            })
+        }),
+        talk_input::subscription(state.settings.talk_binding().filter(|_| {
+            state.voice.channel.is_some() && !state.voice.muted && !state.voice.deafened
+        })),
         settings::zoom_shortcuts().map(Message::Settings),
         state.activation.subscription().map(Message::Activation),
-        iced::event::listen_with(|event, _, _| match event {
-            iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocused(true)),
-            iced::Event::Window(window::Event::Unfocused) => Some(Message::WindowFocused(false)),
+        iced::event::listen_with(|event, _, id| match event {
+            iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocused(id, true)),
+            iced::Event::Window(window::Event::Unfocused) => {
+                Some(Message::WindowFocused(id, false))
+            }
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                ..
+            }) => Some(Message::CallEscape(id)),
             _ => None,
         }),
-        window::resize_events().map(|(_, size)| Message::WindowResized(size)),
+        window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
         window::close_requests().map(Message::CloseRequested),
         room_files::dropped_files().map(Message::Files),
-        time::every(interval).map(|_| Message::Tick),
+        state.drafts.save_tick().map(|()| Message::Tick),
+        if pending_work {
+            time::every(PENDING_WORK_INTERVAL).map(|_| Message::Tick)
+        } else {
+            Subscription::none()
+        },
         if state.settings.is_open() {
             settings::shortcuts().map(Message::Settings)
         } else if state.contacts.is_open() {
-            contacts::shortcuts().map(Message::Contacts)
+            if state.call_window.missed_open {
+                Subscription::none()
+            } else {
+                contacts::shortcuts().map(Message::Contacts)
+            }
         } else if state.history_search.is_open() {
             history_search::shortcuts().map(Message::HistorySearch)
         } else if state.room_entry.is_open() {
@@ -627,6 +836,7 @@ fn update<
     Workspace: RoomWorkspace
         + ProfileWorkspace
         + VoiceWorkspace
+        + ScreenShareWorkspace
         + ContactWorkspace
         + AvatarWorkspace
         + BackupWorkspace
@@ -638,10 +848,24 @@ fn update<
     state: &mut MainWindow<Workspace, Exporter>,
     message: Message,
 ) -> Task<Message> {
+    let talk_binding = state
+        .settings
+        .talk_binding()
+        .filter(|_| state.voice.channel.is_some() && !state.voice.muted && !state.voice.deafened);
+    if state.focused_talk.bind(talk_binding) {
+        state.workspace.focused_talk(None);
+    }
     if message.dismisses_menu() {
         state.menu = None;
     }
     match message {
+        Message::TalkInput(binding, input) => {
+            if Some(binding) == talk_binding {
+                state
+                    .workspace
+                    .focused_talk(state.focused_talk.update(binding, input));
+            }
+        }
         Message::RoomEntry(message)
             if state.panels_are_closed()
                 && !state.chat_actions.dialog_open()
@@ -665,6 +889,90 @@ fn update<
             }
             let task = state.settings.update(&mut state.workspace, message);
             return Task::batch([task.map(Message::Settings), state.close_when_idle()]);
+        }
+        Message::Contacts(contacts::Message::Call(contact))
+            if state.contacts.is_open() && state.can_change_room() =>
+        {
+            state.request_call(CallRequest::CallContacts([contact].into_iter().collect()));
+        }
+        Message::Contacts(contacts::Message::MissedCalls) if state.contacts.is_open() => {
+            match state.workspace.call(CallRequest::ReadMissed) {
+                Ok(()) => state.call_window.missed_open = true,
+                Err(error) => state.report_call_error(call_workspace::Error::Queue(error)),
+            }
+        }
+        Message::CloseMissedCalls => state.call_window.missed_open = false,
+        Message::Call(request) => {
+            if matches!(request, CallRequest::End) {
+                state.screen_share.stop_watching(
+                    state.room.as_ref().map(|room| room.session_id),
+                    &mut state.workspace,
+                );
+            }
+            state.request_call(request);
+        }
+        Message::ChooseCall if state.room_input_available() && state.transition.is_none() => {
+            call_window::selection::open(state);
+        }
+        Message::CallSelection(action) => call_window::selection::update(state, action),
+        Message::CallStreamsOnly(only) => state.request_call_layout(
+            campfire_application::room::layout::Request::SetStreamsOnly(only),
+        ),
+        Message::CallStage(action) => call_window::stage::update(state, action),
+        Message::ScreenShare(message) => state.screen_share.update(
+            message,
+            state
+                .room
+                .as_ref()
+                .filter(|_| state.transition.is_none())
+                .map(|room| room.session_id),
+            &mut state.workspace,
+        ),
+        Message::ParticipantVoice(message) => state.participant_voice.update(
+            message,
+            state
+                .room
+                .as_ref()
+                .filter(|_| state.transition.is_none())
+                .map(|room| room.session_id),
+            &mut state.workspace,
+        ),
+        Message::CallVoice(request) if state.voice.channel.is_some() && !state.voice_pending => {
+            match state.workspace.voice(request) {
+                Ok(()) => state.voice_pending = true,
+                Err(error) => state.status = Some((state.copy.room_error)(&error)),
+            }
+        }
+        Message::ShowCall => {
+            if let Some(id) = state.call_window.id {
+                return WindowActivation::restore(id);
+            }
+        }
+        Message::OpenStreamWindow(peer) => {
+            state.call_window.tile_menu = None;
+            return stream_window::open(state, peer);
+        }
+        #[cfg(windows)]
+        Message::VideoWindow(id, hwnd) => {
+            if state.call_window.id == Some(id) {
+                state.live_video.attach(hwnd);
+            } else {
+                state.stream_window.attach(id, hwnd);
+            }
+        }
+        Message::CallFullscreen => return state.call_window.fullscreen(false),
+        Message::CallEscape(id) if state.stream_window.matches_window(id) => {
+            return state.stream_window.close();
+        }
+        Message::CallEscape(id) if state.call_window.id == Some(id) => {
+            if state.call_window.selection.take().is_some() {
+                return Task::none();
+            }
+            return state.call_window.escape_stage();
+        }
+        Message::CallEscape(id) if state.window == Some(id) => {
+            state.call_window.selection = None;
+            state.call_window.missed_open = false;
         }
         Message::Contacts(contacts::Message::OpenRoom(room_id))
             if state.contacts.is_open() && state.can_change_room() =>
@@ -819,7 +1127,12 @@ fn update<
             state.participants_visible = !state.participants_visible;
         }
         Message::DismissStatus if state.room_input_available() => state.status = None,
-        Message::Tick => {
+        Message::Tick | Message::EventsReady => {
+            let drain_events = matches!(message, Message::EventsReady);
+            state.screen_share.poll(&mut state.workspace);
+            if drain_events {
+                state.event_signal.0.begin_drain();
+            }
             let mut delivery = None;
             if let Some(avatar) = state.settings.poll_avatar(&mut state.workspace) {
                 state.account_avatar = avatar.map(avatar_image);
@@ -835,48 +1148,85 @@ fn update<
             }
             let _ = state.drafts.flush(&mut state.workspace, false);
             state.history_search.poll();
-            for _ in 0..MAX_EVENTS_PER_TICK {
-                let Some(event) = state.workspace.poll_contact_event() else {
-                    break;
-                };
-                state.contacts.apply(event);
-            }
-            if let Some(result) = state.settings.poll_profile(&mut state.workspace) {
-                match result {
-                    Ok(language) => {
-                        state.copy = (state.copy_for_language)(language);
-                        state.settings.set_copy(state.copy.settings);
-                    }
-                    Err(_) if state.close_request.take().is_some() => {
-                        return state.settings.open_profile().map(Message::Settings);
-                    }
-                    Err(_) => {}
+            let mut more_contacts = false;
+            if drain_events {
+                for remaining in (0..MAX_EVENTS_PER_TICK).rev() {
+                    let Some(event) = state.workspace.poll_contact_event() else {
+                        break;
+                    };
+                    state.contacts.apply(event);
+                    more_contacts = remaining == 0;
                 }
             }
-            let deadline = Instant::now() + Duration::from_millis(4);
-            for _ in 0..MAX_EVENTS_PER_TICK {
-                if Instant::now() >= deadline {
-                    break;
+            let profile_focus = match state.settings.poll_profile(&mut state.workspace) {
+                Some(Ok(language)) => {
+                    state.copy = (state.copy_for_language)(language);
+                    state.screen_share.set_copy(state.copy.screen_share);
+                    state.settings.set_copy(state.copy.settings);
+                    Task::none()
                 }
-                let Some(event) = state.workspace.poll() else {
-                    break;
-                };
-                if let Some(next) = state.apply_room_event(event) {
-                    delivery = Some(next);
+                Some(Err(_)) if state.close_request.take().is_some() => {
+                    state.settings.open_profile().map(Message::Settings)
+                }
+                _ => Task::none(),
+            };
+            let mut more_room = false;
+            if drain_events {
+                let deadline = Instant::now() + Duration::from_millis(4);
+                for remaining in (0..MAX_EVENTS_PER_TICK).rev() {
+                    if Instant::now() >= deadline {
+                        more_room = true;
+                        break;
+                    }
+                    let Some(event) = state.workspace.poll() else {
+                        break;
+                    };
+                    if let Some(next) = state.apply_room_event(event) {
+                        delivery = Some(next);
+                    }
+                    more_room = remaining == 0;
                 }
             }
             if state.close_request.is_none() {
                 state.chat_actions.refresh_shared_pins(&mut state.workspace);
             }
+            state.settings.set_in_voice(state.voice.channel.is_some());
+            let binding = state.settings.talk_binding().filter(|_| {
+                state.voice.channel.is_some() && !state.voice.muted && !state.voice.deafened
+            });
+            if state.focused_talk.bind(binding) {
+                state.workspace.focused_talk(None);
+            }
             if delivery.is_none() && !state.settings.allows_notifications() {
                 delivery = state.notification_policy.dismiss();
+            }
+            call_window::stage::reconcile(state);
+            let call_window = state
+                .call_window
+                .sync(state.voice.channel.is_some() || state.screen_share.has_watchers());
+            let stream_window = stream_window::sync(state);
+            #[cfg(windows)]
+            if state.call_window.id.is_none() {
+                state.live_video.detach();
             }
             return Task::batch([
                 state.deliver_notification(delivery),
                 state.close_when_idle(),
+                call_window,
+                stream_window,
+                profile_focus,
+                if more_contacts || more_room {
+                    Task::done(Message::EventsReady)
+                } else {
+                    Task::none()
+                },
             ]);
         }
-        Message::WindowFocused(focused) => {
+        Message::WindowFocused(id, focused)
+            if state.window == Some(id)
+                || state.call_window.id == Some(id)
+                || state.stream_window.matches_window(id) =>
+        {
             state.focused = focused;
             if focused {
                 let delivery = state.notification_policy.dismiss();
@@ -886,12 +1236,17 @@ fn update<
                 ]);
             }
         }
-        Message::WindowResized(size) => {
+        Message::WindowResized(id, size) if state.window == Some(id) => {
             state.window_width = size.width * state.settings.interface_preferences().scale.factor();
         }
-        Message::CloseRequested(id) => state.close_request = Some(id),
-        Message::Activation(WindowActivationEvent::Opened(id)) => {
-            state.window = Some(id);
+        Message::CloseRequested(id) if state.stream_window.matches_window(id) => {
+            return state.stream_window.close();
+        }
+        Message::CloseRequested(id) if state.call_window.id == Some(id) => {
+            return Task::done(Message::Call(state.call_window.close_request()));
+        }
+        Message::CloseRequested(id) if state.window == Some(id) => state.close_request = Some(id),
+        Message::Activation(WindowActivationEvent::Opened(id)) if state.window == Some(id) => {
             return state.activation.attach(id);
         }
         Message::Activation(WindowActivationEvent::Requested) => {
@@ -904,12 +1259,40 @@ fn update<
     state.close_when_idle()
 }
 
+fn window_view<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+    id: window::Id,
+) -> Element<'_, Message> {
+    if let Some(player) = stream_window::view(state, id) {
+        return player;
+    }
+    #[cfg(windows)]
+    state
+        .live_video
+        .set_zoom(state.settings.interface_preferences().scale.factor());
+    if state.call_window.id == Some(id) {
+        call_window::view(state)
+    } else {
+        view(state)
+    }
+}
+
 fn view<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
 ) -> Element<'_, Message> {
     let copy = state.copy;
     if state.contacts.is_open() {
-        return state.contacts.view(copy.contacts).map(Message::Contacts);
+        let page = state
+            .contacts
+            .view(copy.contacts, copy.place_call, copy.call.missed)
+            .map(Message::Contacts);
+        return match call_window::missed_calls(state) {
+            Some(dialog) => stack![page, appearance::modal_overlay(dialog)]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            None => page,
+        };
     }
     if let Some(panel) = state.history_search.view(copy.history_search) {
         return panel.map(Message::HistorySearch);
@@ -940,7 +1323,15 @@ fn view<Workspace: RoomWorkspace, Exporter>(
     .width(Length::Fill)
     .height(Length::Fill);
     let mut layers = stack![main].width(Length::Fill).height(Length::Fill);
-    let dialog = if let Some(panel) = state.settings.view(state.account_avatar.as_ref()) {
+    let dialog = if let Some(panel) = state
+        .call_window
+        .id
+        .is_none()
+        .then(|| call_window::selection::view(state, copy.call))
+        .flatten()
+    {
+        Some(panel)
+    } else if let Some(panel) = state.settings.view(state.account_avatar.as_ref()) {
         Some(panel.map(Message::Settings))
     } else if state.room_entry.is_open() {
         let opening = (state.transition == Some(RoomTransition::Opening))
@@ -951,6 +1342,8 @@ fn view<Workspace: RoomWorkspace, Exporter>(
                 .view(copy.room_entry, opening)
                 .map(Message::RoomEntry),
         )
+    } else if let Some(dialog) = state.screen_share.dialog(&state.members) {
+        Some(dialog.map(Message::ScreenShare))
     } else if let Some(dialog) = state.chat_actions.view(copy.chat_actions) {
         Some(dialog.map(Message::ChatActions))
     } else {
@@ -967,12 +1360,7 @@ fn view<Workspace: RoomWorkspace, Exporter>(
             .map(|dialog| dialog.map(Message::Files))
     };
     if let Some(dialog) = dialog {
-        layers = layers.push(opaque(
-            container(dialog)
-                .padding(16)
-                .center(Length::Fill)
-                .style(|_| container::background(Color::from_rgba(0.0, 0.0, 0.0, 0.62))),
-        ));
+        layers = layers.push(appearance::modal_overlay(dialog));
     }
     layers.into()
 }

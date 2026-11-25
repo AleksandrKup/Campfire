@@ -7,9 +7,7 @@ use zeroize::Zeroizing;
 
 use crate::networking::room::{AccessDecision, AdmissionDelegation};
 use crate::profile_keys::{self, Identity};
-pub(crate) const SCHEDULED_PROFILE: &str = "profile-import.scheduled.json";
-// Older versions could already have written part of the profile under this name.
-pub(crate) const PENDING_PROFILE: &str = "profile-import.pending.json";
+pub(crate) use campfire_infrastructure::profile_keys::{PENDING_PROFILE, SCHEDULED_PROFILE};
 
 type Payload<'a> = DecodedProfile<'a, AccessDecision, AdmissionDelegation>;
 
@@ -24,12 +22,9 @@ impl PreparedProfile {
     fn validate(payload: Zeroizing<String>) -> Result<Self> {
         let decoded = decode(&payload)?;
         let name = crate::profile_settings::validate_import(decoded.settings.get())?;
-        let room_identity = iroh::SecretKey::from_bytes(&decoded.room_key)
-            .public()
-            .to_string();
-        let contacts_identity = iroh::SecretKey::from_bytes(&decoded.contacts_key)
-            .public()
-            .to_string();
+        let room_identity = campfire_networking::identity::peer_id(&decoded.room_key).to_string();
+        let contacts_identity =
+            campfire_networking::identity::peer_id(&decoded.contacts_key).to_string();
         drop(decoded);
         Ok(Self {
             payload,
@@ -86,7 +81,7 @@ pub(crate) fn schedule(directory: &Path, prepared: &PreparedProfile) -> Result<s
         if let Some(key) = profile_keys::read_key(directory, identity)? {
             profile_keys::write_secret_file(
                 directory,
-                &recovery.join(identity.filename()),
+                &recovery.join(profile_keys::filename(identity)),
                 &key[..],
             )?;
         }
@@ -151,7 +146,7 @@ pub(crate) fn apply_pending(directory: &Path) -> Result<ImportOutcome> {
         (Identity::Room, &payload.room_key),
         (Identity::Contacts, &payload.contacts_key),
     ] {
-        profile_keys::write_secret_file(directory, &directory.join(identity.filename()), key)
+        profile_keys::write_secret_file(directory, &directory.join(profile_keys::filename(identity)), key)
             .context("Восстановление ключей не завершено. Проверьте доступ к DataCampfire и перезапустите Campfire")?;
     }
     for filename in ["settings.json", "settings.backup.json"] {
@@ -175,8 +170,14 @@ mod tests {
             crate::identifiers::random_id()
         ));
         fs::create_dir_all(&directory)?;
-        fs::write(directory.join(Identity::Room.filename()), [51; 32])?;
-        fs::write(directory.join(Identity::Contacts.filename()), [53; 32])?;
+        fs::write(
+            directory.join(profile_keys::filename(Identity::Room)),
+            [51; 32],
+        )?;
+        fs::write(
+            directory.join(profile_keys::filename(Identity::Contacts)),
+            [53; 32],
+        )?;
         profile_keys::set_enabled(&directory, true)?;
 
         let imported_room = [61; 32];
@@ -199,7 +200,7 @@ mod tests {
             [51; 32]
         );
         assert_ne!(
-            fs::read(recovery.join(Identity::Room.filename()))?,
+            fs::read(recovery.join(profile_keys::filename(Identity::Room)))?,
             [51; 32]
         );
         assert_eq!(apply_pending(&directory)?, ImportOutcome::Restored);
@@ -214,11 +215,11 @@ mod tests {
             imported_contacts
         );
         assert_ne!(
-            fs::read(directory.join(Identity::Room.filename()))?,
+            fs::read(directory.join(profile_keys::filename(Identity::Room)))?,
             imported_room
         );
         assert_ne!(
-            fs::read(directory.join(Identity::Contacts.filename()))?,
+            fs::read(directory.join(profile_keys::filename(Identity::Contacts)))?,
             imported_contacts
         );
         fs::remove_dir_all(directory)?;
@@ -277,11 +278,15 @@ mod tests {
         assert_eq!(prepared.name, "Восстановленный профиль");
         assert_eq!(
             prepared.room_identity,
-            iroh::SecretKey::from_bytes(&[11; 32]).public().to_string()
+            campfire_networking::identity::SecretKey::from_bytes(&[11; 32])
+                .public()
+                .to_string()
         );
         assert_eq!(
             prepared.contacts_identity,
-            iroh::SecretKey::from_bytes(&[13; 32]).public().to_string()
+            campfire_networking::identity::SecretKey::from_bytes(&[13; 32])
+                .public()
+                .to_string()
         );
         let recovery = schedule(&paths.settings, &prepared)?;
         assert!(schedule(&paths.settings, &prepared).is_err());

@@ -10,10 +10,6 @@ pub enum Picture {
     Imported(OwnedPicture, Option<Color>),
 }
 impl Picture {
-    #[allow(
-        dead_code,
-        reason = "The Iced renderer will use the decoded picture dimensions"
-    )]
     pub fn width(&self) -> u32 {
         match self {
             Self::Local(s) => s.width(),
@@ -21,10 +17,6 @@ impl Picture {
             Self::Imported(s, _) => s.width(),
         }
     }
-    #[allow(
-        dead_code,
-        reason = "The Iced renderer will use the decoded picture dimensions"
-    )]
     pub fn height(&self) -> u32 {
         match self {
             Self::Local(s) => s.height(),
@@ -40,10 +32,6 @@ impl Picture {
         }
     }
     #[cfg(windows)]
-    #[allow(
-        dead_code,
-        reason = "The Iced renderer will access native decoded surfaces through this port"
-    )]
     pub(crate) fn native(&self) -> Option<&dyn NativePicture> {
         match self {
             Self::Local(Surface::Texture(s)) => Some(s),

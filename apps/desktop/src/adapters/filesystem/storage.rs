@@ -9,6 +9,8 @@ pub(crate) use campfire_infrastructure::storage::{
 };
 
 pub(crate) fn initialize() -> io::Result<DataPaths> {
+    #[cfg(test)]
+    campfire_networking::test_support::install(initialize, crate::validate_ui_fixture_directory);
     let executable = env::current_exe()?;
     let directory = executable
         .parent()

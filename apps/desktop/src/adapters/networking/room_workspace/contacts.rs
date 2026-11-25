@@ -4,7 +4,7 @@ use campfire_application::{
     contacts::{ContactId, Error, Event, Friend, Request, Workspace},
     session::QueueUnavailable,
 };
-use iroh::EndpointId;
+use campfire_networking::identity::EndpointId;
 
 impl Workspace for DesktopRoomWorkspace {
     fn try_contact_request(&mut self, request: Request) -> Result<(), QueueUnavailable> {
@@ -115,9 +115,11 @@ impl Controller {
                 if let Some(profile) = advertised.filter(|profile| profile.address.id == contact) {
                     self.refresh_friend_profile(profile);
                 }
+                let online = presence.visible_to_friends(online);
+                self.contact_call_presence(&id, online);
                 Event::Online {
                     contact: *contact.as_bytes(),
-                    online: presence.visible_to_friends(online),
+                    online,
                 }
             }
             actor::Event::Direct(event) => {
@@ -133,7 +135,10 @@ impl Controller {
                 match event {
                     actor::DirectEvent::History { entries, .. } => Event::History {
                         contact,
-                        entries: entries.map_err(|_| Error::ReadHistory),
+                        entries: entries.map_err(|error| {
+                            eprintln!("read direct message history: {error:#}");
+                            Error::ReadHistory
+                        }),
                     },
                     actor::DirectEvent::Received { entry, .. } => {
                         if let Some(friend) = self
@@ -148,12 +153,51 @@ impl Controller {
                     }
                     actor::DirectEvent::Sent { entry, .. } => Event::Sent {
                         contact,
-                        entry: entry.map_err(|_| Error::Send),
+                        entry: entry.map_err(|error| {
+                            eprintln!("send direct message: {error:#}");
+                            Error::Send
+                        }),
                     },
                 }
             }
-            actor::Event::Call { id, name, .. } if self.settings.accepts_contact(&id) => {
-                self.notify_incoming_call(&name);
+            actor::Event::Call {
+                id,
+                name,
+                call_id,
+                invite,
+                channel,
+            } => {
+                self.receive_call(
+                    campfire_domain::calls::CallTarget::Contact(id),
+                    name,
+                    call_id,
+                    Some(invite),
+                    channel,
+                );
+                return;
+            }
+            actor::Event::Answer {
+                id,
+                accepted,
+                signal,
+            } if self.settings.accepts_contact(&id) => {
+                self.call_answered(
+                    campfire_domain::calls::CallTarget::Contact(id),
+                    signal,
+                    accepted,
+                );
+                return;
+            }
+            actor::Event::CallDelivered {
+                id,
+                call_id,
+                structured,
+            } => {
+                self.contact_call_delivered(id, &call_id, structured);
+                return;
+            }
+            actor::Event::CallFailed { id, call_id } => {
+                self.contact_call_failed(id, &call_id);
                 return;
             }
             _ => return,

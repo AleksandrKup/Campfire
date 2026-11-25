@@ -12,7 +12,7 @@ Opus-пакеты между парами, снимок файла с SHA-256, �
 
 ```powershell
 $env:CARGO_BUILD_JOBS = '2'
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName resource-soak -BuildProfile release -TestArguments @('--exact','networking::room::load_tests::resource_soak::repeated_sessions_release_transport_resources','--ignored','--nocapture','--test-threads=1')
+./tools/run-local-tests.ps1 -Slot 1 -FixtureName resource-soak -BuildProfile release -TestArguments @('--exact','networking_fixtures::room::load_tests::resource_soak::repeated_sessions_release_transport_resources','--ignored','--nocapture','--test-threads=1')
 ```
 
 По умолчанию выполняются 2 прогревочных и 12 измеряемых циклов по 4 узла, с

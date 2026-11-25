@@ -9,6 +9,7 @@ pub mod notifications;
 pub mod platform_files;
 pub mod profile_avatar;
 pub mod profile_backup;
+pub mod profile_keys;
 pub mod reports;
 pub mod storage;
 pub mod storage_usage;

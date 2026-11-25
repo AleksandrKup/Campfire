@@ -103,6 +103,10 @@ impl Panel {
         matches!(self.pending, Some(Pending::Export | Pending::Restore))
     }
 
+    pub(super) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn is_scheduled(&self) -> bool {
         self.restore_scheduled
     }

@@ -2,9 +2,32 @@ use bytes::Bytes;
 use campfire_domain::voice_channels::VoiceChannel;
 use settings::InputProcessing;
 
+pub mod gate;
 pub mod settings;
 
 const SPEAKING_LEVEL: f32 = 0.025;
+
+pub const MAX_PEER_GAIN_PERCENT: u16 = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeerActivity {
+    pub speaking: bool,
+    pub muted: bool,
+    pub deafened: bool,
+    pub gain_percent: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerGain {
+    pub peer: String,
+    pub percent: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerGainError {
+    NotConnected,
+    Save,
+}
 
 /// Nonblocking delivery from the device callback. A busy destination drops its frame.
 pub trait AudioPacketSender: Send + 'static {

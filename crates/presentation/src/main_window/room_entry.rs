@@ -1,5 +1,6 @@
 //! Room-entry dialog state and messages. The shell executes room requests.
 
+use super::appearance;
 use campfire_application::room::RoomRequest;
 use iced::{
     Element, Subscription, Task, Theme,
@@ -133,15 +134,17 @@ impl Dialog {
         let editing = opening.is_none();
         let tabs = [(Tab::Create, copy.create_tab), (Tab::Join, copy.join_tab)]
             .into_iter()
-            .fold(row![].spacing(8), |tabs, (tab, label)| {
+            .fold(row![].spacing(3), |tabs, (tab, label)| {
                 let selected = self.tab == tab;
                 tabs.push(
-                    button(label)
+                    button(text(label).size(15).wrapping(text::Wrapping::None))
                         .style(if selected {
-                            button::primary
+                            appearance::selected_tab
                         } else {
-                            button::secondary
+                            appearance::muted
                         })
+                        .padding([7, 14])
+                        .height(34)
                         .on_press_maybe((editing && !selected).then_some(Message::Select(tab))),
                 )
             });
@@ -186,7 +189,10 @@ impl Dialog {
                 )
             }
         };
-        let mut content = column![text(copy.add_room).size(24), tabs, fields].spacing(14);
+        let tabs = container(tabs)
+            .padding(3)
+            .style(|theme| appearance::rounded(appearance::input(theme), 10.0));
+        let mut content = column![text(copy.add_room).size(24), tabs, fields].spacing(12);
         if let Some(opening) = opening {
             content = content.push(text(opening));
         }
@@ -199,16 +205,18 @@ impl Dialog {
             content.push(
                 row![
                     button(copy.cancel)
-                        .style(button::secondary)
+                        .style(appearance::quiet)
                         .on_press(Message::Cancel),
-                    button(submit_label).on_press_maybe(submit),
+                    button(submit_label)
+                        .style(appearance::accent)
+                        .on_press_maybe(submit),
                 ]
                 .spacing(8),
             ),
         )
-        .width(460)
-        .padding(22)
-        .style(container::bordered_box)
+        .width(464)
+        .padding(20)
+        .style(appearance::dialog)
         .into()
     }
 }

@@ -1,7 +1,7 @@
 use super::{Controller, DesktopRoomWorkspace, Intent, Settings};
 use crate::{
     chat::{ChatMessage, mentions},
-    localization::tr,
+    localization::{chat_media_caption, tr},
     profile_settings::persist_preferences,
 };
 use campfire_application::{
@@ -52,10 +52,13 @@ pub(super) fn message_attention(
     }
     let preview = preferences.show_content.then(|| {
         let text = if !message.text.trim().is_empty() {
-            mentions::display_text(&message.text, &std::collections::HashMap::new())
-                .chars()
-                .take(180)
-                .collect::<String>()
+            message
+                .media
+                .as_ref()
+                .and_then(|media| chat_media_caption(&message.text, media.kind(), media.name()))
+                .unwrap_or_else(|| {
+                    mentions::display_text(&message.text, &std::collections::HashMap::new())
+                })
         } else if message.has_files() {
             tr!(files_3, message.files().count())
         } else {
@@ -176,7 +179,7 @@ impl Controller {
         }
     }
 
-    pub(super) fn notify_incoming_call(&mut self, sender: &str) {
+    pub(super) fn notify_incoming_call(&self, sender: &str) {
         if !self.settings.profile_presence.mode.allows_ringtone() {
             return;
         }
@@ -192,18 +195,36 @@ impl Controller {
                 preview,
             }));
         }
-        if self.settings.notification_sounds.ringtone
-            && self
-                .last_ringtone
-                .is_none_or(|last| last.elapsed() >= Duration::from_secs(5))
+    }
+
+    pub(super) fn poll_call_ringtone(&mut self, incoming: bool, now: Instant) {
+        let sounds = self.settings.notification_sounds;
+        if !incoming
+            || !sounds.ringtone
+            || sounds.volume_percent == 0
+            || !self.settings.profile_presence.mode.allows_ringtone()
         {
-            self.last_ringtone = Some(Instant::now());
-            if let Err(error) = self.play_attention_sound(
-                Sound::Ringtone,
-                self.settings.notification_sounds.volume_percent,
-            ) {
+            self.stop_call_ringtone();
+        } else if self
+            .last_ringtone
+            .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(3))
+        {
+            self.last_ringtone = Some(now);
+            if let Err(error) = self.play_attention_sound(Sound::Ringtone, sounds.volume_percent) {
                 eprintln!("ringtone: {error:#}");
             }
+        }
+    }
+
+    pub(super) fn stop_call_ringtone(&mut self) {
+        if self.last_ringtone.take().is_none() {
+            return;
+        }
+        if let Some(session) = &self.room {
+            session.voice.stop_ringtone();
+        }
+        if let Some(playing) = &self.notification_audio {
+            playing.audio.stop_ringtone();
         }
     }
 }

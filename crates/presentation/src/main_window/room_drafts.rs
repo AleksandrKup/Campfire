@@ -4,6 +4,7 @@ use campfire_application::{
     room::{RoomWorkspace, TextChannel},
     session::QueueUnavailable,
 };
+use iced::{Subscription, time};
 use std::time::{Duration, Instant};
 
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -56,6 +57,13 @@ impl Drafts {
                 drafts.changed_at = Some(Instant::now());
             }
         }
+    }
+
+    pub(super) fn save_tick(&self) -> Subscription<()> {
+        if let Some(edited_at) = self.0.as_ref().and_then(|drafts| drafts.changed_at) {
+            return time::every(SAVE_DELAY).with(edited_at).map(|_| ());
+        }
+        Subscription::none()
     }
 
     pub(super) fn flush(

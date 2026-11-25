@@ -11,7 +11,7 @@ mod tests {
             .join("Diagnostics")
             .join(crate::identifiers::random_id());
         let history = JsonHistory::new(root.clone());
-        let contact_key = iroh::SecretKey::generate().public();
+        let contact_key = campfire_networking::identity::SecretKey::generate().public();
         let contact = contact_key.as_bytes();
         let message = compose_message("Проверка")?;
         let pending = Entry {

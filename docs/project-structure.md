@@ -10,20 +10,26 @@ apps/
       main.rs             вход процесса и объявления desktop-модулей
       bootstrap.rs        CLI, блокировки, профиль, выбор GUI, сборка адаптеров
       bootstrap/          локализованные подписи и отображение ошибок портов
+        room_notice.rs    отображение событий комнаты и ошибок соединения на языке профиля
       adapters/
         filesystem/       выбор профиля рядом с EXE
-        history/          связывание журнала комнат с ключами и ссылками Iroh
+        history/          подключение журнала комнат и фикстуры истории
         media/            захват экрана, кодеки трансляций, нативное видео и GPU
-        networking/       Iroh, протоколы комнат, контакты и управление передачами
+        media/live_video/ нативный вывод Windows через DirectComposition
+        networking/       контроллер профиля и сеанса, подключение сети и медиа
         platform/         трей, активация, горячие клавиши, Steam
         portable_update/  проверка и применение переносимых обновлений
-        profile/          JSON-схема профиля, ключи, снимок и восстановление
+        profile/          JSON-схема профиля, снимок и восстановление
       features/           модели desktop-сценариев и форматы, ещё связанные с адаптерами
       fixtures/           сценарии для постоянного тестового EXE, включая audio/
+        networking.rs     сетевые сценарии с префиксом networking_fixtures::
+        network_video.rs  сценарии доставки CFV2 через QUIC
+        profile_keys.rs   сценарии защиты ключей Windows
       support/            диагностика, локализация, время и сведения о сборке
 crates/
   domain/                 правила звонков, голосовые маршруты, сообщения и реакции
   application/            порты и сценарии доставки сообщений и очистки, настройки
+    src/room/notice.rs    состояния доставки и причины ошибок для баннера комнаты
   audio/                  адаптеры CPAL, обработка микрофона, Opus и микшер
     src/devices.rs        выбор, открытие и перечисление устройств
     src/voice_wire.rs     заголовки голосовых кадров CFO1 и пакетов CFVC
@@ -37,14 +43,28 @@ crates/
     src/storage_usage/    инвентаризация и проверенное удаление локальных копий
     src/profile_avatar.rs  переносимый формат и кодек аватара
     src/profile_backup.rs  формат, шифрование и чтение резервной копии
+    src/profile_keys/     IdentityStore, переносимые ключи и Windows DPAPI
     src/attachment_preview.rs  проверка и кодек предпросмотра вложения
     src/notifications/    публикация уведомлений Windows и Linux
     src/reports.rs        запись отчётов в диагностику профиля
+  networking/             транспорт Iroh и акторы сетевых сценариев
+    src/session.rs        подключения комнаты и контактов, порты команд и событий
+    src/room/             протокол комнаты, допуски, голосовые и видеомаршруты
+    src/contacts/         присутствие, контакты, вызовы и доставка личных сообщений
+    src/files/            QUIC-передача вложений поверх портов файлового хранилища
+    src/video_wire.rs     передача групп кадров CFV2 и обратная связь для захвата
+    src/video_wire/       формат пакетов, приём кадров и измерения отправки
+    src/shared_endpoint.rs  общий сокет комнат и контактов
+    src/vpn_bypass.rs     выбор физического сетевого адаптера
   presentation/           окна Iced, состояние сетки звонка
     src/main_window.rs    навигация и маршрутизация сообщений главного окна
     src/main_window/appearance.rs  палитра, стили и изображения главного окна
     src/main_window/appearance/icons.rs  контурные иконки Campfire
     src/main_window/navigation.rs  панель комнат, список каналов и управление голосом
+    src/live_video.rs     граница видеоплитки Iced и нативного адаптера
+    src/main_window/call_window/  сетка участников и выбор адресатов
+    src/main_window/stream_window.rs  отдельный плеер и возврат трансляции в сетку
+    src/main_window/screen_share.rs  выбор источника и управление просмотрами
     src/main_window/room_entry.rs  диалог создания и входа в комнату
     src/main_window/settings.rs  общий диалог настроек и маршрутизация сообщений
     src/main_window/settings/    вкладки профиля, оформления, сети, звука,
@@ -68,19 +88,21 @@ docs/                     архитектура, протоколы, отчёт
 
 Cargo по умолчанию выбирает пакет `campfire`. Приложение и тестовый бинарник
 собираются в общий каталог `target` Workspace. Исходники desktop сгруппированы
-по ответственности. Явные пути в `main.rs` сохраняют прежние полные имена
-модулей и фикстур, которые передаются раннерам с `--exact`.
+по ответственности. Явные пути в `main.rs` задают имена модулей для фильтров
+раннера. Фикстуры сетевой библиотеки запускаются из общего тестового EXE
+под `networking_fixtures::`. Фикстуры защиты ключей и видеотранспорта
+объявлены отдельно в том же EXE.
 
 Новый вертикальный срез добавляет правила в Domain, сценарий и порт в
-Application, реализацию порта в Infrastructure и виджеты и состояния в
-Presentation. `apps/desktop/src/bootstrap.rs` связывает эти части.
+Application, реализацию порта в инфраструктурной библиотеке, виджеты и
+состояния в Presentation. `apps/desktop/src/bootstrap.rs` связывает эти части.
 Группы внутри `apps/desktop` помогают найти код, а
 направление зависимостей между библиотеками проверяет Cargo.
 
 Команды Iced для чата и голосовых каналов входят через `application::room`.
 `crates/presentation/src/main_window/navigation.rs` отображает управление голосом,
 `adapters/networking/room_workspace.rs` обрабатывает команды в фоне.
-`adapters/networking/room_workspace/voice.rs` связывает подписку Iroh
-и настройки комнаты с потоками `campfire-audio`.
+`adapters/networking/room_workspace/voice.rs` связывает подписку комнаты из
+`campfire-networking` и её настройки с потоками `campfire-audio`.
 `support/build_info.rs` читает встроенный манифест и передаёт ресурсы адаптеру
 `crates/infrastructure/src/reports.rs` для экспорта.

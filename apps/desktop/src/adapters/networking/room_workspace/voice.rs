@@ -1,17 +1,18 @@
+use super::Controller;
 use crate::{
-    localization::tr,
-    networking::{desktop::RoomConnection, room::VoiceSubscription},
-    profile_settings::Settings,
+    networking::room::VoiceSubscription,
+    profile_settings::{Settings, persist_preferences},
     voice_channels::VoiceChannel,
 };
 use campfire_application::{
-    room::{VoiceRequest, VoiceState},
+    room::{VoiceError, VoiceRequest, VoiceState},
     voice::{
-        self, AudioOutput, VoiceSession,
+        self, AudioOutput, MAX_PEER_GAIN_PERCENT, PeerGain, PeerGainError, VoiceSession,
         settings::{CaptureEffects, InputProcessing, Preferences, SaveError},
     },
 };
 use campfire_audio::{Audio, sounds::ActivitySound};
+use campfire_networking::session::RoomConnection;
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
@@ -19,17 +20,117 @@ use std::{
 
 const SPEAKING_HOLD: Duration = Duration::from_millis(180);
 
+impl Controller {
+    pub(super) fn save_peer_voice_gain(
+        &mut self,
+        identity: campfire_application::session::SessionId,
+        mut gain: PeerGain,
+    ) -> Result<PeerGain, PeerGainError> {
+        let peer = gain
+            .peer
+            .parse::<campfire_networking::identity::EndpointId>()
+            .map_err(|_| PeerGainError::NotConnected)?;
+        let session = self
+            .room
+            .as_mut()
+            .filter(|session| {
+                session.connection.identity() == identity
+                    && session.room.is_some()
+                    && session.own_id != gain.peer
+                    && session
+                        .members
+                        .iter()
+                        .any(|member| member.address.id == peer)
+            })
+            .ok_or(PeerGainError::NotConnected)?;
+        gain.percent = gain.percent.min(MAX_PEER_GAIN_PERCENT);
+        if self
+            .settings
+            .voice_volumes
+            .get(&gain.peer)
+            .copied()
+            .unwrap_or(100)
+            == gain.percent
+        {
+            return Ok(gain);
+        }
+        let previous = self
+            .settings
+            .voice_volumes
+            .insert(gain.peer.clone(), gain.percent);
+        if let Err(error) = persist_preferences(&self.paths.settings, &self.settings) {
+            if let Some(previous) = previous {
+                self.settings.voice_volumes.insert(gain.peer, previous);
+            } else {
+                self.settings.voice_volumes.remove(&gain.peer);
+            }
+            eprintln!("peer voice gain: {error:#}");
+            return Err(PeerGainError::Save);
+        }
+        session.voice.set_peer_gain(&gain.peer, gain.percent);
+        Ok(gain)
+    }
+}
+
 /// The Iced room worker owns these streams. Creating the workspace does not
 /// open the output device or microphone.
 #[derive(Default)]
 pub(crate) struct WorkspaceVoice {
+    meter: super::voice_preferences::PeakMeter,
+    pub(super) level: campfire_application::voice::settings::MicrophoneLevel,
+    talk_input: crate::global_shortcuts::TalkInput,
+    talk_gate: voice::gate::TalkGate,
     subscription: Option<VoiceSubscription>,
     audio: Option<Audio>,
     state: VoiceState,
     last_spoke: Option<Instant>,
+    screen_outputs: usize,
 }
 
 impl WorkspaceVoice {
+    fn set_peer_gain(&self, peer: &str, gain_percent: u16) {
+        if let Some(audio) = &self.audio {
+            audio.voice_volume(peer, gain_percent);
+        }
+    }
+
+    pub(super) fn watch_screen_audio(
+        &mut self,
+        peer: &str,
+        gain: f32,
+        connection: &RoomConnection,
+        settings: &Settings,
+    ) -> anyhow::Result<()> {
+        voice::ensure_output(
+            &mut self.audio,
+            &settings.output_device,
+            self.state.deafened,
+            processing(settings),
+        )?;
+        if let Some(audio) = &self.audio {
+            connection
+                .screen_delivery()
+                .watch_audio(peer, audio.watch_screen_audio(peer, gain));
+            self.screen_outputs += 1;
+        }
+        Ok(())
+    }
+
+    pub(super) fn unwatch_screen_audio(&mut self, peer: &str) {
+        if let Some(audio) = &self.audio {
+            audio.unwatch_screen_audio(peer);
+            self.screen_outputs -= 1;
+            if self.screen_outputs == 0 && self.state.channel.is_none() {
+                self.audio = None;
+            }
+        }
+    }
+
+    pub(super) fn screen_volume(&self, peer: &str, gain: f32) {
+        if let Some(audio) = &self.audio {
+            audio.stream_volume(peer, gain);
+        }
+    }
     pub(crate) fn configure_notifications(
         &self,
         preferences: campfire_application::notifications::Sounds,
@@ -49,6 +150,12 @@ impl WorkspaceVoice {
             true
         } else {
             false
+        }
+    }
+
+    pub(super) fn stop_ringtone(&self) {
+        if let Some(audio) = &self.audio {
+            audio.stop_ringtone();
         }
     }
 
@@ -104,7 +211,7 @@ impl WorkspaceVoice {
         request: VoiceRequest,
         connection: &RoomConnection,
         settings: &Settings,
-    ) -> Result<(), String> {
+    ) -> Result<(), VoiceError> {
         match request {
             VoiceRequest::Join(channel) => self.join(channel, connection, settings),
             VoiceRequest::Leave => {
@@ -113,10 +220,7 @@ impl WorkspaceVoice {
             }
             VoiceRequest::SetMuted(muted) => self.set_muted(muted, connection, settings),
             VoiceRequest::SetDeafened(deafened) => {
-                let audio = self
-                    .audio
-                    .as_ref()
-                    .ok_or_else(|| tr!(audio_output_is_disconnected).to_owned())?;
+                let audio = self.audio.as_ref().ok_or(VoiceError::OutputDisconnected)?;
                 self.state.deafened = deafened;
                 audio.set_deafened(deafened);
                 audio.allow_transmission(can_transmit(self.state, settings.push_to_talk));
@@ -130,7 +234,7 @@ impl WorkspaceVoice {
         channel: VoiceChannel,
         connection: &RoomConnection,
         settings: &Settings,
-    ) -> Result<(), String> {
+    ) -> Result<(), VoiceError> {
         if self.state.channel == Some(channel) {
             return Ok(());
         }
@@ -141,7 +245,10 @@ impl WorkspaceVoice {
             self.state.deafened,
             processing(settings),
         )
-        .map_err(|error| tr!(could_not_change_output_device, error = error))?;
+        .map_err(|error| {
+            eprintln!("voice output: {error:#}");
+            VoiceError::OutputDevice
+        })?;
         let audio = self
             .audio
             .as_mut()
@@ -162,7 +269,8 @@ impl WorkspaceVoice {
         );
         if let Err(error) = voice::join(&mut room, channel, false) {
             self.stop(connection);
-            return Err(error.to_string());
+            eprintln!("voice capture: {error:#}");
+            return Err(VoiceError::InputDevice);
         }
 
         self.state.channel = Some(channel);
@@ -176,11 +284,8 @@ impl WorkspaceVoice {
         muted: bool,
         connection: &RoomConnection,
         settings: &Settings,
-    ) -> Result<(), String> {
-        let audio = self
-            .audio
-            .as_mut()
-            .ok_or_else(|| tr!(audio_output_is_disconnected).to_owned())?;
+    ) -> Result<(), VoiceError> {
+        let audio = self.audio.as_mut().ok_or(VoiceError::OutputDisconnected)?;
         if muted == self.state.muted {
             return Ok(());
         }
@@ -194,21 +299,31 @@ impl WorkspaceVoice {
                 &settings.input_device,
                 !muted,
             )
-            .map_err(|error| tr!(could_not_enable_microphone, error = error))?;
+            .map_err(|error| {
+                eprintln!("voice capture: {error:#}");
+                VoiceError::InputDevice
+            })?;
         self.state.muted = muted;
         self.last_spoke = None;
         audio.allow_transmission(can_transmit(self.state, settings.push_to_talk));
         Ok(())
     }
 
-    pub(crate) fn poll(&mut self, settings: &Settings) -> Option<String> {
+    pub(crate) fn poll(&mut self, settings: &Settings, focused_talk: bool) -> Option<String> {
+        let live = self.state.channel.is_some() && !self.state.muted && !self.state.deafened;
+        let transmit = if live && settings.push_to_talk {
+            let down = self.talk_input.pressed(settings.talk_shortcut) || focused_talk;
+            self.talk_gate
+                .permits(settings.talk_shortcut, down, Instant::now())
+        } else {
+            self.talk_gate.reset();
+            self.talk_input.release();
+            live
+        };
         let audio = self.audio.as_ref()?;
-        let feedback = voice::update_output(
-            audio,
-            can_transmit(self.state, settings.push_to_talk),
-            self.state.deafened,
-            processing(settings),
-        );
+        let feedback =
+            voice::update_output(audio, transmit, self.state.deafened, processing(settings));
+        self.level = self.meter.sample(audio.input_level(), feedback.clipped);
         if feedback.speaking {
             self.last_spoke = Some(Instant::now());
         }
@@ -225,18 +340,28 @@ impl WorkspaceVoice {
     }
 
     pub(crate) fn stop(&mut self, connection: &RoomConnection) {
+        self.level = Default::default();
+        self.meter = Default::default();
+        self.talk_gate.reset();
+        self.talk_input.release();
         if self.state.channel.take().is_some() {
             connection.voice_sender().select_channel(None);
         }
         self.subscription.take();
-        self.audio = None;
+        if self.screen_outputs == 0 {
+            self.audio = None;
+        } else if let Some(audio) = &mut self.audio {
+            audio.allow_transmission(false);
+            let _ = audio.microphone(|_| false, "", false);
+            audio.clear_voice_playback();
+        }
         self.state.muted = true;
         self.last_spoke = None;
     }
 }
 
 fn can_transmit(state: VoiceState, push_to_talk: bool) -> bool {
-    // Iced does not supply the native hotkey state to this worker yet.
+    // Gate a newly opened device until the controller samples the talk key.
     state.channel.is_some() && !state.muted && !state.deafened && !push_to_talk
 }
 

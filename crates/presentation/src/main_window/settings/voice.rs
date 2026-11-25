@@ -1,13 +1,13 @@
 use campfire_application::{
     devices::{AudioDevice, AudioDevices},
     voice::settings::{
-        MAX_MICROPHONE_GAIN_PERCENT, NoiseSuppression, Preferences, SaveError, VoiceActivation,
-        Workspace,
+        MAX_MICROPHONE_GAIN_PERCENT, MicrophoneMonitor, MonitorState, NoiseSuppression,
+        Preferences, SaveError, VoiceActivation, Workspace,
     },
 };
 use iced::{
     Element, Length,
-    widget::{button, checkbox, column, pick_list, slider, text},
+    widget::{button, checkbox, column, pick_list, progress_bar, slider, text},
 };
 use std::fmt;
 
@@ -34,12 +34,24 @@ pub struct VoiceSettingsCopy {
     pub save_failed: &'static str,
     pub input_failed: &'static str,
     pub output_failed: &'static str,
-    pub blocked_ptt: &'static str,
-    pub disable_ptt: &'static str,
+    pub monitor_label: &'static str,
+    pub level: &'static str,
+    pub limiting: &'static str,
+    pub connecting: &'static str,
+    pub check: &'static str,
+    pub check_hint: &'static str,
+    pub stop: &'static str,
+    pub check_finished: &'static str,
+    pub check_failed: &'static str,
+    pub check_busy: &'static str,
+    pub push_to_talk: &'static str,
+    pub talk_key: &'static str,
+    pub special_keys: [&'static str; 5],
 }
 
 #[derive(Clone, Debug)]
 pub(in crate::main_window) enum Message {
+    ToggleMonitor,
     Refresh,
     SelectInput(String),
     SelectOutput(String),
@@ -50,7 +62,12 @@ pub(in crate::main_window) enum Message {
     Activation(bool),
     Threshold(i16),
     Release(u16),
-    DisablePushToTalk,
+    PushToTalk(bool),
+    TalkKey(u16),
+    TalkCtrl(bool),
+    TalkAlt(bool),
+    TalkShift(bool),
+    TalkDelay(u16),
     Save,
 }
 
@@ -61,6 +78,11 @@ pub(super) struct Panel {
     inputs: Vec<DeviceChoice>,
     outputs: Vec<DeviceChoice>,
     noise_levels: [NoiseChoice; 4],
+    talk_keys: Vec<TalkKey>,
+    in_voice: bool,
+    call_level: campfire_application::voice::settings::MicrophoneLevel,
+    monitor: Option<Box<dyn MicrophoneMonitor>>,
+    monitor_state: Option<MonitorState>,
     scanning: bool,
     scan_failed: bool,
     save_status: SaveStatus,
@@ -84,7 +106,12 @@ impl Panel {
             inputs: device_choices(copy.default_device, Vec::new()),
             outputs: device_choices(copy.default_device, Vec::new()),
             noise_levels: noise_choices(copy.noise_levels),
+            talk_keys: talk_keys(&copy),
             copy,
+            in_voice: false,
+            call_level: Default::default(),
+            monitor: None,
+            monitor_state: None,
             scanning: false,
             scan_failed: false,
             save_status: SaveStatus::Editing,
@@ -94,15 +121,35 @@ impl Panel {
     pub(super) fn set_copy(&mut self, copy: VoiceSettingsCopy) {
         self.copy = copy;
         self.noise_levels = noise_choices(copy.noise_levels);
+        self.talk_keys = talk_keys(&copy);
         self.inputs[0].name = copy.default_device.into();
         self.outputs[0].name = copy.default_device.into();
+    }
+
+    pub(super) fn talk_binding(
+        &self,
+    ) -> Option<campfire_application::profile::preferences::TalkShortcut> {
+        self.saved.push_to_talk.then_some(self.saved.shortcut)
+    }
+
+    pub(super) fn set_in_voice(&mut self, in_voice: bool) {
+        self.in_voice = in_voice;
+        if in_voice && self.monitor.take().is_some() {
+            self.monitor_state = None;
+        }
     }
 
     pub(super) fn open(&mut self, workspace: &mut impl Workspace) {
         self.refresh(workspace);
     }
 
+    pub(super) fn needs_poll(&self, visible: bool) -> bool {
+        (self.in_voice && visible) || self.scanning || self.is_saving() || self.monitor.is_some()
+    }
+
     pub(super) fn close(&mut self) {
+        self.monitor = None;
+        self.monitor_state = None;
         if self.save_status != SaveStatus::Saving {
             self.draft.clone_from(&self.saved);
             self.save_status = SaveStatus::Editing;
@@ -113,7 +160,17 @@ impl Panel {
         self.save_status == SaveStatus::Saving
     }
 
-    pub(super) fn poll(&mut self, workspace: &mut impl Workspace) {
+    pub(super) fn poll(&mut self, workspace: &mut impl Workspace, visible: bool) {
+        if self.in_voice && visible {
+            self.call_level = workspace.input_level();
+        }
+        if let Some(check) = &self.monitor {
+            let state = check.state();
+            self.monitor_state = Some(state);
+            if !matches!(state, MonitorState::Starting | MonitorState::Listening(_)) {
+                self.monitor = None;
+            }
+        }
         if self.scanning
             && let Some(result) = workspace.poll_devices()
         {
@@ -141,11 +198,28 @@ impl Panel {
     }
 
     pub(super) fn update(&mut self, workspace: &mut impl Workspace, message: Message) {
-        if self.save_status == SaveStatus::Saving {
+        if self.save_status == SaveStatus::Saving
+            && !(matches!(message, Message::ToggleMonitor) && self.monitor.is_some())
+        {
             return;
         }
+        let devices_changed = matches!(message, Message::SelectInput(_) | Message::SelectOutput(_));
         let processing = &mut self.draft.processing;
         match message {
+            Message::ToggleMonitor => {
+                if self.monitor.take().is_some() {
+                    self.monitor_state = Some(MonitorState::Finished);
+                } else if !self.in_voice {
+                    match workspace.check_microphone(&self.draft) {
+                        Ok(check) => {
+                            self.monitor = Some(check);
+                            self.monitor_state = Some(MonitorState::Starting);
+                        }
+                        Err(_) => self.monitor_state = Some(MonitorState::DeviceFailed),
+                    }
+                }
+                return;
+            }
             Message::Refresh => {
                 self.refresh(workspace);
                 return;
@@ -171,7 +245,18 @@ impl Panel {
             Message::Activation(enabled) => processing.activation.enabled = enabled,
             Message::Threshold(value) => processing.activation.threshold_decibels = value,
             Message::Release(value) => processing.activation.release_milliseconds = value,
-            Message::DisablePushToTalk => self.draft.push_to_talk = false,
+            Message::PushToTalk(value) => self.draft.push_to_talk = value,
+            Message::TalkKey(key) => self.draft.shortcut.virtual_key = key,
+            Message::TalkCtrl(pressed) => self.draft.shortcut.control = pressed,
+            Message::TalkShift(pressed) => self.draft.shortcut.shift = pressed,
+            Message::TalkAlt(pressed) => self.draft.shortcut.alt = pressed,
+            Message::TalkDelay(delay) => self.draft.shortcut.release_delay_milliseconds = delay,
+        }
+        if devices_changed {
+            self.monitor = None;
+            self.monitor_state = None;
+        } else if let Some(monitor) = &self.monitor {
+            monitor.set_processing(self.draft.effective_processing());
         }
         self.save_status = SaveStatus::Editing;
     }
@@ -210,6 +295,50 @@ impl Panel {
             .on_press_maybe((!self.scanning && editable).then_some(Message::Refresh)),
         ]
         .spacing(12);
+        form = form
+            .push(text(copy.monitor_label))
+            .push(
+                button(if self.monitor.is_some() {
+                    copy.stop
+                } else {
+                    copy.check
+                })
+                .on_press_maybe(
+                    (!self.in_voice && (editable || self.monitor.is_some()))
+                        .then_some(Message::ToggleMonitor),
+                ),
+            )
+            .push(
+                text(if self.in_voice {
+                    copy.check_busy
+                } else {
+                    copy.check_hint
+                })
+                .size(13),
+            );
+        match self.monitor_state {
+            Some(MonitorState::Listening(_)) => {}
+            Some(MonitorState::Starting) => form = form.push(text(copy.connecting)),
+            Some(MonitorState::Finished) => form = form.push(text(copy.check_finished)),
+            Some(MonitorState::DeviceFailed) => form = form.push(text(copy.check_failed)),
+            Some(MonitorState::MicrophoneInCall) => form = form.push(text(copy.check_busy)),
+            None => {}
+        }
+        let level = if self.in_voice {
+            Some(self.call_level)
+        } else if let Some(MonitorState::Listening(level)) = self.monitor_state {
+            Some(level)
+        } else {
+            None
+        };
+        if let Some(level) = level {
+            form = form
+                .push(text(copy.level))
+                .push(progress_bar(0.0..=100.0, f32::from(level.percent)));
+            if level.limiting {
+                form = form.push(text(copy.limiting));
+            }
+        }
         if self.scan_failed {
             form = form.push(text(copy.scan_failed));
         }
@@ -238,11 +367,47 @@ impl Panel {
                 .on_toggle_maybe(editable.then_some(Message::AutomaticGain))
                 .into(),
         ]);
+        form = form.push(
+            checkbox(self.draft.push_to_talk)
+                .label(copy.push_to_talk)
+                .on_toggle_maybe(editable.then_some(Message::PushToTalk)),
+        );
         if self.draft.push_to_talk {
-            form = form.push(text(copy.blocked_ptt)).push(
-                button(copy.disable_ptt)
-                    .on_press_maybe(editable.then_some(Message::DisablePushToTalk)),
-            );
+            let binding = self.draft.shortcut;
+            let selected = self
+                .talk_keys
+                .iter()
+                .find(|item| item.code == binding.virtual_key);
+            form = form
+                .push(text(copy.talk_key))
+                .push(pick_list(
+                    self.talk_keys.as_slice(),
+                    selected,
+                    |item: TalkKey| Message::TalkKey(item.code),
+                ))
+                .push(
+                    iced::widget::row![
+                        checkbox(binding.control)
+                            .label("Ctrl")
+                            .on_toggle(Message::TalkCtrl),
+                        checkbox(binding.alt)
+                            .label("Alt")
+                            .on_toggle(Message::TalkAlt),
+                        checkbox(binding.shift)
+                            .label("Shift")
+                            .on_toggle(Message::TalkShift),
+                    ]
+                    .spacing(12),
+                )
+                .push(text(format!(
+                    "{} · {} ms",
+                    copy.release, binding.release_delay_milliseconds
+                )))
+                .push(slider(
+                    0..=500,
+                    binding.release_delay_milliseconds,
+                    Message::TalkDelay,
+                ));
         } else {
             form = form.push(
                 checkbox(processing.activation.enabled)
@@ -367,4 +532,40 @@ fn noise_choices(labels: [&'static str; 4]) -> [NoiseChoice; 4] {
             label: high,
         },
     ]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TalkKey {
+    code: u16,
+    name: String,
+}
+
+impl fmt::Display for TalkKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.name)
+    }
+}
+
+fn talk_keys(copy: &VoiceSettingsCopy) -> Vec<TalkKey> {
+    let mut keys: Vec<_> = (1..=12)
+        .filter(|n| *n != 11)
+        .map(|n| TalkKey {
+            code: 0x6f + n,
+            name: format!("F{n}"),
+        })
+        .collect();
+    keys.extend((b'A'..=b'Z').chain(b'0'..=b'9').map(|key| TalkKey {
+        code: key.into(),
+        name: char::from(key).into(),
+    }));
+    keys.extend(
+        [0x20, 0xa3, 0xa5, 0x05, 0x06]
+            .into_iter()
+            .zip(copy.special_keys)
+            .map(|(code, name)| TalkKey {
+                code,
+                name: name.into(),
+            }),
+    );
+    keys
 }

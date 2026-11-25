@@ -18,10 +18,6 @@ use windows::{
     core::{HSTRING, Interface},
 };
 
-#[allow(
-    dead_code,
-    reason = "The Iced renderer will access native decoded surfaces through this port"
-)]
 pub(crate) trait NativePicture {
     fn width(&self) -> u32;
     fn height(&self) -> u32;
@@ -140,6 +136,7 @@ pub(super) struct Import {
     info: TextureInfo,
     device: ID3D11Device,
     shared: ID3D11Texture2D,
+    presentation: D3D11_TEXTURE2D_DESC,
 }
 
 #[derive(Default)]
@@ -212,29 +209,26 @@ impl Import {
                 ) == (info.width, info.height, DXGI_FORMAT_NV12, 1, 1),
                 "Неверные размеры общей текстуры"
             );
+            // Import once per transport texture. Video processor support belongs to its device.
+            let support = unsafe { device.CheckFormatSupport(DXGI_FORMAT_NV12)? };
+            let presentation = D3D11_TEXTURE2D_DESC {
+                MiscFlags: 0,
+                BindFlags: if support & D3D11_FORMAT_SUPPORT_RENDER_TARGET.0 as u32 != 0 {
+                    D3D11_BIND_RENDER_TARGET.0 as u32
+                } else {
+                    0
+                },
+                ..desc
+            };
             *slot = Some(Self {
                 info,
                 device,
                 shared,
+                presentation,
             });
         }
         let import = slot.as_ref().unwrap();
-        // The shared transport texture is shader-readable. A video processor input
-        // view needs a compatible bind mode on the private presentation texture.
-        let support = unsafe { import.device.CheckFormatSupport(DXGI_FORMAT_NV12)? };
-        let presentation_bind = if support & D3D11_FORMAT_SUPPORT_RENDER_TARGET.0 as u32 != 0 {
-            D3D11_BIND_RENDER_TARGET.0 as u32
-        } else {
-            0
-        };
-        let private = allocate(
-            &import.device,
-            &D3D11_TEXTURE2D_DESC {
-                MiscFlags: 0,
-                BindFlags: presentation_bind,
-                ..description(&import.shared)
-            },
-        )?;
+        let private = allocate(&import.device, &import.presentation)?;
         copy(&import.device, &import.shared, &import.shared, &private, 1)?;
         Ok(OwnedPicture {
             device: import.device.clone(),

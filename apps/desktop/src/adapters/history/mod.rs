@@ -21,41 +21,8 @@ mod retention;
 #[path = "fixture_timeline.rs"]
 mod timeline;
 
-use crate::chat::{
-    ChatMessage, MessageKey, reactions::valid_reaction_author, replies::ReplyReference,
-    revisions::MessageChange,
+#[cfg(test)]
+pub(crate) use campfire_networking::history::new_storage;
+pub(crate) use campfire_networking::history::{
+    HistoryService, Index, RoomArchive as DesktopHistory, SaveEvent, start,
 };
-use campfire_application::history::{HistoryJobs, ReactionHistory, RoomHistory};
-use campfire_domain::chat::reactions::ReactionChange;
-use campfire_infrastructure::history::rooms::{self, LoadedReactions, Row};
-use std::{path::PathBuf, sync::Arc};
-
-pub(crate) use rooms::Index;
-pub(crate) type HistoryStorage = rooms::HistoryStorage<ReplyReference>;
-type HistoryRecord = rooms::HistoryRecord<ReplyReference>;
-pub(crate) type Startup = rooms::Startup<ReplyReference>;
-pub(crate) type SaveEvent = rooms::SaveEvent<ReplyReference>;
-
-pub(crate) trait DesktopHistory:
-    RoomHistory<
-        Message = ChatMessage,
-        Key = MessageKey,
-        Record = HistoryRecord,
-        Row = Row,
-        Timeline = Startup,
-    > + ReactionHistory<Key = MessageKey, Change = ReactionChange, Reactions = LoadedReactions>
-    + HistoryJobs<Change = MessageChange, SaveEvent = SaveEvent>
-{
-}
-
-impl DesktopHistory for HistoryStorage {}
-
-pub(crate) type HistoryService = Arc<dyn DesktopHistory>;
-
-pub(crate) fn new_storage(directory: PathBuf) -> HistoryStorage {
-    HistoryStorage::new(directory, valid_reaction_author)
-}
-
-pub(crate) fn start(directory: PathBuf) -> Arc<HistoryStorage> {
-    Arc::new(new_storage(directory))
-}

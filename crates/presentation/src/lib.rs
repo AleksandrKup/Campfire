@@ -3,6 +3,7 @@
 mod build_information;
 pub mod calls;
 mod license_notices;
+pub mod live_video;
 mod profile;
 mod window_activation;
 
@@ -13,10 +14,11 @@ pub use window_activation::{WindowActivation, WindowActivationEvent};
 
 mod main_window;
 pub use main_window::{
-    AvatarCopy, BackupCopy, ChatActionsCopy, ContactsCopy, HistorySearchCopy, InterfaceCopy,
-    MainWindowCopy, MainWindowSetup, NetworkCopy, NotificationCopy, ReactionCopy, RetentionCopy,
-    RoomEntryCopy, RoomFilesCopy, SavedRoom, SettingsCopy, SettingsSetup, StatusCopy, StorageCopy,
-    VoiceSettingsCopy, run_main_window,
+    AvatarCopy, BackupCopy, CallCopy, ChatActionsCopy, ContactsCopy, HistorySearchCopy,
+    InterfaceCopy, MainWindowCopy, MainWindowSetup, NetworkCopy, NotificationCopy,
+    ParticipantVoiceCopy, ReactionCopy, RetentionCopy, RoomEntryCopy, RoomFilesCopy, SavedRoom,
+    ScreenShareCopy, SettingsCopy, SettingsSetup, StatusCopy, StorageCopy, VoiceSettingsCopy,
+    run_main_window,
 };
 
 mod room_voice;

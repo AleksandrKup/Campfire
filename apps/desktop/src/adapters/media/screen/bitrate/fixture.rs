@@ -1,14 +1,12 @@
 use super::AdaptiveBitrate;
 use crate::{
-    media::{
-        video::EncodedVideoPacket,
-        video_wire::{self, VideoSendPressure},
-    },
+    media::video::EncodedVideoPacket,
     networking::udp_fixture::{LinkMetrics, LinkProfile, bind_loopback},
 };
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use campfire_audio::voice_codec::{FRAME_DURATION, FRAME_SAMPLES, VoiceEncoder, VoiceHeader};
+use campfire_networking::video_wire::{self, VideoSendPressure};
 use iroh::{Endpoint, endpoint::Connection};
 use serde::{Deserialize, Serialize};
 use std::{

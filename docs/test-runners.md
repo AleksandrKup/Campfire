@@ -11,8 +11,11 @@ target/ui-fixtures/slot-2/Campfire-test.exe
 те же пути. Cargo компилирует тесты через `test --no-run`, а изолированное окно
 Iced через `build --features ui-fixture`. Раннер копирует результат в выбранный
 слот и сверяет контрольную сумму. При смене checkout, HEAD, профиля или вида
-сборки он пересобирает пакет campfire, используя кэш библиотек. Выбранный
-exact-тест проверяется в списке тестового бинарника. Работающий слот сохраняет
+сборки он пересобирает выбранный пакет, используя кэш зависимостей. По умолчанию
+собирается desktop-пакет `campfire`. `-Package` выбирает библиотеку workspace и
+собирает её модульные тесты. Раннер сверяет идентификатор пакета, цель Cargo и тип
+сборки перед копированием в слот. Тест, выбранный с `--exact`, проверяется по
+списку тестового бинарника. Работающий слот сохраняет
 свой EXE, параллельная операция того же слота блокируется файлом.
 
 При первом запуске пустой target или target с одними тестовыми профилями не
@@ -22,6 +25,7 @@ exact-тест проверяется в списке тестового бин�
 
 ```powershell
 ./tools/run-local-tests.ps1 -Slot 1
+./tools/run-local-tests.ps1 -Slot 1 -Package campfire-domain -FixtureName library-domain
 ./tools/run-local-tests.ps1 -Slot 2 -BuildProfile release -TestArguments @('hardware_4k60', '--ignored', '--nocapture', '--test-threads=1')
 ./tools/run-ui-fixture.ps1 -Slot 1 -FixtureName appearance
 ./tools/run-ui-fixture.ps1 -Slot 2 -FixtureName chats -Wait
@@ -29,6 +33,8 @@ exact-тест проверяется в списке тестового бин�
 
 GUI-раннер открывает главное окно Iced с изолированным профилем. Для проверок
 кодеков, сети и звука по-прежнему используется `run-local-tests.ps1`.
+Сетевые сценарии собираются с `campfire-networking/test-support` и доступны
+в том же EXE под префиксом `networking_fixtures::`.
 
 Сценарии сохраняют отдельные данные в
 `<slot>/DataCampfire/Profiles/<FixtureName>/DataCampfire`. Переносить или удалять

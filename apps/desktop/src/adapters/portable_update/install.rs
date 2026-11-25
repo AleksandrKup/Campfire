@@ -1,6 +1,6 @@
 use super::package::{EXECUTABLE_NAME, UpdateRelease, read_small_file, verified_manifest};
 use anyhow::{Context, ensure};
-use iroh::PublicKey;
+use campfire_networking::identity::PublicKey;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsStr,

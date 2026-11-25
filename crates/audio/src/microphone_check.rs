@@ -3,7 +3,9 @@ use anyhow::Result;
 use bytes::Bytes;
 use campfire_application::voice::{
     AudioOutput,
-    settings::{CaptureEffects, MAX_MICROPHONE_GAIN_PERCENT, VoiceActivation},
+    settings::{
+        CaptureEffects, InputProcessing, MAX_MICROPHONE_GAIN_PERCENT, Preferences, VoiceActivation,
+    },
 };
 use std::{
     sync::{
@@ -27,12 +29,14 @@ struct CheckLevels {
     voice_activation: AtomicU32,
     capture_effects: AtomicU8,
     clipped: AtomicBool,
+    echo: AtomicBool,
     #[cfg(feature = "test-support")]
     received_packets: std::sync::atomic::AtomicUsize,
 }
 
 impl CheckLevels {
     fn apply(&self, audio: &Audio) {
+        audio.set_echo_cancellation(self.echo.load(Ordering::Relaxed));
         audio.microphone_gain(self.gain_percent.load(Ordering::Relaxed) as u16);
         audio.set_voice_activation(VoiceActivation::decode(
             self.voice_activation.load(Ordering::Relaxed),
@@ -68,9 +72,22 @@ impl MicrophoneCheck {
             output_device,
             25,
             Duration::from_secs(30),
-            gain_percent,
-            activation,
-            effects,
+            InputProcessing {
+                gain_percent,
+                activation,
+                effects,
+                echo_cancellation: false,
+            },
+        )
+    }
+
+    pub fn from_preferences(preferences: &Preferences) -> Self {
+        Self::start_monitor(
+            &preferences.input_device,
+            &preferences.output_device,
+            25,
+            Duration::from_secs(30),
+            preferences.effective_processing(),
         )
     }
 
@@ -79,16 +96,17 @@ impl MicrophoneCheck {
         output_device: &str,
         volume_percent: u16,
         maximum_duration: Duration,
-        gain_percent: u16,
-        activation: VoiceActivation,
-        effects: CaptureEffects,
+        processing: InputProcessing,
     ) -> Self {
         let (stop, stopping) = mpsc::channel();
         let (events, receiving) = mpsc::channel();
         let levels = Arc::new(CheckLevels {
-            gain_percent: AtomicU32::new(u32::from(gain_percent.min(MAX_MICROPHONE_GAIN_PERCENT))),
-            voice_activation: AtomicU32::new(activation.encode()),
-            capture_effects: AtomicU8::new(effects.encode()),
+            gain_percent: AtomicU32::new(u32::from(
+                processing.gain_percent.min(MAX_MICROPHONE_GAIN_PERCENT),
+            )),
+            voice_activation: AtomicU32::new(processing.activation.encode()),
+            capture_effects: AtomicU8::new(processing.effects.encode()),
+            echo: AtomicBool::new(processing.echo_cancellation),
             ..Default::default()
         });
         let worker_levels = levels.clone();
@@ -164,6 +182,15 @@ impl MicrophoneCheck {
     pub fn level(&self) -> f32 {
         f32::from_bits(self.levels.peak.load(Ordering::Relaxed)).clamp(0.0, 1.0)
     }
+    pub fn set_processing(&self, processing: InputProcessing) {
+        self.set_gain(processing.gain_percent);
+        self.set_voice_activation(processing.activation);
+        self.set_capture_effects(processing.effects);
+        self.levels
+            .echo
+            .store(processing.echo_cancellation, Ordering::Relaxed);
+    }
+
     pub fn set_gain(&self, percent: u16) {
         self.levels.gain_percent.store(
             u32::from(percent.min(MAX_MICROPHONE_GAIN_PERCENT)),
@@ -229,9 +256,12 @@ pub mod test_support {
             "",
             0,
             Duration::from_millis(500),
-            100,
-            Default::default(),
-            CaptureEffects::default(),
+            InputProcessing {
+                gain_percent: 100,
+                activation: Default::default(),
+                effects: Default::default(),
+                echo_cancellation: false,
+            },
         );
         let levels = check.levels.clone();
         let started = Instant::now();
@@ -259,9 +289,12 @@ pub mod test_support {
             "",
             0,
             Duration::from_secs(30),
-            100,
-            Default::default(),
-            CaptureEffects::default(),
+            InputProcessing {
+                gain_percent: 100,
+                activation: Default::default(),
+                effects: Default::default(),
+                echo_cancellation: false,
+            },
         );
         let levels = check.levels.clone();
         let started = Instant::now();

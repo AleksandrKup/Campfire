@@ -2,9 +2,9 @@ use crate::media::codec_workers::{CodecTask, CodecWorkers};
 use crate::media::video::{
     EncodedVideoPacket, StreamStatistics, VideoEncoder, validate_dimensions,
 };
-use crate::media::video_wire::VideoSendPressure;
 use anyhow::{Context, Result};
 use bytes::Bytes;
+use campfire_networking::video_wire::VideoSendPressure;
 use moq_video::Size;
 use std::sync::{Arc, atomic::Ordering, mpsc};
 use std::time::Instant;
@@ -25,6 +25,7 @@ mod source_end_fixture;
 use bitrate::AdaptiveBitrate;
 pub(crate) use campfire_application::screen_share::ShareQuality;
 pub use preview::PreviewCapture;
+pub(super) use preview::current_frame_preview;
 
 pub(crate) use campfire_application::capture_catalog::ScreenSource as Source;
 

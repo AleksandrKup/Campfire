@@ -6,7 +6,6 @@ use crate::{
         valid_message_key,
     },
     history::HistoryService,
-    localization::tr,
     networking::room::Command,
 };
 use campfire_application::{
@@ -44,12 +43,9 @@ impl Session {
             Ok(loaded) => {
                 self.reactions.book = loaded.book;
                 self.reactions.writable = true;
-                (loaded.skipped_records > 0).then(|| {
-                    RoomEvent::Status(tr!(
-                        corrupt_reaction_entries_skipped,
-                        loaded.skipped_records
-                    ))
-                })
+                (loaded.skipped_records > 0).then_some(RoomEvent::Status(
+                    super::Notice::ReactionsSkipped(loaded.skipped_records),
+                ))
             }
             Err(error) => {
                 eprintln!("reaction history: {error:#}");

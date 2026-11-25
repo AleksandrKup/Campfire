@@ -3,10 +3,10 @@ use super::{
     desktop_audio::{Capture, PreparedSource},
     screen::{PendingSharing, ShareQuality, Sharing, Source},
     video::VideoEncoder,
-    video_wire::VideoSendPressure,
 };
 use bytes::Bytes;
 use campfire_application::screen_share::{CapturePreparation, CaptureStatus};
+use campfire_networking::video_wire::VideoSendPressure;
 use std::sync::Arc;
 use tokio::sync::mpsc::Sender;
 

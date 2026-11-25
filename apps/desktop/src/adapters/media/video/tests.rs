@@ -74,3 +74,30 @@ fn hardware_4k60_p2p_delivery() -> anyhow::Result<()> {
 fn hardware_4k60_p2p_recovers_after_receive_burst() -> anyhow::Result<()> {
     p2p::verify_burst_recovery()
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn received_keyframe_preview_decodes_in_the_codec_worker() -> anyhow::Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    // One 64 × 64 red IDR frame and its SPS/PPS, encoded from a synthetic color source.
+    let packet = EncodedVideoPacket {
+        session: 1,
+        sequence: 0,
+        timestamp: 0,
+        width: 64,
+        height: 64,
+        keyframe: true,
+        payload: STANDARD.decode("AAAAAWdCwArcQmwEQAAAAwBAAAADAKPEieAAAAABaM4PyAAAAWWIhDoRigACGPHAAED2OAAIeUnJyddddddddddddeA=")?.into(),
+    };
+    let preview = decode_share_preview(packet.pack()?)?;
+    assert_eq!((preview.width, preview.height), (64, 64));
+    assert!(
+        preview
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[0] > 200 && pixel[1] < 50 && pixel[2] < 50 && pixel[3] == 255)
+    );
+    Ok(())
+}

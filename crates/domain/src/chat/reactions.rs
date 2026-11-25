@@ -69,8 +69,8 @@ pub enum ReactionError {
 impl fmt::Display for ReactionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::InvalidReaction => "Некорректная реакция",
-            Self::CapacityReached => "Достигнут предел локальной истории реакций",
+            Self::InvalidReaction => "invalid reaction",
+            Self::CapacityReached => "reaction history capacity reached",
         })
     }
 }

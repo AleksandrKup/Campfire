@@ -1,5 +1,6 @@
 //! Iced state for confirming attachment sends and browsing room files.
 
+use super::appearance;
 use campfire_application::{
     chat::{
         room_actions::MessageTarget,
@@ -14,7 +15,7 @@ use campfire_application::{
 use iced::{
     Alignment, Element, Length, Subscription,
     keyboard::{Event, Key, key::Named},
-    widget::{button, column, row, scrollable, text, text_editor, text_input},
+    widget::{button, column, container, row, scrollable, text, text_editor, text_input},
 };
 use std::{collections::HashMap, path::PathBuf};
 
@@ -406,8 +407,8 @@ impl State {
                 dialog = dialog.push(text(copy.queued));
             }
             return Some(
-                dialog
-                    .push(
+                container(
+                    dialog.push(
                         row![
                             button(copy.attach).on_press_maybe(
                                 (editable && self.picker.is_none()).then_some(Message::Pick)
@@ -419,8 +420,11 @@ impl State {
                             button(copy.cancel).on_press_maybe(editable.then_some(Message::Close)),
                         ]
                         .spacing(8),
-                    )
-                    .into(),
+                    ),
+                )
+                .padding(20)
+                .style(appearance::dialog)
+                .into(),
             );
         }
         let catalog = self.catalog.as_ref()?;
@@ -471,8 +475,9 @@ impl State {
             );
         }
         Some(
-            panel
-                .push(button(copy.close).on_press(Message::Close))
+            container(panel.push(button(copy.close).on_press(Message::Close)))
+                .padding(20)
+                .style(appearance::dialog)
                 .into(),
         )
     }

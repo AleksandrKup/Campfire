@@ -1,57 +1,10 @@
-pub(crate) use campfire_application::profile::status::Mode as PresenceMode;
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct ProfilePresence {
-    pub(crate) mode: PresenceMode,
-    pub(crate) status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) activity: Option<String>,
-}
-
-impl ProfilePresence {
-    pub(crate) fn normalized(&self) -> Self {
-        Self {
-            mode: self.mode,
-            activity: self
-                .activity
-                .as_deref()
-                .map(crate::game_activity::normalize_name)
-                .filter(|name| !name.is_empty()),
-            status: campfire_application::profile::status::normalize_text(&self.status),
-        }
-    }
-
-    pub(crate) fn visible_to_friends(&self, connected: bool) -> bool {
-        connected && self.mode != PresenceMode::Invisible
-    }
-
-    pub(crate) fn for_contacts(&self) -> Self {
-        if self.mode == PresenceMode::Invisible {
-            Self {
-                mode: self.mode,
-                status: String::new(),
-                activity: None,
-            }
-        } else {
-            self.normalized()
-        }
-    }
-
-    pub(crate) fn in_shared_room(&self) -> Self {
-        if self.mode == PresenceMode::Invisible {
-            Self::default()
-        } else {
-            self.normalized()
-        }
-    }
-}
+pub(crate) use campfire_application::profile::status::ProfilePresence;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::localization::tr;
+    use campfire_application::profile::status::Mode as PresenceMode;
     #[test]
     fn invisible_does_not_publish_custom_status_in_a_shared_room_and_dnd_silences_ringing() {
         let presence = ProfilePresence {

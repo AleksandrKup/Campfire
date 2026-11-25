@@ -82,7 +82,7 @@ fn capture(source: Source, mut stopped: watch::Receiver<bool>) -> Result<Preview
     })
 }
 
-fn current_frame_preview(frame: Frame) -> Result<convert::Rgba> {
+pub(in crate::media) fn current_frame_preview(frame: Frame) -> Result<convert::Rgba> {
     let size = frame.size();
     validate_dimensions(size.width, size.height)?;
     let preview = resize_frame(frame, fit_even_size(size, PREVIEW_BOUND))?;

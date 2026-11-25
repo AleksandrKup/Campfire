@@ -1,22 +1,36 @@
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) use campfire_application::profile::preferences::ShortcutBinding as Binding;
+use campfire_application::profile::preferences::TalkShortcut;
+#[cfg(test)]
 use campfire_application::profile::preferences::{
-    GlobalShortcuts as Preferences, ShortcutEntry as Entry, TalkShortcut,
+    GlobalShortcuts as Preferences, ShortcutEntry as Entry,
 };
+#[cfg(any(test, target_os = "linux"))]
 use std::sync::Arc;
 
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 mod native;
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "linux.rs"]
 #[allow(
     dead_code,
     reason = "native shortcut registration will be connected to Iced separately"
 )]
 mod native;
+mod talk;
+pub(crate) use talk::TalkInput;
+#[cfg(target_os = "linux")]
+#[path = "linux/portal.rs"]
+mod portal;
+#[cfg(target_os = "linux")]
+#[path = "linux/x11_talk.rs"]
+mod x11_talk;
+#[cfg(any(test, target_os = "linux"))]
 type Wakeup = Arc<dyn Fn() + Send + Sync>;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(test, target_os = "linux"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Mute,
@@ -25,6 +39,7 @@ pub(crate) enum Action {
     Chat,
     Overlay,
 }
+#[cfg(any(test, target_os = "linux"))]
 impl Action {
     pub const ALL: [Self; 5] = [
         Self::Mute,
@@ -44,8 +59,10 @@ impl Action {
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
 const ACTION_COUNT: usize = Action::ALL.len();
 
+#[cfg(test)]
 fn valid(binding: Binding) -> bool {
     let function = (0x70..=0x87).contains(&binding.virtual_key) && binding.virtual_key != 0x7b;
     let printable = (0x41..=0x5a).contains(&binding.virtual_key)
@@ -53,6 +70,7 @@ fn valid(binding: Binding) -> bool {
     (function || (printable && (binding.control || binding.alt)))
         && !(binding.alt && binding.virtual_key == 0x73)
 }
+#[cfg(test)]
 fn conflicts_with_talk(binding: Binding, talk: TalkShortcut) -> bool {
     let same_key = talk.virtual_key == binding.virtual_key
         || (talk.virtual_key == 0xa3 && binding.control)
@@ -62,12 +80,14 @@ fn conflicts_with_talk(binding: Binding, talk: TalkShortcut) -> bool {
         && (!talk.alt || binding.alt)
         && (!talk.shift || binding.shift)
 }
+#[cfg(test)]
 fn all_entries(preferences: &Preferences) -> impl Iterator<Item = &Entry> {
     preferences
         .entries
         .iter()
         .chain(std::iter::once(&preferences.overlay))
 }
+#[cfg(test)]
 fn validated(
     preferences: &Preferences,
     talk: Option<TalkShortcut>,

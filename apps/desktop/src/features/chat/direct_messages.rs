@@ -1,5 +1,7 @@
+use campfire_domain::chat::direct_messages::Message;
 use campfire_domain::chat::direct_messages::MessageError;
-pub(crate) use campfire_domain::chat::direct_messages::{Delivery, Entry, Message};
+#[cfg(test)]
+pub(crate) use campfire_domain::chat::direct_messages::{Delivery, Entry};
 
 pub(crate) fn compose_message(text: &str) -> Result<Message, MessageError> {
     Message::new(

@@ -97,9 +97,9 @@ jobs:
               fi
               if [[ "$CAMPFIRE_RELEASE_PLATFORM" == ubuntu-24.04 ]]; then
                 CAMPFIRE_TEST_RUNNER_ROOT=/build/ui-fixtures bash tools/run-local-tests.sh --ignored --exact \
-                  networking::vpn_bypass::linux::linux_quic_and_upnp_sockets_are_bound_in_the_kernel
+                  networking_fixtures::vpn_bypass::linux::linux_quic_and_upnp_sockets_are_bound_in_the_kernel
                 CAMPFIRE_TEST_RUNNER_ROOT=/build/ui-fixtures bash tools/run-local-tests.sh --ignored --exact \
-                  networking::vpn_bypass::unavailable_physical_adapter_blocks_direct_quic
+                  networking_fixtures::vpn_bypass::unavailable_physical_adapter_blocks_direct_quic
               fi
               bash tools/linux-release/package.sh "$@"
             ' -- "$RELEASE_VERSION_TAG" "$RELEASE_REVISION" /packages

@@ -20,7 +20,7 @@ use std::{
 const RELEASES: &str = "https://github.com/AleksandrKup/Campfire-Releases/releases";
 pub(super) const BUILTIN_SEQUENCE: u64 = 18;
 
-pub(super) fn publisher() -> anyhow::Result<iroh::PublicKey> {
+pub(super) fn publisher() -> anyhow::Result<campfire_networking::identity::PublicKey> {
     include_str!("publisher.pub")
         .trim()
         .parse()
@@ -150,7 +150,12 @@ mod tests {
             .join(crate::identifiers::random_id());
         fs::create_dir_all(&data)?;
         let other = data.join("other.pub");
-        fs::write(&other, iroh::SecretKey::generate().public().to_string())?;
+        fs::write(
+            &other,
+            campfire_networking::identity::SecretKey::generate()
+                .public()
+                .to_string(),
+        )?;
         crate::portable_update::pin_publisher(&data, &other)?;
         let error = github_manifest(&data, b"{}").unwrap_err();
         assert!(error.to_string().contains("другой издатель"));

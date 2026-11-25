@@ -1,5 +1,9 @@
-use crate::call_states::{
-    CallOutcome, CallPhase, CallSignal, CallTarget, CancelledIncomingCalls, OutgoingCalls,
+use crate::{
+    call_states::{
+        CallOutcome, CallPhase, CallSignal, CallTarget, CancelledIncomingCalls, EndReason,
+        IncomingCall, IncomingDecision, InvitationState, OutgoingCalls,
+    },
+    voice_channels::VoiceChannel,
 };
 use std::time::{Duration, Instant};
 
@@ -136,4 +140,81 @@ fn clearing_invitations_only_signals_active_structured_peers() {
     assert_eq!(signals.len(), 1);
     assert_eq!(signals[0].0, structured);
     assert_eq!(signals[0].1.outcome, CallOutcome::Cancelled);
+}
+
+#[test]
+fn incoming_call_checks_joined_channel_then_duplicate_then_availability() {
+    let room_call = IncomingCall {
+        channel: VoiceChannel::General,
+        same_room: true,
+        private_call: false,
+    };
+    assert_eq!(
+        room_call.decide(Some(VoiceChannel::General), || panic!("already joined")),
+        IncomingDecision::Accept
+    );
+    assert_eq!(
+        room_call.decide(Some(VoiceChannel::Games), || InvitationState::Duplicate),
+        IncomingDecision::IgnoreDuplicate
+    );
+    assert_eq!(
+        room_call.decide(Some(VoiceChannel::Games), || InvitationState::Idle),
+        IncomingDecision::Busy
+    );
+    assert_eq!(
+        room_call.decide(None, || InvitationState::Idle),
+        IncomingDecision::Open {
+            replaces_voice: false,
+        }
+    );
+
+    let private_call = IncomingCall {
+        same_room: false,
+        private_call: true,
+        ..room_call
+    };
+    assert_eq!(
+        private_call.decide(Some(VoiceChannel::General), || InvitationState::Busy),
+        IncomingDecision::Busy
+    );
+    assert_eq!(
+        private_call.decide(Some(VoiceChannel::General), || InvitationState::Idle),
+        IncomingDecision::Open {
+            replaces_voice: true,
+        }
+    );
+}
+
+#[test]
+fn private_call_waits_for_any_active_or_accepted_invitation() {
+    use CallOutcome::{Accepted, Busy, Declined, Expired, Ringing};
+
+    let scenarios: &[(&[Option<CallOutcome>], Option<EndReason>)] = &[
+        (&[], None),
+        (&[None, Some(Expired)], None),
+        (&[Some(Ringing), Some(Expired)], None),
+        (&[Some(Accepted), Some(Expired)], None),
+        (&[Some(Declined), Some(Declined)], Some(EndReason::Declined)),
+        (&[Some(Declined), Some(Busy)], Some(EndReason::Unavailable)),
+        (
+            &[Some(Declined), Some(Busy), Some(Expired)],
+            Some(EndReason::TimedOut),
+        ),
+    ];
+    let now = Instant::now();
+    for &(outcomes, expected) in scenarios {
+        let mut calls = OutgoingCalls::default();
+        for (index, outcome) in outcomes.iter().enumerate() {
+            let target = CallTarget::Contact(index.to_string());
+            assert!(calls.start(target.clone(), "Friend".into(), "id".into(), now, None));
+            if let Some(outcome) = outcome {
+                let signal = CallSignal {
+                    call_id: "id".into(),
+                    outcome: *outcome,
+                };
+                calls.answer(&target, Some(&signal), false, || now);
+            }
+        }
+        assert_eq!(calls.private_call_end_reason(), expected, "{outcomes:?}");
+    }
 }

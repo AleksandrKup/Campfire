@@ -220,7 +220,7 @@ pub struct DecodedVideoFrame {
 impl DecodedVideoFrame {
     #[allow(
         dead_code,
-        reason = "Iced video rendering has not been connected to frame statistics"
+        reason = "Windows identifies submitted native textures by frame ID"
     )]
     pub(crate) fn frame_id(&self) -> u64 {
         self.id
@@ -242,20 +242,16 @@ impl DecodedVideoFrame {
         })
     }
     #[cfg(any(test, windows))]
-    #[allow(
-        dead_code,
-        reason = "Iced video rendering will use the decoded frame dimensions"
-    )]
     pub fn size(&self) -> moq_video::Size {
         moq_video::Size::new(self.surface.width(), self.surface.height())
     }
 
     #[allow(
         dead_code,
-        reason = "Retain explicit renderer control of the CPU presentation fallback"
+        reason = "Only Windows uses native textures and can request CPU fallback"
     )]
-    pub(crate) fn request_cpu_presentation(&self) {
-        self.cpu_presentation.store(true, Ordering::Relaxed);
+    pub(crate) fn request_cpu_presentation(&self) -> bool {
+        !self.cpu_presentation.swap(true, Ordering::Relaxed)
     }
 }
 
@@ -357,6 +353,41 @@ impl VideoDecoder {
         idle: Option<&mut IdleCodec<ReusableDecoder>>,
     ) -> Result<Vec<Arc<DecodedVideoFrame>>> {
         let packet = EncodedVideoPacket::parse(bytes)?;
+        let frames = self.decode_frames(&packet, idle, false)?;
+        frames
+            .into_iter()
+            .map(|frame| {
+                self.id += 1;
+                let surface = if self.cpu_presentation.load(Ordering::Relaxed) {
+                    Surface::I420(frame.surface.into_i420()?)
+                } else {
+                    frame.surface
+                };
+                Ok(DecodedVideoFrame::picture(
+                    super::Picture::Local(surface),
+                    self.cpu_presentation.clone(),
+                    packet.session,
+                    frame.timestamp.as_micros().try_into()?,
+                ))
+            })
+            .collect()
+    }
+
+    /// Drain a one-shot decode when the codec delays the first frame.
+    pub(in crate::media) fn preview_frame(&mut self, bytes: Bytes) -> Result<Frame> {
+        let packet = EncodedVideoPacket::parse(bytes)?;
+        ensure!(packet.keyframe, "Для предпросмотра нужен ключевой кадр");
+        self.decode_frames(&packet, None, true)?
+            .pop()
+            .context("Ключевой кадр не содержит изображения")
+    }
+
+    fn decode_frames(
+        &mut self,
+        packet: &EncodedVideoPacket,
+        idle: Option<&mut IdleCodec<ReusableDecoder>>,
+        drain: bool,
+    ) -> Result<Vec<Frame>> {
         if self.session != Some(packet.session)
             || self
                 .last
@@ -410,39 +441,24 @@ impl VideoDecoder {
             codec.parameter_sets = h264_parameter_sets(&packet.payload);
         }
         self.last = Some(packet.sequence);
-        let frames = self
-            .inner
-            .as_mut()
-            .context("Декодер не запущен")?
-            .inner
-            .decode(
-                &packet.payload,
-                moq_net::Timestamp::from_micros(packet.timestamp)?,
-                packet.keyframe,
-            )?;
-        frames
-            .into_iter()
-            .map(|frame| {
-                let size = frame.size();
-                validate_dimensions(size.width, size.height)?;
-                ensure!(
-                    (size.width, size.height) == (packet.width, packet.height),
-                    "Декодер изменил разрешение"
-                );
-                self.id += 1;
-                let surface = if self.cpu_presentation.load(Ordering::Relaxed) {
-                    Surface::I420(frame.surface.into_i420()?)
-                } else {
-                    frame.surface
-                };
-                Ok(DecodedVideoFrame::picture(
-                    super::Picture::Local(surface),
-                    self.cpu_presentation.clone(),
-                    packet.session,
-                    frame.timestamp.as_micros().try_into()?,
-                ))
-            })
-            .collect()
+        let decoder = &mut self.inner.as_mut().context("Декодер не запущен")?.inner;
+        let mut frames = decoder.decode(
+            &packet.payload,
+            moq_net::Timestamp::from_micros(packet.timestamp)?,
+            packet.keyframe,
+        )?;
+        if drain && frames.is_empty() {
+            frames = decoder.flush()?;
+        }
+        for frame in &frames {
+            let size = frame.size();
+            validate_dimensions(size.width, size.height)?;
+            ensure!(
+                (size.width, size.height) == (packet.width, packet.height),
+                "Декодер изменил разрешение"
+            );
+        }
+        Ok(frames)
     }
 }
 

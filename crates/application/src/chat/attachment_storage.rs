@@ -10,7 +10,7 @@ pub struct DownloadCancelled;
 
 impl fmt::Display for DownloadCancelled {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Скачивание отменено")
+        formatter.write_str("attachment download cancelled")
     }
 }
 impl Error for DownloadCancelled {}

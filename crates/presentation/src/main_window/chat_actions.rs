@@ -1,6 +1,7 @@
 //! Dialogs and composer state for actions on messages in the active room.
 
 use super::appearance::{self, Icon};
+use super::chat::{MediaCaption, display_text};
 use campfire_application::{
     chat::room_actions::{
         ChatAction, ChatActionError, ChatActionResult, MessageTarget, PinPreview, PinScope,
@@ -11,9 +12,12 @@ use campfire_application::{
 use iced::{
     Element, Length, Subscription,
     keyboard::{Event, Key, key::Named},
-    widget::{button, column, row, scrollable, text, text_editor},
+    widget::{button, column, container, row, scrollable, text, text_editor},
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 #[derive(Clone, Copy)]
 pub struct ChatActionsCopy {
@@ -34,6 +38,7 @@ pub struct ChatActionsCopy {
     pub unpin_for_room: &'static str,
     pub no_shared_pins: &'static str,
     pub shared_hint: &'static str,
+    pub media_caption: MediaCaption,
     pub error: fn(&ChatActionError) -> String,
 }
 
@@ -131,6 +136,10 @@ impl State {
                 self.refresh_shared = false;
             }
         }
+    }
+
+    pub(super) fn needs_pin_refresh(&self) -> bool {
+        self.refresh_shared && !self.pending
     }
 
     pub(super) fn update(&mut self, message: Message) -> Option<ChatAction> {
@@ -292,7 +301,13 @@ impl State {
         let can_act = !self.pending;
         let cancel = can_act.then_some(Message::Cancel);
         let submit = can_act.then_some(Message::Submit);
-        let mut content = match self.dialog.as_ref()? {
+        let dialog = self.dialog.as_ref()?;
+        let max_width = match dialog {
+            Dialog::Edit { .. } => 560,
+            Dialog::Delete(_) => 520,
+            Dialog::Pins(..) => 660,
+        };
+        let mut content = match dialog {
             Dialog::Edit { content, .. } => {
                 let mut editor = text_editor(content)
                     .height(160)
@@ -310,8 +325,12 @@ impl State {
                     text(copy.edit).size(24),
                     editor,
                     row![
-                        button(copy.cancel).on_press_maybe(cancel),
-                        button(copy.save).on_press_maybe(submit)
+                        button(copy.cancel)
+                            .style(appearance::quiet)
+                            .on_press_maybe(cancel),
+                        button(copy.save)
+                            .style(appearance::accent)
+                            .on_press_maybe(submit)
                     ]
                     .spacing(8),
                 ]
@@ -321,9 +340,11 @@ impl State {
                 text(copy.delete).size(24),
                 text(copy.delete_notice),
                 row![
-                    button(copy.cancel).on_press_maybe(cancel),
+                    button(copy.cancel)
+                        .style(appearance::quiet)
+                        .on_press_maybe(cancel),
                     button(copy.delete)
-                        .style(button::danger)
+                        .style(appearance::danger)
                         .on_press_maybe(submit)
                 ]
                 .spacing(8),
@@ -342,8 +363,12 @@ impl State {
                 for pin in pins {
                     let preview = if let Some(message) = &pin.message {
                         let mut details = column![text(&message.author).size(14)].spacing(4);
-                        if !message.text.is_empty() {
-                            details = details.push(text(&message.text));
+                        if !message.text.is_empty() || message.media.is_some() {
+                            details = details.push(text(display_text(
+                                &message.text,
+                                message.media.as_ref(),
+                                copy.media_caption,
+                            )));
                         }
                         for file in &message.attachments {
                             details = details.push(text(&file.name));
@@ -374,12 +399,25 @@ impl State {
                 let mut content = column![
                     text(copy.pinned).size(24),
                     row![
-                        button(copy.shared).on_press_maybe(
-                            (can_act && !shared).then_some(Message::LoadPins(PinScope::Shared))
-                        ),
-                        button(copy.mine).on_press_maybe(
-                            (can_act && shared).then_some(Message::LoadPins(PinScope::Personal))
-                        ),
+                        button(copy.shared)
+                            .style(if shared {
+                                appearance::selected_tab
+                            } else {
+                                appearance::muted
+                            })
+                            .on_press_maybe(
+                                (can_act && !shared).then_some(Message::LoadPins(PinScope::Shared))
+                            ),
+                        button(copy.mine)
+                            .style(if shared {
+                                appearance::muted
+                            } else {
+                                appearance::selected_tab
+                            })
+                            .on_press_maybe(
+                                (can_act && shared)
+                                    .then_some(Message::LoadPins(PinScope::Personal))
+                            ),
                     ]
                     .spacing(8),
                 ]
@@ -387,15 +425,24 @@ impl State {
                 if shared {
                     content = content.push(text(copy.shared_hint));
                 }
-                content
-                    .push(scrollable(entries).height(240))
-                    .push(button(copy.close).on_press_maybe(cancel))
+                content.push(scrollable(entries).height(240)).push(
+                    button(copy.close)
+                        .style(appearance::accent)
+                        .on_press_maybe(cancel),
+                )
             }
         };
         if let Some(error) = &self.error {
             content = content.push(text((copy.error)(error)));
         }
-        Some(content.width(Length::Fill).into())
+        Some(
+            container(content)
+                .padding(20)
+                .width(Length::Fill)
+                .max_width(max_width)
+                .style(appearance::dialog)
+                .into(),
+        )
     }
 }
 
@@ -508,14 +555,22 @@ pub(super) fn reply_quote<'a, ParentMessage: 'a>(
 ) -> Element<'a, ParentMessage> {
     let mut quote = row![text(copy.reply).size(12)].spacing(6);
     if let Some(message) = original.filter(|message| !message.deleted) {
-        let line = message.text.lines().next().unwrap_or_default();
+        let body = display_text(&message.text, message.media.as_ref(), copy.media_caption);
+        let line = body.lines().next().unwrap_or_default();
         let preview_end = line
             .char_indices()
             .nth(100)
             .map_or(line.len(), |(index, _)| index);
+        let preview = match body {
+            Cow::Borrowed(text) => Cow::Borrowed(&text[..preview_end]),
+            Cow::Owned(mut text) => {
+                text.truncate(preview_end);
+                Cow::Owned(text)
+            }
+        };
         quote = quote
             .push(text(&message.author).size(12))
-            .push(text(&line[..preview_end]).size(12));
+            .push(text(preview).size(12));
     } else {
         quote = quote.push(text((copy.error)(&ChatActionError::Unavailable)).size(12));
     }

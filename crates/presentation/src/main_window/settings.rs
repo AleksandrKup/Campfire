@@ -210,6 +210,25 @@ impl<Exporter> Panels<Exporter> {
             || self.licenses.is_saving()
     }
 
+    pub(super) fn talk_binding(
+        &self,
+    ) -> Option<campfire_application::profile::preferences::TalkShortcut> {
+        self.voice.talk_binding()
+    }
+
+    pub(super) fn set_in_voice(&mut self, in_voice: bool) {
+        self.voice.set_in_voice(in_voice);
+    }
+
+    pub(super) fn needs_poll(&self) -> bool {
+        self.is_saving_profile()
+            || self.voice.needs_poll(self.screen == Some(Screen::Voice))
+            || self.avatar.is_busy()
+            || self.backup.is_pending()
+            || self.backup.is_scheduled()
+            || self.storage.is_busy()
+    }
+
     fn is_saving_profile(&self) -> bool {
         self.profile.is_saving() || self.status.is_saving() || self.interface.is_saving()
     }
@@ -254,6 +273,9 @@ impl<Exporter> Panels<Exporter> {
     }
 
     pub(super) fn open_profile(&mut self) -> Task<Message> {
+        if self.screen == Some(Screen::Voice) {
+            self.voice.close();
+        }
         self.screen = Some(Screen::Profile);
         profile::focus()
     }
@@ -273,7 +295,8 @@ impl<Exporter> Panels<Exporter> {
     }
 
     pub(super) fn poll_voice(&mut self, workspace: &mut impl VoiceWorkspace) {
-        self.voice.poll(workspace);
+        self.voice
+            .poll(workspace, self.screen == Some(Screen::Voice));
     }
 
     pub(super) fn poll_storage(&mut self) -> Option<String> {
@@ -304,12 +327,12 @@ impl<Exporter> Panels<Exporter> {
         let copy = self.copy;
         let navigation = Screen::ALL
             .into_iter()
-            .fold(column![].spacing(4), |tabs, item| {
+            .fold(column![].spacing(5), |tabs, item| {
                 tabs.push(
                     button(text(item.label(copy)).size(14))
-                        .padding([9, 10])
+                        .padding([12, 10])
                         .style(if item == screen {
-                            appearance::selected
+                            appearance::selected_tab
                         } else {
                             appearance::muted
                         })
@@ -372,14 +395,17 @@ impl<Exporter> Panels<Exporter> {
         Some(
             container(column![
                 container(text(copy.title).size(22))
-                    .padding([14, 20])
+                    .padding([14, 22])
                     .width(Length::Fill)
-                    .style(appearance::surface),
+                    .style(|theme| {
+                        appearance::surface(theme)
+                            .border(iced::border::rounded(iced::border::top(16)))
+                    }),
                 row![
                     container(scrollable(navigation).height(Length::Fill))
-                        .width(174)
+                        .width(166)
                         .height(Length::Fill)
-                        .padding(10)
+                        .padding(12)
                         .style(appearance::sidebar),
                     rule::vertical(1),
                     container(body).width(Length::Fill).height(Length::Fill),
@@ -393,15 +419,18 @@ impl<Exporter> Panels<Exporter> {
                         .on_press_maybe((!self.backup.is_restoring()).then_some(Message::Close)),
                 ])
                 .width(Length::Fill)
-                .padding([10, 20])
-                .style(appearance::surface),
+                .padding([12, 22])
+                .style(|theme| {
+                    appearance::surface(theme)
+                        .border(iced::border::rounded(iced::border::bottom(16)))
+                }),
             ])
             .width(Length::Fill)
             .height(Length::Fill)
             .max_width(856)
-            .max_height(630)
+            .max_height(610)
             .clip(true)
-            .style(|theme| appearance::chat(theme).border(iced::border::rounded(14)))
+            .style(appearance::dialog)
             .into(),
         )
     }

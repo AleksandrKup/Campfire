@@ -61,7 +61,7 @@ fn deletion_wins_over_out_of_order_edits_and_old_replay_snapshots() {
         &"a".repeat(64),
         "original",
     ));
-    original.media = Some(crate::chat::media::sample_sticker());
+    original.media = Some(campfire_networking::chat::media::sample_sticker());
     let author = original.author.clone();
     let delete =
         crate::chat::revisions::new_message_change(&original, &author, MessageOperation::Delete)

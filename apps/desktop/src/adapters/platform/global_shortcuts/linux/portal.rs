@@ -10,8 +10,8 @@ use futures_util::StreamExt;
 use std::{sync::mpsc, time::Duration};
 use tokio::sync::oneshot;
 
-pub(super) const TALK: usize = ACTION_COUNT;
-pub(super) const SLOT_COUNT: usize = ACTION_COUNT + 1;
+pub(in crate::global_shortcuts) const TALK: usize = ACTION_COUNT;
+pub(in crate::global_shortcuts) const SLOT_COUNT: usize = ACTION_COUNT + 1;
 const IDS: [&str; SLOT_COUNT] = [
     "mute",
     "deafen",
@@ -21,19 +21,19 @@ const IDS: [&str; SLOT_COUNT] = [
     "push-to-talk",
 ];
 
-pub(super) enum Event {
+pub(in crate::global_shortcuts) enum Event {
     Bound([bool; SLOT_COUNT]),
     Key { slot: usize, down: bool },
     Unavailable,
 }
 
-pub(super) struct Registration {
-    pub(super) events: mpsc::Receiver<Event>,
+pub(in crate::global_shortcuts) struct Registration {
+    pub(in crate::global_shortcuts) events: mpsc::Receiver<Event>,
     _stop: oneshot::Sender<()>,
 }
 
 impl Registration {
-    pub(super) fn start(
+    pub(in crate::global_shortcuts) fn start(
         active: [Option<Binding>; ACTION_COUNT],
         talk: Option<TalkShortcut>,
         wakeup: Wakeup,

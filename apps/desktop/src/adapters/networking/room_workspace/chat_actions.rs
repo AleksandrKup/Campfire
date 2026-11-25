@@ -13,7 +13,7 @@ use campfire_application::{
         ChatAction, ChatActionError, ChatActionResult, MessageTarget, PinPreview, PinScope,
     },
     history::MessageChangeJob,
-    room::RoomEvent,
+    room::{RoomEvent, notice::Notice},
     session::QueueUnavailable,
 };
 use campfire_infrastructure::storage::{JsonSaveOutcome, save_json_with_outcome};
@@ -151,10 +151,14 @@ impl Session {
             .find(|message| target_key.matches(message) && !message.is_deleted())
             .ok_or(ChatActionError::Unavailable)?;
         let change = crate::chat::revisions::new_message_change(&current, &self.own_id, operation)
-            .map_err(|_| ChatActionError::InvalidChange)?;
-        change
-            .apply_to(&self.own_id, &mut current)
-            .map_err(|_| ChatActionError::InvalidChange)?;
+            .and_then(|change| {
+                change.apply_to(&self.own_id, &mut current)?;
+                Ok(change)
+            })
+            .map_err(|error| {
+                eprintln!("validate local message change: {error}");
+                ChatActionError::InvalidChange
+            })?;
         self.message_changes.pending.push_back(PendingChange {
             author: self.own_id.clone(),
             change,
@@ -318,14 +322,15 @@ fn set_personal_pin(
 }
 
 fn report_change_error(output: &Output<RoomEvent>, local: bool, error: impl std::fmt::Display) {
+    let failure = history_failure(error);
     if local {
-        output.send(RoomEvent::ChatAction(Err(history_failure(error))));
+        output.send(RoomEvent::ChatAction(Err(failure)));
     } else {
-        output.send(RoomEvent::Status(error.to_string()));
+        output.send(RoomEvent::Status(Notice::RevisionFailed));
     }
 }
 
 fn history_failure(error: impl std::fmt::Display) -> ChatActionError {
-    eprintln!("room message operation: {error}");
+    eprintln!("room message operation: {error:#}");
     ChatActionError::Persist
 }

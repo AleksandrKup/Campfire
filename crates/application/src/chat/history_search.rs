@@ -1,5 +1,6 @@
 //! Search and page the saved message archive from a desktop presentation.
 
+use super::MediaPreview;
 use crate::history::archive::ArchiveReadError;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,7 +75,7 @@ pub struct ArchivedMessage {
     pub author: String,
     pub text: String,
     pub attachments: String,
-    pub media: Option<String>,
+    pub media: Option<MediaPreview>,
 }
 
 pub struct Page {

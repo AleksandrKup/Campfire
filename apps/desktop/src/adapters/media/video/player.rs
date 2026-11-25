@@ -2,9 +2,10 @@ use crate::media::codec_workers::{CodecTask, CodecWorkers};
 pub use crate::media::stream_statistics::StreamStatistics;
 use bytes::Bytes;
 use campfire_application::playback::{DecoderFactory, FrameSource};
+use campfire_application::screen_share::VideoPacketSink;
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -49,13 +50,13 @@ pub struct Player {
     task: Option<CodecTask<()>>,
 }
 
-pub(crate) struct PlayerInput {
+struct PlayerInput {
     queue: Arc<InputQueue>,
     stats: Arc<StreamStatistics>,
 }
 
-impl PlayerInput {
-    pub(crate) fn submit(&self, bytes: Bytes) -> bool {
+impl VideoPacketSink for PlayerInput {
+    fn submit(&self, bytes: Bytes) -> bool {
         self.stats.record_packet(bytes.len());
         let arrival = Instant::now();
         let keyframe = EncodedVideoPacket::is_queue_keyframe(&bytes);
@@ -213,8 +214,8 @@ impl Player {
             task: Some(task),
         }
     }
-    pub(crate) fn input(&self) -> std::sync::Weak<PlayerInput> {
-        Arc::downgrade(self.input.as_ref().unwrap())
+    pub(crate) fn input(&self) -> Weak<dyn VideoPacketSink> {
+        Arc::<PlayerInput>::downgrade(self.input.as_ref().unwrap())
     }
     #[cfg(test)]
     pub fn submit(&self, bytes: Bytes) {

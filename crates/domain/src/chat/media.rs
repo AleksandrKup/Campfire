@@ -11,15 +11,6 @@ pub enum MediaKind {
     Sticker,
 }
 
-impl MediaKind {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Emoji => "Эмодзи",
-            Self::Sticker => "Стикер",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMedia {
     kind: MediaKind,
@@ -28,12 +19,12 @@ pub struct ChatMedia {
 }
 
 impl ChatMedia {
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn kind(&self) -> MediaKind {
+        self.kind
     }
 
-    pub fn fallback(&self) -> String {
-        format!("{} «{}»", self.kind.label(), self.name)
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn has_valid_metadata(&self) -> bool {

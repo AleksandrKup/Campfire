@@ -7,8 +7,7 @@ mod build_info;
 mod chat;
 #[path = "support/clock.rs"]
 mod clock;
-#[path = "features/contacts.rs"]
-mod contacts;
+use campfire_networking::contact_model as contacts;
 #[cfg(windows)]
 #[path = "adapters/platform/desktop_integration/mod.rs"]
 mod desktop_integration;
@@ -29,25 +28,24 @@ mod friend_requests;
 )]
 #[path = "adapters/platform/game_activity/mod.rs"]
 mod game_activity;
-#[cfg(test)]
 #[path = "adapters/platform/global_shortcuts/mod.rs"]
 mod global_shortcuts;
 #[path = "adapters/history/mod.rs"]
 mod history;
 #[path = "support/identifiers.rs"]
 mod identifiers;
-#[cfg(test)]
-#[path = "fixtures/load_profile.rs"]
-mod load_profile;
 #[path = "support/localization.rs"]
 mod localization;
 #[path = "adapters/media/mod.rs"]
 mod media;
 #[cfg(test)]
-#[path = "adapters/network_resume.rs"]
-mod network_resume;
+#[path = "fixtures/network_video.rs"]
+mod network_video_fixtures;
 #[path = "adapters/networking/mod.rs"]
 mod networking;
+#[cfg(test)]
+#[path = "fixtures/networking.rs"]
+mod networking_fixtures;
 #[path = "features/notification_sounds.rs"]
 mod notification_sounds;
 #[cfg(test)]
@@ -55,15 +53,19 @@ mod notification_sounds;
 mod parser_mutations;
 #[path = "adapters/portable_update/mod.rs"]
 mod portable_update;
-#[cfg(test)]
-#[path = "fixtures/process_resources/mod.rs"]
-mod process_resources;
+#[cfg(all(test, windows))]
+use campfire_networking::process_resources;
 #[path = "adapters/profile/profile_backup.rs"]
 mod profile_backup;
 #[path = "adapters/profile/profile_import.rs"]
 mod profile_import;
-#[path = "adapters/profile/profile_keys/mod.rs"]
-mod profile_keys;
+use campfire_infrastructure::profile_keys;
+#[cfg(all(test, windows))]
+#[path = "fixtures/network_profile_restore.rs"]
+mod network_profile_restore;
+#[cfg(all(test, windows))]
+#[path = "fixtures/profile_keys.rs"]
+mod profile_key_fixtures;
 #[cfg_attr(
     not(test),
     allow(
@@ -94,11 +96,12 @@ mod third_party_notices;
 #[cfg(all(test, windows))]
 #[path = "fixtures/voice_probe/mod.rs"]
 mod voice_probe;
-#[cfg(test)]
-#[path = "fixtures/voice_timing_fixture/mod.rs"]
-mod voice_timing_fixture;
+#[cfg(all(test, windows))]
+use campfire_networking::voice_timing_fixture;
 
-use campfire_domain::{calls as call_states, voice_channels};
+#[cfg(test)]
+use campfire_domain::calls as call_states;
+use campfire_domain::voice_channels;
 
 #[cfg(test)]
 #[path = "../../../crates/domain/src/calls/tests.rs"]

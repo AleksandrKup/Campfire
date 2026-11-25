@@ -1,4 +1,4 @@
-function Clear-CampfireTestPackage([string]$BuildTarget, [string]$BuildProfile) {
+function Clear-CampfireTestPackage([string]$BuildTarget, [string]$BuildProfile, [string]$Package = 'campfire') {
     if (-not (Test-Path -LiteralPath (Join-Path $BuildTarget 'CACHEDIR.TAG'))) {
         # A fresh target may already contain fixture data, but Cargo refuses to
         # clean an unmarked directory. Let the first compilation initialize it.
@@ -11,7 +11,7 @@ function Clear-CampfireTestPackage([string]$BuildTarget, [string]$BuildProfile) 
         }
         return
     }
-    $cleanup = @('clean', '--package', 'campfire', '--target-dir', $BuildTarget)
+    $cleanup = @('clean', '--package', $Package, '--target-dir', $BuildTarget)
     if ($BuildProfile -eq 'release') { $cleanup += '--release' }
     cargo @cleanup
     if ($LASTEXITCODE) { throw 'Package cleanup failed' }

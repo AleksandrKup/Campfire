@@ -1,7 +1,7 @@
 use super::ChatMessage;
-pub(crate) use campfire_domain::chat::revisions::{MessageChange, MessageOperation};
 #[cfg(test)]
-pub(crate) use campfire_domain::chat::revisions::{MessageRevision, MessageVersion};
+pub(crate) use campfire_domain::chat::revisions::MessageRevision;
+pub(crate) use campfire_domain::chat::revisions::{MessageChange, MessageOperation};
 
 pub(crate) fn new_message_change(
     message: &ChatMessage,

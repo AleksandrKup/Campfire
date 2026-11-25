@@ -5,7 +5,7 @@ use campfire_application::{
     session::{CommandSink, QueueUnavailable},
 };
 use campfire_infrastructure::profile_avatar::{AvatarDigest, ProfileAvatar};
-use iroh::EndpointId;
+use campfire_networking::identity::EndpointId;
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn changed_or_departed_members_discard_stale_images() {
-        let peer = iroh::SecretKey::generate().public();
+        let peer = campfire_networking::identity::SecretKey::generate().public();
         let peer_name = peer.to_string();
         let original = ProfileAvatar::solid_for_test([30, 60, 90, 255]);
         let changed = ProfileAvatar::solid_for_test([90, 60, 30, 255]);
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn pending_avatar_request_retries_after_full_queue_and_waits_for_response() {
-        let peer = iroh::SecretKey::generate().public();
+        let peer = campfire_networking::identity::SecretKey::generate().public();
         let digest = [13; 32];
         let now = Instant::now();
         let mut cached = RemoteAvatars::default();
@@ -165,7 +165,7 @@ mod tests {
 
         let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
         assert!(sender.try_send(Command::NetworkChanged).is_ok());
-        let queue = crate::networking::desktop::Queue(&sender);
+        let queue = campfire_networking::session::Queue(&sender);
         cached.request_due(&queue, now);
         assert!(matches!(receiver.try_recv(), Ok(Command::NetworkChanged)));
         cached.request_due(&queue, now);

@@ -16,7 +16,33 @@ pub struct RoomParticipant {
     pub id: String,
     pub name: String,
     pub avatar: Option<Avatar>,
+    pub voice_channel: Option<crate::room::VoiceChannel>,
+    pub voice_activity: crate::voice::PeerActivity,
+    pub local: bool,
+    pub can_ring: bool,
+    pub contact: Option<ContactId>,
     pub can_add_friend: bool,
+    pub sharing: bool,
+}
+
+/// Live presence that can change without rebuilding the participant roster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParticipantActivity {
+    pub channel: Option<crate::room::VoiceChannel>,
+    pub speaking: bool,
+    pub muted: bool,
+    pub deafened: bool,
+    pub sharing: bool,
+}
+
+impl RoomParticipant {
+    pub fn apply_activity(&mut self, activity: ParticipantActivity) {
+        self.voice_channel = activity.channel;
+        self.voice_activity.speaking = activity.speaking;
+        self.voice_activity.muted = activity.muted;
+        self.voice_activity.deafened = activity.deafened;
+        self.sharing = activity.sharing;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

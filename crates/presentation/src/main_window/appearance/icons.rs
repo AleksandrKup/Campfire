@@ -2,8 +2,9 @@ use iced::{
     Color, Element, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
     widget::canvas::{self, Frame, Geometry, LineCap, LineJoin, Path, Stroke},
 };
+use std::cell::Cell;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::main_window) enum Icon {
     Chat,
     Search,
@@ -11,6 +12,8 @@ pub(in crate::main_window) enum Icon {
     Invite,
     Plus,
     More,
+    ScreenShare,
+    StopSharing,
     Headphones,
     Mic,
     MicOff,
@@ -39,20 +42,40 @@ struct IconDrawing {
     color: Color,
 }
 
+#[derive(Default)]
+struct IconCache {
+    geometry: canvas::Cache,
+    style: Cell<Option<(Icon, Color)>>,
+}
+
 impl<Message> canvas::Program<Message> for IconDrawing {
-    type State = ();
+    type State = IconCache;
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        frame.translate(Vector::new(bounds.width * 0.5, bounds.height * 0.5));
-        frame.scale(bounds.width.min(bounds.height) / 22.0);
+        let style = Some((self.kind, self.color));
+        if state.style.replace(style) != style {
+            state.geometry.clear();
+        }
+        let size = bounds.size();
+        vec![
+            state
+                .geometry
+                .draw(renderer, size, |frame| self.paint(frame, size)),
+        ]
+    }
+}
+
+impl IconDrawing {
+    fn paint(&self, frame: &mut Frame, size: Size) {
+        frame.translate(Vector::new(size.width * 0.5, size.height * 0.5));
+        frame.scale(size.width.min(size.height) / 22.0);
         let stroke = Stroke::default()
             .with_width(1.8)
             .with_color(self.color)
@@ -77,33 +100,35 @@ impl<Message> canvas::Program<Message> for IconDrawing {
         match self.kind {
             Icon::Chat => {
                 frame.stroke(&rounded_rectangle(-8.0, -7.0, 16.0, 11.0, 2.7), stroke);
-                line(&mut frame, &[(-5.0, 4.0), (-6.0, 8.0), (-1.0, 4.0)]);
+                line(frame, &[(-5.0, 4.0), (-6.0, 8.0), (-1.0, 4.0)]);
+            }
+            Icon::ScreenShare | Icon::StopSharing => {
+                frame.stroke(&rounded_rectangle(-9.0, -7.0, 18.0, 12.0, 2.0), stroke);
+                line(frame, &[(0.0, 5.0), (0.0, 8.0)]);
+                line(frame, &[(-4.0, 8.0), (4.0, 8.0)]);
+                if self.kind == Icon::StopSharing {
+                    line(frame, &[(-9.0, -9.0), (9.0, 9.0)]);
+                }
             }
             Icon::Search => {
-                circle(&mut frame, (-2.0, -2.0), 5.5);
-                line(&mut frame, &[(2.0, 2.0), (8.0, 8.0)]);
+                circle(frame, (-2.0, -2.0), 5.5);
+                line(frame, &[(2.0, 2.0), (8.0, 8.0)]);
             }
             Icon::Friends => {
-                circle(&mut frame, (-3.0, -4.0), 3.0);
-                circle(&mut frame, (6.0, -2.0), 2.5);
-                line(
-                    &mut frame,
-                    &[(-10.0, 7.0), (-8.0, 2.0), (2.0, 2.0), (4.0, 7.0)],
-                );
-                line(&mut frame, &[(6.0, 3.0), (10.0, 7.0)]);
+                circle(frame, (-3.0, -4.0), 3.0);
+                circle(frame, (6.0, -2.0), 2.5);
+                line(frame, &[(-10.0, 7.0), (-8.0, 2.0), (2.0, 2.0), (4.0, 7.0)]);
+                line(frame, &[(6.0, 3.0), (10.0, 7.0)]);
             }
             Icon::Invite => {
-                circle(&mut frame, (-3.0, -4.0), 3.4);
-                line(
-                    &mut frame,
-                    &[(-9.0, 7.0), (-7.0, 3.0), (1.0, 3.0), (3.0, 7.0)],
-                );
-                line(&mut frame, &[(4.0, -1.0), (10.0, -1.0)]);
-                line(&mut frame, &[(7.5, -4.5), (7.5, 2.5)]);
+                circle(frame, (-3.0, -4.0), 3.4);
+                line(frame, &[(-9.0, 7.0), (-7.0, 3.0), (1.0, 3.0), (3.0, 7.0)]);
+                line(frame, &[(4.0, -1.0), (10.0, -1.0)]);
+                line(frame, &[(7.5, -4.5), (7.5, 2.5)]);
             }
             Icon::Plus => {
-                line(&mut frame, &[(-7.0, 0.0), (7.0, 0.0)]);
-                line(&mut frame, &[(0.0, -7.0), (0.0, 7.0)]);
+                line(frame, &[(-7.0, 0.0), (7.0, 0.0)]);
+                line(frame, &[(0.0, -7.0), (0.0, 7.0)]);
             }
             Icon::More => {
                 for x in [-6.0, 0.0, 6.0] {
@@ -112,7 +137,7 @@ impl<Message> canvas::Program<Message> for IconDrawing {
             }
             Icon::Headphones | Icon::AudioOff => {
                 line(
-                    &mut frame,
+                    frame,
                     &[
                         (-5.0, 0.0),
                         (-5.0, -5.0),
@@ -128,7 +153,7 @@ impl<Message> canvas::Program<Message> for IconDrawing {
             Icon::Mic | Icon::MicOff => {
                 frame.stroke(&rounded_rectangle(-3.0, -8.0, 6.0, 11.0, 3.0), stroke);
                 line(
-                    &mut frame,
+                    frame,
                     &[
                         (-7.0, -3.0),
                         (-7.0, 1.0),
@@ -138,28 +163,28 @@ impl<Message> canvas::Program<Message> for IconDrawing {
                         (7.0, -3.0),
                     ],
                 );
-                line(&mut frame, &[(0.0, 5.0), (0.0, 9.0)]);
-                line(&mut frame, &[(-4.0, 9.0), (4.0, 9.0)]);
+                line(frame, &[(0.0, 5.0), (0.0, 9.0)]);
+                line(frame, &[(-4.0, 9.0), (4.0, 9.0)]);
             }
             Icon::Settings => {
-                circle(&mut frame, (0.0, 0.0), 6.0);
-                circle(&mut frame, (0.0, 0.0), 2.0);
+                circle(frame, (0.0, 0.0), 6.0);
+                circle(frame, (0.0, 0.0), 2.0);
                 for segment in 0..8 {
                     let (y, x) = (segment as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-                    line(&mut frame, &[(x * 7.0, y * 7.0), (x * 10.0, y * 10.0)]);
+                    line(frame, &[(x * 7.0, y * 7.0), (x * 10.0, y * 10.0)]);
                 }
             }
             Icon::Send => {
-                line(&mut frame, &[(-6.0, 5.0), (6.0, -5.0)]);
-                line(&mut frame, &[(-3.0, -5.0), (6.0, -5.0), (6.0, 4.0)]);
+                line(frame, &[(-6.0, 5.0), (6.0, -5.0)]);
+                line(frame, &[(-3.0, -5.0), (6.0, -5.0), (6.0, 4.0)]);
             }
             Icon::Close => {
-                line(&mut frame, &[(-6.0, -6.0), (6.0, 6.0)]);
-                line(&mut frame, &[(-6.0, 6.0), (6.0, -6.0)]);
+                line(frame, &[(-6.0, -6.0), (6.0, 6.0)]);
+                line(frame, &[(-6.0, 6.0), (6.0, -6.0)]);
             }
             Icon::Pin => {
                 line(
-                    &mut frame,
+                    frame,
                     &[
                         (3.0, -9.0),
                         (9.0, -3.0),
@@ -170,7 +195,7 @@ impl<Message> canvas::Program<Message> for IconDrawing {
                         (3.0, -9.0),
                     ],
                 );
-                line(&mut frame, &[(-1.0, 1.0), (-8.0, 8.0)]);
+                line(frame, &[(-1.0, 1.0), (-8.0, 8.0)]);
             }
             Icon::Attachment => {
                 let path = Path::new(|builder| {
@@ -186,19 +211,15 @@ impl<Message> canvas::Program<Message> for IconDrawing {
                 frame.stroke(&path, stroke);
             }
             Icon::Emoji => {
-                circle(&mut frame, (0.0, 0.0), 9.0);
+                circle(frame, (0.0, 0.0), 9.0);
                 for x in [-3.0, 3.0] {
                     frame.fill(&Path::circle(Point::new(x, -2.0), 1.1), self.color);
                 }
-                line(
-                    &mut frame,
-                    &[(-4.0, 2.0), (-2.0, 4.0), (2.0, 4.0), (4.0, 2.0)],
-                );
+                line(frame, &[(-4.0, 2.0), (-2.0, 4.0), (2.0, 4.0), (4.0, 2.0)]);
             }
         }
         if matches!(self.kind, Icon::MicOff | Icon::AudioOff) {
-            line(&mut frame, &[(-9.0, -9.0), (9.0, 9.0)]);
+            line(frame, &[(-9.0, -9.0), (9.0, 9.0)]);
         }
-        vec![frame.into_geometry()]
     }
 }

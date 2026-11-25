@@ -1,10 +1,10 @@
 use super::{
     screen::{CaptureServer, ShareQuality},
     video::{DecodedVideoFrame, Picture, VideoDecoder},
-    video_wire::VideoEgressFeedback,
 };
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
+use campfire_networking::video_wire::VideoEgressFeedback;
 use moq_video::{Color, I420, Size, Surface};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -37,6 +37,7 @@ pub(crate) enum Command {
         feedback: VideoEgressFeedback,
     },
     Next(VideoEgressFeedback),
+    DecodePreview,
     Decode {
         wait_for_keyframe: bool,
         #[cfg(windows)]
@@ -74,6 +75,10 @@ pub(crate) enum Image {
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Reply {
     Ready,
+    Preview {
+        width: u32,
+        height: u32,
+    },
     Video(CaptureStatus),
     Picture {
         image: Option<Image>,
@@ -184,6 +189,17 @@ fn serve_requests(mut input: impl Read, mut output: impl Write) -> Result<()> {
                     .as_mut()
                     .context("Захват не запущен")?
                     .next(feedback),
+                Command::DecodePreview => {
+                    let frame = decoder.preview_frame(data.into())?;
+                    let preview = super::screen::current_frame_preview(frame)?;
+                    Ok((
+                        Reply::Preview {
+                            width: preview.width(),
+                            height: preview.height(),
+                        },
+                        preview.into_data().into(),
+                    ))
+                }
                 Command::Decode {
                     wait_for_keyframe,
                     #[cfg(windows)]

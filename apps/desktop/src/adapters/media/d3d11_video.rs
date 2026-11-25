@@ -20,7 +20,7 @@ use windows::{
 };
 
 pub(super) struct VideoTarget {
-    pub(super) texture: ID3D11Texture2D,
+    _texture: ID3D11Texture2D,
     view: ID3D11VideoProcessorOutputView,
 }
 
@@ -96,7 +96,7 @@ impl VideoProcessor {
             )?;
         }
         Ok(VideoTarget {
-            texture,
+            _texture: texture,
             view: view.context("D3D11 did not create the video output view")?,
         })
     }

@@ -1,6 +1,22 @@
 //! Bounded, nonblocking control ports for room and contact sessions.
 
-use std::fmt;
+use std::{error::Error, fmt, future::Future, path::Path, pin::Pin};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Copy)]
+pub enum Identity {
+    Room,
+    Contacts,
+}
+
+/// Storage for the two identities of a portable profile.
+pub trait IdentityStore: Send + Sync {
+    fn load_or_create(
+        &self,
+        directory: &Path,
+        identity: Identity,
+    ) -> Result<Zeroizing<[u8; 32]>, Box<dyn Error + Send + Sync>>;
+}
 
 /// Process-local identity for rejecting asynchronous results from a replaced session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,4 +57,14 @@ pub trait CommandSink<Command> {
 pub trait EventSource<Event> {
     /// Return the next control event without waiting.
     fn try_event(&self) -> Option<Event>;
+}
+
+pub type NextEvent<'listener> = Pin<Box<dyn Future<Output = ()> + Send + 'listener>>;
+
+/// A coalesced wake for the single consumer of a workspace's event queues.
+pub trait EventSignal: Send + Sync {
+    fn next(&self) -> NextEvent<'_>;
+
+    /// Allow new producers to signal before the consumer drains the queues.
+    fn begin_drain(&self);
 }

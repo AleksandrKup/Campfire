@@ -246,7 +246,7 @@ pub struct InterfacePreferences {
     pub chat_density: ChatDensity,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TalkShortcut {
     pub virtual_key: u16,
@@ -254,6 +254,16 @@ pub struct TalkShortcut {
     pub alt: bool,
     pub shift: bool,
     pub release_delay_milliseconds: u16,
+}
+impl TalkShortcut {
+    pub fn normalize(&mut self) {
+        if !matches!(self.virtual_key, 0x05|0x06|0x20|0x30..=0x39|0x41..=0x5a|0x70..=0x79|0x7b|0xa3|0xa5)
+            || self.alt && matches!(self.virtual_key, 0x73 | 0x20)
+        {
+            self.virtual_key = Self::default().virtual_key;
+        }
+        self.release_delay_milliseconds = self.release_delay_milliseconds.min(500);
+    }
 }
 impl Default for TalkShortcut {
     fn default() -> Self {

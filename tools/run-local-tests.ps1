@@ -6,11 +6,14 @@ param(
     [ValidateSet('debug', 'release')][string]$BuildProfile = 'debug',
     [string[]]$TestArguments = @(),
     [switch]$IcedFixture,
-    [switch]$NoWait
+    [switch]$NoWait,
+    [ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$Package = 'campfire'
 )
 $ErrorActionPreference = 'Stop'
 if ($IcedFixture -and $TestArguments.Count) { throw 'The Iced fixture takes no libtest arguments' }
+if ($IcedFixture -and $Package -cne 'campfire') { throw 'The Iced fixture requires the campfire package' }
 $buildKind = if ($IcedFixture) { 'iced-fixture' } else { 'libtest' }
+$targetKind = if ($Package -ceq 'campfire') { 'bin' } else { 'lib' }
 $scriptProject = Split-Path -Parent $PSScriptRoot
 $projectRoot = if ($ProjectDirectory) { [IO.Path]::GetFullPath($ProjectDirectory) } else { $scriptProject }
 $commonGit = (git -C $projectRoot rev-parse --path-format=absolute --git-common-dir).Trim()
@@ -38,8 +41,17 @@ try {
     $buildLock = [IO.File]::Open((Join-Path $buildTarget 'campfire-test-build.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     $env:CAMPFIRE_TEST_RUNNER_ROOT = $runnerRoot
     $env:CAMPFIRE_TEST_PROFILE = $FixtureName
+    $metadata = cargo metadata --locked --no-deps --format-version 1
+    if ($LASTEXITCODE) { throw 'Cannot resolve the test package in the workspace' }
+    $workspace = $metadata | ConvertFrom-Json
+    $packages = @($workspace.packages | Where-Object { $_.name -ceq $Package -and $workspace.workspace_members -ccontains $_.id })
+    if ($packages.Count -ne 1) { throw "Expected one workspace package named $Package" }
+    $selectedPackage = $packages[0]
+    $targets = @($selectedPackage.targets | Where-Object { $_.kind -ccontains $targetKind -and $_.test -and ($targetKind -ne 'bin' -or $_.name -ceq 'campfire') })
+    if ($targets.Count -ne 1) { throw "Expected one $targetKind test target in $Package" }
+    $selectedTarget = $targets[0]
     $head = (git rev-parse HEAD).Trim()
-    $stampPath = Join-Path $buildTarget 'campfire-test-source.json'
+    $stampPath = Join-Path $buildTarget "$Package-test-source.json"
     $stamp = $null
     if (Test-Path -LiteralPath $stampPath) {
         try { $stamp = Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json } catch { $stamp = $null }
@@ -47,10 +59,11 @@ try {
     if (-not $stamp -or $stamp.project -ne $projectRoot -or $stamp.head -ne $head -or
         $stamp.profile -ne $BuildProfile -or $stamp.kind -ne $buildKind) {
         . (Join-Path $PSScriptRoot 'test-runner-build.ps1')
-        Clear-CampfireTestPackage $buildTarget $BuildProfile
+        Clear-CampfireTestPackage $buildTarget $BuildProfile $Package
     }
     $build = if ($IcedFixture) { @('build', '--features', 'ui-fixture') } else { @('test', '--no-run') }
-    $build += @('--package', 'campfire', '--bin', 'campfire', '--locked', '--message-format=json', '--target-dir', $buildTarget)
+    $build += @('--package', $Package, '--locked', '--message-format=json', '--target-dir', $buildTarget)
+    if ($targetKind -eq 'bin') { $build += @('--bin', $selectedTarget.name) } else { $build += '--lib' }
     if ($BuildProfile -eq 'release') { $build += '--release' }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $messages = @(cargo @build)
@@ -59,7 +72,9 @@ try {
     $artifacts = @(
         foreach ($line in $messages) {
             $artifact = $line | ConvertFrom-Json
-            if ($artifact.reason -ne 'compiler-artifact' -or $artifact.target.name -ne 'campfire' -or -not $artifact.executable) { continue }
+            if ($artifact.reason -ne 'compiler-artifact' -or $artifact.package_id -cne $selectedPackage.id -or
+                $artifact.target.name -cne $selectedTarget.name -or $artifact.target.kind -cnotcontains $targetKind -or
+                -not $artifact.executable) { continue }
             if ($IcedFixture -and -not $artifact.profile.test -and $artifact.features -contains 'ui-fixture') { $artifact.executable }
             if (-not $IcedFixture -and $artifact.profile.test) { $artifact.executable }
         }

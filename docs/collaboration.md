@@ -134,8 +134,8 @@ Actions. Обновления одного PR отменяют его преды
 сетевые службы и удаляет эту папку.
 
 ```powershell
-./tools/run-local-tests.ps1 -Slot 1 -TestArguments @('networking::room::tests::twenty_peers_form_mesh_and_exchange_messages', '--ignored', '--exact', '--nocapture')
-./tools/run-local-tests.ps1 -Slot 1 -TestArguments @('networking::room::tests::fifty_peers_form_mesh_and_exchange_messages', '--ignored', '--exact', '--nocapture')
+./tools/run-local-tests.ps1 -Slot 1 -TestArguments @('networking_fixtures::room::tests::twenty_peers_form_mesh_and_exchange_messages', '--ignored', '--exact', '--nocapture')
+./tools/run-local-tests.ps1 -Slot 1 -TestArguments @('networking_fixtures::room::tests::fifty_peers_form_mesh_and_exchange_messages', '--ignored', '--exact', '--nocapture')
 ```
 
 Каждый сценарий должен показать один исполненный тест. Голос проверяется

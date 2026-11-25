@@ -4,13 +4,13 @@ use x11rb::{
     connection::Connection, protocol::xproto::ConnectionExt, rust_connection::RustConnection,
 };
 
-pub(super) struct Keyboard {
+pub(in crate::global_shortcuts) struct Keyboard {
     connection: RustConnection,
     keys: Vec<Vec<u8>>,
 }
 
 impl Keyboard {
-    pub(super) fn new(shortcut: TalkShortcut) -> Result<Self> {
+    pub(in crate::global_shortcuts) fn new(shortcut: TalkShortcut) -> Result<Self> {
         let (connection, _) = x11rb::connect(None)?;
         let setup = connection.setup();
         let min_keycode = setup.min_keycode;
@@ -59,7 +59,7 @@ impl Keyboard {
         Ok(Self { connection, keys })
     }
 
-    pub(super) fn pressed(&self) -> bool {
+    pub(in crate::global_shortcuts) fn pressed(&self) -> bool {
         let Ok(query) = self.connection.query_keymap() else {
             return false;
         };

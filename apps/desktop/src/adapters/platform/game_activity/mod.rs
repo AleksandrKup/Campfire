@@ -66,14 +66,7 @@ impl Preferences {
     }
 }
 
-pub(crate) fn normalize_name(name: &str) -> String {
-    name.chars()
-        .filter(|character| !character.is_control())
-        .take(64)
-        .collect::<String>()
-        .trim()
-        .into()
-}
+use campfire_application::profile::status::normalize_activity as normalize_name;
 
 #[cfg(windows)]
 mod process;

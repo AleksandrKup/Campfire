@@ -2,6 +2,7 @@
 
 pub mod activation;
 pub mod build_information;
+pub mod calls;
 pub mod capture_catalog;
 pub mod chat;
 pub mod contacts;

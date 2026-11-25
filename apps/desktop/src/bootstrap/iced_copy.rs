@@ -27,6 +27,7 @@ pub(super) fn main_window_copy(language: Language) -> campfire_presentation::Mai
 
     localization::select(language.code());
     MainWindowCopy {
+        screen_share: screen_share_copy(),
         rooms: tr!(rooms),
         room_entry: RoomEntryCopy {
             add_room: tr!(add_a_room),
@@ -56,7 +57,7 @@ pub(super) fn main_window_copy(language: Language) -> campfire_presentation::Mai
         composer_placeholder: |channel| tr!(iced_channel_message, channel),
         participants_toggle: tr!(iced_room_participants),
         online: tr!(online),
-        voice_join: tr!(iced_join_voice),
+        place_call: tr!(call),
         dismiss_notice: tr!(close),
         room_attachments_short: tr!(attachments),
         room_pins_short: tr!(pins),
@@ -68,6 +69,7 @@ pub(super) fn main_window_copy(language: Language) -> campfire_presentation::Mai
             microphone: tr!(microphone),
             sound: tr!(sound),
         },
+        call: call_copy(),
         settings: SettingsCopy {
             title: tr!(settings),
             profile: tr!(profile),
@@ -125,11 +127,179 @@ pub(super) fn main_window_copy(language: Language) -> campfire_presentation::Mai
             },
         },
         room_error: room_workspace_error,
+        room_notice: super::room_notice::text,
         chat_actions: chat_actions_copy(),
         reactions: reactions_copy(),
         files: room_files_copy(),
         contacts: contacts_copy(),
         history_search: history_search_copy(),
+    }
+}
+
+fn screen_share_copy() -> campfire_presentation::ScreenShareCopy {
+    use crate::localization::tr;
+    use campfire_application::screen_share::Error;
+    campfire_presentation::ScreenShareCopy {
+        title: tr!(share_screen),
+        source: tr!(source),
+        refresh: tr!(refresh),
+        listing: tr!(iced_share_listing),
+        no_sources: tr!(iced_share_no_sources),
+        preview: tr!(preview),
+        previewing: tr!(getting_a_preview_frame),
+        start: tr!(start_streaming),
+        starting: tr!(iced_share_starting),
+        stop: tr!(stop_sharing),
+        close: tr!(close),
+        quality: tr!(iced_share_quality),
+        change_source: tr!(change_source),
+        change_title: tr!(change_stream_source),
+        automatic_bitrate: tr!(adjust_video_bitrate_automatically),
+        bitrate_limit: |limit| format!("{}: {limit}", tr!(maximum_mbps)),
+        bitrate_floor: |floor| format!("{}: {floor}", tr!(minimum_mbps)),
+        resolutions: [tr!(original_up_to_4k), "1440p", "1080p", "720p"],
+        encoders: [tr!(iced_share_hardware), tr!(iced_share_software)],
+        audio: tr!(iced_share_audio),
+        audio_sources: [
+            tr!(iced_share_audio_follow),
+            tr!(iced_share_audio_all),
+            tr!(iced_share_audio_window),
+        ],
+        audio_application: tr!(iced_share_audio_application),
+        audio_refresh: tr!(refresh_application_list),
+        no_audio_applications: tr!(no_applications_are_playing_audio_start_playback_in_an),
+        remote: tr!(iced_share_remote),
+        monitor: tr!(iced_share_monitor),
+        unmonitor: tr!(iced_share_unmonitor),
+        muted: tr!(iced_share_mute),
+        unmuted: tr!(iced_share_unmute),
+        volume: |volume| format!("{volume}%"),
+        sent: |video, viewers| {
+            tr!(
+                iced_share_sent,
+                width = video.width,
+                height = video.height,
+                fps = video.frames_per_second,
+                bitrate = format_args!("{:.1}", video.bits_per_second as f64 / 1_000_000.0),
+                viewers = viewers,
+            )
+        },
+        received: |frames, bytes| tr!(iced_share_received, frames = frames, bytes = bytes),
+        decoded: |video| {
+            tr!(
+                iced_share_decoded,
+                width = video.width,
+                height = video.height,
+                fps = video.frames_per_second,
+                bitrate = format_args!("{:.1}", video.bits_per_second as f64 / 1_000_000.0)
+            )
+        },
+        error: |error| match error {
+            Error::Catalog => tr!(iced_share_error_catalog),
+            Error::Preview => tr!(iced_share_error_preview),
+            Error::Timeout => tr!(iced_share_error_timeout),
+            Error::Capture => tr!(iced_share_error_capture),
+            Error::Audio => tr!(iced_share_error_audio),
+            Error::NotConnected => tr!(iced_share_error_room),
+            Error::Queue(_) => tr!(iced_share_error_queue),
+            Error::Save => tr!(could_not_save_settings),
+        },
+    }
+}
+
+fn call_copy() -> campfire_presentation::CallCopy {
+    use crate::localization::tr;
+    use campfire_application::calls::{CallPhase, EndReason, Error, MissedReason};
+
+    campfire_presentation::CallCopy {
+        participant_voice: campfire_presentation::ParticipantVoiceCopy {
+            gain: tr!(voice_volume),
+            speaking: tr!(iced_peer_speaking),
+            muted: tr!(microphone_muted),
+            deafened: tr!(iced_peer_deafened),
+            close: tr!(close),
+            failure: tr!(could_not_save_settings),
+        },
+        title: tr!(call),
+        incoming: tr!(incoming_call),
+        private_call: tr!(private_call),
+        accept: tr!(accept),
+        decline: tr!(decline),
+        preparing: tr!(the_call_room_is_still_connecting),
+        fullscreen: tr!(full_screen),
+        exit_fullscreen: tr!(exit_full_screen),
+        no_streams: tr!(no_active_streams),
+        streams_only: tr!(streams_only),
+        tile_options: tr!(more),
+        pinned: tr!(pinned),
+        pin_tile: tr!(pin_tile),
+        unpin_tile: tr!(unpin_tile),
+        move_earlier: tr!(move_earlier),
+        move_later: tr!(move_later),
+        reset_tiles: tr!(reset_room_tile_order),
+        enlarge_stream: tr!(enlarge_stream),
+        show_all: tr!(show_all),
+        stream: tr!(stream),
+        stream_connecting: tr!(connecting),
+        open_stream_window: tr!(open_in_separate_window),
+        show_stream_window: tr!(show_stream_window),
+        in_stream_window: tr!(in_a_separate_window),
+        layout_error: |error| {
+            use campfire_application::room::layout::Error;
+            match error {
+                Error::Queue(_) => tr!(the_send_queue_is_unavailable_you_can_retry),
+                Error::RoomUnavailable => tr!(iced_call_room_required),
+                Error::TileUnavailable => tr!(selected_members_are_unavailable),
+                Error::Persist => tr!(could_not_save_settings),
+            }
+        },
+        cancel_invite: tr!(cancel_invite),
+        hide: tr!(hide),
+        switch_voice: tr!(accepting_will_end_your_current_voice_session),
+        invitation_details: |room, channel| tr!(invites_you_to, room = room, channel = channel),
+        choose: tr!(who_to_call),
+        selection_hint: tr!(only_selected_people_will_ring_everyone_in_the_room),
+        select_all: tr!(select_all),
+        clear: tr!(clear_selection),
+        in_room: tr!(in_the_room),
+        online_friend: tr!(friend_online),
+        join_voice: tr!(join_voice_chat),
+        ring_selected: |count| tr!(call_selected, count),
+        missed: tr!(missed_calls),
+        no_missed: tr!(no_missed_calls_yet),
+        missed_contact: tr!(friends_list),
+        missed_room: tr!(room_2),
+        member: tr!(member),
+        missed_reason: |reason| match reason {
+            MissedReason::Expired => tr!(timed_out),
+            MissedReason::CallerEnded => tr!(the_caller_hung_up),
+            MissedReason::Disconnected => tr!(connection_interrupted),
+        },
+        phase: |phase| match phase {
+            CallPhase::Preparing => tr!(the_call_room_is_still_connecting),
+            CallPhase::Ringing => tr!(calling),
+            CallPhase::Accepted => tr!(accepted),
+            CallPhase::Declined => tr!(declined),
+            CallPhase::Busy => tr!(busy),
+            CallPhase::Expired => tr!(invite_expired),
+            CallPhase::Cancelled => tr!(iced_call_cancelled),
+            CallPhase::Unreachable => tr!(unavailable),
+        },
+        error: |error| match error {
+            Error::Queue(_) => tr!(the_send_queue_is_unavailable_you_can_retry),
+            Error::Busy => tr!(busy),
+            Error::RoomUnavailable => tr!(iced_call_room_required),
+            Error::ContactUnavailable => tr!(friend_is_unavailable_for_a_call),
+            Error::NoRecipients => tr!(there_is_no_one_to_call_members_are_already),
+            Error::Connection => tr!(iced_call_connection_failed),
+        },
+        ended: |reason| match reason {
+            EndReason::Cancelled => tr!(iced_call_cancelled),
+            EndReason::Declined => tr!(declined),
+            EndReason::TimedOut => tr!(invite_expired),
+            EndReason::Unavailable => tr!(iced_call_connection_failed),
+            EndReason::Alone => tr!(private_call_ended_because_everyone_else_left),
+        },
     }
 }
 
@@ -176,8 +346,25 @@ fn voice_settings_copy() -> campfire_presentation::VoiceSettingsCopy {
         save_failed: tr!(could_not_save_settings),
         input_failed: tr!(voice_input_change_failed),
         output_failed: tr!(voice_output_change_failed),
-        blocked_ptt: tr!(iced_push_to_talk_unavailable),
-        disable_ptt: tr!(voice_disable_push_to_talk),
+        monitor_label: tr!(local_monitoring),
+        level: tr!(microphone_level),
+        limiting: tr!(the_limiter_is_reducing_microphone_peaks),
+        connecting: tr!(connecting_device),
+        check: tr!(test),
+        check_hint: tr!(you_will_hear_yourself_through_your_headphones_the_test),
+        stop: tr!(stop),
+        check_finished: tr!(microphone_test_finished),
+        check_failed: tr!(iced_microphone_test_failed),
+        check_busy: tr!(leave_the_voice_channel_first),
+        push_to_talk: tr!(push_to_talk),
+        talk_key: tr!(key),
+        special_keys: [
+            tr!(space),
+            tr!(right_ctrl),
+            tr!(right_alt),
+            tr!(mouse_button_4),
+            tr!(mouse_button_5),
+        ],
     }
 }
 
@@ -250,6 +437,7 @@ fn chat_actions_copy() -> campfire_presentation::ChatActionsCopy {
         unpin_for_room: tr!(unpin),
         no_shared_pins: tr!(no_shared_pins_yet),
         shared_hint: tr!(the_room_owner_manages_shared_pins_original_messages_come),
+        media_caption,
         error: |error| match error {
             ChatActionError::Queue(_) => tr!(the_send_queue_is_unavailable_you_can_retry).into(),
             ChatActionError::NotConnected => tr!(join_a_room_first).into(),
@@ -403,6 +591,7 @@ fn room_files_copy() -> campfire_presentation::RoomFilesCopy {
 
 fn history_search_copy() -> campfire_presentation::HistorySearchCopy {
     use crate::localization::tr;
+    use campfire_application::history::archive::ArchiveReadError;
     campfire_presentation::HistorySearchCopy {
         room: tr!(search_room_history),
         all_rooms: tr!(search_all_rooms),
@@ -429,9 +618,24 @@ fn history_search_copy() -> campfire_presentation::HistorySearchCopy {
         invalid_range: tr!(the_start_date_must_be_on_or_before_the),
         start_failed: tr!(could_not_start_search),
         interrupted: tr!(search_interrupted),
+        archive_error: |error| match error {
+            ArchiveReadError::Cancelled => tr!(search_interrupted),
+            ArchiveReadError::DirectoryUnavailable | ArchiveReadError::RoomUnavailable => {
+                tr!(could_not_read_message_history)
+            }
+            ArchiveReadError::ArchiveChanged => tr!(iced_history_changed),
+            ArchiveReadError::RecordUnreadable | ArchiveReadError::MissingMessage => {
+                tr!(original_message_unavailable)
+            }
+        },
+        media_caption,
         results: |total, page| tr!(results_page, total, page),
         skipped: |lines, files| tr!(corrupt_lines_skipped_files_unavailable, lines, files),
     }
+}
+
+fn media_caption(text: &str, media: &campfire_application::chat::MediaPreview) -> Option<String> {
+    crate::localization::chat_media_caption(text, media.kind, &media.name)
 }
 
 fn room_workspace_error(error: &campfire_application::room::RoomError) -> String {
@@ -451,7 +655,15 @@ fn room_workspace_error(error: &campfire_application::room::RoomError) -> String
         RoomError::ReplyUnavailable => tr!(could_not_select_the_original_message).into(),
         RoomError::AccessRevoked => tr!(the_room_owner_revoked_access_for_this_key).into(),
         RoomError::Disconnected => tr!(room_disconnected).into(),
-        RoomError::Voice(message) => message.clone(),
-        RoomError::PushToTalkUnavailable => tr!(iced_push_to_talk_unavailable).into(),
+        RoomError::Voice(error) => {
+            use campfire_application::room::VoiceError;
+            match error {
+                VoiceError::InputDevice => tr!(voice_input_change_failed),
+                VoiceError::OutputDevice => tr!(voice_output_change_failed),
+                VoiceError::OutputDisconnected => tr!(audio_output_is_disconnected),
+                VoiceError::Stream => tr!(iced_voice_stream_failed),
+            }
+            .into()
+        }
     }
 }

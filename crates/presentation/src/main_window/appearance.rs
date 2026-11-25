@@ -6,12 +6,12 @@ pub(super) use icons::{Icon, icon};
 
 use campfire_application::profile::preferences::{AccentChoice, Appearance, ThemeChoice};
 use iced::{
-    Color, Element, Theme, border,
+    Color, Element, Length, Theme, border,
     theme::{
         Palette,
         palette::{Extended, Pair, mix},
     },
-    widget::{button, container, image, text, text_input, tooltip},
+    widget::{button, container, image, opaque, text, text_input, tooltip},
 };
 use std::{sync::LazyLock, time::Duration};
 
@@ -32,7 +32,7 @@ pub(super) fn theme(appearance: Appearance) -> Theme {
             sidebar: Color::from_rgb8(18, 20, 24),
             card: Color::from_rgb8(34, 37, 43),
             input: Color::from_rgb8(43, 47, 55),
-            border: Color::from_rgb8(50, 50, 51),
+            border: Color::from_rgb8(75, 81, 93),
             hovered: Color::from_rgb8(59, 66, 79),
         },
         ThemeChoice::Black => Surfaces {
@@ -139,6 +139,19 @@ pub(super) fn card(theme: &Theme, radius: f32) -> container::Style {
     surface(theme).border(border::rounded(radius))
 }
 
+pub(super) fn dialog(theme: &Theme) -> container::Style {
+    chat(theme).border(border::rounded(16).width(1).color(divider(theme)))
+}
+
+pub(super) fn modal_overlay<'a, Message: 'a>(dialog: Element<'a, Message>) -> Element<'a, Message> {
+    opaque(
+        container(dialog)
+            .padding(16)
+            .center(Length::Fill)
+            .style(|_| container::background(Color::from_rgba8(0, 0, 0, 156.0 / 255.0))),
+    )
+}
+
 pub(super) fn input(theme: &Theme) -> Color {
     theme.extended_palette().background.neutral.color
 }
@@ -182,6 +195,13 @@ pub(super) fn selected(theme: &Theme, status: button::Status) -> button::Style {
         }
     };
     button_style(Some(background), TEXT)
+}
+
+pub(super) fn selected_tab(theme: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        text_color: theme.palette().primary,
+        ..selected(theme, status)
+    }
 }
 
 pub(super) fn accent(theme: &Theme, status: button::Status) -> button::Style {

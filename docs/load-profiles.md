@@ -7,9 +7,9 @@
 
 ```powershell
 $env:CARGO_BUILD_JOBS = '2'
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName load11 -BuildProfile release -TestArguments @('--exact','load_profile::profile_eleven_peer_mesh','--ignored','--nocapture','--test-threads=1')
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName load20 -BuildProfile release -TestArguments @('--exact','load_profile::profile_twenty_peer_mesh','--ignored','--nocapture','--test-threads=1')
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName load50 -BuildProfile release -TestArguments @('--exact','load_profile::profile_fifty_peer_mesh','--ignored','--nocapture','--test-threads=1')
+./tools/run-local-tests.ps1 -Slot 1 -FixtureName load11 -BuildProfile release -TestArguments @('--exact','networking_fixtures::load_profile::profile_eleven_peer_mesh','--ignored','--nocapture','--test-threads=1')
+./tools/run-local-tests.ps1 -Slot 1 -FixtureName load20 -BuildProfile release -TestArguments @('--exact','networking_fixtures::load_profile::profile_twenty_peer_mesh','--ignored','--nocapture','--test-threads=1')
+./tools/run-local-tests.ps1 -Slot 1 -FixtureName load50 -BuildProfile release -TestArguments @('--exact','networking_fixtures::load_profile::profile_fifty_peer_mesh','--ignored','--nocapture','--test-threads=1')
 ```
 
 Запускать последовательно, без параллельных аппаратных и сетевых нагрузок.

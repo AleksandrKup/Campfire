@@ -1,6 +1,18 @@
 //! Preparation of a replacement capture runs separately from active producers.
 
+use crate::{
+    capture_catalog::{PreviewFrame, ScreenSource, SourceList},
+    media_statistics::VideoSummary,
+    session::{QueueUnavailable, SessionId},
+};
+use bytes::Bytes;
 use std::time::Instant;
+
+/// Transfer ownership of an encoded frame into the decoder's bounded queue.
+/// Return true to request a fresh keyframe after dropping dependent frames.
+pub trait VideoPacketSink: Send + Sync {
+    fn submit(&self, packet: Bytes) -> bool;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameDimensions {
@@ -32,7 +44,7 @@ impl ShareResolution {
     }
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ShareQuality {
     pub encoder: EncoderMode,
     pub resolution: ShareResolution,
@@ -43,7 +55,7 @@ pub struct ShareQuality {
     pub bitrate_limit_mbps: Option<u32>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ScreenAudioSelection {
     #[default]
     FollowVideo,
@@ -51,8 +63,113 @@ pub enum ScreenAudioSelection {
     OtherWindow,
 }
 
+#[derive(Clone, Debug)]
+pub struct StartRequest {
+    pub source: ScreenSource,
+    pub quality: ShareQuality,
+    pub audio: Option<ScreenAudioSelection>,
+    pub audio_window: Option<String>,
+    pub audio_application: Option<AudioApplicationId>,
+}
+
+/// Identifies an application in the current audio source scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioApplicationId {
+    pub revision: u64,
+    pub index: usize,
+}
+
+#[derive(Clone, Debug)]
+pub enum Request {
+    Start(StartRequest),
+    Stop,
+    Monitor {
+        peer: String,
+        enabled: bool,
+    },
+    StopMonitoring,
+    SetVolume {
+        peer: String,
+        volume: u16,
+        muted: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum Preview {
+    Local(ScreenSource),
+    Remote { session: SessionId, peer: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Catalog,
+    Preview,
+    Timeout,
+    Capture,
+    Audio,
+    NotConnected,
+    Queue(QueueUnavailable),
+    Save,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outgoing {
+    Idle,
+    Starting,
+    Live {
+        video: VideoSummary,
+        viewers: usize,
+        audio: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Incoming {
+    pub decoded: VideoSummary,
+    pub peer: String,
+    pub local: bool,
+    pub frames: u64,
+    pub bytes: u64,
+    pub volume: u16,
+    pub muted: bool,
+    pub audio_available: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Outgoing(Outgoing),
+    Incoming(Incoming),
+    MonitorStopped(String),
+    MonitorFailed { peer: String, error: Error },
+    Failed(Error),
+}
+
+/// Discovery, preview and sharing run through the desktop workspace worker.
+pub trait Workspace {
+    fn refresh_share_sources(&mut self) -> Result<(), Error>;
+    fn poll_share_sources(&mut self) -> Option<Result<SourceList<ScreenSource>, Error>>;
+    fn supports_share_preview(&self, source: &ScreenSource) -> bool;
+    fn request_share_preview(&mut self, preview: Preview) -> Result<(), Error>;
+    fn poll_share_preview(&mut self) -> Option<Result<PreviewFrame, Error>>;
+    fn cancel_share_preview(&mut self);
+    fn uses_audio_application_list(&self) -> bool;
+    fn refresh_share_audio_applications(&mut self) -> Result<(), Error>;
+    fn poll_share_audio_applications(
+        &mut self,
+    ) -> Option<Result<SourceList<AudioApplicationId>, Error>>;
+    fn screen_share(&mut self, session: SessionId, request: Request) -> Result<(), Error>;
+}
+
 impl ScreenAudioSelection {
     pub const ALL: [Self; 3] = [Self::FollowVideo, Self::AllApplications, Self::OtherWindow];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Preferences {
+    pub quality: ShareQuality,
+    pub audio_enabled: bool,
+    pub audio_source: ScreenAudioSelection,
 }
 
 /// Read the next failure without blocking the GUI or accessing the worker queue.

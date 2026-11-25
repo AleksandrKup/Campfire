@@ -259,6 +259,6 @@ fn view_message<R>(message: &ChatMessage<R>) -> ArchivedMessage {
         author: message.name.clone(),
         text: message.text.clone(),
         attachments: message.file_names(),
-        media: message.media.as_ref().map(|media| media.name().to_owned()),
+        media: message.media.as_ref().map(Into::into),
     }
 }

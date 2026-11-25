@@ -13,8 +13,8 @@ pub enum MessageError {
 impl fmt::Display for MessageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::InvalidMessage => "Некорректное личное сообщение",
-            Self::ConflictingId => "ID личного сообщения уже занят",
+            Self::InvalidMessage => "invalid direct message",
+            Self::ConflictingId => "conflicting direct message identifier",
         })
     }
 }

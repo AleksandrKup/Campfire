@@ -41,15 +41,18 @@ mod tests {
 
     #[test]
     fn participant_sounds_ignore_speaking_and_batch_roster_changes() {
-        let member = |name: &str| Member {
-            structured_calls: true,
-            name: name.into(),
-            address: iroh::EndpointAddr::new(iroh::SecretKey::generate().public()),
-            presence: crate::networking::room::Presence {
-                voice: true,
-                ..Default::default()
-            },
-            contact: None,
+        let member = |name: &str| {
+            let mut member = Member {
+                structured_calls: true,
+                name: name.into(),
+                address: campfire_networking::identity::EndpointAddr::new(
+                    campfire_networking::identity::SecretKey::generate().public(),
+                ),
+                presence: Default::default(),
+                contact: None,
+            };
+            member.presence.voice = true;
+            member
         };
         let own = member("own");
         let friend = member("friend");

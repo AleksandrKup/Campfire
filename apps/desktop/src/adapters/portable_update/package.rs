@@ -1,6 +1,6 @@
 use anyhow::{Context, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use iroh::{PublicKey, SecretKey};
+use campfire_networking::identity::{PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(windows)]
@@ -120,7 +120,7 @@ pub(super) fn verified_manifest_bytes(
     publisher
         .verify(
             &signed.release.signature_message()?,
-            &iroh::Signature::from_bytes(&signature),
+            &campfire_networking::identity::Signature::from_bytes(&signature),
         )
         .context("Подпись не соответствует доверенному ключу издателя")?;
     signed.release.validate()?;

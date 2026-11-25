@@ -13,12 +13,12 @@ pub enum ArchiveReadError {
 impl fmt::Display for ArchiveReadError {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         output.write_str(match self {
-            Self::Cancelled => "Поиск отменён",
-            Self::DirectoryUnavailable => "Не удалось прочитать папку истории",
-            Self::RoomUnavailable => "История недоступна",
-            Self::ArchiveChanged => "История изменилась. Обновите поиск",
-            Self::RecordUnreadable => "Не удалось прочитать сообщение",
-            Self::MissingMessage => "Сообщение больше недоступно. Обновите поиск",
+            Self::Cancelled => "archive search cancelled",
+            Self::DirectoryUnavailable => "history directory unavailable",
+            Self::RoomUnavailable => "room archive unavailable",
+            Self::ArchiveChanged => "room archive changed after search",
+            Self::RecordUnreadable => "archive record unreadable",
+            Self::MissingMessage => "archive message missing",
         })
     }
 }

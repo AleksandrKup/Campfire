@@ -5,16 +5,56 @@ use super::{
 };
 use appearance::{Icon, avatar, icon, icon_button};
 use campfire_application::{
-    chat::room_actions::PinScope,
+    chat::{MediaPreview, room_actions::PinScope},
     profile::preferences::ChatDensity,
-    room::{RoomInfo, RoomMessage, RoomWorkspace, VoiceChannel, VoiceRequest},
+    room::{RoomInfo, RoomMessage, RoomWorkspace},
 };
 use iced::{
     Alignment, Element, Length, Padding,
     widget::{Id, button, column, container, row, rule, scrollable, text, text_input, tooltip},
 };
+use std::borrow::Cow;
 
 const PARTICIPANTS_WIDTH: f32 = 204.0;
+
+pub(super) type MediaCaption = fn(&str, &MediaPreview) -> Option<String>;
+
+pub(super) fn display_text<'a>(
+    text: &'a str,
+    media: Option<&MediaPreview>,
+    caption: MediaCaption,
+) -> Cow<'a, str> {
+    media
+        .and_then(|media| caption(text, media))
+        .map_or(Cow::Borrowed(text), Cow::Owned)
+}
+
+pub(super) struct TimelineEntry {
+    pub(super) message: RoomMessage,
+    time: Option<String>,
+}
+
+impl TimelineEntry {
+    pub(super) fn new(message: RoomMessage, time_zone: &jiff::tz::TimeZone) -> Self {
+        let time = i64::try_from(message.timestamp)
+            .ok()
+            .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+            .map(|time| {
+                time.to_zoned(time_zone.clone())
+                    .strftime("%H:%M")
+                    .to_string()
+            });
+        Self { message, time }
+    }
+
+    pub(super) fn replace(&mut self, message: RoomMessage, time_zone: &jiff::tz::TimeZone) {
+        if self.message.timestamp == message.timestamp {
+            self.message = message;
+        } else {
+            *self = Self::new(message, time_zone);
+        }
+    }
+}
 
 pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
     state: &'a MainWindow<Workspace, Exporter>,
@@ -90,9 +130,9 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
     let compact = width - sidebars - participants < 660.0;
     let voice_available = room_ready && !state.voice_pending;
     let (voice_label, voice_action) = if state.voice.channel.is_some() {
-        (copy.voice.leave, VoiceRequest::Leave)
+        (copy.call.title, Message::ShowCall)
     } else {
-        (copy.voice_join, VoiceRequest::Join(VoiceChannel::General))
+        (copy.place_call, Message::ChooseCall)
     };
     let actions = row![
         icon_button(
@@ -115,6 +155,10 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
             compact,
             room_ready.then_some(Message::Files(room_files::Message::List)),
         ),
+        state
+            .screen_share
+            .controls(room_ready)
+            .map(Message::ScreenShare),
         button(text(voice_label).size(15))
             .padding([8, 10])
             .style(if state.voice.channel.is_some() {
@@ -122,7 +166,7 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
             } else {
                 appearance::accent
             })
-            .on_press_maybe(voice_available.then_some(Message::Voice(voice_action))),
+            .on_press_maybe(voice_available.then_some(voice_action)),
         icon_button(
             Icon::Invite,
             appearance::MUTED,
@@ -205,9 +249,13 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
     let mut messages = state
         .messages
         .iter()
-        .filter(|message| {
+        .filter(|entry| {
+            let message = &entry.message;
             message.channel == selected
-                && (!message.text.is_empty() || !message.attachments.is_empty() || message.deleted)
+                && (!message.text.is_empty()
+                    || message.media.is_some()
+                    || !message.attachments.is_empty()
+                    || message.deleted)
         })
         .peekable();
     let density = state.settings.interface_preferences().chat_density;
@@ -226,8 +274,8 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
                 .color(appearance::MUTED),
         );
     }
-    for message in messages {
-        entries = entries.push(timeline_entry(state, message, room_ready, density));
+    for entry in messages {
+        entries = entries.push(timeline_entry(state, entry, room_ready, density));
     }
     scrollable(entries)
         .id(Id::new("chat"))
@@ -239,24 +287,17 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
 
 fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
     state: &'a MainWindow<Workspace, Exporter>,
-    message: &'a RoomMessage,
+    entry: &'a TimelineEntry,
     room_ready: bool,
     density: ChatDensity,
 ) -> Element<'a, Message> {
     let copy = state.copy;
-    let time = i64::try_from(message.timestamp)
-        .ok()
-        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
-        .map(|time| {
-            time.to_zoned(state.time_zone.clone())
-                .strftime("%H:%M")
-                .to_string()
-        });
+    let message = &entry.message;
     let can_act = room_ready && !state.sending;
     let mut title = row![text(&message.author).size(15),]
         .align_y(Alignment::Center)
         .spacing(8);
-    if let Some(time) = time {
+    if let Some(time) = entry.time.as_deref() {
         title = title.push(text(time).size(12).color(appearance::MUTED));
     }
     if !message.deleted {
@@ -272,14 +313,22 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
         let original = state
             .messages
             .iter()
+            .map(|entry| &entry.message)
             .find(|original| target.matches(original));
         details = details.push(chat_actions::reply_quote(original, copy.chat_actions));
     }
     if message.deleted {
         details = details.push(text(copy.message_deleted).size(15).color(appearance::MUTED));
     } else {
-        if !message.text.is_empty() {
-            details = details.push(text(&message.text).size(15));
+        if !message.text.is_empty() || message.media.is_some() {
+            details = details.push(
+                text(display_text(
+                    &message.text,
+                    message.media.as_ref(),
+                    copy.chat_actions.media_caption,
+                ))
+                .size(15),
+            );
         }
         if !message.attachments.is_empty() {
             details = details.push(

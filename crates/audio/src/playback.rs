@@ -319,6 +319,12 @@ impl Audio {
     pub fn ringtone(&self, volume_percent: u16) {
         self.play_notification("__ring", sounds::ringtone_samples(), volume_percent);
     }
+
+    pub fn stop_ringtone(&self) {
+        if let Ok(mut mixer) = self.mixer.lock() {
+            mixer.remove("__ring");
+        }
+    }
     pub fn participant_sound(&self, kind: ActivitySound, volume_percent: u16) {
         self.play_notification("__activity", sounds::activity_samples(kind), volume_percent);
     }

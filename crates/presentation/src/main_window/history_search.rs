@@ -1,8 +1,12 @@
 //! Search the local archive while the room workspace continues receiving events.
 
-use campfire_application::chat::history_search::{
-    ArchivedMessage, Direction, FileFilter, Filters, Found, HistorySearch, Page, Request, Scope,
-    SearchError,
+use super::chat::{MediaCaption, display_text};
+use campfire_application::{
+    chat::history_search::{
+        ArchivedMessage, Direction, FileFilter, Filters, Found, HistorySearch, Page, Request,
+        Scope, SearchError,
+    },
+    history::archive::ArchiveReadError,
 };
 use iced::{
     Element, Length, Subscription, Task,
@@ -39,6 +43,8 @@ pub struct HistorySearchCopy {
     pub invalid_range: &'static str,
     pub start_failed: &'static str,
     pub interrupted: &'static str,
+    pub archive_error: fn(ArchiveReadError) -> &'static str,
+    pub media_caption: MediaCaption,
     pub results: fn(u64, usize) -> String,
     pub skipped: fn(u64, u64) -> String,
 }
@@ -250,7 +256,8 @@ impl Panel {
                 SearchError::InvalidDate => copy.invalid_date,
                 SearchError::InvalidRange => copy.invalid_range,
                 SearchError::CouldNotStart => copy.start_failed,
-                SearchError::Interrupted | SearchError::Archive(_) => copy.interrupted,
+                SearchError::Interrupted => copy.interrupted,
+                SearchError::Archive(error) => (copy.archive_error)(error),
             };
             content = content.push(text(label));
         }
@@ -324,6 +331,13 @@ impl Panel {
                 .iter()
                 .enumerate()
                 .fold(column![].spacing(6), |rows, (index, hit)| {
+                    let snippet =
+                        display_text(&hit.snippet, hit.message.media.as_ref(), copy.media_caption);
+                    let snippet = if snippet.is_empty() {
+                        std::borrow::Cow::Borrowed(copy.message)
+                    } else {
+                        snippet
+                    };
                     rows.push(
                         button(
                             column![
@@ -332,11 +346,7 @@ impl Panel {
                                     room_label(&hit.room_name, copy.saved_room),
                                     hit.message.author
                                 )),
-                                text(if hit.snippet.is_empty() {
-                                    copy.message
-                                } else {
-                                    &hit.snippet
-                                })
+                                text(snippet),
                             ]
                             .spacing(4),
                         )
@@ -372,13 +382,20 @@ impl Panel {
         let context = messages
             .iter()
             .fold(column![].spacing(16), |rows, message| {
-                let mut body =
-                    column![text(&message.author).size(17), text(&message.text)].spacing(4);
+                let mut body = column![
+                    text(&message.author).size(17),
+                    text(display_text(
+                        &message.text,
+                        message.media.as_ref(),
+                        copy.media_caption,
+                    )),
+                ]
+                .spacing(4);
                 if !message.attachments.is_empty() {
                     body = body.push(text(&message.attachments));
                 }
                 if let Some(media) = &message.media {
-                    body = body.push(text(media));
+                    body = body.push(text(media.name.as_str()));
                 }
                 rows.push(body)
             });

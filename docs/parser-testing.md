@@ -1,6 +1,6 @@
 # Проверки входящих данных
 
-Обычный `cargo test --locked` включает воспроизводимые mutation-сценарии
+Обычный `./tools/run-local-tests.ps1 -Slot 1` включает воспроизводимые mutation-сценарии
 для CFV2, CFO1/Opus, campfire2 и JSON-кадров комнаты/контактов. Генератор
 с фиксированным seed изменяет, удаляет, добавляет и обрезает байты.
 Каждый случай ограничен 32 КиБ, корпуса состоят из синтетических данных.
@@ -22,7 +22,7 @@ JSON сохраняют своё сериализованное представ
 Расширенные кампании запускаются явно и последовательно:
 
 ```powershell
-cargo test --locked parser_mutation_campaign -- --ignored --nocapture --test-threads=1
+./tools/run-local-tests.ps1 -Slot 1 -FixtureName parser-mutations -TestArguments @('parser_mutation_campaign','--ignored','--nocapture','--test-threads=1')
 ```
 
 Должны исполниться три теста: медиа — 250000 случаев, контакты — 100000,

@@ -5,6 +5,7 @@ members = [
     "crates/application",
     "crates/audio",
     "crates/infrastructure",
+    "crates/networking",
     "crates/presentation",
 ]
 default-members = ["apps/desktop"]
@@ -16,6 +17,7 @@ edition = "2024"
 [workspace.dependencies]
 campfire-domain = { path = "crates/domain" }
 campfire-infrastructure = { path = "crates/infrastructure" }
+campfire-networking = { path = "crates/networking" }
 campfire-application = { path = "crates/application" }
 campfire-audio = { path = "crates/audio" }
 campfire-presentation = { path = "crates/presentation" }
@@ -34,6 +36,10 @@ zeroize = "1"
 [profile.release]
 lto = "thin"
 strip = true
+
+# Keep the software rasterizer responsive while debugging Iced.
+[profile.dev.package.tiny-skia]
+opt-level = 2
 
 # Profile backup tests use the production scrypt work factor.
 [profile.dev.package.scrypt]

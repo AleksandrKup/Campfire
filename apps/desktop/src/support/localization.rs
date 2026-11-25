@@ -27,3 +27,19 @@ pub(crate) fn select(code: &str) {
 pub(crate) fn current() -> usize {
     CURRENT.get()
 }
+
+pub(crate) fn chat_media_caption(
+    text: &str,
+    kind: campfire_application::chat::MediaKind,
+    name: &str,
+) -> Option<String> {
+    use campfire_application::chat::MediaKind;
+    if !text.is_empty() && !campfire_networking::chat::media::is_legacy_fallback(text, kind, name) {
+        return None;
+    }
+    let label = match kind {
+        MediaKind::Emoji => tr!(emoji),
+        MediaKind::Sticker => tr!(sticker),
+    };
+    Some(tr!(iced_chat_media_caption, label, name))
+}

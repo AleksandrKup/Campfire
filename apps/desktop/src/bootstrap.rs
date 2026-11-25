@@ -1,4 +1,5 @@
 mod iced_copy;
+mod room_notice;
 mod settings_copy;
 
 use iced_copy::{main_window_copy, profile_copy};
@@ -148,6 +149,7 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         notice: loaded.notice,
         local_avatar: local_avatar.clone(),
         participants_visible: loaded.value.show_members,
+        call_streams_only: loaded.value.only_streams,
         notification_publisher: notifications.clone(),
         settings: SettingsSetup {
             identity: editor_preferences(&loaded.value),
@@ -164,6 +166,7 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
             license_catalog: crate::third_party_notices::catalog,
         },
         copy_for_language: main_window_copy,
+        screen_share: room_workspace::screen_share::preferences(&loaded.value),
         history_search: Box::new(
             campfire_infrastructure::history::rooms::FilesystemHistorySearch::new(history.clone()),
         ),
@@ -180,11 +183,14 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         attachment_files,
         Box::new(retention),
         local_avatar,
+        std::sync::Arc::new(campfire_infrastructure::profile_keys::PortableIdentityStore),
     )?;
+    let live_frames = std::sync::Arc::new(workspace.live_frames.clone());
     campfire_presentation::run_main_window(
         workspace,
         report_exporter,
         setup,
+        live_frames,
         iced_activation(Some(notifications)),
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),

@@ -1,17 +1,19 @@
 //! Bounded command and event port for the room and chat workspace.
 
 use crate::{
+    chat::MediaPreview,
     chat::drafts::RoomDraftSnapshot,
     chat::room_actions::{ChatAction, ChatActionError, ChatActionResult, MessageTarget},
     chat::room_files::{FileError, FileEvent, FileInfo, FileRequest},
     chat::room_reactions::{ReactionError, ReactionRequest, ReactionSummary, ReactionUpdate},
-    session::{QueueUnavailable, SessionId},
+    session::{EventSignal, QueueUnavailable, SessionId},
 };
 pub use campfire_domain::chat::channels::TextChannel;
 pub use campfire_domain::voice_channels::VoiceChannel;
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, sync::Arc};
 
 pub mod layout;
+pub mod notice;
 
 /// The portable profile's room entry, shared by the desktop shells.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -44,6 +46,8 @@ pub struct RoomInfo {
     pub id: String,
     pub session_id: SessionId,
     pub can_manage_shared_pins: bool,
+    pub private_call: bool,
+    pub call_layout: layout::CallLayout,
     pub title: String,
     pub invitation: Option<String>,
 }
@@ -54,6 +58,7 @@ pub struct RoomMessage {
     pub id: String,
     pub author: String,
     pub text: String,
+    pub media: Option<MediaPreview>,
     /// The original message timestamp in Unix seconds.
     pub timestamp: u64,
     pub channel: TextChannel,
@@ -105,32 +110,21 @@ pub enum RoomError {
     ReplyUnavailable,
     AccessRevoked,
     Disconnected,
-    PushToTalkUnavailable,
-    Voice(String),
+    Voice(VoiceError),
+}
+
+/// Device failures the call UI can explain in the active language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceError {
+    InputDevice,
+    OutputDevice,
+    OutputDisconnected,
+    Stream,
 }
 
 impl fmt::Display for RoomError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidInvitation(error) | Self::Voice(error) => formatter.write_str(error),
-            Self::Queue(_) => formatter.write_str("Команда не отправлена. Повторите попытку."),
-            Self::InvalidTitle => formatter.write_str("Введите название комнаты"),
-            Self::PrivateInvitation => {
-                formatter.write_str("Приватные звонки недоступны в этой сборке")
-            }
-            Self::MissingSavedRoom => formatter.write_str("Сохранённая комната не найдена"),
-            Self::NotConnected => formatter.write_str("Сначала войдите в комнату"),
-            Self::EmptyMessage => formatter.write_str("Введите сообщение"),
-            Self::MessageTooLong => formatter.write_str("Сообщение слишком длинное"),
-            Self::ReplyUnavailable => formatter.write_str("Исходное сообщение недоступно"),
-            Self::AccessRevoked => {
-                formatter.write_str("Владелец комнаты отозвал доступ для этого ключа")
-            }
-            Self::Disconnected => formatter.write_str("Соединение с комнатой закрыто"),
-            Self::PushToTalkUnavailable => {
-                formatter.write_str("Push-to-Talk недоступен в этом окне. Микрофон выключен.")
-            }
-        }
+        write!(formatter, "{self:?}")
     }
 }
 
@@ -146,6 +140,10 @@ pub enum RoomEvent {
     OpenFailed(RoomError),
     Invitation(String),
     Members(Vec<crate::contacts::RoomParticipant>),
+    MemberActivity {
+        peer: String,
+        activity: crate::contacts::ParticipantActivity,
+    },
     /// Insert or replace a message by its authenticated author and message ID.
     Message(RoomMessage),
     SendAccepted,
@@ -163,11 +161,20 @@ pub enum RoomEvent {
         error: RoomError,
         state: VoiceState,
     },
+    PeerVoiceGain {
+        session: SessionId,
+        result: Result<crate::voice::PeerGain, crate::voice::PeerGainError>,
+    },
+    Call(crate::calls::Event),
+    ScreenShare {
+        session: crate::session::SessionId,
+        event: crate::screen_share::Event,
+    },
     HistoryRetention(crate::history::retention::Event),
     NetworkSettings(crate::network_settings::Event),
     NotificationsChanged(crate::notifications::Event),
     Attention(crate::notifications::Attention),
-    Status(String),
+    Status(notice::Notice),
     Left,
     Closed(RoomError),
 }
@@ -203,5 +210,17 @@ pub trait RoomWorkspace {
     /// Queue a voice action. `VoiceChanged` or `VoiceFailed` reports its result.
     /// Joining opens playback with the microphone muted.
     fn voice(&mut self, request: VoiceRequest) -> Result<(), RoomError>;
+
+    fn set_peer_voice_gain(
+        &mut self,
+        session: SessionId,
+        gain: crate::voice::PeerGain,
+    ) -> Result<(), QueueUnavailable>;
+    fn call(&mut self, request: crate::calls::Request) -> Result<(), QueueUnavailable>;
     fn poll(&mut self) -> Option<RoomEvent>;
+    /// Latest focused-window talk key. A release bypasses the bounded command queue.
+    fn focused_talk(&self, held: Option<crate::profile::preferences::TalkShortcut>);
+
+    /// Signal that room or contact events can be polled by the window.
+    fn event_signal(&self) -> Arc<dyn EventSignal>;
 }

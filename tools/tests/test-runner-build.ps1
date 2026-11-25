@@ -18,4 +18,9 @@ Set-Content -LiteralPath (Join-Path $root 'CACHEDIR.TAG') -Value 'Synthetic mark
 Clear-CampfireTestPackage $root debug
 Clear-CampfireTestPackage $root release
 if ($script:cleanCalls.Count -ne 2 -or $script:cleanCalls[0] -contains '--release' -or $script:cleanCalls[1] -notcontains '--release') { throw 'Initialized targets did not clean the selected package profile' }
-'Build initialization: five model scenarios passed; no Cargo process launched'
+Clear-CampfireTestPackage $root debug campfire-domain
+if ($script:cleanCalls.Count -ne 3 -or $script:cleanCalls[0][2] -cne 'campfire' -or
+    $script:cleanCalls[2][1] -cne '--package' -or $script:cleanCalls[2][2] -cne 'campfire-domain') {
+    throw 'The selected library cleanup must target its own package'
+}
+'Build initialization: six model scenarios passed; no Cargo process launched'

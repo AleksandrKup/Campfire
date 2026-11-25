@@ -32,7 +32,7 @@ pub fn read_attachments<'de, Deserializer: serde::Deserializer<'de>>(
             .iter()
             .any(|attachment| !valid_metadata(attachment) || !identifiers.insert(&attachment.id))
     {
-        return Err(serde::de::Error::custom("Некорректный список вложений"));
+        return Err(serde::de::Error::custom("invalid message attachment list"));
     }
     Ok(attachments)
 }

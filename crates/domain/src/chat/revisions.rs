@@ -51,18 +51,18 @@ pub enum RevisionError {
 impl fmt::Display for RevisionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::InvalidVersion => "Неверная версия правки сообщения",
-            Self::InvalidNonce => "Неверный идентификатор правки сообщения",
-            Self::WrongAuthor => "Можно изменять только свои сообщения",
-            Self::Deleted => "Сообщение уже удалено",
-            Self::VersionExhausted => "Достигнут предел версий сообщения",
-            Self::InvalidMessageId => "Неверный идентификатор сообщения",
-            Self::TextTooLong => "Сообщение слишком длинное",
-            Self::WrongTarget => "Правка не принадлежит автору сообщения",
-            Self::EmptyEdit => "Для пустого сообщения используй удаление",
-            Self::UnsupportedFormat => "Формат правки сообщения требует обновления Campfire",
-            Self::InvalidDeletion => "Удалённое сообщение содержит прежние данные",
-            Self::DifferentChannel => "Правка не может перенести сообщение в другой канал",
+            Self::InvalidVersion => "invalid message revision version",
+            Self::InvalidNonce => "invalid message revision nonce",
+            Self::WrongAuthor => "message revision author mismatch",
+            Self::Deleted => "message already deleted",
+            Self::VersionExhausted => "message revision version exhausted",
+            Self::InvalidMessageId => "invalid message identifier",
+            Self::TextTooLong => "message exceeds the text size limit",
+            Self::WrongTarget => "message change targets a different author or message",
+            Self::EmptyEdit => "message edit would create an empty message",
+            Self::UnsupportedFormat => "unsupported message revision format",
+            Self::InvalidDeletion => "deleted message still contains content",
+            Self::DifferentChannel => "message revision changes the channel",
         })
     }
 }

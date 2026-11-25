@@ -122,15 +122,24 @@ pub struct Preferences {
     pub output_device: String,
     pub processing: InputProcessing,
     pub push_to_talk: bool,
+    pub shortcut: crate::profile::preferences::TalkShortcut,
 }
 
 impl Preferences {
+    /// Push-to-talk owns transmission gating while it is enabled.
+    pub fn effective_processing(&self) -> InputProcessing {
+        let mut processing = self.processing;
+        processing.activation.enabled &= !self.push_to_talk;
+        processing
+    }
+
     pub fn normalize(&mut self) {
         self.processing.gain_percent = self
             .processing
             .gain_percent
             .min(MAX_MICROPHONE_GAIN_PERCENT);
         self.processing.activation.normalize();
+        self.shortcut.normalize();
     }
 }
 
@@ -145,8 +154,36 @@ pub enum SaveError {
     WorkspaceClosed,
 }
 
+/// Meter for the active input or the private local monitor, as a percentage of full scale.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MicrophoneLevel {
+    pub percent: u8,
+    pub limiting: bool,
+}
+
+/// Latest observation from a local audio loopback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MonitorState {
+    Starting,
+    Listening(MicrophoneLevel),
+    Finished,
+    DeviceFailed,
+    MicrophoneInCall,
+}
+
+/// Dropping the handle cancels the local check, including a queued startup.
+pub trait MicrophoneMonitor {
+    fn state(&self) -> MonitorState;
+    fn set_processing(&self, processing: InputProcessing);
+}
+
 /// Scan available devices and save voice preferences through the running profile owner.
 pub trait Workspace {
+    fn input_level(&self) -> MicrophoneLevel;
+    fn check_microphone(
+        &self,
+        draft: &Preferences,
+    ) -> Result<Box<dyn MicrophoneMonitor>, QueueUnavailable>;
     fn refresh_devices(&mut self) -> Result<(), ScanError>;
     fn poll_devices(&mut self) -> Option<Result<AudioDevices, ScanError>>;
     fn save_voice_preferences(&mut self, preferences: Preferences) -> Result<(), QueueUnavailable>;

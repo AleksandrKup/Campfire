@@ -141,7 +141,10 @@ fn read_record(
     if oversized && bytes.last() != Some(&b'\n') {
         loop {
             if cancelled.load(AtomicOrdering::Relaxed) {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "Поиск отменён"));
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    ArchiveReadError::Cancelled,
+                ));
             }
             let (length, complete) = {
                 let buffered = reader.fill_buf()?;

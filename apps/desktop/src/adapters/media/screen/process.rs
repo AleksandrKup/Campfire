@@ -1,8 +1,6 @@
 use super::*;
-use crate::media::{
-    codec_process::{CaptureSource, CaptureStatus, Client, Command, Control, Reply},
-    video_wire::VideoEgressFeedback,
-};
+use crate::media::codec_process::{CaptureSource, CaptureStatus, Client, Command, Control, Reply};
+use campfire_networking::video_wire::VideoEgressFeedback;
 use std::time::Duration;
 
 impl Sharing {

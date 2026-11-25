@@ -1,5 +1,6 @@
 //! Friend list and private text conversations in the main window.
 
+use super::appearance;
 pub(super) use campfire_application::contacts::ManagementRequest;
 use campfire_application::contacts::{
     ContactId, Delivery, Direction, Entry, Error, Event, Friend, FriendRequest, MAX_TEXT_BYTES,
@@ -80,6 +81,8 @@ pub(super) enum Message {
     ApplyRemoval,
     CancelRemoval,
     OpenRoom(String),
+    Call(ContactId),
+    MissedCalls,
 }
 
 #[derive(Default)]
@@ -175,6 +178,16 @@ impl Conversation {
 }
 
 impl Panel {
+    pub(super) fn is_online(&self, contact: &ContactId) -> bool {
+        self.online.contains(contact)
+    }
+
+    pub(super) fn online_friends(&self) -> impl Iterator<Item = &Friend> {
+        self.friends
+            .iter()
+            .filter(|friend| self.is_online(&friend.id))
+    }
+
     pub(super) fn is_open(&self) -> bool {
         self.open
     }
@@ -240,7 +253,7 @@ impl Panel {
                 }
             }
             Message::CancelRemoval => self.removal = None,
-            Message::OpenRoom(_) => {}
+            Message::OpenRoom(_) | Message::Call(_) | Message::MissedCalls => {}
             Message::Select(contact) | Message::Reload(contact) => {
                 let can_open = self.removal.is_none()
                     && self.friends.iter().any(|friend| friend.id == contact)
@@ -423,7 +436,12 @@ impl Panel {
         }
     }
 
-    pub(super) fn view(&self, copy: ContactsCopy) -> Element<'_, Message> {
+    pub(super) fn view(
+        &self,
+        copy: ContactsCopy,
+        call_label: &'static str,
+        missed_label: &'static str,
+    ) -> Element<'_, Message> {
         let enabled = self.removal.is_none()
             && self
                 .conversation
@@ -440,21 +458,29 @@ impl Panel {
                 .as_ref()
                 .is_some_and(|conversation| conversation.contact == friend.id);
             let highlighted = selected || self.unread.contains(&friend.id);
+            let conversation = button(
+                column![
+                    text(&friend.name),
+                    text(if online { copy.online } else { copy.offline }).size(13)
+                ]
+                .spacing(3),
+            )
+            .style(if highlighted {
+                button::primary
+            } else {
+                button::secondary
+            })
+            .on_press_maybe((enabled && !selected).then_some(Message::Select(friend.id)))
+            .width(Length::Fill);
             friends = friends.push(
-                button(
-                    column![
-                        text(&friend.name),
-                        text(if online { copy.online } else { copy.offline }).size(13)
-                    ]
-                    .spacing(3),
-                )
-                .style(if highlighted {
-                    button::primary
-                } else {
-                    button::secondary
-                })
-                .on_press_maybe((enabled && !selected).then_some(Message::Select(friend.id)))
-                .width(Length::Fill),
+                row![
+                    conversation,
+                    button(call_label)
+                        .style(appearance::quiet)
+                        .on_press_maybe((enabled && online).then_some(Message::Call(friend.id)))
+                ]
+                .align_y(iced::Alignment::Center)
+                .spacing(5),
             );
         }
         friends = friends.push(self.requests_view(copy));
@@ -478,6 +504,9 @@ impl Panel {
         let header = row![
             text(copy.friends).size(24),
             space::horizontal(),
+            button(missed_label)
+                .style(appearance::quiet)
+                .on_press(Message::MissedCalls),
             button(copy.close).on_press(Message::Close)
         ]
         .align_y(iced::Alignment::Center);

@@ -9,7 +9,8 @@ use campfire_application::{
     room::RoomEvent,
     session::QueueUnavailable,
     voice::settings::{
-        CaptureEffects, InputProcessing, Preferences, SaveError, ScanError, Workspace,
+        CaptureEffects, InputProcessing, MicrophoneLevel, MicrophoneMonitor, MonitorState,
+        Preferences, SaveError, ScanError, Workspace,
     },
 };
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -20,7 +21,125 @@ pub(super) struct Requests {
     saving: Option<Receiver<Result<(), SaveError>>>,
 }
 
+struct MonitorHandle {
+    state: tokio::sync::watch::Receiver<MonitorState>,
+    processing: tokio::sync::watch::Sender<InputProcessing>,
+}
+
+impl MicrophoneMonitor for MonitorHandle {
+    fn set_processing(&self, processing: InputProcessing) {
+        self.processing.send_replace(processing);
+    }
+
+    fn state(&self) -> MonitorState {
+        let state = *self.state.borrow();
+        if self.state.has_changed().is_err()
+            && matches!(state, MonitorState::Starting | MonitorState::Listening(_))
+        {
+            MonitorState::DeviceFailed
+        } else {
+            state
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PeakMeter(Option<std::time::Instant>);
+
+impl PeakMeter {
+    pub(super) fn sample(&mut self, level: f32, clipped: bool) -> MicrophoneLevel {
+        if clipped {
+            self.0 = Some(std::time::Instant::now());
+        }
+        MicrophoneLevel {
+            percent: (level.clamp(0.0, 1.0) * 100.0).round() as u8,
+            limiting: self
+                .0
+                .is_some_and(|instant| instant.elapsed() < std::time::Duration::from_millis(700)),
+        }
+    }
+}
+
+pub(super) struct LocalMonitor {
+    meter: PeakMeter,
+    processing: tokio::sync::watch::Receiver<InputProcessing>,
+    check: campfire_audio::microphone_check::MicrophoneCheck,
+    status: tokio::sync::watch::Sender<MonitorState>,
+}
+
+impl LocalMonitor {
+    pub(super) fn start(
+        preferences: Preferences,
+        processing: tokio::sync::watch::Receiver<InputProcessing>,
+        status: tokio::sync::watch::Sender<MonitorState>,
+    ) -> Option<Self> {
+        if status.is_closed() {
+            return None;
+        }
+        let check =
+            campfire_audio::microphone_check::MicrophoneCheck::from_preferences(&preferences);
+        Some(Self {
+            meter: PeakMeter::default(),
+            check,
+            processing,
+            status,
+        })
+    }
+
+    pub(super) fn poll(&mut self, in_voice: bool) -> bool {
+        if self.status.is_closed() {
+            return false;
+        }
+        if self.processing.has_changed().unwrap_or(false) {
+            self.check
+                .set_processing(*self.processing.borrow_and_update());
+        }
+        let state = if in_voice {
+            MonitorState::MicrophoneInCall
+        } else {
+            match self.check.poll() {
+                Ok(true) if self.check.ready() => MonitorState::Listening(
+                    self.meter
+                        .sample(self.check.level(), self.check.take_clipped()),
+                ),
+                Ok(true) => MonitorState::Starting,
+                Ok(false) => MonitorState::Finished,
+                Err(error) => {
+                    eprintln!("microphone test: {error:#}");
+                    MonitorState::DeviceFailed
+                }
+            }
+        };
+        self.status.send_if_modified(|last| {
+            let changed = *last != state;
+            *last = state;
+            changed
+        });
+        matches!(state, MonitorState::Starting | MonitorState::Listening(_))
+    }
+}
+
 impl Workspace for DesktopRoomWorkspace {
+    fn input_level(&self) -> MicrophoneLevel {
+        *self.input_level.borrow()
+    }
+    fn check_microphone(
+        &self,
+        draft: &Preferences,
+    ) -> Result<Box<dyn MicrophoneMonitor>, QueueUnavailable> {
+        let (status, receiver) = tokio::sync::watch::channel(MonitorState::Starting);
+        let (processing, changes) = tokio::sync::watch::channel(draft.effective_processing());
+        self.queue(Intent::CheckMicrophone {
+            processing: changes,
+            preferences: draft.clone(),
+            status,
+        })?;
+        Ok(Box::new(MonitorHandle {
+            state: receiver,
+            processing,
+        }))
+    }
+
     fn refresh_devices(&mut self) -> Result<(), ScanError> {
         if self.voice_preferences.scanning.is_none() {
             let scan = DesktopDeviceCatalog.scan_audio().map_err(|error| {
@@ -83,6 +202,7 @@ pub(crate) fn read(settings: &Settings) -> Preferences {
             activation: settings.voice_activation,
         },
         push_to_talk: settings.push_to_talk,
+        shortcut: settings.talk_shortcut,
     }
 }
 
@@ -97,6 +217,7 @@ fn write(settings: &mut Settings, preferences: &Preferences) {
     settings.automatic_gain = preferences.processing.effects.automatic_gain;
     settings.voice_activation = preferences.processing.activation;
     settings.push_to_talk = preferences.push_to_talk;
+    settings.talk_shortcut = preferences.shortcut;
 }
 
 impl Controller {
@@ -149,6 +270,40 @@ mod tests {
     use super::*;
     use campfire_application::voice::settings::NoiseSuppression;
     use serde_json::json;
+
+    #[test]
+    fn closing_a_queued_monitor_cancels_it_before_devices_open() {
+        let (status, receiver) = tokio::sync::watch::channel(MonitorState::Starting);
+        let settings: Settings = serde_json::from_value(json!({"name": "Test"})).unwrap();
+        let (processing, changes) = tokio::sync::watch::channel(read(&settings).processing);
+        let handle = MonitorHandle {
+            state: receiver,
+            processing,
+        };
+        assert_eq!(handle.state(), MonitorState::Starting);
+        drop(handle);
+        assert!(LocalMonitor::start(read(&settings), changes, status).is_none());
+    }
+
+    #[test]
+    fn closed_monitor_preserves_its_terminal_status() {
+        for expected in [
+            MonitorState::Finished,
+            MonitorState::MicrophoneInCall,
+            MonitorState::DeviceFailed,
+        ] {
+            let (status, receiver) = tokio::sync::watch::channel(MonitorState::Starting);
+            let settings: Settings = serde_json::from_value(json!({"name": "Test"})).unwrap();
+            let (processing, _) = tokio::sync::watch::channel(read(&settings).processing);
+            let handle = MonitorHandle {
+                state: receiver,
+                processing,
+            };
+            status.send_replace(expected);
+            drop(status);
+            assert_eq!(handle.state(), expected);
+        }
+    }
 
     #[test]
     fn applying_voice_preferences_preserves_the_portable_profile_format() {

@@ -5,10 +5,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey:
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
 
-#[path = "linux/portal.rs"]
-mod portal;
-#[path = "linux/x11_talk.rs"]
-mod x11_talk;
+use super::{portal, x11_talk};
 
 pub(crate) struct Registration {
     manager: Option<GlobalHotKeyManager>,

@@ -220,7 +220,7 @@ impl Settings {
         needs_name || imported_avatar
     }
 
-    fn screen_bitrate_limit(&self) -> Option<u32> {
+    pub(crate) fn screen_bitrate_limit(&self) -> Option<u32> {
         (self.screen_automatic_bitrate == Some(false)).then_some(self.screen_megabits_per_second)
     }
 

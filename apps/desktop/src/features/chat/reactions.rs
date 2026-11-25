@@ -5,9 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) fn valid_reaction_author(author: &str) -> bool {
-    author.parse::<iroh::EndpointId>().is_ok()
-}
+pub(crate) use campfire_networking::identity::valid_peer_id as valid_reaction_author;
 
 const MAX_PENDING_REACTIONS: usize = 4096;
 const PENDING_LIFETIME: Duration = Duration::from_secs(30);
@@ -73,7 +71,7 @@ impl ReactionState {
 mod tests {
     use super::*;
     fn identity(byte: u8) -> String {
-        iroh::SecretKey::from_bytes(&[byte; 32])
+        campfire_networking::identity::SecretKey::from_bytes(&[byte; 32])
             .public()
             .to_string()
     }
@@ -143,8 +141,10 @@ mod tests {
                 valid_reaction_author,
             );
         let room_id = "b".repeat(64);
-        let actor = iroh::SecretKey::from_bytes(&[2; 32]).public().to_string();
-        let target: MessageKey = serde_json::from_value(serde_json::json!({"author":iroh::SecretKey::from_bytes(&[1;32]).public().to_string(),"id":"target"})).unwrap();
+        let actor = campfire_networking::identity::SecretKey::from_bytes(&[2; 32])
+            .public()
+            .to_string();
+        let target: MessageKey = serde_json::from_value(serde_json::json!({"author":campfire_networking::identity::SecretKey::from_bytes(&[1;32]).public().to_string(),"id":"target"})).unwrap();
         let mut change = ReactionChange {
             target: target.clone(),
             emoji: ReactionEmoji::Fire,
@@ -190,7 +190,7 @@ mod tests {
     }
     #[test]
     fn out_of_order_text_applies_only_latest_actor_state_and_expires_missing_targets() {
-        let target: MessageKey = serde_json::from_value(serde_json::json!({"author":iroh::SecretKey::from_bytes(&[1;32]).public().to_string(),"id":"target"})).unwrap();
+        let target: MessageKey = serde_json::from_value(serde_json::json!({"author":campfire_networking::identity::SecretKey::from_bytes(&[1;32]).public().to_string(),"id":"target"})).unwrap();
         let mut state = ReactionState::default();
         let change = ReactionChange {
             target: target.clone(),

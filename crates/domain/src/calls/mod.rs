@@ -1,5 +1,6 @@
 //! Invitation states for direct and room calls.
 
+use crate::voice_channels::VoiceChannel;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -24,6 +25,58 @@ pub enum CallOutcome {
     Cancelled,
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    Cancelled,
+    Declined,
+    TimedOut,
+    Unavailable,
+    Alone,
+}
+
+pub struct IncomingCall {
+    pub channel: VoiceChannel,
+    pub same_room: bool,
+    pub private_call: bool,
+}
+
+pub enum InvitationState {
+    Idle,
+    Duplicate,
+    Busy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IncomingDecision {
+    Accept,
+    IgnoreDuplicate,
+    Busy,
+    Open { replaces_voice: bool },
+}
+
+impl IncomingCall {
+    /// Decide how to handle an authenticated invitation using the current call state.
+    pub fn decide(
+        &self,
+        joined_channel: Option<VoiceChannel>,
+        invitation_state: impl FnOnce() -> InvitationState,
+    ) -> IncomingDecision {
+        if self.same_room && joined_channel == Some(self.channel) {
+            return IncomingDecision::Accept;
+        }
+        match invitation_state() {
+            InvitationState::Duplicate => IncomingDecision::IgnoreDuplicate,
+            InvitationState::Busy => IncomingDecision::Busy,
+            InvitationState::Idle if joined_channel.is_some() && !self.private_call => {
+                IncomingDecision::Busy
+            }
+            InvitationState::Idle => IncomingDecision::Open {
+                replaces_voice: joined_channel.is_some() && !self.same_room,
+            },
+        }
+    }
 }
 
 /// Correlates a structured reply with the invitation that started the call.
@@ -84,6 +137,41 @@ impl OutgoingCalls {
 
     pub fn has_active(&self) -> bool {
         self.entries.values().any(|call| call.phase.active())
+    }
+
+    /// Decide how a private call ends once every peer has finished answering.
+    pub fn private_call_end_reason(&self) -> Option<EndReason> {
+        if self.is_empty()
+            || self
+                .entries
+                .values()
+                .any(|call| call.phase.active() || call.phase == CallPhase::Accepted)
+        {
+            return None;
+        }
+        if self
+            .entries
+            .values()
+            .all(|call| call.phase == CallPhase::Declined)
+        {
+            return Some(EndReason::Declined);
+        }
+        if self
+            .entries
+            .values()
+            .any(|call| call.phase == CallPhase::Expired)
+        {
+            return Some(EndReason::TimedOut);
+        }
+        Some(EndReason::Unavailable)
+    }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.entries
+            .values()
+            .filter(|call| call.phase.active())
+            .map(|call| call.deadline)
+            .min()
     }
 
     pub fn dismiss(&mut self, target: &CallTarget) {

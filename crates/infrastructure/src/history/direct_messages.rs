@@ -31,9 +31,9 @@ impl JsonHistory {
         let bytes = match fs::read(self.path(contact)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error).context("Не удалось прочитать личную переписку"),
+            Err(error) => return Err(error).context("read direct message history"),
         };
-        serde_json::from_slice(&bytes).context("Повреждена история личной переписки")
+        serde_json::from_slice(&bytes).context("decode direct message history")
     }
 
     fn record(&self, contact: &ContactId, entry: Entry) -> Result<(Entry, bool)> {
@@ -47,7 +47,7 @@ impl JsonHistory {
         if changed {
             fs::create_dir_all(&self.directory)?;
             crate::storage::write_atomically(&self.path(contact), &serde_json::to_vec(&history)?)
-                .context("Не удалось сохранить личную переписку")?;
+                .context("write direct message history")?;
         }
         Ok((stored, changed))
     }

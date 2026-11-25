@@ -15,7 +15,7 @@ use campfire_application::{
     session::QueueUnavailable,
 };
 use campfire_infrastructure::storage::{JsonSaveOutcome, save_json_with_outcome};
-use iroh::{EndpointAddr, EndpointId};
+use campfire_networking::identity::{EndpointAddr, EndpointId, TransportAddr};
 use std::time::{Duration, Instant};
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -112,11 +112,46 @@ impl Controller {
                 .iter()
                 .map(|member| {
                     let id = member.address.id.to_string();
+                    let activity = member_activity(member);
                     let can_add_friend = id != session.own_id
                         && member.contact.as_ref().is_some_and(|address| {
                             self.can_request_friend(session, &id, address.id).is_ok()
                         });
                     RoomParticipant {
+                        voice_channel: activity.channel,
+                        voice_activity: campfire_application::voice::PeerActivity {
+                            speaking: activity.speaking,
+                            muted: activity.muted,
+                            deafened: activity.deafened,
+                            gain_percent: self
+                                .settings
+                                .voice_volumes
+                                .get(&id)
+                                .copied()
+                                .unwrap_or(100)
+                                .min(campfire_application::voice::MAX_PEER_GAIN_PERCENT),
+                        },
+                        local: id == session.own_id,
+                        can_ring: id != session.own_id
+                            && !member.presence.voice
+                            && !self.settings.blocks_room_peer(&id),
+                        contact: self
+                            .settings
+                            .friends
+                            .iter()
+                            .find(|friend| {
+                                friend.room_peer == id
+                                    || member
+                                        .contact
+                                        .as_ref()
+                                        .is_some_and(|address| address.id == friend.address.id)
+                            })
+                            .filter(|friend| {
+                                self.settings
+                                    .accepts_contact(&friend.address.id.to_string())
+                            })
+                            .map(|friend| *friend.address.id.as_bytes()),
+                        sharing: activity.sharing,
                         avatar: if id == session.own_id {
                             self.local_avatar.clone()
                         } else {
@@ -162,7 +197,7 @@ impl Controller {
             .iter()
             .map(|member| &member.name)
             .eq(members.iter().map(|member| &member.name));
-        let member_avatar = |member: &Member| (member.address.id, member.presence.avatar_digest);
+        let member_avatar = |member: &Member| (member.address.id, member.presence.avatar_digest());
         let avatars_changed = !session
             .members
             .iter()
@@ -174,14 +209,26 @@ impl Controller {
                 members
                     .iter()
                     .filter(|member| Some(member.address.id) != own)
-                    .filter_map(|member| Some((member.address.id, member.presence.avatar_digest?))),
+                    .filter_map(|member| {
+                        Some((member.address.id, member.presence.avatar_digest()?))
+                    }),
                 Instant::now(),
             );
         }
-        session.members = members;
         if !routes_changed && !names_changed && !avatars_changed {
+            for (previous, current) in session.members.iter().zip(&members) {
+                let activity = member_activity(current);
+                if activity != member_activity(previous) {
+                    self.output.send(RoomEvent::MemberActivity {
+                        peer: current.address.id.to_string(),
+                        activity,
+                    });
+                }
+            }
+            session.members = members;
             return;
         }
+        session.members = members;
         if routes_changed {
             let adjusted: Vec<_> = self
                 .settings
@@ -792,11 +839,7 @@ impl Session {
         })?;
         // The room connection authenticates the saved room key. Refresh only
         // the route belonging to that same paired contact identity.
-        let direct = member
-            .address
-            .ip_addrs()
-            .copied()
-            .map(iroh::TransportAddr::Ip);
+        let direct = member.address.ip_addrs().copied().map(TransportAddr::Ip);
         let address = EndpointAddr::from_parts(friend.address.id, direct);
         (!address.addrs.is_empty()).then_some(address)
     }
@@ -807,6 +850,17 @@ fn member_route(member: &Member) -> (&EndpointAddr, Option<EndpointId>) {
         &member.address,
         member.contact.as_ref().map(|contact| contact.id),
     )
+}
+
+fn member_activity(member: &Member) -> campfire_application::contacts::ParticipantActivity {
+    let presence = &member.presence;
+    campfire_application::contacts::ParticipantActivity {
+        channel: presence.voice_route().channel(),
+        speaking: presence.voice && presence.speaking && !presence.muted && !presence.deafened,
+        muted: presence.muted,
+        deafened: presence.deafened,
+        sharing: presence.sharing,
+    }
 }
 
 fn is_blocked(settings: &Settings, room_peer: &str, contact: EndpointId) -> bool {

@@ -1,7 +1,5 @@
-use crate::media::{
-    video::{StreamStatistics, VideoEncoder},
-    video_wire::VideoEgressFeedback,
-};
+use crate::media::video::{StreamStatistics, VideoEncoder};
+use campfire_networking::video_wire::VideoEgressFeedback;
 use std::{
     sync::atomic::Ordering,
     time::{Duration, Instant},

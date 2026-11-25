@@ -3,7 +3,6 @@ use crate::{
     storage::DataPaths,
 };
 use anyhow::{Context, Result};
-pub(crate) use campfire_infrastructure::profile_backup::MAX_PROFILE_PLAINTEXT_BYTES;
 use campfire_infrastructure::profile_backup::{self as backup, ExportPassword, ExportProfile};
 use std::path::PathBuf;
 use zeroize::Zeroizing;
@@ -35,7 +34,7 @@ pub(crate) fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use backup::MAX_PROFILE_CIPHERTEXT_BYTES;
+    use backup::{MAX_PROFILE_CIPHERTEXT_BYTES, MAX_PROFILE_PLAINTEXT_BYTES};
     use std::fs;
 
     #[test]

@@ -16,13 +16,19 @@ pub enum MissedReason {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct MissedCall {
+pub struct MissedCall {
     target: CallTarget,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     call_id: Option<String>,
-    name: String,
-    timestamp: u64,
-    reason: MissedReason,
+    pub name: String,
+    pub timestamp: u64,
+    pub reason: MissedReason,
+}
+
+impl MissedCall {
+    pub fn target(&self) -> &CallTarget {
+        &self.target
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -30,6 +36,10 @@ struct MissedCall {
 pub struct MissedCalls(VecDeque<MissedCall>);
 
 impl MissedCalls {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &MissedCall> {
+        self.0.iter()
+    }
+
     pub fn truncate(&mut self) {
         self.0.truncate(MAX_MISSED_CALLS);
     }
