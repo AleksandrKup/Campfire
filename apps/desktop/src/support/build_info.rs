@@ -1,14 +1,12 @@
-use anyhow::{Context, Result};
-use campfire_application::build_information::{
-    BuildInformation, BuildPackage, ExportError, Report, ReportExporter,
-};
+#[cfg(test)]
+use anyhow::Result;
+#[cfg(test)]
+use campfire_application::build_information::Report;
+use campfire_application::build_information::{BuildInformation, BuildPackage};
 use serde::Deserialize;
-use std::{
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
-    sync::{Arc, LazyLock},
-};
+#[cfg(test)]
+use std::{fs, path::Path};
+use std::{path::PathBuf, sync::LazyLock};
 
 pub const MANIFEST: &str = include_str!(concat!(env!("OUT_DIR"), "/build-manifest.json"));
 
@@ -54,57 +52,17 @@ pub(crate) fn information() -> &'static BuildInformation {
     &INFORMATION
 }
 
-pub(crate) struct ReportExport {
-    settings: PathBuf,
+pub(crate) fn report_exporter(settings: PathBuf) -> campfire_infrastructure::reports::ReportExport {
+    campfire_infrastructure::reports::ReportExport::new(
+        settings,
+        MANIFEST,
+        crate::third_party_notices::EMBEDDED,
+    )
 }
 
-impl ReportExport {
-    pub(crate) fn new(settings: PathBuf) -> Self {
-        Self { settings }
-    }
-}
-
-impl ReportExporter for ReportExport {
-    fn export(
-        &self,
-        report: Report,
-    ) -> impl Future<Output = Result<PathBuf, ExportError>> + Send + 'static {
-        let settings = self.settings.clone();
-        async move {
-            tokio::task::spawn_blocking(move || save(&settings, report))
-                .await
-                .map_err(|error| ExportError::WorkerStopped(Arc::new(error)))
-                .and_then(|result| {
-                    result.map_err(|error| {
-                        ExportError::Write(Arc::from(error.into_boxed_dyn_error()))
-                    })
-                })
-                .inspect_err(|error| eprintln!("report export: {error}"))
-        }
-    }
-}
-
+#[cfg(test)]
 pub(crate) fn save(settings: &Path, report: Report) -> Result<PathBuf> {
-    let (name, data) = match report {
-        Report::BuildInformation => ("campfire-build", MANIFEST),
-        Report::LicenseNotices => ("campfire-licenses", crate::third_party_notices::EMBEDDED),
-    };
-    let directory = settings.join("Diagnostics");
-    fs::create_dir_all(&directory).context("Не удалось создать папку диагностики")?;
-    let path = directory.join(format!("{name}-{}.json", crate::identifiers::random_id()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
-    let result = file
-        .write_all(data.as_bytes())
-        .and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(error) = result {
-        fs::remove_file(&path).context("Не удалось убрать незавершённый отчёт")?;
-        return Err(error.into());
-    }
-    Ok(path)
+    report_exporter(settings.to_owned()).save(report)
 }
 
 #[cfg(test)]

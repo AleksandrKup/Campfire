@@ -98,7 +98,7 @@ mod tests {
 
     #[test]
     fn a_pin_tracks_edits_and_does_not_restore_deleted_or_expired_contents() {
-        use crate::chat::revisions::{MessageChange, MessageOperation};
+        use crate::chat::revisions::MessageOperation;
         let mut messages = vec![serde_json::from_value::<crate::chat::ChatMessage>(
             serde_json::json!({"id":"1".repeat(32), "author":"aa".repeat(32), "name":"Synthetic", "text":"Before", "timestamp":1})
         ).unwrap()];
@@ -107,7 +107,7 @@ mod tests {
             key: MessageKey::from(&messages[0]),
         };
         let author = messages[0].author.clone();
-        let edit = MessageChange::new(
+        let edit = crate::chat::revisions::new_message_change(
             &messages[0],
             &author,
             MessageOperation::Edit {
@@ -117,7 +117,12 @@ mod tests {
         .unwrap();
         edit.apply_to(&author, &mut messages[0]).unwrap();
         assert_eq!(pin.resolve(&messages).unwrap().text, "After");
-        let deletion = MessageChange::new(&messages[0], &author, MessageOperation::Delete).unwrap();
+        let deletion = crate::chat::revisions::new_message_change(
+            &messages[0],
+            &author,
+            MessageOperation::Delete,
+        )
+        .unwrap();
         deletion.apply_to(&author, &mut messages[0]).unwrap();
         assert!(pin.resolve(&messages).is_none());
         messages.clear();

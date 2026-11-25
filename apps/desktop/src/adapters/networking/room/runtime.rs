@@ -8,10 +8,10 @@ use super::{
 };
 use crate::call_states::{CallOutcome, CallSignal};
 use crate::chat::{ChatMessage, MAX_CHAT_MESSAGE_BYTES};
-use crate::profile_avatar::ProfileAvatar;
 use crate::profile_keys::{self, Identity};
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use campfire_infrastructure::profile_avatar::ProfileAvatar;
 use iroh::{
     Endpoint,
     endpoint::{Connection, Side},
@@ -699,7 +699,7 @@ pub(super) async fn run_room_service(
                     let _ = events.send(Event::MessageChanged { author: own_id.clone(), change }).await;
                 }
                 Some(Command::Reaction(change)) => {
-                    if !change.is_valid() {
+                    if !change.is_valid(crate::chat::reactions::valid_reaction_author) {
                         let _ = events.send(Event::Status("Некорректная реакция".into())).await;
                         continue;
                     }
@@ -1282,7 +1282,7 @@ pub(super) async fn run_room_service(
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::Reaction(change)) => {
-                    if peers.contains_key(&id) && change.is_valid() {
+                    if peers.contains_key(&id) && change.is_valid(crate::chat::reactions::valid_reaction_author) {
                         let _ = events.send(Event::Reaction { actor: id, change }).await;
                     }
                 }

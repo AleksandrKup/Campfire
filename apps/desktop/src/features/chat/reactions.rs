@@ -1,135 +1,12 @@
 use super::MessageKey;
-use serde::{Deserialize, Serialize};
+pub(crate) use campfire_domain::chat::reactions::{ReactionBook, ReactionChange, ReactionEmoji};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     time::{Duration, Instant},
 };
 
-const MAX_ACTIVE_REACTIONS: usize = 1_000_000;
-
-pub(crate) use campfire_domain::chat::reactions::ReactionEmoji;
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ReactionChange {
-    pub(crate) target: MessageKey,
-    pub(crate) emoji: ReactionEmoji,
-    pub(crate) enabled: bool,
-}
-
-impl ReactionChange {
-    pub(crate) fn is_valid(&self) -> bool {
-        self.target.is_valid()
-    }
-}
-
-/// Each authenticated actor owns one boolean per message/emoji, never a count delta.
-#[derive(Default)]
-pub(crate) struct ReactionBook {
-    messages: HashMap<MessageKey, HashMap<ReactionEmoji, HashSet<String>>>,
-    active_count: usize,
-}
-
-impl ReactionBook {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.messages.is_empty()
-    }
-
-    pub(crate) fn actors(
-        &self,
-        target: &MessageKey,
-        emoji: ReactionEmoji,
-    ) -> Option<&HashSet<String>> {
-        self.messages.get(target)?.get(&emoji)
-    }
-
-    pub(crate) fn contains(&self, target: &MessageKey, emoji: ReactionEmoji, actor: &str) -> bool {
-        self.actors(target, emoji)
-            .is_some_and(|actors| actors.contains(actor))
-    }
-
-    pub(crate) fn set(&mut self, actor: &str, change: &ReactionChange) -> anyhow::Result<bool> {
-        anyhow::ensure!(
-            actor.len() <= 64 && actor.parse::<iroh::EndpointId>().is_ok() && change.is_valid(),
-            "Некорректная реакция"
-        );
-        if change.enabled {
-            if self.contains(&change.target, change.emoji, actor) {
-                return Ok(false);
-            }
-            anyhow::ensure!(
-                self.active_count < MAX_ACTIVE_REACTIONS,
-                "Достигнут предел локальной истории реакций"
-            );
-            self.messages
-                .entry(change.target.clone())
-                .or_default()
-                .entry(change.emoji)
-                .or_default()
-                .insert(actor.to_owned());
-            self.active_count += 1;
-            return Ok(true);
-        }
-        let Some(reactions) = self.messages.get_mut(&change.target) else {
-            return Ok(false);
-        };
-        let removed = reactions
-            .get_mut(&change.emoji)
-            .is_some_and(|actors| actors.remove(actor));
-        if removed {
-            self.active_count -= 1;
-            if reactions.get(&change.emoji).is_some_and(HashSet::is_empty) {
-                reactions.remove(&change.emoji);
-            }
-            if reactions.is_empty() {
-                self.messages.remove(&change.target);
-            }
-        }
-        Ok(removed)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn identity(byte: u8) -> String {
-        iroh::SecretKey::from_bytes(&[byte; 32])
-            .public()
-            .to_string()
-    }
-    fn change(enabled: bool) -> ReactionChange {
-        ReactionChange {
-            target: serde_json::from_value(
-                serde_json::json!({"author":identity(1),"id":crate::identifiers::random_id()}),
-            )
-            .unwrap(),
-            emoji: ReactionEmoji::Fire,
-            enabled,
-        }
-    }
-    #[test]
-    fn duplicate_delivery_and_removal_never_increment_or_remove_another_actor() {
-        let mut book = ReactionBook::default();
-        let mut change = change(true);
-        assert!(book.set(&identity(2), &change).unwrap());
-        assert!(!book.set(&identity(2), &change).unwrap());
-        book.set(&identity(3), &change).unwrap();
-        assert_eq!(book.actors(&change.target, change.emoji).unwrap().len(), 2);
-        change.enabled = false;
-        book.set(&identity(2), &change).unwrap();
-        assert!(!book.set(&identity(2), &change).unwrap());
-        assert!(book.contains(&change.target, change.emoji, &identity(3)));
-        assert!(!book.contains(&change.target, change.emoji, &identity(2)));
-    }
-    #[test]
-    fn invalid_keys_and_unknown_payload_fields_are_rejected() {
-        let mut book = ReactionBook::default();
-        let change = change(true);
-        assert!(book.set("not-a-public-key", &change).is_err());
-        let mut json = serde_json::to_value(change).unwrap();
-        json["actor"] = serde_json::json!(identity(3));
-        assert!(serde_json::from_value::<ReactionChange>(json).is_err());
-    }
+pub(crate) fn valid_reaction_author(author: &str) -> bool {
+    author.parse::<iroh::EndpointId>().is_ok()
 }
 
 const MAX_PENDING_REACTIONS: usize = 4096;
@@ -141,7 +18,7 @@ pub(crate) fn apply_and_save(
     change: &ReactionChange,
     save: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<bool> {
-    if !book.set(actor, change)? {
+    if !book.set(actor, change, valid_reaction_author)? {
         return Ok(false);
     }
     if let Err(error) = save() {
@@ -153,6 +30,7 @@ pub(crate) fn apply_and_save(
                 enabled: !change.enabled,
                 ..change.clone()
             },
+            valid_reaction_author,
         )?;
         return Err(error);
     }
@@ -191,20 +69,79 @@ impl ReactionState {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    fn identity(byte: u8) -> String {
+        iroh::SecretKey::from_bytes(&[byte; 32])
+            .public()
+            .to_string()
+    }
+    fn change(enabled: bool) -> ReactionChange {
+        ReactionChange {
+            target: serde_json::from_value(
+                serde_json::json!({"author":identity(1),"id":crate::identifiers::random_id()}),
+            )
+            .unwrap(),
+            emoji: ReactionEmoji::Fire,
+            enabled,
+        }
+    }
+    #[test]
+    fn duplicate_delivery_and_removal_never_increment_or_remove_another_actor() {
+        let mut book = ReactionBook::default();
+        let mut change = change(true);
+        assert!(
+            book.set(&identity(2), &change, valid_reaction_author)
+                .unwrap()
+        );
+        assert!(
+            !book
+                .set(&identity(2), &change, valid_reaction_author)
+                .unwrap()
+        );
+        book.set(&identity(3), &change, valid_reaction_author)
+            .unwrap();
+        assert_eq!(book.actors(&change.target, change.emoji).unwrap().len(), 2);
+        change.enabled = false;
+        book.set(&identity(2), &change, valid_reaction_author)
+            .unwrap();
+        assert!(
+            !book
+                .set(&identity(2), &change, valid_reaction_author)
+                .unwrap()
+        );
+        assert!(book.contains(&change.target, change.emoji, &identity(3)));
+        assert!(!book.contains(&change.target, change.emoji, &identity(2)));
+    }
+    #[test]
+    fn invalid_keys_and_unknown_payload_fields_are_rejected() {
+        let mut book = ReactionBook::default();
+        let change = change(true);
+        assert!(
+            book.set("not-a-public-key", &change, valid_reaction_author)
+                .is_err()
+        );
+        let mut json = serde_json::to_value(change).unwrap();
+        json["actor"] = serde_json::json!(identity(3));
+        assert!(serde_json::from_value::<ReactionChange>(json).is_err());
+    }
 
+    #[cfg(windows)]
     #[test]
     fn locked_journal_rolls_back_and_an_identical_removal_retry_survives_reload() {
-        use std::{collections::HashSet, fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
         use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
         let directory = crate::storage::initialize().unwrap().chats.join(format!(
             "reaction-retry-{}",
             crate::identifiers::random_id()
         ));
         std::fs::create_dir_all(&directory).unwrap();
-        let storage = crate::history::HistoryStorage::new(directory.clone());
+        let storage =
+            campfire_infrastructure::history::rooms::HistoryStorage::<serde_json::Value>::new(
+                directory.clone(),
+                valid_reaction_author,
+            );
         let room_id = "b".repeat(64);
         let actor = iroh::SecretKey::from_bytes(&[2; 32]).public().to_string();
         let target: MessageKey = serde_json::from_value(serde_json::json!({"author":iroh::SecretKey::from_bytes(&[1;32]).public().to_string(),"id":"target"})).unwrap();
@@ -241,7 +178,7 @@ mod tests {
         );
         assert!(!book.contains(&target, change.emoji, &actor));
         let loaded = storage
-            .load_reactions(&room_id, &HashSet::from([target.clone()]))
+            .load_reactions_matching(&room_id, |known| known == &target)
             .unwrap();
         assert!(!loaded.book.contains(&target, change.emoji, &actor));
         assert!(

@@ -1,3 +1,4 @@
+use crate::{devices::AudioDevices, session::QueueUnavailable};
 use serde::{Deserialize, Serialize};
 
 const AUTOMATIC_GAIN_FLAG: u8 = 1 << 7;
@@ -70,10 +71,17 @@ impl Default for VoiceActivation {
 }
 
 impl VoiceActivation {
+    pub const THRESHOLD_RANGE: std::ops::RangeInclusive<i16> = -60..=-10;
+    pub const MAX_RELEASE_MILLISECONDS: u16 = 1000;
+
     #[inline]
     pub fn normalize(&mut self) {
-        self.threshold_decibels = self.threshold_decibels.clamp(-60, -10);
-        self.release_milliseconds = self.release_milliseconds.min(1000);
+        self.threshold_decibels = self
+            .threshold_decibels
+            .clamp(*Self::THRESHOLD_RANGE.start(), *Self::THRESHOLD_RANGE.end());
+        self.release_milliseconds = self
+            .release_milliseconds
+            .min(Self::MAX_RELEASE_MILLISECONDS);
     }
 
     // One atomic value keeps configuration changes coherent in the audio callback.
@@ -99,9 +107,48 @@ impl VoiceActivation {
 
 pub const MAX_MICROPHONE_GAIN_PERCENT: u16 = 1000;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputProcessing {
     pub gain_percent: u16,
     pub echo_cancellation: bool,
     pub effects: CaptureEffects,
     pub activation: VoiceActivation,
+}
+
+/// The profile fields owned by the voice settings editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preferences {
+    pub input_device: String,
+    pub output_device: String,
+    pub processing: InputProcessing,
+    pub push_to_talk: bool,
+}
+
+impl Preferences {
+    pub fn normalize(&mut self) {
+        self.processing.gain_percent = self
+            .processing
+            .gain_percent
+            .min(MAX_MICROPHONE_GAIN_PERCENT);
+        self.processing.activation.normalize();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveError {
+    InputDevice,
+    OutputDevice,
+    Persist,
+    WorkspaceClosed,
+}
+
+/// Scan available devices and save voice preferences through the running profile owner.
+pub trait Workspace {
+    fn refresh_devices(&mut self) -> Result<(), ScanError>;
+    fn poll_devices(&mut self) -> Option<Result<AudioDevices, ScanError>>;
+    fn save_voice_preferences(&mut self, preferences: Preferences) -> Result<(), QueueUnavailable>;
+    fn poll_voice_preferences_save(&mut self) -> Option<Result<(), SaveError>>;
 }

@@ -51,6 +51,35 @@ pub(crate) fn start_contacts(
 }
 
 impl ContactsConnection {
+    pub(crate) fn network_route(
+        &self,
+        configured_adapter: Option<&str>,
+    ) -> campfire_application::network_settings::Route {
+        use campfire_application::network_settings::{Mapping, Route};
+        use room::PortMappingStatus;
+        let (local, mapping) = self
+            .0
+            .shared_endpoint
+            .as_ref()
+            .map_or((None, None), |endpoint| endpoint.network_status());
+        let active = super::vpn_bypass::active();
+        let mapping = mapping.map(|status| match status {
+            PortMappingStatus::Pending => Mapping::Waiting,
+            PortMappingStatus::Active { external, .. } => Mapping::Active(external),
+            PortMappingStatus::Unavailable(_) => Mapping::Unavailable,
+        });
+        Route {
+            local,
+            mapping,
+            active_adapter: active
+                .as_ref()
+                .is_ok_and(Option::is_some)
+                .then(|| configured_adapter.map(str::to_owned))
+                .flatten(),
+            adapter_unavailable: active.is_err(),
+        }
+    }
+
     fn start(
         settings: PathBuf,
         profile: crate::contacts::Profile,
@@ -160,7 +189,7 @@ impl RoomConnection {
     pub(crate) fn take_initial_history(
         &self,
         room_id: &str,
-    ) -> Option<anyhow::Result<crate::history::timeline::Startup>> {
+    ) -> Option<anyhow::Result<crate::history::Startup>> {
         self.runtime.take_initial_history(room_id)
     }
 

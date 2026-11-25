@@ -1,47 +1,162 @@
-//! Navigation and effects for the profile and build information screens.
+//! Settings dialog, tab navigation and effects.
 
+mod avatar;
+mod backup;
+mod interface;
+mod network;
+mod notifications;
+mod retention;
+mod status;
+mod storage;
+mod voice;
+
+pub use avatar::AvatarCopy;
+pub use backup::BackupCopy;
+pub use interface::InterfaceCopy;
+pub use network::NetworkCopy;
+pub use notifications::NotificationCopy;
+pub use retention::RetentionCopy;
+pub use status::StatusCopy;
+pub use storage::StorageCopy;
+pub use voice::VoiceSettingsCopy;
+
+use super::appearance;
 use crate::{
     BuildInformationCopy, LicenseNoticesCopy, ProfileCopy, build_information, license_notices,
     profile,
 };
 use campfire_application::{
     build_information::{BuildInformation, ReportExporter},
+    history::retention::{Event as RetentionEvent, Workspace as RetentionWorkspace},
     license_notices::Catalog,
-    profile::{Language, Preferences, SaveError, Workspace},
+    network_settings::{self, Workspace as NetworkWorkspace},
+    notifications::{self as attention, Workspace as NotificationWorkspace},
+    profile::{
+        Avatar, Language, Preferences, SaveError, Workspace,
+        avatar_settings::Workspace as AvatarWorkspace, backup::Workspace as BackupWorkspace,
+        preferences::InterfacePreferences, status::Preferences as StatusPreferences,
+    },
+    storage::Workspace as StorageWorkspace,
+    voice::settings::{Preferences as VoicePreferences, Workspace as VoiceWorkspace},
 };
 use iced::{
-    Element, Length, Subscription, Task,
+    Element, Length, Subscription, Task, Theme,
     keyboard::{Event, Key, key::Named},
-    widget::{button, column, container},
+    widget::{button, column, container, image, row, rule, scrollable, space, text},
 };
 
 #[derive(Clone, Copy)]
 pub struct SettingsCopy {
+    pub title: &'static str,
     pub profile: &'static str,
-    pub close: &'static str,
+    pub application: &'static str,
+    pub storage_title: &'static str,
+    pub done: &'static str,
+    pub interface: InterfaceCopy,
+    pub avatar: AvatarCopy,
+    pub backup: BackupCopy,
+    pub network: NetworkCopy,
+    pub notifications: NotificationCopy,
+    pub retention: RetentionCopy,
+    pub status: StatusCopy,
+    pub voice: VoiceSettingsCopy,
+    pub storage: StorageCopy,
     pub build: BuildInformationCopy,
     pub licenses: LicenseNoticesCopy,
+}
+
+pub struct SettingsSetup {
+    pub identity: Preferences,
+    pub status: StatusPreferences,
+    pub interface: InterfacePreferences,
+    pub network: network_settings::Preferences,
+    pub notifications: attention::Preferences,
+    pub voice: VoicePreferences,
+    pub storage: Box<dyn StorageWorkspace>,
+    pub profile_copy: [ProfileCopy; 2],
+    pub build_information: fn() -> &'static BuildInformation,
+    pub license_catalog: fn() -> &'static Catalog,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Screen {
     Profile,
+    Interface,
+    Network,
+    Voice,
+    Notifications,
+    Backup,
+    Storage,
     BuildInformation,
     Licenses,
+}
+
+impl Screen {
+    const ALL: [Self; 9] = [
+        Self::Profile,
+        Self::Interface,
+        Self::Network,
+        Self::Voice,
+        Self::Notifications,
+        Self::Storage,
+        Self::Backup,
+        Self::BuildInformation,
+        Self::Licenses,
+    ];
+
+    fn label(self, copy: SettingsCopy) -> &'static str {
+        match self {
+            Self::Profile => copy.profile,
+            Self::Interface => copy.application,
+            Self::Network => copy.network.title,
+            Self::Notifications => copy.notifications.title,
+            Self::Backup => copy.backup.title,
+            Self::Voice => copy.voice.title,
+            Self::Storage => copy.storage_title,
+            Self::BuildInformation => copy.build.title,
+            Self::Licenses => copy.licenses.title,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub(super) enum Message {
     Open(Screen),
+    Select(Screen),
     Close,
     Profile(profile::FormMessage),
+    Status(status::Message),
+    Interface(interface::Message),
+    Avatar(avatar::Message),
+    Backup(backup::Message),
+    Network(network::Message),
+    Notifications(notifications::Message),
+    Retention(retention::Message),
+    Voice(voice::Message),
+    Storage(storage::Message),
     BuildInformation(build_information::Message),
     Licenses(license_notices::Message),
+}
+
+impl Message {
+    pub(super) fn confirms_restore(&self) -> bool {
+        matches!(self, Self::Backup(backup::Message::ConfirmRestore))
+    }
 }
 
 pub(super) struct Panels<Exporter> {
     screen: Option<Screen>,
     profile: profile::Form,
+    status: status::Panel,
+    interface: interface::Editor,
+    avatar: avatar::Panel,
+    backup: backup::Panel,
+    network: network::Panel,
+    notifications: notifications::Panel,
+    retention: retention::Panel,
+    voice: voice::Panel,
+    storage: storage::Panel,
+    storage_workspace: Box<dyn StorageWorkspace>,
     build_information: build_information::Page,
     licenses: license_notices::Page,
     exporter: Exporter,
@@ -49,19 +164,22 @@ pub(super) struct Panels<Exporter> {
 }
 
 impl<Exporter> Panels<Exporter> {
-    pub(super) fn new(
-        preferences: Preferences,
-        profile_copy: [ProfileCopy; 2],
-        information: fn() -> &'static BuildInformation,
-        license_catalog: fn() -> &'static Catalog,
-        exporter: Exporter,
-        copy: SettingsCopy,
-    ) -> Self {
+    pub(super) fn new(setup: SettingsSetup, exporter: Exporter, copy: SettingsCopy) -> Self {
         Self {
             screen: None,
-            profile: profile::Form::new(preferences, profile_copy),
-            build_information: build_information::Page::new(information, copy.build),
-            licenses: license_notices::Page::new(license_catalog, copy.licenses),
+            profile: profile::Form::new(setup.identity, setup.profile_copy),
+            status: status::Panel::new(setup.status),
+            interface: interface::Editor::new(setup.interface),
+            avatar: avatar::Panel::default(),
+            backup: backup::Panel::new(copy.backup),
+            network: network::Panel::new(setup.network),
+            notifications: notifications::Panel::new(setup.notifications),
+            retention: retention::Panel::default(),
+            voice: voice::Panel::new(setup.voice, copy.voice),
+            storage: storage::Panel::default(),
+            storage_workspace: setup.storage,
+            build_information: build_information::Page::new(setup.build_information, copy.build),
+            licenses: license_notices::Page::new(setup.license_catalog, copy.licenses),
             exporter,
             copy,
         }
@@ -69,6 +187,8 @@ impl<Exporter> Panels<Exporter> {
 
     pub(super) fn set_copy(&mut self, copy: SettingsCopy) {
         self.copy = copy;
+        self.voice.set_copy(copy.voice);
+        self.backup.set_copy(copy.backup);
         self.build_information.set_copy(copy.build);
         self.licenses.set_copy(copy.licenses);
     }
@@ -78,7 +198,59 @@ impl<Exporter> Panels<Exporter> {
     }
 
     pub(super) fn is_writing(&self) -> bool {
-        self.profile.is_saving() || self.build_information.is_saving() || self.licenses.is_saving()
+        self.is_saving_profile()
+            || self.voice.is_saving()
+            || self.avatar.is_busy()
+            || self.backup.is_writing()
+            || self.network.is_saving()
+            || self.notifications.is_saving()
+            || self.retention.is_saving()
+            || self.storage.is_removing()
+            || self.build_information.is_saving()
+            || self.licenses.is_saving()
+    }
+
+    fn is_saving_profile(&self) -> bool {
+        self.profile.is_saving() || self.status.is_saving() || self.interface.is_saving()
+    }
+
+    pub(super) fn apply_retention(&mut self, event: RetentionEvent) {
+        self.retention.apply(event);
+    }
+
+    pub(super) fn apply_network(&mut self, event: network_settings::Event) {
+        self.network.apply(event);
+    }
+
+    pub(super) fn apply_notifications(&mut self, event: attention::Event) {
+        self.notifications.apply(event);
+    }
+
+    pub(super) fn notification_preferences(&self) -> attention::Preferences {
+        self.notifications.preferences()
+    }
+
+    pub(super) fn allows_notifications(&self) -> bool {
+        self.status.mode().allows_ringtone()
+    }
+
+    pub(super) fn poll_avatar(
+        &mut self,
+        workspace: &mut impl AvatarWorkspace,
+    ) -> Option<Option<Avatar>> {
+        self.avatar.poll(workspace)
+    }
+
+    pub(super) fn poll_backup(&mut self, workspace: &mut impl BackupWorkspace) -> bool {
+        self.backup.poll(workspace)
+    }
+
+    pub(super) fn restore_is_scheduled(&self) -> bool {
+        self.backup.is_scheduled()
+    }
+
+    pub(super) fn report_restore_failed(&mut self) {
+        self.backup.report_restore_failed();
     }
 
     pub(super) fn open_profile(&mut self) -> Task<Message> {
@@ -90,68 +262,222 @@ impl<Exporter> Panels<Exporter> {
         &mut self,
         workspace: &mut impl Workspace,
     ) -> Option<Result<Language, SaveError>> {
+        self.status.poll(workspace);
+        if let Some(result) = workspace.poll_interface_preferences_save() {
+            self.interface.complete_save(result.is_ok());
+        }
         let result = workspace.poll_preferences_save()?;
         self.profile
             .complete_save(result.is_ok())
             .then(|| result.map(|()| self.profile.saved_language()))
     }
 
+    pub(super) fn poll_voice(&mut self, workspace: &mut impl VoiceWorkspace) {
+        self.voice.poll(workspace);
+    }
+
+    pub(super) fn poll_storage(&mut self) -> Option<String> {
+        self.storage.poll(self.storage_workspace.as_mut())
+    }
+
     pub(super) fn profile_name(&self) -> &str {
         self.profile.saved_name()
     }
 
-    pub(super) fn view(&self) -> Option<Element<'_, Message>> {
-        Some(match self.screen? {
-            Screen::Profile => container(
+    pub(super) fn profile_status(&self) -> &'static str {
+        self.copy.status.mode(self.status.mode())
+    }
+
+    pub(super) fn interface_preferences(&self) -> InterfacePreferences {
+        self.interface.preferences()
+    }
+
+    pub(super) fn theme(&self) -> &Theme {
+        self.interface.theme()
+    }
+
+    pub(super) fn view(
+        &self,
+        account_avatar: Option<&image::Handle>,
+    ) -> Option<Element<'_, Message>> {
+        let screen = self.screen?;
+        let copy = self.copy;
+        let navigation = Screen::ALL
+            .into_iter()
+            .fold(column![].spacing(4), |tabs, item| {
+                tabs.push(
+                    button(text(item.label(copy)).size(14))
+                        .padding([9, 10])
+                        .style(if item == screen {
+                            appearance::selected
+                        } else {
+                            appearance::muted
+                        })
+                        .width(Length::Fill)
+                        .on_press_maybe(
+                            (item != screen && !self.backup.is_restoring())
+                                .then_some(Message::Select(item)),
+                        ),
+                )
+            });
+        let body = match screen {
+            Screen::Profile => scrollable(
                 column![
-                    button(self.copy.close).on_press(Message::Close),
                     self.profile.view().map(Message::Profile),
+                    rule::horizontal(1),
+                    self.avatar
+                        .view(self.profile.saved_name(), account_avatar, copy.avatar)
+                        .map(Message::Avatar),
+                    rule::horizontal(1),
+                    self.status.view(copy.status).map(Message::Status),
                 ]
-                .max_width(540)
-                .width(Length::Fill)
-                .spacing(12),
+                .spacing(16)
+                .padding(20),
             )
-            .padding(24)
-            .center_x(Length::Fill)
+            .height(Length::Fill)
             .into(),
+            Screen::Interface => scrollable(
+                container(self.interface.view(copy.interface).map(Message::Interface)).padding(20),
+            )
+            .height(Length::Fill)
+            .into(),
+            Screen::Voice => {
+                scrollable(container(self.voice.view().map(Message::Voice)).padding(20))
+                    .height(Length::Fill)
+                    .into()
+            }
+            Screen::Storage => scrollable(
+                column![
+                    self.retention.view(copy.retention).map(Message::Retention),
+                    rule::horizontal(1),
+                    self.storage.contents(copy.storage).map(Message::Storage),
+                ]
+                .spacing(16)
+                .padding(20),
+            )
+            .height(Length::Fill)
+            .into(),
+            Screen::Backup => self.backup.view().map(Message::Backup),
+            Screen::Network => self.network.view(copy.network).map(Message::Network),
+            Screen::Notifications => self
+                .notifications
+                .view(copy.notifications)
+                .map(Message::Notifications),
             Screen::BuildInformation => {
                 self.build_information.view().map(Message::BuildInformation)
             }
             Screen::Licenses => self.licenses.view().map(Message::Licenses),
-        })
+        };
+
+        Some(
+            container(column![
+                container(text(copy.title).size(22))
+                    .padding([14, 20])
+                    .width(Length::Fill)
+                    .style(appearance::surface),
+                row![
+                    container(scrollable(navigation).height(Length::Fill))
+                        .width(174)
+                        .height(Length::Fill)
+                        .padding(10)
+                        .style(appearance::sidebar),
+                    rule::vertical(1),
+                    container(body).width(Length::Fill).height(Length::Fill),
+                ]
+                .height(Length::Fill),
+                container(row![
+                    space::horizontal(),
+                    button(copy.done)
+                        .padding([7, 16])
+                        .style(appearance::accent)
+                        .on_press_maybe((!self.backup.is_restoring()).then_some(Message::Close)),
+                ])
+                .width(Length::Fill)
+                .padding([10, 20])
+                .style(appearance::surface),
+            ])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .max_width(856)
+            .max_height(630)
+            .clip(true)
+            .style(|theme| appearance::chat(theme).border(iced::border::rounded(14)))
+            .into(),
+        )
     }
 }
 
 impl<Exporter: ReportExporter> Panels<Exporter> {
     pub(super) fn update(
         &mut self,
-        workspace: &mut impl Workspace,
+        workspace: &mut (
+                 impl Workspace
+                 + VoiceWorkspace
+                 + AvatarWorkspace
+                 + BackupWorkspace
+                 + NetworkWorkspace
+                 + NotificationWorkspace
+                 + RetentionWorkspace
+             ),
         message: Message,
     ) -> Task<Message> {
+        if self.backup.is_restoring() {
+            return Task::none();
+        }
         match message {
-            Message::Open(Screen::Profile) if !self.is_open() => return self.open_profile(),
-            Message::Open(Screen::BuildInformation) if !self.is_open() => {
-                self.screen = Some(Screen::BuildInformation);
-            }
-            Message::Open(Screen::Licenses) if !self.is_open() => {
-                self.screen = Some(Screen::Licenses)
-            }
-            Message::Close => {
-                if self.screen.take() == Some(Screen::Profile) {
-                    self.profile.reset_draft();
-                }
-            }
-            Message::Profile(message) if self.screen == Some(Screen::Profile) => {
+            Message::Open(screen) if !self.is_open() => return self.select(workspace, screen),
+            Message::Select(screen) if self.is_open() => return self.select(workspace, screen),
+            Message::Close => self.close(workspace),
+            Message::Profile(message)
+                if self.screen == Some(Screen::Profile) && !self.is_saving_profile() =>
+            {
                 if let Some(preferences) = self.profile.update(message)
                     && workspace.save_preferences(preferences).is_err()
                 {
                     self.profile.complete_save(false);
                 }
             }
+            Message::Status(message)
+                if self.screen == Some(Screen::Profile) && !self.is_saving_profile() =>
+            {
+                self.status.update(workspace, message);
+            }
+            Message::Interface(message)
+                if (self.screen == Some(Screen::Interface) || message.is_zoom())
+                    && !self.is_saving_profile() =>
+            {
+                if let Some(preferences) = self.interface.update(message)
+                    && workspace.save_interface_preferences(preferences).is_err()
+                {
+                    self.interface.complete_save(false);
+                }
+            }
+            Message::Avatar(message) if self.screen == Some(Screen::Profile) => {
+                self.avatar.update(workspace, message);
+            }
+            Message::Backup(message) if self.screen == Some(Screen::Backup) => {
+                self.backup.update(workspace, message);
+            }
+            Message::Network(message) if self.screen == Some(Screen::Network) => {
+                self.network.update(workspace, message);
+            }
+            Message::Notifications(message) if self.screen == Some(Screen::Notifications) => {
+                self.notifications.update(workspace, message);
+            }
+            Message::Retention(message) if self.screen == Some(Screen::Storage) => {
+                self.retention.update(workspace, message);
+            }
+            Message::Voice(message) if self.screen == Some(Screen::Voice) => {
+                self.voice.update(workspace, message);
+            }
+            Message::Storage(message) if self.screen == Some(Screen::Storage) => {
+                self.storage
+                    .update(self.storage_workspace.as_mut(), message);
+            }
             Message::BuildInformation(build_information::Message::Close)
                 if self.screen == Some(Screen::BuildInformation) =>
             {
-                self.screen = None;
+                self.close(workspace);
             }
             Message::BuildInformation(message)
                 if self.screen == Some(Screen::BuildInformation)
@@ -165,7 +491,7 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
             Message::Licenses(license_notices::Message::Close)
                 if self.screen == Some(Screen::Licenses) =>
             {
-                self.screen = None;
+                self.close(workspace);
             }
             Message::Licenses(message)
                 if self.screen == Some(Screen::Licenses)
@@ -180,6 +506,54 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
         }
         Task::none()
     }
+
+    fn close(&mut self, workspace: &mut impl BackupWorkspace) {
+        self.backup.close(workspace);
+        self.network.reset();
+        self.notifications.reset();
+        self.retention.dismiss_confirmation();
+        self.screen = None;
+        self.profile.reset_draft();
+        self.status.reset();
+        self.voice.close();
+        self.storage.dismiss_confirmation();
+    }
+
+    fn select(
+        &mut self,
+        workspace: &mut (impl VoiceWorkspace + BackupWorkspace + NetworkWorkspace),
+        screen: Screen,
+    ) -> Task<Message> {
+        if self.screen == Some(Screen::Voice) {
+            self.voice.close();
+        }
+        if self.screen == Some(Screen::Backup) {
+            self.backup.close(workspace);
+        }
+        self.retention.dismiss_confirmation();
+        self.storage.dismiss_confirmation();
+        self.screen = Some(screen);
+        match screen {
+            Screen::Profile => self.open_profile(),
+            Screen::Voice => {
+                self.voice.open(workspace);
+                Task::none()
+            }
+            Screen::Network => {
+                self.network.open(workspace);
+                Task::none()
+            }
+            Screen::Storage => {
+                self.storage.open(self.storage_workspace.as_mut());
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+}
+
+pub(super) fn zoom_shortcuts() -> Subscription<Message> {
+    interface::zoom_shortcuts().map(Message::Interface)
 }
 
 pub(super) fn shortcuts() -> Subscription<Message> {

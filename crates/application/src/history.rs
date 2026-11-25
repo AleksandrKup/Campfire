@@ -4,6 +4,7 @@ use campfire_domain::chat::retention::RetentionPeriod;
 use std::error::Error;
 
 pub mod archive;
+pub mod retention;
 
 pub type HistoryError = Box<dyn Error + Send + Sync>;
 
@@ -85,5 +86,6 @@ pub trait HistoryJobs: Send + Sync {
         &self,
         period: RetentionPeriod,
         rooms: Option<Vec<String>>,
+        excluded_room: Option<String>,
     ) -> Result<Box<dyn CleanupJob<Event = Self::CleanupEvent>>, HistoryError>;
 }

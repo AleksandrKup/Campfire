@@ -44,8 +44,9 @@ impl SharedPin {
             self.version == 1
                 && self.room == invitation.room_id()
                 && self.authority == invitation.host.id
-                && self.key.is_valid()
-                && author.to_string() == self.key.author()
+                && self
+                    .key
+                    .is_valid(|candidate| author.to_string() == candidate)
                 && self.generation > 0
                 && self.issued_at > 0
                 && self.issued_at <= timestamp().saturating_add(300)

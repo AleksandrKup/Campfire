@@ -7,3 +7,4 @@ publish = false
 [dependencies]
 campfire-domain.workspace = true
 serde.workspace = true
+zeroize.workspace = true

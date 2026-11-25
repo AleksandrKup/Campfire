@@ -38,14 +38,27 @@ impl Drop for Payload<'_> {
 pub(crate) struct PreparedProfile {
     payload: Zeroizing<String>,
     pub(crate) name: String,
+    pub(crate) room_identity: String,
+    pub(crate) contacts_identity: String,
 }
 
 impl PreparedProfile {
     fn validate(payload: Zeroizing<String>) -> Result<Self> {
         let decoded = decode(&payload)?;
         let name = crate::profile_settings::validate_import(decoded.settings.get())?;
+        let room_identity = iroh::SecretKey::from_bytes(&decoded.room_key)
+            .public()
+            .to_string();
+        let contacts_identity = iroh::SecretKey::from_bytes(&decoded.contacts_key)
+            .public()
+            .to_string();
         drop(decoded);
-        Ok(Self { payload, name })
+        Ok(Self {
+            payload,
+            name,
+            room_identity,
+            contacts_identity,
+        })
     }
 }
 
@@ -345,6 +358,14 @@ mod tests {
         assert!(!paths.settings.join(SCHEDULED_PROFILE).exists());
         let prepared = inspect(&backup, password())?;
         assert_eq!(prepared.name, "Восстановленный профиль");
+        assert_eq!(
+            prepared.room_identity,
+            iroh::SecretKey::from_bytes(&[11; 32]).public().to_string()
+        );
+        assert_eq!(
+            prepared.contacts_identity,
+            iroh::SecretKey::from_bytes(&[13; 32]).public().to_string()
+        );
         let recovery = schedule(&paths.settings, &prepared)?;
         assert!(schedule(&paths.settings, &prepared).is_err());
         assert_eq!(fs::read(paths.settings.join("identity.key"))?, [21; 32]);

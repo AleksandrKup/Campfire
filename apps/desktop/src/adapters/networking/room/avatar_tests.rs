@@ -3,7 +3,7 @@ use super::{
     admission_tests::{approve, directory, ready},
     tests::event_matching,
 };
-use crate::profile_avatar::{AvatarDigest, ProfileAvatar};
+use campfire_infrastructure::profile_avatar::{AvatarDigest, ProfileAvatar};
 
 #[test]
 fn room_avatars_are_requested_by_digest_and_follow_the_authenticated_member() {

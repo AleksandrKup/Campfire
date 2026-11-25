@@ -6,6 +6,7 @@ use super::{
 use appearance::{Icon, avatar, icon, icon_button};
 use campfire_application::{
     chat::room_actions::PinScope,
+    profile::preferences::ChatDensity,
     room::{RoomInfo, RoomMessage, RoomWorkspace, VoiceChannel, VoiceRequest},
 };
 use iced::{
@@ -41,7 +42,7 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
     let center = container(center.push(composer(state, room_ready)))
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(|_| appearance::panel(appearance::CHAT));
+        .style(appearance::chat);
     let mut workspace = row![center].height(Length::Fill);
     if state.participants_visible {
         workspace = workspace
@@ -85,7 +86,8 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
     } else {
         0.0
     };
-    let compact = state.window_width - sidebars - participants < 660.0;
+    let width = state.window_width / state.settings.interface_preferences().scale.factor();
+    let compact = width - sidebars - participants < 660.0;
     let voice_available = room_ready && !state.voice_pending;
     let (voice_label, voice_action) = if state.voice.channel.is_some() {
         (copy.voice.leave, VoiceRequest::Leave)
@@ -132,7 +134,7 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
                 Icon::Friends,
                 22.0,
                 if state.participants_visible {
-                    appearance::ACCENT
+                    state.settings.theme().palette().primary
                 } else {
                     appearance::MUTED
                 },
@@ -141,7 +143,7 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
             .style(move |theme, status| {
                 let style = appearance::muted(theme, status);
                 if state.participants_visible && status == button::Status::Active {
-                    style.with_background(appearance::INPUT)
+                    style.with_background(appearance::input(theme))
                 } else {
                     style
                 }
@@ -174,7 +176,7 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
     container(toolbar)
         .padding([9, 10])
         .width(Length::Fill)
-        .style(|_| appearance::panel(appearance::SIDEBAR))
+        .style(appearance::sidebar)
         .into()
 }
 
@@ -208,7 +210,15 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
                 && (!message.text.is_empty() || !message.attachments.is_empty() || message.deleted)
         })
         .peekable();
-    let mut entries = column![].spacing(22).padding([26, 20]).width(Length::Fill);
+    let density = state.settings.interface_preferences().chat_density;
+    let (spacer, padding) = match density {
+        ChatDensity::Comfortable => (16.0, [26, 20]),
+        ChatDensity::Compact => (6.0, [18, 20]),
+    };
+    let mut entries = column![]
+        .spacing(spacer + density.message_gap())
+        .padding(padding)
+        .width(Length::Fill);
     if messages.peek().is_none() {
         entries = entries.push(
             text(state.copy.no_messages)
@@ -217,7 +227,7 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
         );
     }
     for message in messages {
-        entries = entries.push(timeline_entry(state, message, room_ready));
+        entries = entries.push(timeline_entry(state, message, room_ready, density));
     }
     scrollable(entries)
         .id(Id::new("chat"))
@@ -231,13 +241,9 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
     state: &'a MainWindow<Workspace, Exporter>,
     message: &'a RoomMessage,
     room_ready: bool,
+    density: ChatDensity,
 ) -> Element<'a, Message> {
     let copy = state.copy;
-    let image = if message.own {
-        state.account_avatar.as_ref()
-    } else {
-        state.member_avatars.get(&message.author_id)
-    };
     let time = i64::try_from(message.timestamp)
         .ok()
         .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
@@ -259,7 +265,9 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
                 .map(Message::ChatActions),
         );
     }
-    let mut details = column![title.wrap()].spacing(4).width(Length::Fill);
+    let mut details = column![title.wrap()]
+        .spacing(f32::from(density.message_margin()))
+        .width(Length::Fill);
     if let Some(target) = &message.reply_to {
         let original = state
             .messages
@@ -301,17 +309,20 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
             );
         }
     }
+    let mut entry = row![].spacing(12);
+    if density == ChatDensity::Comfortable {
+        let image = if message.own {
+            state.account_avatar.as_ref()
+        } else {
+            state.member_avatars.get(&message.author_id)
+        };
+        entry = entry.push(avatar(&message.author_id, &message.author, image, 36.0));
+    }
     // Repaint the whole row when TinySkia adds this message to the timeline.
-    container(
-        row![
-            avatar(&message.author_id, &message.author, image, 36.0),
-            details
-        ]
-        .spacing(12),
-    )
-    .width(Length::Fill)
-    .style(|_| appearance::panel(appearance::CHAT))
-    .into()
+    container(entry.push(details))
+        .width(Length::Fill)
+        .style(appearance::chat)
+        .into()
 }
 
 fn composer<Workspace: RoomWorkspace, Exporter>(
@@ -362,7 +373,7 @@ fn composer<Workspace: RoomWorkspace, Exporter>(
             container(input)
                 .width(Length::Fill)
                 .padding([5, 6])
-                .style(|_| appearance::rounded(appearance::INPUT, 14.0)),
+                .style(|theme| appearance::rounded(appearance::input(theme), 14.0)),
         )
         .padding(Padding::from([0, 20]).bottom(18))
         .into()
@@ -431,13 +442,13 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
     .padding([26, 12])
     .width(PARTICIPANTS_WIDTH)
     .height(Length::Fill)
-    .style(|_| appearance::panel(appearance::SIDEBAR))
+    .style(appearance::sidebar)
     .into()
 }
 
 fn separator(theme: &iced::Theme) -> rule::Style {
     rule::Style {
-        color: appearance::BORDER,
+        color: appearance::divider(theme),
         ..rule::default(theme)
     }
 }

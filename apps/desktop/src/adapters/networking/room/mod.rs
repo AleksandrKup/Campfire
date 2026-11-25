@@ -5,10 +5,10 @@ use crate::clock::timestamp;
 use crate::contacts::normalized_display_name;
 use crate::identifiers::random_id;
 use crate::media::video_wire::VideoSendPressure;
-use crate::profile_avatar::{AvatarDigest, ProfileAvatar};
 use anyhow::Result;
 pub(crate) use attachment_offer::RoomAttachmentOutbox;
 use bytes::Bytes;
+use campfire_infrastructure::profile_avatar::{AvatarDigest, ProfileAvatar};
 use iroh::{
     Endpoint, EndpointAddr,
     endpoint::{Connection, presets},
@@ -20,7 +20,6 @@ use std::{
 };
 use tokio::sync::mpsc;
 mod access;
-#[cfg(test)]
 pub(crate) use access::export_profile_access;
 pub(crate) use access::{AccessDecision, validate_profile_access};
 mod admission;
@@ -30,7 +29,6 @@ mod admission_tests;
 mod avatar_tests;
 mod connections;
 mod delegations;
-#[cfg(test)]
 pub(crate) use delegations::export_profile_delegations;
 pub(crate) use delegations::{AdmissionDelegation, validate_profile_delegations};
 mod discovery;
@@ -319,7 +317,7 @@ impl RoomHandle {
     pub(crate) fn take_initial_history(
         &self,
         room_id: &str,
-    ) -> Option<Result<crate::history::timeline::Startup>> {
+    ) -> Option<Result<crate::history::Startup>> {
         self.initial_history.take(room_id)
     }
 

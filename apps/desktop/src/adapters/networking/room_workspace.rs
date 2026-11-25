@@ -10,7 +10,7 @@ use crate::{
         ChatMessage, MAX_CHAT_MESSAGE_BYTES, MessageKey, replies::ReplyReference,
         revisions::MessageChange,
     },
-    history::{HistoryService, timeline::Index},
+    history::{HistoryService, Index},
     localization::tr,
     media::audio::workspace::WorkspaceVoice,
     profile_settings::{self, SavedRoom, Settings},
@@ -22,7 +22,8 @@ use campfire_application::{
     chat::room_files::{FileError, FileRequest},
     chat::room_reactions::{ReactionError, ReactionRequest, ReactionSummary},
     contacts as contact_workspace,
-    profile::{Avatar, Preferences, SaveError, Workspace as ProfileWorkspace},
+    history::RetentionSettings,
+    profile::{Avatar, SaveError},
     room::{
         RoomError, RoomEvent, RoomInfo, RoomMessage, RoomRequest, RoomWorkspace, TextChannel,
         VoiceChannel, VoiceRequest, VoiceState,
@@ -30,12 +31,22 @@ use campfire_application::{
     session::{EventSource, QueueUnavailable},
 };
 
+mod avatar_settings;
 mod avatars;
 mod chat_actions;
 mod contacts;
 mod files;
 mod friends;
+mod network_settings;
+mod notifications;
+mod profile_backup;
+mod profile_preferences;
 mod reactions;
+mod retention;
+mod voice_preferences;
+pub(crate) use network_settings::read as read_network_preferences;
+pub(crate) use notifications::read as read_notification_preferences;
+pub(crate) use profile_preferences::{interface_preferences, status_preferences};
 use std::{
     sync::{
         Arc,
@@ -45,6 +56,7 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
+pub(crate) use voice_preferences::read as read_voice_preferences;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const EVENTS_PER_TICK: usize = 24;
@@ -53,12 +65,23 @@ pub(crate) struct DesktopRoomWorkspace {
     commands: SyncSender<Intent>,
     events: Receiver<RoomEvent>,
     contact_events: Receiver<contact_workspace::Event>,
-    preferences_save: Option<Receiver<Result<(), SaveError>>>,
+    preferences_save: Option<profile_preferences::Pending>,
+    avatar_result: Option<avatar_settings::PendingResult>,
+    profile_backup: profile_backup::Requests,
+    voice_preferences: voice_preferences::Requests,
     stopping: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
 enum Intent {
+    Avatar {
+        request: campfire_application::profile::avatar_settings::Request,
+        complete: avatar_settings::Completion,
+    },
+    ProfileBackup(profile_backup::Command),
+    Retention(campfire_application::history::retention::Request),
+    NetworkSettings(campfire_application::network_settings::Request),
+    Notifications(campfire_application::notifications::Request),
     Open(RoomRequest),
     Leave,
     SaveDrafts {
@@ -72,8 +95,12 @@ enum Intent {
     Voice(VoiceRequest),
     Contact(contact_workspace::Request),
     SavePreferences {
-        preferences: Preferences,
+        edit: profile_preferences::Edit,
         complete: SyncSender<Result<(), SaveError>>,
+    },
+    SaveVoicePreferences {
+        preferences: campfire_application::voice::settings::Preferences,
+        complete: SyncSender<Result<(), campfire_application::voice::settings::SaveError>>,
     },
 }
 
@@ -82,6 +109,7 @@ impl DesktopRoomWorkspace {
         paths: DataPaths,
         settings: Settings,
         history: HistoryService,
+        retention_settings: Box<dyn RetentionSettings + Send>,
         local_avatar: Option<Avatar>,
     ) -> std::io::Result<Self> {
         let (commands, requests) = mpsc::sync_channel(16);
@@ -100,6 +128,16 @@ impl DesktopRoomWorkspace {
             .name("campfire-room-workspace".into())
             .spawn(move || {
                 crate::localization::select(&settings.interface_language);
+                let retention = retention::Controller::load(retention_settings);
+                let active_vpn_adapter = settings
+                    .bypass_vpn
+                    .then(|| {
+                        settings
+                            .vpn_adapter
+                            .as_ref()
+                            .map(|adapter| adapter.name.clone())
+                    })
+                    .flatten();
                 let contacts = start_contacts(&paths.settings, &settings);
                 Controller {
                     output,
@@ -107,6 +145,11 @@ impl DesktopRoomWorkspace {
                     paths,
                     settings,
                     local_avatar,
+                    avatar_picker: None,
+                    active_vpn_adapter,
+                    notification_audio: None,
+                    last_ringtone: None,
+                    retention,
                     contacts,
                     contact_address: None,
                     contact_profile_pending: false,
@@ -123,6 +166,9 @@ impl DesktopRoomWorkspace {
             events,
             contact_events,
             preferences_save: None,
+            avatar_result: None,
+            profile_backup: Default::default(),
+            voice_preferences: Default::default(),
             stopping,
             worker: Some(worker),
         })
@@ -186,31 +232,6 @@ impl RoomWorkspace for DesktopRoomWorkspace {
     }
 }
 
-impl ProfileWorkspace for DesktopRoomWorkspace {
-    fn save_preferences(&mut self, preferences: Preferences) -> Result<(), QueueUnavailable> {
-        if self.preferences_save.is_some() {
-            return Err(QueueUnavailable::Full);
-        }
-        let (complete, result) = mpsc::sync_channel(1);
-        self.queue(Intent::SavePreferences {
-            preferences,
-            complete,
-        })?;
-        self.preferences_save = Some(result);
-        Ok(())
-    }
-
-    fn poll_preferences_save(&mut self) -> Option<Result<(), SaveError>> {
-        let result = match self.preferences_save.as_ref()?.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(SaveError::WorkspaceClosed),
-        };
-        self.preferences_save = None;
-        Some(result)
-    }
-}
-
 impl Drop for DesktopRoomWorkspace {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Relaxed);
@@ -249,6 +270,11 @@ struct Controller {
     paths: DataPaths,
     settings: Settings,
     local_avatar: Option<Avatar>,
+    avatar_picker: Option<avatar_settings::Picker>,
+    active_vpn_adapter: Option<String>,
+    notification_audio: Option<notifications::Playing>,
+    last_ringtone: Option<std::time::Instant>,
+    retention: retention::Controller,
     contacts: ContactsConnection,
     contact_address: Option<iroh::EndpointAddr>,
     contact_profile_pending: bool,
@@ -290,6 +316,7 @@ impl Controller {
     fn run(mut self, requests: Receiver<Intent>) {
         self.send_contacts_snapshot();
         self.send_management_snapshot();
+        self.publish_retention();
         while !self.output.stopping() {
             let timeout = if self.room.is_some() {
                 POLL_INTERVAL
@@ -297,6 +324,13 @@ impl Controller {
                 Duration::from_millis(100)
             };
             match requests.recv_timeout(timeout) {
+                Ok(Intent::Avatar { request, complete }) => {
+                    self.apply_avatar_request(request, complete)
+                }
+                Ok(Intent::ProfileBackup(command)) => self.apply_profile_backup(command),
+                Ok(Intent::Retention(request)) => self.apply_retention(request),
+                Ok(Intent::NetworkSettings(request)) => self.apply_network_settings(request),
+                Ok(Intent::Notifications(request)) => self.apply_notifications(request),
                 Ok(Intent::Open(request)) => {
                     if let Err(error) = self.open(request) {
                         self.output.send(RoomEvent::OpenFailed(error));
@@ -323,11 +357,14 @@ impl Controller {
                 Ok(Intent::Files(request)) => self.apply_file_request(request),
                 Ok(Intent::Voice(request)) => self.apply_voice(request),
                 Ok(Intent::Contact(request)) => self.contact_request(request),
-                Ok(Intent::SavePreferences {
+                Ok(Intent::SavePreferences { edit, complete }) => {
+                    let _ = complete.try_send(self.save_profile_edit(edit));
+                }
+                Ok(Intent::SaveVoicePreferences {
                     preferences,
                     complete,
                 }) => {
-                    let _ = complete.try_send(self.save_preferences(preferences));
+                    let _ = complete.try_send(self.save_voice_preferences(preferences));
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -335,6 +372,9 @@ impl Controller {
             self.poll_contacts();
             self.poll_room();
             self.poll_file_jobs();
+            self.poll_avatar_picker();
+            self.poll_attention_sound();
+            self.poll_retention();
         }
         // Native close may follow immediately after accepting a draft snapshot.
         // Drain those snapshots before releasing ownership of the profile.
@@ -344,6 +384,7 @@ impl Controller {
             }
         }
         self.persist_drafts();
+        self.stop_retention();
         self.room.take();
         let _ = self.contacts.stop_and_wait();
     }
@@ -376,6 +417,7 @@ impl Controller {
                 (Some(parse_invite(&saved.invite)?), Some(saved.name.clone()))
             }
         };
+        self.prepare_retention_room_transition();
         self.room.take();
         let room_id = invite.as_ref().map(Invite::room_id);
         let connection = self.contacts.open_room(
@@ -510,27 +552,10 @@ impl Controller {
         }
     }
 
-    fn save_preferences(&mut self, preferences: Preferences) -> Result<(), SaveError> {
-        let name_changed = profile_settings::save_preferences(
-            &self.paths.settings,
-            &mut self.settings,
-            preferences,
-        )
-        .map_err(|error| {
-            eprintln!("profile settings: {error:#}");
-            SaveError::Persist
-        })?;
-        crate::localization::select(&self.settings.interface_language);
-        if name_changed {
-            self.contact_profile_pending = true;
-            if let Some(room) = &mut self.room {
-                room.room_name_pending = true;
-            }
-        }
-        Ok(())
-    }
-
     fn apply_voice(&mut self, request: VoiceRequest) {
+        if matches!(request, VoiceRequest::Join(_)) {
+            self.notification_audio = None;
+        }
         let Some(session) = self.room.as_mut().filter(|session| session.room.is_some()) else {
             self.output.send(RoomEvent::VoiceFailed {
                 error: RoomError::NotConnected,
@@ -783,6 +808,9 @@ impl Controller {
                 peer,
                 request_token,
             } => self.receive_friend_ack(&peer, &request_token),
+            Event::Ring { peer, name, .. } if !self.settings.blocks_room_peer(&peer) => {
+                self.notify_incoming_call(&name);
+            }
             Event::Message(message) => {
                 let target = MessageKey::from(&message);
                 let location = session.connection.take_history_location(&target);
@@ -792,8 +820,13 @@ impl Controller {
                     location.and_then(|(offset, _)| offset),
                     received_at,
                 ) {
+                    let attention =
+                        notifications::message_attention(&self.settings, &session.own_id, &message);
                     self.output
                         .send(RoomEvent::Message(session.message_view(message)));
+                    if let Some(attention) = attention {
+                        self.output.send(RoomEvent::Attention(attention));
+                    }
                     session.apply_pending_reactions(&self.history, &self.output, &target);
                 } else if let Ok(Some(change)) = MessageChange::from_snapshot(&message) {
                     session.queue_change(message.author, change);

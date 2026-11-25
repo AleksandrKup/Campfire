@@ -19,8 +19,15 @@ campfire-application = { path = "crates/application" }
 campfire-presentation = { path = "crates/presentation" }
 bytes = "1"
 iced = { version = "=0.14.0", default-features = false, features = ["canvas", "image-without-codecs", "tiny-skia", "tokio", "x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 jiff = "0.2"
+raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+tokio = "1"
+windows = "0.62.2"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+zeroize = "1"
 
 [profile.release]
 lto = "thin"

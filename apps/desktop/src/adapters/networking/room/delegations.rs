@@ -296,7 +296,6 @@ impl Delegations {
 }
 
 mod profile_backup;
-#[cfg(test)]
 pub(crate) use profile_backup::export_profile_delegations;
 pub(super) use profile_backup::merge_profile_delegations;
 pub(crate) use profile_backup::validate_profile_delegations;

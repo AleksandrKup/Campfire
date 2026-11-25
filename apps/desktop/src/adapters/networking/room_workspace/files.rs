@@ -510,7 +510,7 @@ fn send(
     }));
 }
 
-fn reveal(path: &Path) -> std::io::Result<()> {
+pub(super) fn reveal(path: &Path) -> std::io::Result<()> {
     let parent = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
     #[cfg(windows)]
     {

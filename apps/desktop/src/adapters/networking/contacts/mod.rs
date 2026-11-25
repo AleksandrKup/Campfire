@@ -1,10 +1,10 @@
 use crate::call_states::{CallOutcome, CallSignal};
 use crate::contacts::{Friend, Profile};
-use crate::profile_avatar::{AvatarDigest, ProfileAvatar};
 use crate::profile_keys::{self, Identity};
 use crate::profile_presence::ProfilePresence;
 use anyhow::{Context, Result, ensure};
 use campfire_application::chat::direct_messages::History;
+use campfire_infrastructure::profile_avatar::{AvatarDigest, ProfileAvatar};
 #[cfg(test)]
 use iroh::SecretKey;
 use iroh::{EndpointAddr, EndpointId};

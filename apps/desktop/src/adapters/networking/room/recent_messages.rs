@@ -95,12 +95,12 @@ mod tests {
     use super::*;
     #[test]
     fn replay_uses_the_latest_revision_and_a_deleted_message_never_restores_its_body() {
-        use crate::chat::revisions::{MessageChange, MessageOperation};
+        use crate::chat::revisions::MessageOperation;
         let mut message: ChatMessage = serde_json::from_value(serde_json::json!({"id":"message","author":"author","name":"Друг","text":"Исходный","timestamp":0})).unwrap();
         let mut recent = RecentMessages::default();
         let recipients = ["original-peer".to_owned()];
         recent.remember(&message, recipients.iter());
-        let edit = MessageChange::new(
+        let edit = crate::chat::revisions::new_message_change(
             &message,
             &message.author,
             MessageOperation::Edit {
@@ -118,8 +118,12 @@ mod tests {
             panic!("Expected replay snapshot");
         };
         assert_eq!(replayed.text, "Новая версия");
-        let deletion =
-            MessageChange::new(&message, &message.author, MessageOperation::Delete).unwrap();
+        let deletion = crate::chat::revisions::new_message_change(
+            &message,
+            &message.author,
+            MessageOperation::Delete,
+        )
+        .unwrap();
         recent.apply_change(&message.author, &deletion);
         recent.apply_change(&message.author, &edit);
         recent.replay("original-peer", &sender);

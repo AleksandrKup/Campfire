@@ -3,6 +3,7 @@ use crate::{
     chat::{
         ChatMessage, MessageKey,
         reactions::{ReactionChange, ReactionEmoji, apply_and_save},
+        valid_message_key,
     },
     history::HistoryService,
     localization::tr,
@@ -65,7 +66,7 @@ impl Session {
             return Err(ReactionError::HistoryUnavailable);
         }
         let target = MessageKey::from_parts(&request.target.author_id, &request.target.message_id);
-        if !target.is_valid() || self.index.row(&target).is_none_or(|row| row.deleted) {
+        if !valid_message_key(&target) || self.index.row(&target).is_none_or(|row| row.deleted) {
             return Err(ReactionError::Unavailable);
         }
         self.connection

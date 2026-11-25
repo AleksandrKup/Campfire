@@ -2,8 +2,8 @@ use super::{
     ContactEndpoint, Event, Friend,
     protocol::{ContactMessage, ContactRequest, write_contact_message},
 };
-use crate::profile_avatar::{AvatarDigest, MAX_PNG_BYTES, ProfileAvatar};
 use anyhow::{Result, ensure};
+use campfire_infrastructure::profile_avatar::{AvatarDigest, MAX_PNG_BYTES, ProfileAvatar};
 use iroh::endpoint::SendStream;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;

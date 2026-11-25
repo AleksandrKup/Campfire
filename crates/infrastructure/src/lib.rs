@@ -1,9 +1,14 @@
 //! Portable filesystem and platform adapters.
 
+pub mod attachment_preview;
 pub mod history;
 mod identifiers;
 pub mod network_resume;
+pub mod notifications;
 pub mod platform_files;
+pub mod profile_avatar;
+pub mod reports;
 pub mod storage;
+pub mod storage_usage;
 
 pub use identifiers::random_id;

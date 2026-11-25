@@ -9,10 +9,11 @@ apps/
     src/
       main.rs             вход процесса и объявления desktop-модулей
       bootstrap.rs        CLI, блокировки, профиль, выбор GUI, сборка адаптеров
+      bootstrap/          локализованные подписи и отображение ошибок портов
       adapters/
-        filesystem/       выбор профиля рядом с EXE, анализ диска
-        history/          история комнат и индексация
-        media/            голос, захват, кодеки, воспроизведение и GPU
+        filesystem/       выбор профиля рядом с EXE
+        history/          связывание журнала комнат с ключами и ссылками Iroh
+        media/            голос, захват, кодеки потоков, воспроизведение и GPU
         networking/       Iroh, протоколы комнат, контакты и передачи
         platform/         трей, активация, горячие клавиши, Steam
         portable_update/  проверка и применение переносимых обновлений
@@ -21,17 +22,26 @@ apps/
       fixtures/           отдельные desktop-сценарии для постоянного тестового EXE
       support/            диагностика, локализация, время и сведения о сборке
 crates/
-  domain/                 правила звонков и чата, голосовые каналы, лимит имени
-  application/            порты профиля, сеансов, истории, медиа и отчёта о сборке
-  infrastructure/         переносимые пути, атомарный JSON, история личных сообщений,
+  domain/                 правила звонков и чата, сообщения, реакции и отметки прочтения
+  application/            порты сценариев, настройки профиля и сетки звонка
+  infrastructure/         переносимые пути, атомарный JSON, история переписки,
                           файловые адаптеры ОС и нативные события возобновления
+    src/history/          JSON для личной переписки, JSONL для комнат
+      rooms/              журнал, индекс ленты, реакции, правки, очистка и поиск
+    src/storage_usage/    инвентаризация и проверенное удаление локальных копий
+    src/profile_avatar.rs  переносимый формат и кодек аватара
+    src/attachment_preview.rs  проверка и кодек предпросмотра вложения
+    src/notifications/    публикация уведомлений Windows и Linux
+    src/reports.rs        запись отчётов в диагностику профиля
   presentation/           окна Iced, состояние сетки звонка
     src/main_window.rs    навигация и маршрутизация сообщений главного окна
     src/main_window/appearance.rs  палитра, стили и изображения главного окна
     src/main_window/appearance/icons.rs  контурные иконки Campfire
     src/main_window/navigation.rs  панель комнат, список каналов и управление голосом
     src/main_window/room_entry.rs  диалог создания и входа в комнату
-    src/main_window/settings.rs  навигация и эффекты экранов профиля и сборки
+    src/main_window/settings.rs  общий диалог настроек и маршрутизация сообщений
+    src/main_window/settings/    вкладки профиля, оформления, сети, звука,
+                                    уведомлений, резервных копий и хранилища
     src/main_window/chat.rs  шапка канала, лента, ввод и панель участников
     src/main_window/chat_actions.rs  ответы, правки, удаление и закрепления
     src/main_window/reactions.rs  реакции в ленте сообщений
@@ -64,4 +74,5 @@ Presentation. `apps/desktop/src/bootstrap.rs` связывает эти част
 `crates/presentation/src/main_window/navigation.rs` отображает управление голосом,
 `adapters/networking/room_workspace.rs` обрабатывает команды в фоне, а
 `adapters/media/audio/workspace.rs` владеет захватом и воспроизведением.
-Адаптер `support/build_info.rs` читает встроенный манифест и выполняет экспорт.
+`support/build_info.rs` читает встроенный манифест и передаёт ресурсы адаптеру
+`crates/infrastructure/src/reports.rs` для экспорта.

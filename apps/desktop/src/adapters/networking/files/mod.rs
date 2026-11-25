@@ -1,7 +1,7 @@
 pub mod progress;
-pub(crate) const DOWNLOAD_LOCK_FILE: &str = ".download.lock";
 use crate::chat::attachments::Attachment;
 use crate::identifiers::valid_id;
+use campfire_infrastructure::storage_usage::DOWNLOAD_LOCK_FILE;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use tokio::sync::RwLock;
 

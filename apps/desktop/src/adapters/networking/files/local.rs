@@ -2,6 +2,7 @@ use crate::chat::image_previews::{ImagePreviews, MAX_PREVIEWS};
 use crate::media::image_preview;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use campfire_application::history::RoomHistory;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -55,27 +56,29 @@ pub(crate) fn published_snapshots(
     own_id: &str,
 ) -> Result<PublishedSnapshots> {
     let mut published = PublishedSnapshots::default();
-    let history = crate::history::HistoryStorage::new(chats);
-    history.visit(room_id, |record| {
-        let message = record.message;
-        if message.author == own_id && !message.is_deleted() {
-            for attachment in message
-                .files()
-                .filter(|attachment| crate::chat::attachments::valid_metadata(attachment))
-            {
-                if let Some(path) = existing_outgoing(files, attachment) {
-                    published
-                        .files
-                        .insert(attachment.id.clone(), (attachment.clone(), path));
-                    published
-                        .messages
-                        .entry(message.id.clone())
-                        .or_default()
-                        .push(attachment.id.clone());
+    let history = crate::history::new_storage(chats);
+    history
+        .visit(room_id, &mut |record| {
+            let message = record.message;
+            if message.author == own_id && !message.is_deleted() {
+                for attachment in message
+                    .files()
+                    .filter(|attachment| crate::chat::attachments::valid_metadata(attachment))
+                {
+                    if let Some(path) = existing_outgoing(files, attachment) {
+                        published
+                            .files
+                            .insert(attachment.id.clone(), (attachment.clone(), path));
+                        published
+                            .messages
+                            .entry(message.id.clone())
+                            .or_default()
+                            .push(attachment.id.clone());
+                    }
                 }
             }
-        }
-    })?;
+        })
+        .map_err(anyhow::Error::from_boxed)?;
     Ok(published)
 }
 
@@ -263,7 +266,7 @@ pub async fn restore(root: &std::path::Path, registry: &Registry) -> Result<()> 
 #[cfg(test)]
 mod scope_tests {
     use super::*;
-    use crate::{chat::ChatMessage, history::HistoryStorage};
+    use crate::{chat::ChatMessage, history::new_storage};
 
     #[tokio::test]
     async fn restores_only_the_rooms_own_published_attachments() {
@@ -286,7 +289,7 @@ mod scope_tests {
         let second_room = "b".repeat(64);
         let own = iroh::SecretKey::generate().public().to_string();
         let other = iroh::SecretKey::generate().public().to_string();
-        let history = HistoryStorage::new(chats.clone());
+        let history = new_storage(chats.clone());
         let message = |author: &str, attachment: Attachment| ChatMessage {
             channel: Default::default(),
             id: crate::identifiers::random_id(),

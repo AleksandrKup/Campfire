@@ -1,33 +1,14 @@
-#[cfg(test)]
 use crate::networking::room::Member;
-use serde::{Deserialize, Serialize};
-#[cfg(test)]
 use std::collections::HashSet;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct NotificationPreferences {
-    pub volume_percent: u16,
-    pub ringtone: bool,
-    pub participant_activity: bool,
-}
-impl Default for NotificationPreferences {
-    fn default() -> Self {
-        Self {
-            volume_percent: 100,
-            ringtone: true,
-            participant_activity: true,
-        }
-    }
-}
-#[cfg(test)]
+pub use campfire_application::notifications::Sounds as NotificationPreferences;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivitySound {
     Joined,
     Left,
 }
 
-#[cfg(test)]
 pub fn voice_activity_sound(
     previous: &[Member],
     current: &[Member],
@@ -54,7 +35,6 @@ pub fn voice_activity_sound(
         None
     }
 }
-#[cfg(test)]
 pub fn activity_samples(kind: ActivitySound) -> Vec<[f32; 2]> {
     let (first, second) = match kind {
         ActivitySound::Joined => (660.0, 880.0),
@@ -78,7 +58,6 @@ pub fn activity_samples(kind: ActivitySound) -> Vec<[f32; 2]> {
         })
         .collect()
 }
-#[cfg(test)]
 pub fn ringtone_samples() -> Vec<[f32; 2]> {
     const NOTES: [(f32, f32); 4] = [(0.0, 587.33), (0.18, 739.99), (0.37, 880.0), (0.67, 659.25)];
     const NOTE_DURATION: f32 = 0.65;

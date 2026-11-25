@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReplyReference {
     author: String,
     message_id: String,
@@ -29,11 +29,21 @@ impl ReplyReference {
     }
 }
 
-pub fn read_reference<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<ReplyReference>, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value::<ReplyReference>(value)
-        .ok()
-        .filter(ReplyReference::is_valid))
+impl<'de> Deserialize<'de> for ReplyReference {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct WireReference {
+            author: String,
+            message_id: String,
+        }
+        let wire = WireReference::deserialize(deserializer)?;
+        let reference = Self {
+            author: wire.author,
+            message_id: wire.message_id,
+        };
+        if !reference.is_valid() {
+            return Err(serde::de::Error::custom("invalid reply reference"));
+        }
+        Ok(reference)
+    }
 }

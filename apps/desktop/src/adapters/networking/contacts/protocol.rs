@@ -1,8 +1,8 @@
 use super::{ContactEndpoint, Friend};
 use crate::call_states::CallSignal;
-use crate::profile_avatar::AvatarDigest;
 use crate::profile_presence::ProfilePresence;
 use anyhow::{Result, ensure};
+use campfire_infrastructure::profile_avatar::AvatarDigest;
 use iroh::{
     EndpointAddr,
     endpoint::{Connection, RecvStream, SendStream},

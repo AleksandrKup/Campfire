@@ -179,6 +179,14 @@ impl Panel {
         self.open
     }
 
+    pub(super) fn shows_conversation(&self, contact: &ContactId) -> bool {
+        self.open
+            && self
+                .conversation
+                .as_ref()
+                .is_some_and(|conversation| &conversation.contact == contact)
+    }
+
     pub(super) fn incoming_request_count(&self) -> usize {
         self.requests
             .iter()

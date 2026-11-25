@@ -19,30 +19,31 @@ base64 = "0.22"
 bytes.workspace = true
 cpal = "0.18.2"
 jiff.workspace = true
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image.workspace = true
 igd-next = { version = "=0.18.0", default-features = false, features = ["aio_tokio"] }
 netdev = { version = "=0.47.0", features = ["gateway"] }
 # Keep the reviewed relay fixes compatible with the vendored Windows UDP transport.
 iroh = { version = "=1.4.2", features = ["unstable-net-report"] }
 rand = "0.9"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 rfd = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde.workspace = true
 serde_json = { version = "1", features = ["raw_value"] }
-sha2 = "0.10"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs", "net"] }
+sha2.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs", "net"] }
 moq-video = { version = "=0.1.23", default-features = false, features = ["capture", "openh264"] }
 moq-net = "=0.3.23"
 moq-mux = "=0.10.24"
 opus-codec = "0.2.0"
 sonora = "0.3"
 zeroize = "1"
-raw-window-handle = "0.6"
+raw-window-handle.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 mslnk = "0.1.8"
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Diagnostics_ToolHelp", "Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_Graphics_Gdi", "Win32_Graphics_Dxgi"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Diagnostics_ToolHelp", "Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_Graphics_Gdi", "Win32_Graphics_Dxgi"] }
 wasapi = "0.27.0"
 windows-registry = "0.6.1"
 noq-udp = "1.4.1"
@@ -53,16 +54,15 @@ noq-udp = "1.4.1"
 rustix = { version = "1.1", features = ["event", "fs", "process", "time"] }
 moq-video = { version = "=0.1.23", default-features = false, features = ["pipewire", "vaapi"] }
 x11rb = "0.14"
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+zbus.workspace = true
 
 [build-dependencies]
 winresource = "0.1"
 serde_json = "1"
-sha2 = "0.10"
+sha2.workspace = true
 toml = "1.2"
 
 [dev-dependencies]
-pulldown-cmark = { version = "0.13", default-features = false }
 campfire-infrastructure = { workspace = true, features = ["test-support"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
@@ -70,10 +70,10 @@ iroh = { version = "=1.4.2", features = ["unstable-custom-transports", "unstable
 iroh-base = "1.4.2"
 n0-watcher = "1.0.1"
 noq-udp = "1.4.1"
-tokio = { version = "1", features = ["net"] }
+tokio = { workspace = true, features = ["net"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ProcessSnapshotting"] }
+windows = { workspace = true, features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ProcessSnapshotting"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

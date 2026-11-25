@@ -2,7 +2,10 @@ use super::{Audio, CaptureEffects, InputProcessing, session::RoomVoice};
 use crate::{localization::tr, networking::desktop::RoomConnection, profile_settings::Settings};
 use campfire_application::{
     room::{VoiceRequest, VoiceState},
-    voice::{self, AudioOutput},
+    voice::{
+        self, AudioOutput,
+        settings::{Preferences, SaveError},
+    },
 };
 use std::time::{Duration, Instant};
 
@@ -18,8 +21,77 @@ pub(crate) struct WorkspaceVoice {
 }
 
 impl WorkspaceVoice {
+    pub(crate) fn configure_notifications(
+        &self,
+        preferences: campfire_application::notifications::Sounds,
+    ) {
+        if let Some(audio) = &self.audio {
+            audio.configure_notification_sounds(preferences);
+        }
+    }
+
+    pub(crate) fn play_attention_sound(
+        &self,
+        sound: campfire_application::notifications::Sound,
+        volume_percent: u16,
+    ) -> bool {
+        if let Some(audio) = &self.audio {
+            audio.play_attention_sound(sound, volume_percent);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn participant_sound(
+        &self,
+        sound: crate::notification_sounds::ActivitySound,
+        volume_percent: u16,
+    ) {
+        if let Some(audio) = &self.audio {
+            audio.participant_sound(sound, volume_percent);
+        }
+    }
+
     pub(crate) fn state(&self) -> VoiceState {
         self.state
+    }
+
+    /// Switch streams on the existing mixer and preserve the room voice route.
+    pub(crate) fn change_devices(
+        &mut self,
+        connection: &RoomConnection,
+        previous: &Preferences,
+        next: &Preferences,
+    ) -> Result<(), SaveError> {
+        let Some(audio) = &mut self.audio else {
+            return Ok(());
+        };
+        let output_changed = previous.output_device != next.output_device;
+        if output_changed {
+            audio.change_output(&next.output_device).map_err(|error| {
+                eprintln!("output device: {error:#}");
+                SaveError::OutputDevice
+            })?;
+        }
+        if self.state.muted || previous.input_device == next.input_device {
+            return Ok(());
+        }
+
+        let result = audio.microphone(
+            connection.voice_sender().capture_sender(),
+            &next.input_device,
+            true,
+        );
+        if let Err(error) = result {
+            eprintln!("input device: {error:#}");
+            if output_changed && let Err(error) = audio.change_output(&previous.output_device) {
+                eprintln!("restore output device: {error:#}");
+                self.stop(connection);
+            }
+            return Err(SaveError::InputDevice);
+        }
+        Ok(())
     }
 
     pub(crate) fn apply(

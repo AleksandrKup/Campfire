@@ -1,12 +1,10 @@
 use super::{Command, Session};
-use crate::{
-    profile_avatar::{AvatarDigest, ProfileAvatar},
-    profile_settings::Settings,
-};
+use crate::profile_settings::Settings;
 use campfire_application::{
     profile::Avatar,
     session::{CommandSink, QueueUnavailable},
 };
+use campfire_infrastructure::profile_avatar::{AvatarDigest, ProfileAvatar};
 use iroh::EndpointId;
 use std::{
     collections::HashMap,

@@ -11,6 +11,8 @@ pub use campfire_domain::chat::channels::TextChannel;
 pub use campfire_domain::voice_channels::VoiceChannel;
 use std::{error::Error, fmt};
 
+pub mod layout;
+
 /// The portable profile's room entry, shared by the desktop shells.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SavedRoom {
@@ -161,6 +163,10 @@ pub enum RoomEvent {
         error: RoomError,
         state: VoiceState,
     },
+    HistoryRetention(crate::history::retention::Event),
+    NetworkSettings(crate::network_settings::Event),
+    NotificationsChanged(crate::notifications::Event),
+    Attention(crate::notifications::Attention),
     Status(String),
     Left,
     Closed(RoomError),

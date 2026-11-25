@@ -1,16 +1,22 @@
-use crate::{ProfileCopy, VoiceCopy, WindowActivation, WindowActivationEvent};
+use crate::{VoiceCopy, WindowActivation, WindowActivationEvent};
 use campfire_application::{
-    build_information::{BuildInformation, ReportExporter},
+    build_information::ReportExporter,
     chat::history_search::{HistorySearch, Scope, SearchRoom},
     chat::room_files::Destination as FileDestination,
     contacts::{RoomParticipant, Workspace as ContactWorkspace},
-    license_notices::Catalog as LicenseCatalog,
-    profile::{Avatar, Language, Preferences, Workspace as ProfileWorkspace},
+    history::retention::{Event as RetentionEvent, Workspace as RetentionWorkspace},
+    network_settings::Workspace as NetworkWorkspace,
+    notifications::{self, Workspace as NotificationWorkspace},
+    profile::{
+        Avatar, Language, Workspace as ProfileWorkspace,
+        avatar_settings::Workspace as AvatarWorkspace, backup::Workspace as BackupWorkspace,
+    },
     room::{
         RoomError, RoomEvent, RoomInfo, RoomMessage, RoomRequest, RoomWorkspace, TextChannel,
         VoiceRequest, VoiceState,
     },
     session::QueueUnavailable,
+    voice::settings::Workspace as VoiceWorkspace,
 };
 use iced::{
     Color, Element, Length, Subscription, Task, clipboard, time,
@@ -20,6 +26,7 @@ use iced::{
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -40,7 +47,10 @@ pub use history_search::HistorySearchCopy;
 pub use reactions::ReactionCopy;
 pub use room_entry::RoomEntryCopy;
 pub use room_files::RoomFilesCopy;
-pub use settings::SettingsCopy;
+pub use settings::{
+    AvatarCopy, BackupCopy, InterfaceCopy, NetworkCopy, NotificationCopy, RetentionCopy,
+    SettingsCopy, SettingsSetup, StatusCopy, StorageCopy, VoiceSettingsCopy,
+};
 
 const MAX_VISIBLE_MESSAGES: usize = 240;
 const MAX_EVENTS_PER_TICK: usize = 24;
@@ -89,17 +99,27 @@ pub struct MainWindowCopy {
 pub struct MainWindowSetup {
     pub saved: Vec<SavedRoom>,
     pub notice: Option<String>,
-    pub preferences: Preferences,
+    pub settings: SettingsSetup,
     pub local_avatar: Option<Avatar>,
-    pub profile_copy: [ProfileCopy; 2],
+    pub participants_visible: bool,
+    pub notification_publisher: Arc<dyn notifications::Publisher>,
     pub copy_for_language: fn(Language) -> MainWindowCopy,
-    pub build_information: fn() -> &'static BuildInformation,
-    pub license_catalog: fn() -> &'static LicenseCatalog,
     pub history_search: Box<dyn HistorySearch>,
 }
 
-pub fn run_main_window(
-    workspace: impl RoomWorkspace + ProfileWorkspace + ContactWorkspace + 'static,
+pub fn run_main_window<
+    Workspace: RoomWorkspace
+        + ProfileWorkspace
+        + VoiceWorkspace
+        + ContactWorkspace
+        + AvatarWorkspace
+        + BackupWorkspace
+        + NetworkWorkspace
+        + NotificationWorkspace
+        + RetentionWorkspace
+        + 'static,
+>(
+    workspace: Workspace,
     report_exporter: impl ReportExporter + 'static,
     setup: MainWindowSetup,
     activation: WindowActivation,
@@ -115,7 +135,7 @@ pub fn run_main_window(
                 .borrow_mut()
                 .take()
                 .expect("Iced initializes the desktop window once");
-            let copy = (setup.copy_for_language)(setup.preferences.language);
+            let copy = (setup.copy_for_language)(setup.settings.identity.language);
             MainWindow {
                 workspace,
                 copy,
@@ -141,18 +161,14 @@ pub fn run_main_window(
                 voice: VoiceState::default(),
                 voice_pending: false,
                 menu: None,
-                participants_visible: true,
+                participants_visible: setup.participants_visible,
                 window_width: DEFAULT_WINDOW_WIDTH,
+                focused: true,
+                notification_policy: notifications::Policy::default(),
+                notification_publisher: setup.notification_publisher,
                 window: None,
                 close_request: None,
-                settings: settings::Panels::new(
-                    setup.preferences,
-                    setup.profile_copy,
-                    setup.build_information,
-                    setup.license_catalog,
-                    report_exporter,
-                    copy.settings,
-                ),
+                settings: settings::Panels::new(setup.settings, report_exporter, copy.settings),
             }
         },
         update,
@@ -166,7 +182,8 @@ pub fn run_main_window(
         exit_on_close_request: false,
         ..window::Settings::default()
     })
-    .theme(appearance::theme())
+    .theme(|state: &MainWindow<Workspace, _>| state.settings.theme().clone())
+    .scale_factor(|state| state.settings.interface_preferences().scale.factor())
     .subscription(subscriptions)
     .run()
 }
@@ -198,6 +215,9 @@ struct MainWindow<Workspace, Exporter> {
     menu: Option<navigation::Menu>,
     participants_visible: bool,
     window_width: f32,
+    focused: bool,
+    notification_policy: notifications::Policy,
+    notification_publisher: Arc<dyn notifications::Publisher>,
     window: Option<window::Id>,
     close_request: Option<window::Id>,
     settings: settings::Panels<Exporter>,
@@ -285,9 +305,18 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         }
     }
 
-    fn apply_room_event(&mut self, event: RoomEvent) {
-        if self.transition == Some(RoomTransition::Leaving) && !matches!(event, RoomEvent::Left) {
-            return;
+    fn apply_room_event(&mut self, event: RoomEvent) -> Option<notifications::Delivery> {
+        if self.transition == Some(RoomTransition::Leaving)
+            && !matches!(
+                event,
+                RoomEvent::Left
+                    | RoomEvent::NetworkSettings(_)
+                    | RoomEvent::NotificationsChanged(_)
+                    | RoomEvent::HistoryRetention(_)
+                    | RoomEvent::Attention(_)
+            )
+        {
+            return None;
         }
         match event {
             RoomEvent::Opened {
@@ -361,6 +390,49 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     self.messages.push_back(message);
                 }
             }
+            RoomEvent::NetworkSettings(event) => self.settings.apply_network(event),
+            RoomEvent::NotificationsChanged(event) => {
+                self.settings.apply_notifications(event);
+                if matches!(event, notifications::Event::Saved(_)) {
+                    return self.notification_policy.dismiss();
+                }
+            }
+            RoomEvent::HistoryRetention(event) => {
+                if let RetentionEvent::ArchiveChanged { room_id } = &event {
+                    self.history_search.archive_changed(room_id);
+                }
+                self.settings.apply_retention(event);
+            }
+            RoomEvent::Attention(attention) => {
+                let visible = match attention.origin {
+                    notifications::Origin::Room(channel) => {
+                        self.room_input_available() && self.drafts.channel() == channel
+                    }
+                    notifications::Origin::Direct(contact) => {
+                        self.contacts.shows_conversation(&contact)
+                    }
+                    notifications::Origin::Call => true,
+                };
+                let preferences = self.settings.notification_preferences().desktop;
+                if self.focused
+                    && attention.origin == notifications::Origin::Call
+                    && preferences.enabled
+                    && preferences.calls
+                    && self.settings.allows_notifications()
+                {
+                    self.status = Some(
+                        (self.copy.settings.notifications.generic)(notifications::Kind::Call)
+                            .into(),
+                    );
+                }
+                return self.notification_policy.show(
+                    preferences,
+                    attention,
+                    (self.focused && visible) || !self.settings.allows_notifications(),
+                    self.copy.settings.notifications.generic,
+                    Instant::now(),
+                );
+            }
             RoomEvent::Status(status) => self.status = (!status.is_empty()).then_some(status),
             RoomEvent::OpenFailed(error) => {
                 self.transition = None;
@@ -414,6 +486,13 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 self.status = Some((self.copy.room_error)(&error));
             }
         }
+        None
+    }
+
+    fn deliver_notification(&self, delivery: Option<notifications::Delivery>) -> Task<Message> {
+        delivery.map_or_else(Task::none, |delivery| {
+            Task::future(self.notification_publisher.clone().deliver(delivery)).discard()
+        })
     }
 
     fn clear_room(&mut self) {
@@ -473,6 +552,7 @@ enum Message {
     Voice(VoiceRequest),
     Tick,
     WindowResized(iced::Size),
+    WindowFocused(bool),
     CloseRequested(window::Id),
     Activation(WindowActivationEvent),
 }
@@ -481,7 +561,11 @@ impl Message {
     fn dismisses_menu(&self) -> bool {
         !matches!(
             self,
-            Self::ToggleMenu(_) | Self::Tick | Self::WindowResized(_) | Self::Activation(_)
+            Self::ToggleMenu(_)
+                | Self::Tick
+                | Self::WindowResized(_)
+                | Self::WindowFocused(_)
+                | Self::Activation(_)
         )
     }
 }
@@ -508,7 +592,13 @@ fn subscriptions<Workspace, Exporter>(
         Duration::from_millis(350)
     };
     Subscription::batch([
+        settings::zoom_shortcuts().map(Message::Settings),
         state.activation.subscription().map(Message::Activation),
+        iced::event::listen_with(|event, _, _| match event {
+            iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocused(true)),
+            iced::Event::Window(window::Event::Unfocused) => Some(Message::WindowFocused(false)),
+            _ => None,
+        }),
         window::resize_events().map(|(_, size)| Message::WindowResized(size)),
         window::close_requests().map(Message::CloseRequested),
         room_files::dropped_files().map(Message::Files),
@@ -534,7 +624,15 @@ fn subscriptions<Workspace, Exporter>(
 }
 
 fn update<
-    Workspace: RoomWorkspace + ProfileWorkspace + ContactWorkspace,
+    Workspace: RoomWorkspace
+        + ProfileWorkspace
+        + VoiceWorkspace
+        + ContactWorkspace
+        + AvatarWorkspace
+        + BackupWorkspace
+        + NetworkWorkspace
+        + NotificationWorkspace
+        + RetentionWorkspace,
     Exporter: ReportExporter,
 >(
     state: &mut MainWindow<Workspace, Exporter>,
@@ -560,6 +658,11 @@ fn update<
         }
         Message::Settings(settings::Message::Open(_)) if !state.room_input_available() => {}
         Message::Settings(message) => {
+            if message.confirms_restore() && state.drafts.flush(&mut state.workspace, true).is_err()
+            {
+                state.settings.report_restore_failed();
+                return Task::none();
+            }
             let task = state.settings.update(&mut state.workspace, message);
             return Task::batch([task.map(Message::Settings), state.close_when_idle()]);
         }
@@ -717,6 +820,19 @@ fn update<
         }
         Message::DismissStatus if state.room_input_available() => state.status = None,
         Message::Tick => {
+            let mut delivery = None;
+            if let Some(avatar) = state.settings.poll_avatar(&mut state.workspace) {
+                state.account_avatar = avatar.map(avatar_image);
+            }
+            if state.settings.poll_backup(&mut state.workspace)
+                || state.settings.restore_is_scheduled()
+            {
+                state.close_request = state.window;
+            }
+            state.settings.poll_voice(&mut state.workspace);
+            if let Some(id) = state.settings.poll_storage() {
+                state.files.forget_local_copy(&id);
+            }
             let _ = state.drafts.flush(&mut state.workspace, false);
             state.history_search.poll();
             for _ in 0..MAX_EVENTS_PER_TICK {
@@ -745,13 +861,34 @@ fn update<
                 let Some(event) = state.workspace.poll() else {
                     break;
                 };
-                state.apply_room_event(event);
+                if let Some(next) = state.apply_room_event(event) {
+                    delivery = Some(next);
+                }
             }
             if state.close_request.is_none() {
                 state.chat_actions.refresh_shared_pins(&mut state.workspace);
             }
+            if delivery.is_none() && !state.settings.allows_notifications() {
+                delivery = state.notification_policy.dismiss();
+            }
+            return Task::batch([
+                state.deliver_notification(delivery),
+                state.close_when_idle(),
+            ]);
         }
-        Message::WindowResized(size) => state.window_width = size.width,
+        Message::WindowFocused(focused) => {
+            state.focused = focused;
+            if focused {
+                let delivery = state.notification_policy.dismiss();
+                return Task::batch([
+                    state.deliver_notification(delivery),
+                    state.close_when_idle(),
+                ]);
+            }
+        }
+        Message::WindowResized(size) => {
+            state.window_width = size.width * state.settings.interface_preferences().scale.factor();
+        }
         Message::CloseRequested(id) => state.close_request = Some(id),
         Message::Activation(WindowActivationEvent::Opened(id)) => {
             state.window = Some(id);
@@ -771,9 +908,6 @@ fn view<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
 ) -> Element<'_, Message> {
     let copy = state.copy;
-    if let Some(panel) = state.settings.view() {
-        return panel.map(Message::Settings);
-    }
     if state.contacts.is_open() {
         return state.contacts.view(copy.contacts).map(Message::Contacts);
     }
@@ -806,7 +940,9 @@ fn view<Workspace: RoomWorkspace, Exporter>(
     .width(Length::Fill)
     .height(Length::Fill);
     let mut layers = stack![main].width(Length::Fill).height(Length::Fill);
-    let dialog = if state.room_entry.is_open() {
+    let dialog = if let Some(panel) = state.settings.view(state.account_avatar.as_ref()) {
+        Some(panel.map(Message::Settings))
+    } else if state.room_entry.is_open() {
         let opening = (state.transition == Some(RoomTransition::Opening))
             .then_some(state.status.as_deref().unwrap_or(copy.opening));
         Some(
@@ -831,10 +967,12 @@ fn view<Workspace: RoomWorkspace, Exporter>(
             .map(|dialog| dialog.map(Message::Files))
     };
     if let Some(dialog) = dialog {
-        layers =
-            layers.push(opaque(container(dialog).center(Length::Fill).style(|_| {
-                container::background(Color::from_rgba(0.0, 0.0, 0.0, 0.62))
-            })));
+        layers = layers.push(opaque(
+            container(dialog)
+                .padding(16)
+                .center(Length::Fill)
+                .style(|_| container::background(Color::from_rgba(0.0, 0.0, 0.0, 0.62))),
+        ));
     }
     layers.into()
 }
@@ -850,6 +988,6 @@ fn empty_workspace<'a, Workspace, Exporter>(
     container(body.push(container(content).center(Length::Fill).padding(20)))
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(|_| appearance::panel(appearance::CHAT))
+        .style(appearance::chat)
         .into()
 }

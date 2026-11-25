@@ -63,6 +63,18 @@ pub(super) struct Binding {
 }
 
 impl SharedEndpoint {
+    pub(super) fn network_status(&self) -> (Option<SocketAddrV4>, Option<room::PortMappingStatus>) {
+        self.binding
+            .borrow()
+            .as_ref()
+            .map_or((None, None), |binding| {
+                (
+                    local_ipv4(&binding.endpoint),
+                    binding.mapping.borrow().clone(),
+                )
+            })
+    }
+
     pub(super) fn new() -> (Self, watch::Sender<Option<Binding>>) {
         let (publisher, binding) = watch::channel(None);
         (

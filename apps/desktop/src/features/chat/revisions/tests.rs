@@ -1,4 +1,5 @@
 use super::*;
+use crate::chat::MAX_CHAT_MESSAGE_BYTES;
 
 fn message() -> ChatMessage {
     serde_json::from_value(serde_json::json!({
@@ -10,7 +11,7 @@ fn message() -> ChatMessage {
 fn edits_are_author_scoped_ordered_and_do_not_rewrite_the_original_send_time() {
     let original = message();
     let author = original.author.clone();
-    let first = MessageChange::new(
+    let first = crate::chat::revisions::new_message_change(
         &original,
         &author,
         MessageOperation::Edit {
@@ -20,7 +21,7 @@ fn edits_are_author_scoped_ordered_and_do_not_rewrite_the_original_send_time() {
     .unwrap();
     let mut second_source = original.clone();
     first.apply_to(&author, &mut second_source).unwrap();
-    let second = MessageChange::new(
+    let second = crate::chat::revisions::new_message_change(
         &second_source,
         &author,
         MessageOperation::Edit {
@@ -37,7 +38,14 @@ fn edits_are_author_scoped_ordered_and_do_not_rewrite_the_original_send_time() {
     assert_eq!(receiver.name, original.name);
     assert!(second.apply_to("different-author", &mut receiver).is_err());
     assert_eq!(receiver.text, "Вторая правка");
-    assert!(MessageChange::new(&original, "different-author", MessageOperation::Delete).is_err());
+    assert!(
+        crate::chat::revisions::new_message_change(
+            &original,
+            "different-author",
+            MessageOperation::Delete
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -53,10 +61,12 @@ fn deletion_wins_over_out_of_order_edits_and_old_replay_snapshots() {
         &"a".repeat(64),
         "original",
     ));
-    original.media = Some(crate::chat::media::ChatMedia::sample_sticker());
+    original.media = Some(crate::chat::media::sample_sticker());
     let author = original.author.clone();
-    let delete = MessageChange::new(&original, &author, MessageOperation::Delete).unwrap();
-    let mut later_edit = MessageChange::new(
+    let delete =
+        crate::chat::revisions::new_message_change(&original, &author, MessageOperation::Delete)
+            .unwrap();
+    let mut later_edit = crate::chat::revisions::new_message_change(
         &original,
         &author,
         MessageOperation::Edit {
@@ -82,7 +92,7 @@ fn deletion_wins_over_out_of_order_edits_and_old_replay_snapshots() {
         );
         receiver.validate_revision().unwrap();
         assert!(
-            MessageChange::new(
+            crate::chat::revisions::new_message_change(
                 &receiver,
                 &author,
                 MessageOperation::Edit {
@@ -99,7 +109,7 @@ fn simultaneous_revisions_converge_and_invalid_or_exhausted_versions_are_rejecte
     let original = message();
     let author = original.author.clone();
     assert!(
-        MessageChange::new(
+        crate::chat::revisions::new_message_change(
             &original,
             &author,
             MessageOperation::Edit {
@@ -108,7 +118,7 @@ fn simultaneous_revisions_converge_and_invalid_or_exhausted_versions_are_rejecte
         )
         .is_err()
     );
-    let empty = MessageChange::new(
+    let empty = crate::chat::revisions::new_message_change(
         &original,
         &author,
         MessageOperation::Edit {
@@ -119,7 +129,7 @@ fn simultaneous_revisions_converge_and_invalid_or_exhausted_versions_are_rejecte
     let mut unchanged = original.clone();
     assert!(empty.apply_to(&author, &mut unchanged).is_err());
     assert_eq!(unchanged.text, original.text);
-    let mut first = MessageChange::new(
+    let mut first = crate::chat::revisions::new_message_change(
         &original,
         &author,
         MessageOperation::Edit {
@@ -149,7 +159,10 @@ fn simultaneous_revisions_converge_and_invalid_or_exhausted_versions_are_rejecte
     first.version.counter = u64::MAX;
     let mut exhausted = original.clone();
     first.apply_to(&author, &mut exhausted).unwrap();
-    assert!(MessageChange::new(&exhausted, &author, MessageOperation::Delete).is_err());
+    assert!(
+        crate::chat::revisions::new_message_change(&exhausted, &author, MessageOperation::Delete)
+            .is_err()
+    );
     let mut deleted = original;
     deleted.revision = Some(MessageRevision {
         schema_version: 1,

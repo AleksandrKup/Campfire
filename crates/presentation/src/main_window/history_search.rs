@@ -98,6 +98,16 @@ impl Panel {
         self.busy
     }
 
+    pub(super) fn archive_changed(&mut self, room_id: &str) {
+        let affected = self.scope.as_ref().is_some_and(|scope| match scope {
+            Scope::Room(room) => room.id == room_id,
+            Scope::All(rooms) => rooms.iter().any(|room| room.id == room_id),
+        });
+        if affected {
+            self.reset_results();
+        }
+    }
+
     pub(super) fn open(&mut self, scope: Scope) -> Task<Message> {
         self.reset_results();
         self.scope = Some(scope);

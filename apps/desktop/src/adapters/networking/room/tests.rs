@@ -138,7 +138,7 @@ fn real_quic_delivers_one_message_with_all_files_and_downloads_each_snapshot() {
             .any(|event| matches!(event, Event::Message(other) if other.id == message.id))
     );
     std::fs::create_dir_all(root.join("Chats")).unwrap();
-    let history = crate::history::HistoryStorage::new(root.join("Chats"));
+    let history = crate::history::new_storage(root.join("Chats"));
     let room = "c".repeat(64);
     history.append(&room, &message, 1).unwrap();
     let records = history.load(&room).unwrap();
@@ -164,7 +164,7 @@ fn outgoing_media_continues_while_chat_history_write_and_room_events_are_blocked
     for directory in [&host_settings, &guest_settings, &chats] {
         std::fs::create_dir_all(directory).unwrap();
     }
-    let history = crate::history::HistoryStorage::new(chats);
+    let history = crate::history::new_storage(chats);
     let host = super::start_with_private_members(
         host_settings,
         "Host".into(),
@@ -307,7 +307,7 @@ fn outgoing_media_continues_while_chat_history_write_and_room_events_are_blocked
 
 #[test]
 fn real_quic_deleting_a_message_stops_new_downloads_without_leaving_the_room() {
-    use crate::chat::revisions::{MessageChange, MessageOperation};
+    use crate::chat::revisions::MessageOperation;
     let root = crate::storage::test_fixture_root().join(format!("file-revocation-{}", random_id()));
     let host_settings = root.join("host/DataCampfire/Settings");
     let guest_settings = root.join("guest/DataCampfire/Settings");
@@ -338,7 +338,12 @@ fn real_quic_deleting_a_message_stops_new_downloads_without_leaving_the_room() {
     let attachment = message.files().next().unwrap().clone();
     host.commands
         .blocking_send(Command::ChangeMessage(
-            MessageChange::new(&message, &host_id, MessageOperation::Delete).unwrap(),
+            crate::chat::revisions::new_message_change(
+                &message,
+                &host_id,
+                MessageOperation::Delete,
+            )
+            .unwrap(),
         ))
         .unwrap();
     event_matching(&guest, |event| {
@@ -376,7 +381,7 @@ fn real_quic_deleting_a_message_stops_new_downloads_without_leaving_the_room() {
 fn real_quic_reactions_bind_actor_to_connection_and_remain_idempotent() {
     use crate::chat::{
         MessageKey,
-        reactions::{ReactionBook, ReactionChange, ReactionEmoji},
+        reactions::{ReactionBook, ReactionChange, ReactionEmoji, valid_reaction_author},
     };
     let root = crate::storage::initialize()
         .unwrap()
@@ -435,7 +440,7 @@ fn real_quic_reactions_bind_actor_to_connection_and_remain_idempotent() {
         assert_eq!(actor, guest_id);
         assert_eq!(change.target, target);
         assert_eq!(change.enabled, enabled);
-        book.set(&actor, &change).unwrap();
+        book.set(&actor, &change, valid_reaction_author).unwrap();
         assert_eq!(
             book.actors(&target, ReactionEmoji::Fire)
                 .map_or(0, |actors| actors.len()),
@@ -455,7 +460,7 @@ fn real_quic_reactions_bind_actor_to_connection_and_remain_idempotent() {
     ) else {
         unreachable!()
     };
-    book.set(&actor, &change).unwrap();
+    book.set(&actor, &change, valid_reaction_author).unwrap();
     assert_eq!(book.actors(&target, ReactionEmoji::Fire).unwrap().len(), 2);
     host.stop_and_wait().unwrap();
     guest.stop_and_wait().unwrap();
@@ -548,7 +553,7 @@ fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected_channel() 
 
 #[test]
 fn message_changes_bind_the_author_to_the_connection_and_deliver_edits_and_deletion() {
-    use crate::chat::revisions::{MessageChange, MessageOperation};
+    use crate::chat::revisions::MessageOperation;
     let root = crate::storage::test_fixture_root()
         .join(format!("message-changes-network-{}", random_id()));
     let settings = |name: &str| {
@@ -590,7 +595,7 @@ fn message_changes_bind_the_author_to_the_connection_and_deliver_edits_and_delet
     ) else {
         unreachable!()
     };
-    let edit = MessageChange::new(
+    let edit = crate::chat::revisions::new_message_change(
         &original,
         &host_id,
         MessageOperation::Edit {
@@ -627,7 +632,9 @@ fn message_changes_bind_the_author_to_the_connection_and_deliver_edits_and_delet
     };
     assert!(change.apply_to(&author, &mut original).is_err());
     assert_eq!(original.text, "Исправленный текст");
-    let deletion = MessageChange::new(&original, &host_id, MessageOperation::Delete).unwrap();
+    let deletion =
+        crate::chat::revisions::new_message_change(&original, &host_id, MessageOperation::Delete)
+            .unwrap();
     host.commands
         .blocking_send(Command::ChangeMessage(deletion))
         .unwrap();
@@ -1030,7 +1037,7 @@ fn sticker_reaches_a_second_peer_without_installing_the_pack() {
         &host,
         |event| matches!(event, Event::Members(members) if members.len() == 2),
     );
-    let sticker = crate::chat::media::ChatMedia::sample_sticker();
+    let sticker = crate::chat::media::sample_sticker();
     let fallback = sticker.fallback();
     host.commands
         .blocking_send(Command::Text {

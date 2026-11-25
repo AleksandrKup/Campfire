@@ -127,7 +127,6 @@ pub(super) fn reset_voice_channels(channels: &mut HashMap<String, PlaybackChanne
         }
     }
 }
-#[cfg(test)]
 pub(super) fn set_notification_gains(
     channels: &mut HashMap<String, PlaybackChannel>,
     volume_percent: u16,
@@ -320,7 +319,6 @@ impl Audio {
             reset_voice_channels(&mut mixer);
         }
     }
-    #[cfg(test)]
     pub fn ringtone(&self, volume_percent: u16) {
         self.play_notification(
             "__ring",
@@ -328,7 +326,6 @@ impl Audio {
             volume_percent,
         );
     }
-    #[cfg(test)]
     pub fn participant_sound(
         &self,
         kind: crate::notification_sounds::ActivitySound,
@@ -340,7 +337,22 @@ impl Audio {
             volume_percent,
         );
     }
-    #[cfg(test)]
+
+    pub(crate) fn play_attention_sound(
+        &self,
+        sound: campfire_application::notifications::Sound,
+        volume_percent: u16,
+    ) {
+        use campfire_application::notifications::Sound;
+        match sound {
+            Sound::Participant => self.participant_sound(
+                crate::notification_sounds::ActivitySound::Joined,
+                volume_percent,
+            ),
+            Sound::Ringtone => self.ringtone(volume_percent),
+        }
+    }
+
     fn play_notification(&self, channel: &str, samples: Vec<[f32; 2]>, volume_percent: u16) {
         if volume_percent == 0 {
             self.remove_peer(channel);
@@ -358,10 +370,18 @@ impl Audio {
             );
         }
     }
-    #[cfg(test)]
-    pub fn notification_volume(&self, volume_percent: u16) {
+    pub(crate) fn configure_notification_sounds(
+        &self,
+        preferences: campfire_application::notifications::Sounds,
+    ) {
         if let Ok(mut channels) = self.mixer.lock() {
-            set_notification_gains(&mut channels, volume_percent);
+            set_notification_gains(&mut channels, preferences.volume_percent);
+            if !preferences.ringtone {
+                channels.remove("__ring");
+            }
+            if !preferences.participant_activity {
+                channels.remove("__activity");
+            }
         }
     }
 }

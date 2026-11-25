@@ -1,37 +1,10 @@
-use super::ChatMessage;
-pub(crate) use campfire_domain::chat::attachments::{
-    Attachment, MAX_ATTACHMENTS, read_attachments, valid_metadata,
-};
-
-impl ChatMessage {
-    pub(crate) fn files(&self) -> impl Iterator<Item = &Attachment> {
-        self.attachment.iter().chain(self.attachments.iter())
-    }
-
-    pub(crate) fn has_files(&self) -> bool {
-        self.attachment.is_some() || !self.attachments.is_empty()
-    }
-
-    pub(crate) fn valid_files(&self) -> bool {
-        let mut identifiers = std::collections::HashSet::new();
-        self.files().count() <= MAX_ATTACHMENTS
-            && self
-                .files()
-                .all(|attachment| valid_metadata(attachment) && identifiers.insert(&attachment.id))
-    }
-
-    pub(crate) fn file_names(&self) -> String {
-        self.files()
-            .map(|file| file.name.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-}
+pub(crate) use campfire_domain::chat::attachments::{Attachment, MAX_ATTACHMENTS, valid_metadata};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::revisions::{MessageChange, MessageOperation};
+    use crate::chat::ChatMessage;
+    use crate::chat::revisions::MessageOperation;
 
     fn file(index: usize) -> Attachment {
         Attachment {
@@ -63,7 +36,7 @@ mod tests {
             .join("Diagnostics")
             .join(format!("batch-history-{}", crate::identifiers::random_id()));
         std::fs::create_dir_all(&root).unwrap();
-        let history = crate::history::HistoryStorage::new(root);
+        let history = crate::history::new_storage(root);
         let room = "b".repeat(64);
         history.append(&room, &legacy, 10).unwrap();
         grouped.id = "group".into();
@@ -81,7 +54,7 @@ mod tests {
         let mut message = message();
         message.attachments = vec![file(0), file(1)];
         message.image_previews.insert(file(1).id, "dGVzdA==".into());
-        let edit = MessageChange::new(
+        let edit = crate::chat::revisions::new_message_change(
             &message,
             "author",
             MessageOperation::Edit {
@@ -92,7 +65,12 @@ mod tests {
         edit.apply_to("author", &mut message).unwrap();
         assert_eq!(message.files().count(), 2);
         assert_eq!(message.image_previews.len(), 1);
-        let deletion = MessageChange::new(&message, "author", MessageOperation::Delete).unwrap();
+        let deletion = crate::chat::revisions::new_message_change(
+            &message,
+            "author",
+            MessageOperation::Delete,
+        )
+        .unwrap();
         deletion.apply_to("author", &mut message).unwrap();
         assert!(message.is_deleted());
         assert!(!message.has_files());

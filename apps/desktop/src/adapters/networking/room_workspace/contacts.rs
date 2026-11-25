@@ -136,6 +136,14 @@ impl Controller {
                         entries: entries.map_err(|_| Error::ReadHistory),
                     },
                     actor::DirectEvent::Received { entry, .. } => {
+                        if let Some(friend) = self
+                            .settings
+                            .friends
+                            .iter()
+                            .find(|friend| friend.address.id.as_bytes() == &contact)
+                        {
+                            self.notify_direct(contact, &friend.name, &entry.message.text);
+                        }
                         Event::Received { contact, entry }
                     }
                     actor::DirectEvent::Sent { entry, .. } => Event::Sent {
@@ -143,6 +151,10 @@ impl Controller {
                         entry: entry.map_err(|_| Error::Send),
                     },
                 }
+            }
+            actor::Event::Call { id, name, .. } if self.settings.accepts_contact(&id) => {
+                self.notify_incoming_call(&name);
+                return;
             }
             _ => return,
         };

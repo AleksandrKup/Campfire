@@ -119,6 +119,22 @@ impl State {
         self.sending.is_some()
     }
 
+    pub(super) fn forget_local_copy(&mut self, attachment_id: &str) {
+        if self.transfers.get(attachment_id).is_some_and(|file| {
+            matches!(
+                file.status,
+                FileStatus::Downloaded
+                    | FileStatus::Verified
+                    | FileStatus::Failed {
+                        operation: FileOperation::Verify | FileOperation::Reveal,
+                        ..
+                    }
+            )
+        }) {
+            self.transfers.remove(attachment_id);
+        }
+    }
+
     pub(super) fn error(&self) -> Option<&FileError> {
         self.error.as_ref().filter(|_| !self.dialog_open())
     }
@@ -566,7 +582,7 @@ impl State {
     }
 }
 
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     const UNITS: [(u64, &str); 3] = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
     UNITS.iter().find(|(unit, _)| bytes >= *unit).map_or_else(
         || format!("{bytes} B"),

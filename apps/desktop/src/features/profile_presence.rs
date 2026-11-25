@@ -1,21 +1,5 @@
+pub(crate) use campfire_application::profile::status::Mode as PresenceMode;
 use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum PresenceMode {
-    #[default]
-    Online,
-    Away,
-    DoNotDisturb,
-    #[serde(other)]
-    Invisible,
-}
-
-impl PresenceMode {
-    pub(crate) fn allows_ringtone(self) -> bool {
-        self != Self::DoNotDisturb
-    }
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,14 +19,7 @@ impl ProfilePresence {
                 .as_deref()
                 .map(crate::game_activity::normalize_name)
                 .filter(|name| !name.is_empty()),
-            status: self
-                .status
-                .chars()
-                .filter(|character| !character.is_control())
-                .take(128)
-                .collect::<String>()
-                .trim()
-                .into(),
+            status: campfire_application::profile::status::normalize_text(&self.status),
         }
     }
 

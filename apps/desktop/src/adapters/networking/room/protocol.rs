@@ -1,9 +1,9 @@
 use super::MAX_CONTROL_PACKET_BYTES;
 use crate::call_states::CallSignal;
 use crate::chat::ChatMessage;
-use crate::profile_avatar::{AvatarDigest, ProfileAvatar};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use campfire_infrastructure::profile_avatar::{AvatarDigest, ProfileAvatar};
 use iroh::{
     EndpointAddr,
     endpoint::{RecvStream, SendStream},

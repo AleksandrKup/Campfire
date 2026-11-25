@@ -82,6 +82,7 @@ pub(crate) fn display_text(text: &str, names: &HashMap<String, String>) -> Strin
 }
 
 /// The selection uses character offsets and the message limit uses bytes.
+#[cfg(test)]
 pub(crate) fn insert(
     draft: &mut String,
     selection: Range<usize>,

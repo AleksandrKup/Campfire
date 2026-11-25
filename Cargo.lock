@@ -658,6 +658,7 @@ version = "0.1.0"
 dependencies = [
  "campfire-domain",
  "serde",
+ "zeroize",
 ]
 
 [[package]]
@@ -675,11 +676,17 @@ dependencies = [
  "base64 0.22.1",
  "campfire-application",
  "campfire-domain",
+ "image",
+ "jiff",
  "rand 0.9.5",
+ "raw-window-handle",
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tokio",
  "windows",
+ "zbus",
 ]
 
 [[package]]

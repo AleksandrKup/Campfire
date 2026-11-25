@@ -1,4 +1,3 @@
-use crate::call_layout::CallLayout;
 use crate::contacts::{Friend, Profile, normalized_display_name};
 use crate::friend_requests::FriendRequests;
 use crate::localization::tr;
@@ -7,10 +6,15 @@ use campfire_application::profile::preferences::{
     Appearance, ChatDensity, FriendFilter, GlobalShortcuts, InterfaceScale,
     NotificationPreferences, OverlayPreferences, PanelWidths, RoomFilter, TalkShortcut,
 };
+use campfire_application::room::layout::CallLayout;
 use campfire_application::screen_share::EncoderMode;
 use campfire_application::screen_share::ShareResolution;
 use campfire_application::voice::settings::{NoiseSuppression, VoiceActivation};
-use campfire_infrastructure::storage::{JsonSaveOutcome, save_json_with_outcome};
+use campfire_domain::{calls::missed::MissedCalls, chat::read_markers::ReadMarkers};
+use campfire_infrastructure::{
+    profile_avatar::ProfileAvatar,
+    storage::{JsonSaveOutcome, save_json_with_outcome},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -68,7 +72,7 @@ pub(crate) struct Settings {
     pub(crate) input_device: String,
     pub(crate) profile_presence: crate::profile_presence::ProfilePresence,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) avatar: Option<crate::profile_avatar::ProfileAvatar>,
+    pub(crate) avatar: Option<ProfileAvatar>,
     pub(crate) steam_avatar_dismissed: bool,
     pub(crate) game_activity: crate::game_activity::Preferences,
     pub(crate) room_nicknames: HashMap<String, String>,
@@ -113,8 +117,8 @@ pub(crate) struct Settings {
     pub(crate) friends: Vec<Friend>,
     pub(crate) friend_requests: FriendRequests,
     pub(crate) blocked_contacts: HashMap<String, BlockedContact>,
-    pub(crate) missed_calls: crate::missed_calls::MissedCalls,
-    pub(crate) read_markers: crate::read_markers::ReadMarkers,
+    pub(crate) missed_calls: MissedCalls,
+    pub(crate) read_markers: ReadMarkers,
     pub(crate) pinned_messages: crate::chat::pins::PinnedMessages,
 }
 
@@ -184,8 +188,8 @@ impl Default for Settings {
             friends: vec![],
             friend_requests: FriendRequests::default(),
             blocked_contacts: HashMap::new(),
-            missed_calls: crate::missed_calls::MissedCalls::default(),
-            read_markers: crate::read_markers::ReadMarkers::default(),
+            missed_calls: MissedCalls::default(),
+            read_markers: ReadMarkers::default(),
             pinned_messages: crate::chat::pins::PinnedMessages::default(),
         }
     }
@@ -354,18 +358,22 @@ pub(crate) fn save_preferences(
 
     let previous_name = std::mem::replace(&mut settings.name, preferences.name);
     let previous_language = std::mem::replace(&mut settings.interface_language, language.into());
-    match save_json_with_outcome(&directory.join("settings.json"), settings) {
-        Ok(JsonSaveOutcome::Saved) => {}
-        Ok(JsonSaveOutcome::BackupRefreshFailed(error)) => {
-            eprintln!("profile backup: {error:#}");
-        }
-        Err(error) => {
-            settings.name = previous_name;
-            settings.interface_language = previous_language;
-            return Err(error);
-        }
+    if let Err(error) = persist_preferences(directory, settings) {
+        settings.name = previous_name;
+        settings.interface_language = previous_language;
+        return Err(error);
     }
     Ok(name_changed)
+}
+
+pub(crate) fn persist_preferences(directory: &Path, settings: &Settings) -> anyhow::Result<()> {
+    match save_json_with_outcome(&directory.join("settings.json"), settings)? {
+        JsonSaveOutcome::Saved => {}
+        JsonSaveOutcome::BackupRefreshFailed(error) => {
+            eprintln!("profile backup: {error:#}");
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -387,6 +395,16 @@ impl campfire_application::profile::Store for JsonProfileStore {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "profile_settings/call_layout.rs"]
+mod call_layout;
+#[cfg(test)]
+#[path = "profile_settings/missed_calls.rs"]
+mod missed_calls;
+#[cfg(test)]
+#[path = "profile_settings/read_markers.rs"]
+mod read_markers;
 
 #[cfg(test)]
 mod tests {

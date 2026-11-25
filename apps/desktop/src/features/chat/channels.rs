@@ -33,9 +33,9 @@ mod tests {
         let mut games = message();
         games.channel = TextChannel::Games;
         games.id = "2".repeat(32);
-        let mut markers = crate::read_markers::ReadMarkers::default();
-        markers.read_all("room", None);
-        markers.read_all(&TextChannel::Games.scope("room"), None);
+        let mut markers = campfire_domain::chat::read_markers::ReadMarkers::default();
+        markers.read_through("room", None);
+        markers.read_through(&TextChannel::Games.scope("room"), None);
         markers.receive("room", &general, "self");
         markers.receive(&TextChannel::Games.scope("room"), &games, "self");
         markers.read_all("room", Some(&general));
@@ -59,10 +59,10 @@ mod tests {
 
     #[test]
     fn a_revision_cannot_move_an_existing_message_to_another_channel() {
-        use crate::chat::revisions::{MessageChange, MessageOperation};
+        use crate::chat::revisions::MessageOperation;
         let mut original = message();
         let mut incoming = original.clone();
-        let change = MessageChange::new(
+        let change = crate::chat::revisions::new_message_change(
             &original,
             &original.author,
             MessageOperation::Edit {

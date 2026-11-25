@@ -1,0 +1,209 @@
+use super::{Controller, DesktopRoomWorkspace, Intent, Settings};
+use crate::{
+    chat::{ChatMessage, mentions},
+    localization::tr,
+    media::audio::Audio,
+    profile_settings::persist_preferences,
+};
+use campfire_application::{
+    notifications::{Attention, Event, Kind, Origin, Preferences, Request, Sound, Workspace},
+    room::RoomEvent,
+    session::QueueUnavailable,
+};
+use std::time::{Duration, Instant};
+
+impl Workspace for DesktopRoomWorkspace {
+    fn request_notifications(&mut self, request: Request) -> Result<(), QueueUnavailable> {
+        self.queue(Intent::Notifications(request))
+    }
+}
+
+pub(super) struct Playing {
+    audio: Audio,
+    until: Instant,
+}
+
+pub(crate) fn read(settings: &Settings) -> Preferences {
+    Preferences {
+        desktop: settings.desktop_notifications,
+        sounds: settings.notification_sounds,
+    }
+}
+
+pub(super) fn message_attention(
+    settings: &Settings,
+    own_id: &str,
+    message: &ChatMessage,
+) -> Option<Attention> {
+    let preferences = settings.desktop_notifications;
+    if !preferences.enabled
+        || !preferences.messages
+        || !settings.profile_presence.mode.allows_ringtone()
+        || message.author == own_id
+        || message.is_deleted()
+        || crate::clock::timestamp().saturating_sub(message.timestamp) > 60
+        || (message.text.trim().is_empty() && !message.has_files() && message.media.is_none())
+    {
+        return None;
+    }
+    let mentioned = mentions::addresses(&message.text, own_id);
+    if preferences.mentions_only && !mentioned {
+        return None;
+    }
+    let preview = preferences.show_content.then(|| {
+        let text = if !message.text.trim().is_empty() {
+            mentions::display_text(&message.text, &std::collections::HashMap::new())
+                .chars()
+                .take(180)
+                .collect::<String>()
+        } else if message.has_files() {
+            tr!(files_3, message.files().count())
+        } else {
+            tr!(image_sent).into()
+        };
+        preview(&message.name, &text)
+    });
+    Some(Attention {
+        kind: if mentioned {
+            Kind::Mention
+        } else {
+            Kind::Message
+        },
+        origin: Origin::Room(message.channel),
+        preview,
+    })
+}
+
+fn preview(name: &str, text: &str) -> String {
+    let name: String = name.chars().take(40).collect();
+    let text: String = text.chars().take(180).collect();
+    format!("{name}: {text}")
+}
+
+impl Controller {
+    pub(super) fn apply_notifications(&mut self, request: Request) {
+        let event = match request {
+            Request::Save(mut preferences) => {
+                preferences.sounds.volume_percent = preferences.sounds.volume_percent.min(100);
+                let previous = read(&self.settings);
+                self.settings.desktop_notifications = preferences.desktop;
+                self.settings.notification_sounds = preferences.sounds;
+                match persist_preferences(&self.paths.settings, &self.settings) {
+                    Ok(()) => {
+                        if let Some(session) = &self.room {
+                            session.voice.configure_notifications(preferences.sounds);
+                        }
+                        if let Some(preview) = &self.notification_audio {
+                            preview
+                                .audio
+                                .configure_notification_sounds(preferences.sounds);
+                        }
+                        Some(Event::Saved(preferences))
+                    }
+                    Err(error) => {
+                        eprintln!("notification preferences: {error:#}");
+                        self.settings.desktop_notifications = previous.desktop;
+                        self.settings.notification_sounds = previous.sounds;
+                        Some(Event::SaveFailed)
+                    }
+                }
+            }
+            Request::Preview {
+                sound,
+                volume_percent,
+            } => self
+                .play_attention_sound(sound, volume_percent)
+                .err()
+                .map(|_| Event::PreviewFailed),
+        };
+        if let Some(event) = event {
+            self.output.send(RoomEvent::NotificationsChanged(event));
+        }
+    }
+
+    pub(super) fn poll_attention_sound(&mut self) {
+        if self
+            .notification_audio
+            .as_ref()
+            .is_some_and(|sound| Instant::now() >= sound.until)
+        {
+            self.notification_audio = None;
+        }
+    }
+
+    fn play_attention_sound(&mut self, sound: Sound, volume_percent: u16) -> anyhow::Result<()> {
+        if volume_percent == 0 {
+            return Ok(());
+        }
+        if self
+            .room
+            .as_ref()
+            .is_some_and(|session| session.voice.play_attention_sound(sound, volume_percent))
+        {
+            return Ok(());
+        }
+
+        let until = Instant::now() + Duration::from_secs(2);
+        if let Some(playing) = &mut self.notification_audio {
+            playing.audio.change_output(&self.settings.output_device)?;
+            playing.until = until;
+            playing.audio.play_attention_sound(sound, volume_percent);
+        } else {
+            let audio = Audio::open(&self.settings.output_device)?;
+            audio.play_attention_sound(sound, volume_percent);
+            self.notification_audio = Some(Playing { audio, until });
+        }
+        Ok(())
+    }
+
+    pub(super) fn notify_direct(
+        &self,
+        contact: campfire_application::contacts::ContactId,
+        sender: &str,
+        text: &str,
+    ) {
+        let settings = self.settings.desktop_notifications;
+        if settings.enabled
+            && settings.messages
+            && !settings.mentions_only
+            && self.settings.profile_presence.mode.allows_ringtone()
+        {
+            self.output.send(RoomEvent::Attention(Attention {
+                kind: Kind::Message,
+                origin: Origin::Direct(contact),
+                preview: settings.show_content.then(|| preview(sender, text)),
+            }));
+        }
+    }
+
+    pub(super) fn notify_incoming_call(&mut self, sender: &str) {
+        if !self.settings.profile_presence.mode.allows_ringtone() {
+            return;
+        }
+        let settings = self.settings.desktop_notifications;
+        if settings.enabled && settings.calls {
+            let preview = settings.show_content.then(|| {
+                let name: String = sender.chars().take(40).collect();
+                tr!(incoming_call_3, name = name)
+            });
+            self.output.send(RoomEvent::Attention(Attention {
+                kind: Kind::Call,
+                origin: Origin::Call,
+                preview,
+            }));
+        }
+        if self.settings.notification_sounds.ringtone
+            && self
+                .last_ringtone
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(5))
+        {
+            self.last_ringtone = Some(Instant::now());
+            if let Err(error) = self.play_attention_sound(
+                Sound::Ringtone,
+                self.settings.notification_sounds.volume_percent,
+            ) {
+                eprintln!("ringtone: {error:#}");
+            }
+        }
+    }
+}

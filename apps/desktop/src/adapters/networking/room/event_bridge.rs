@@ -1,7 +1,7 @@
 use super::{Event, timestamp};
 use crate::{
     chat::MessageKey,
-    history::{HistoryService, timeline::Startup},
+    history::{HistoryService, Startup},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -90,8 +90,7 @@ pub(super) fn channel(
 mod tests {
     use super::*;
     use crate::{
-        chat::ChatMessage, history::HistoryStorage, identifiers::random_id,
-        networking::room::Invite,
+        chat::ChatMessage, history::new_storage, identifiers::random_id, networking::room::Invite,
     };
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use std::time::Duration;
@@ -101,7 +100,7 @@ mod tests {
         let paths =
             crate::storage::test_fixture_root().join(format!("room-events-{}", random_id()));
         std::fs::create_dir_all(&paths).unwrap();
-        let history = HistoryStorage::new(paths);
+        let history = new_storage(paths);
         let identity = iroh::SecretKey::generate();
         let own_id = identity.public().to_string();
         let invite = Invite::create(

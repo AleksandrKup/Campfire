@@ -1,7 +1,10 @@
 use crate::session::QueueUnavailable;
 use std::{error::Error, fmt, sync::Arc};
 
+pub mod avatar_settings;
+pub mod backup;
 pub mod preferences;
+pub mod status;
 
 /// Validated, tightly packed RGBA pixels ready for display.
 #[derive(Clone, PartialEq, Eq)]
@@ -80,6 +83,17 @@ pub trait Workspace {
     fn save_preferences(&mut self, preferences: Preferences) -> Result<(), QueueUnavailable>;
 
     fn poll_preferences_save(&mut self) -> Option<Result<(), SaveError>>;
+
+    fn save_interface_preferences(
+        &mut self,
+        preferences: preferences::InterfacePreferences,
+    ) -> Result<(), QueueUnavailable>;
+
+    fn poll_interface_preferences_save(&mut self) -> Option<Result<(), SaveError>>;
+
+    fn save_status(&mut self, preferences: status::Preferences) -> Result<(), QueueUnavailable>;
+
+    fn poll_status_save(&mut self) -> Option<Result<(), SaveError>>;
 }
 
 #[cfg(test)]

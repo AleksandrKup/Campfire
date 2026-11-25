@@ -2,83 +2,26 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 #[cfg(test)]
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
-use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::io::Cursor;
 
-const MAX_IMAGE_BYTES: usize = 96 * 1024;
-const MAX_ENCODED_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
-pub(crate) const MAX_NAME_CHARACTERS: usize = 48;
+pub(crate) use campfire_domain::chat::media::ChatMedia;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MediaKind {
-    Emoji,
-    Sticker,
-}
-
-impl MediaKind {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Emoji => "Эмодзи",
-            Self::Sticker => "Стикер",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChatMedia {
-    kind: MediaKind,
-    name: String,
-    png: String,
-}
-
-impl ChatMedia {
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn fallback(&self) -> String {
-        format!("{} «{}»", self.kind.label(), self.name)
-    }
-
-    pub fn has_valid_metadata(&self) -> bool {
-        !self.name.trim().is_empty()
-            && self.name.chars().count() <= MAX_NAME_CHARACTERS
-            && !self.name.chars().any(char::is_control)
-            && !self.png.is_empty()
-            && self.png.len() <= MAX_ENCODED_BYTES
-    }
-
-    #[cfg(test)]
-    pub(crate) fn sample_sticker() -> Self {
-        Self::from_png(
-            MediaKind::Sticker,
-            "Огонёк с маршмеллоу",
-            include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../assets/media/Stickers/Костёр/Огонёк с маршмеллоу.png"
-            )),
-        )
-        .expect("valid bundled sticker")
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_png(kind: MediaKind, name: &str, bytes: &[u8]) -> Option<Self> {
-        if bytes.len() > MAX_IMAGE_BYTES {
-            return None;
-        }
-        let media = Self {
-            kind,
-            name: name.to_owned(),
-            png: STANDARD.encode(bytes),
-        };
-        if !media.has_valid_metadata() {
-            return None;
-        }
-        decode_png(bytes)?;
-        Some(media)
-    }
+#[cfg(test)]
+pub(crate) fn sample_sticker() -> ChatMedia {
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/media/Stickers/Костёр/Огонёк с маршмеллоу.png"
+    ));
+    assert!(decode_png(bytes).is_some(), "valid bundled sticker");
+    let media: ChatMedia = serde_json::from_value(serde_json::json!({
+        "kind": "sticker",
+        "name": "Огонёк с маршмеллоу",
+        "png": STANDARD.encode(bytes)
+    }))
+    .unwrap();
+    assert!(media.has_valid_metadata());
+    media
 }
 
 #[cfg(test)]

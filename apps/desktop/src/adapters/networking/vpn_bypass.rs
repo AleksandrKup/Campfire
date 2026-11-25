@@ -34,11 +34,7 @@ pub(crate) fn active() -> Result<Option<&'static PhysicalInterface>, &'static st
         .transpose()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct AdapterChoice {
-    pub(crate) id: String,
-    pub(crate) name: String,
-}
+pub(crate) use campfire_application::network_settings::Adapter as AdapterChoice;
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn adapters() -> Result<Vec<AdapterChoice>, String> {
@@ -52,7 +48,7 @@ fn detect(_: Option<&AdapterChoice>) -> Result<PhysicalInterface, String> {
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(crate) use linux::adapters;
 #[cfg(target_os = "linux")]
 use linux::detect;

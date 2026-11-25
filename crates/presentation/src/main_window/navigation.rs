@@ -1,7 +1,7 @@
 //! Room rail, channel list and local account controls.
 
 use super::{MainWindow, Message, appearance, channel_index, contacts, room_entry, settings};
-use appearance::{ACCENT, BORDER, Icon, MUTED, ONLINE, RAIL, SIDEBAR, SURFACE, TEXT};
+use appearance::{Icon, MUTED, ONLINE, TEXT};
 use campfire_application::room::{RoomWorkspace, TextChannel, VoiceChannel, VoiceRequest};
 use iced::{
     Alignment, Color, Element, Length, Subscription, border,
@@ -17,7 +17,6 @@ pub(super) const DIVIDER_WIDTH: f32 = 1.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Menu {
     Room,
-    Account,
 }
 
 pub(super) fn shortcuts() -> Subscription<Message> {
@@ -35,7 +34,7 @@ pub(super) fn separator<'a>() -> Element<'a, Message> {
     container(Space::new())
         .width(DIVIDER_WIDTH)
         .height(Length::Fill)
-        .style(|_| appearance::panel(BORDER))
+        .style(|theme| appearance::panel(appearance::divider(theme)))
         .into()
 }
 
@@ -55,11 +54,12 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
         );
         let tile = button(container(text(initial).size(19)).center(46))
             .padding(0)
-            .style(move |theme, status| {
+            .style(move |theme: &iced::Theme, status| {
                 if selected {
+                    let accent = theme.extended_palette().primary.base;
                     button::Style {
-                        background: Some(ACCENT.into()),
-                        text_color: RAIL,
+                        background: Some(accent.color.into()),
+                        text_color: accent.text,
                         border: border::rounded(12),
                         ..button::Style::default()
                     }
@@ -75,7 +75,7 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
             tooltip(tile, text(&room.title).size(13), tooltip::Position::Right)
                 .delay(Duration::from_millis(350))
                 .gap(5)
-                .style(|_| appearance::rounded(SURFACE, 6.0)),
+                .style(|theme| appearance::card(theme, 6.0)),
         );
     }
     rooms = rooms.push(appearance::icon_button(
@@ -90,7 +90,7 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
             container(Space::new())
                 .width(46)
                 .height(1)
-                .style(|_| appearance::panel(BORDER)),
+                .style(|theme| appearance::panel(appearance::divider(theme))),
             scrollable(rooms).width(Length::Fill).height(Length::Fill),
         ]
         .align_x(Alignment::Center)
@@ -99,7 +99,7 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
     )
     .width(RAIL_WIDTH)
     .height(Length::Fill)
-    .style(|_| appearance::panel(RAIL))
+    .style(appearance::rail)
     .into()
 }
 
@@ -148,7 +148,7 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
                 ]
                 .padding(4),
             )
-            .style(|_| appearance::rounded(SURFACE, 9.0)),
+            .style(|theme| appearance::card(theme, 9.0)),
         );
     }
     main = main.push(
@@ -179,40 +179,12 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
             .height(Length::Fill)
             .width(Length::Fill),
     );
-    if state.menu == Some(Menu::Account) {
-        main = main.push(
-            container(
-                column![
-                    menu_item(
-                        copy.settings.profile,
-                        Some(Message::Settings(settings::Message::Open(
-                            settings::Screen::Profile
-                        )))
-                    ),
-                    menu_item(
-                        copy.settings.build.title,
-                        Some(Message::Settings(settings::Message::Open(
-                            settings::Screen::BuildInformation
-                        )))
-                    ),
-                    menu_item(
-                        copy.settings.licenses.title,
-                        Some(Message::Settings(settings::Message::Open(
-                            settings::Screen::Licenses
-                        )))
-                    ),
-                ]
-                .padding(4),
-            )
-            .style(|_| appearance::rounded(SURFACE, 9.0)),
-        );
-    }
     main = main.push(account(state));
     container(main)
         .width(SIDEBAR_WIDTH)
         .height(Length::Fill)
         .padding(iced::Padding::new(12.0).top(2))
-        .style(|_| appearance::panel(SIDEBAR))
+        .style(appearance::sidebar)
         .into()
 }
 
@@ -259,10 +231,11 @@ fn channels<Workspace: RoomWorkspace, Exporter>(
             (available && !state.sending && !active).then_some(Message::Channel(channel)),
         ));
     }
+    let accent = state.settings.theme().palette().primary;
     for (channel, label) in VoiceChannel::ALL.into_iter().zip(state.copy.voice.channels) {
         let active = state.voice.channel == Some(channel);
         channels = channels.push(channel_button(
-            appearance::icon(Icon::Headphones, 17.0, if active { ACCENT } else { MUTED }),
+            appearance::icon(Icon::Headphones, 17.0, if active { accent } else { MUTED }),
             label,
             active,
             (available && !state.voice_pending && !active)
@@ -331,7 +304,9 @@ fn account<Workspace: RoomWorkspace, Exporter>(
             Icon::Settings,
             MUTED,
             copy.settings_menu,
-            input.then_some(Message::ToggleMenu(Menu::Account)),
+            input.then_some(Message::Settings(settings::Message::Open(
+                settings::Screen::Profile
+            ))),
         ),
     ]
     .spacing(8);
@@ -341,7 +316,7 @@ fn account<Workspace: RoomWorkspace, Exporter>(
                 appearance::avatar(name, name, state.account_avatar.as_ref(), 32.0),
                 column![
                     text(name).size(15),
-                    text(copy.online).size(12).color(ONLINE)
+                    text(state.settings.profile_status()).size(12).color(ONLINE)
                 ]
                 .spacing(4),
             ]
@@ -354,7 +329,7 @@ fn account<Workspace: RoomWorkspace, Exporter>(
     .padding([9, 12])
     .width(Length::Fill)
     .clip(true)
-    .style(|_| appearance::rounded(SURFACE, 13.0))
+    .style(|theme| appearance::card(theme, 13.0))
     .into()
 }
 

@@ -1,4 +1,4 @@
-use crate::profile_avatar::ProfileAvatar;
+use campfire_infrastructure::profile_avatar::ProfileAvatar;
 use std::{
     collections::HashMap,
     fs::File,

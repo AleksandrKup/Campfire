@@ -4,7 +4,7 @@ use crate::{
         ChatMessage, MessageKey,
         revisions::{MessageChange, MessageOperation},
     },
-    history::{HistoryService, message_changes::SaveEvent},
+    history::{HistoryService, SaveEvent},
     networking::room::Command,
     profile_settings::Settings,
 };
@@ -150,7 +150,7 @@ impl Session {
             .map(|record| record.message)
             .find(|message| target_key.matches(message) && !message.is_deleted())
             .ok_or(ChatActionError::Unavailable)?;
-        let change = MessageChange::new(&current, &self.own_id, operation)
+        let change = crate::chat::revisions::new_message_change(&current, &self.own_id, operation)
             .map_err(|_| ChatActionError::InvalidChange)?;
         change
             .apply_to(&self.own_id, &mut current)
@@ -219,7 +219,7 @@ impl Session {
             match MessageChange::from_snapshot(&message) {
                 Ok(Some(change)) => self.message_changes.publications.push_back(change),
                 Ok(None) => output.send(RoomEvent::ChatAction(Err(ChatActionError::Persist))),
-                Err(error) => report_change_error(output, local, &error),
+                Err(error) => report_change_error(output, local, error),
             }
         }
         output.send(RoomEvent::Message(self.message_view(message)));

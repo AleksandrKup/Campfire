@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatDensity {
     #[default]
@@ -161,6 +161,11 @@ impl InterfaceScale {
         self.0
     }
 
+    /// UI zoom relative to the operating system's display scale.
+    pub fn factor(self) -> f32 {
+        f32::from(self.0) / 100.0
+    }
+
     pub fn normalize(&mut self) {
         self.0 = self.0.clamp(MIN_PERCENT, MAX_PERCENT);
     }
@@ -231,6 +236,14 @@ impl AccentChoice {
 pub struct Appearance {
     pub theme: ThemeChoice,
     pub accent: AccentChoice,
+}
+
+/// Appearance choices edited together in the interface settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InterfacePreferences {
+    pub appearance: Appearance,
+    pub scale: InterfaceScale,
+    pub chat_density: ChatDensity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

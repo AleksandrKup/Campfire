@@ -1,5 +1,5 @@
-use crate::profile_avatar::ProfileAvatar;
 use crate::profile_presence::ProfilePresence;
+use campfire_infrastructure::profile_avatar::ProfileAvatar;
 use iroh::EndpointAddr;
 use serde::{Deserialize, Serialize};
 

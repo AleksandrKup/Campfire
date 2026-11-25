@@ -135,6 +135,21 @@ impl Controller {
         let Some(session) = &mut self.room else {
             return;
         };
+        let sounds = self.settings.notification_sounds;
+        if sounds.participant_activity
+            && sounds.volume_percent > 0
+            && self.settings.profile_presence.mode.allows_ringtone()
+            && session.voice.state().channel.is_some()
+            && let Some(sound) = crate::notification_sounds::voice_activity_sound(
+                &session.members,
+                &members,
+                &session.own_id,
+            )
+        {
+            session
+                .voice
+                .participant_sound(sound, sounds.volume_percent);
+        }
         // Voice activity arrives in the same event. Only changes to room
         // routes or contact identities affect contact management.
         let routes_changed = !session
