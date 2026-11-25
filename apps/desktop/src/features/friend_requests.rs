@@ -1,5 +1,4 @@
 use crate::contacts::Friend;
-#[cfg(test)]
 use crate::{clock::timestamp, identifiers::random_id};
 use serde::{Deserialize, Serialize};
 
@@ -24,11 +23,10 @@ pub(crate) struct FriendRequest {
     pub(crate) established_token: Option<String>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct FriendRequests(pub(crate) Vec<FriendRequest>);
 
-#[cfg(test)]
 pub(crate) fn established_retry_token(
     friends: &[Friend],
     identity: iroh::EndpointId,
@@ -40,7 +38,6 @@ pub(crate) fn established_retry_token(
         .map(|friend| friend.token.clone())
 }
 
-#[cfg(test)]
 impl FriendRequests {
     pub(crate) fn mark_accepted(&mut self, id: &str, token: String) {
         if let Some(request) = self.0.iter_mut().find(|request| request.id == id) {

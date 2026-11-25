@@ -713,6 +713,7 @@ pub(super) async fn run_room_service(
                 Some(Command::OfferFiles { paths, clipboard_images, channel, text }) => {
                     if text.len() > MAX_CHAT_MESSAGE_BYTES {
                         let _ = events.send(Event::Status("Сообщение слишком длинное".into())).await;
+                        let _ = events.send(Event::FileOfferFinished { success: false }).await;
                         continue;
                     }
                     let root = files_root.clone();
@@ -732,6 +733,7 @@ pub(super) async fn run_room_service(
                             }
                             Err(error) => {
                                 let _ = events.send(Event::Status(format!("Файлы не отправлены: {error:#}"))).await;
+                                let _ = events.send(Event::FileOfferFinished { success: false }).await;
                             }
                         }
                     });
@@ -890,18 +892,17 @@ pub(super) async fn run_room_service(
                     }
                 }
                 Some(Command::VerifyFile(attachment)) => {
-                    verifications.retain(|_, worker| !worker.is_finished());
                     if verifications.contains_key(&attachment.id) { continue; }
                     let id = attachment.id.clone();
                     let root = files_root.clone();
-                    let events = events.clone();
+                    let internal = internal.clone();
                     let slots = verification_slots.clone();
                     let worker = tokio::spawn(async move {
                         let result = async {
                             let _permit = slots.acquire_owned().await?;
                             crate::networking::files::verify_download(&root, &attachment).await
                         }.await;
-                        let _ = events.send(Event::FileVerified { id: attachment.id,
+                        let _ = internal.send(InternalRoomEvent::VerifiedFile { id: attachment.id,
                             result: result.map_err(|error: anyhow::Error| format!("{error:#}")) }).await;
                     });
                     verifications.insert(id, worker);
@@ -936,13 +937,18 @@ pub(super) async fn run_room_service(
                     }
                 }
                 Some(Command::SetSharedPin { key, pinned }) => {
-                    match shared_pins.set(&secret_key, key, pinned) {
+                    let success = match shared_pins.set(&secret_key, key.clone(), pinned) {
                         Ok(decision) => {
                             for (_, _, sender) in peers.values() { super::pins::send(sender.clone(), vec![decision.clone()]); }
                             let _ = events.send(Event::SharedPins(shared_pins.all())).await;
+                            true
                         }
-                        Err(error) => { let _ = events.send(Event::Status(error.to_string())).await; }
-                    }
+                        Err(error) => {
+                            let _ = events.send(Event::Status(error.to_string())).await;
+                            false
+                        }
+                    };
+                    let _ = events.send(Event::SharedPinApplied { key, pinned, success }).await;
                 }
                 Some(Command::SetMemberAccess { member, revoked }) => {
                     let name = peers.get(&member.to_string()).map(|(member, _, _)| member.name.clone())
@@ -1328,6 +1334,11 @@ pub(super) async fn run_room_service(
                         }
                     }
                     let _ = events.send(Event::Message(message)).await;
+                    let _ = events.send(Event::FileOfferFinished { success: true }).await;
+                }
+                InternalRoomEvent::VerifiedFile { id, result } => {
+                    verifications.remove(&id);
+                    let _ = events.send(Event::FileVerified { id, result }).await;
                 }
                 InternalRoomEvent::VideoKeyframeRequested(id, _) => {
                     if viewers.contains_key(&id) {

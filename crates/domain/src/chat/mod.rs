@@ -3,6 +3,7 @@
 pub mod attachments;
 pub mod channels;
 pub mod direct_messages;
+pub mod reactions;
 pub mod retention;
 
 pub fn valid_id(id: &str) -> bool {

@@ -36,8 +36,9 @@ impl Controller {
         ));
     }
 
-    pub(super) fn contact_request(&self, request: Request) {
+    pub(super) fn contact_request(&mut self, request: Request) {
         match request {
+            Request::Manage(request) => self.manage_friend(request),
             Request::ReadHistory(contact) => {
                 let result = self
                     .send_contact_command(contact, |id| Ok(actor::Command::ReadDirectHistory(id)));
@@ -100,15 +101,23 @@ impl Controller {
             .map_err(Error::Queue)
     }
 
-    pub(super) fn forward_contact_event(&self, event: actor::Event) {
+    pub(super) fn forward_contact_event(&mut self, event: actor::Event) {
         let event = match event {
-            actor::Event::Online { id, online, .. } if self.settings.accepts_contact(&id) => {
+            actor::Event::Online {
+                id,
+                online,
+                presence,
+                advertised,
+            } if self.settings.accepts_contact(&id) => {
                 let Ok(contact) = id.parse::<EndpointId>() else {
                     return;
                 };
+                if let Some(profile) = advertised.filter(|profile| profile.address.id == contact) {
+                    self.refresh_friend_profile(profile);
+                }
                 Event::Online {
                     contact: *contact.as_bytes(),
-                    online,
+                    online: presence.visible_to_friends(online),
                 }
             }
             actor::Event::Direct(event) => {

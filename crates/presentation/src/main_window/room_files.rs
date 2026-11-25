@@ -1,0 +1,641 @@
+//! Iced state for confirming attachment sends and browsing room files.
+
+use campfire_application::{
+    chat::{
+        room_actions::MessageTarget,
+        room_files::{
+            Destination, FileAction, FileError, FileEvent, FileInfo, FileOperation, FilePage,
+            FileRequest, FileStatus, FileTarget, FileUpdate, MAX_ATTACHMENTS,
+        },
+    },
+    room::RoomMessage,
+    session::SessionId,
+};
+use iced::{
+    Alignment, Element, Length, Subscription,
+    keyboard::{Event, Key, key::Named},
+    widget::{button, column, row, scrollable, text, text_editor, text_input},
+};
+use std::{collections::HashMap, path::PathBuf};
+
+#[derive(Clone, Copy)]
+pub struct RoomFilesCopy {
+    pub attach: &'static str,
+    pub title: &'static str,
+    pub room_files: &'static str,
+    pub close: &'static str,
+    pub cancel: &'static str,
+    pub send: &'static str,
+    pub remove: &'static str,
+    pub caption: &'static str,
+    pub query: &'static str,
+    pub find: &'static str,
+    pub previous: &'static str,
+    pub next: &'static str,
+    pub no_files: &'static str,
+    pub loading: &'static str,
+    pub download: &'static str,
+    pub retry: &'static str,
+    pub reveal: &'static str,
+    pub verify: &'static str,
+    pub downloaded: &'static str,
+    pub verified: &'static str,
+    pub queued: &'static str,
+    pub saving: &'static str,
+    pub cancelled: &'static str,
+    pub error: fn(&FileError) -> String,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Message {
+    Pick,
+    Dropped(PathBuf),
+    Remove(usize),
+    Caption(text_editor::Action),
+    Send,
+    List,
+    Query(String),
+    Find,
+    Previous,
+    Next,
+    File(FileTarget, FileOperation),
+    Close,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    destination: Option<Destination>,
+    picker: Option<SessionId>,
+    sending: Option<SessionId>,
+    selection: Option<Selection>,
+    catalog: Option<Catalog>,
+    transfers: HashMap<String, TrackedFile>,
+    error: Option<FileError>,
+}
+
+#[derive(Default)]
+struct Selection {
+    paths: Vec<PathBuf>,
+    caption: text_editor::Content,
+}
+
+#[derive(Default)]
+struct Catalog {
+    query: String,
+    page: Option<FilePage>,
+    reading: Option<SessionId>,
+}
+
+struct TrackedFile {
+    target: FileTarget,
+    ticket: SessionId,
+    operation: FileOperation,
+    status: FileStatus,
+}
+
+impl State {
+    pub(super) fn set_destination(&mut self, destination: Option<Destination>) {
+        if self.destination == destination {
+            return;
+        }
+        if self.destination.as_ref().map(|room| room.session_id)
+            != destination.as_ref().map(|room| room.session_id)
+        {
+            self.transfers.clear();
+        }
+        self.destination = destination;
+        self.picker = None;
+        self.sending = None;
+        self.selection = None;
+        self.catalog = None;
+        self.error = None;
+    }
+
+    pub(super) fn dialog_open(&self) -> bool {
+        self.selection.is_some() || self.catalog.is_some()
+    }
+
+    pub(super) fn is_sending(&self) -> bool {
+        self.sending.is_some()
+    }
+
+    pub(super) fn error(&self) -> Option<&FileError> {
+        self.error.as_ref().filter(|_| !self.dialog_open())
+    }
+
+    pub(super) fn update(&mut self, message: Message) -> Option<FileRequest> {
+        let Some(destination) = self.destination.as_ref() else {
+            if matches!(message, Message::Dropped(_)) {
+                self.error = Some(FileError::DestinationChanged);
+            }
+            return None;
+        };
+        let ticket = SessionId::unique();
+        let action = match message {
+            Message::Pick
+                if self.picker.is_none() && !self.is_sending() && self.catalog.is_none() =>
+            {
+                self.picker = Some(ticket);
+                FileAction::Pick
+            }
+            Message::Dropped(path) if !self.is_sending() && self.catalog.is_none() => {
+                self.select(vec![path]);
+                return None;
+            }
+            Message::Remove(index) if !self.is_sending() => {
+                if let Some(selection) = &mut self.selection
+                    && index < selection.paths.len()
+                {
+                    selection.paths.remove(index);
+                    self.error = None;
+                }
+                return None;
+            }
+            Message::Caption(action) if !self.is_sending() => {
+                if let Some(selection) = &mut self.selection {
+                    selection.caption.perform(action);
+                    self.error = None;
+                }
+                return None;
+            }
+            Message::Send if !self.is_sending() && self.picker.is_none() => {
+                let selection = self
+                    .selection
+                    .as_ref()
+                    .filter(|files| !files.paths.is_empty())?;
+                self.sending = Some(ticket);
+                FileAction::Send {
+                    paths: selection.paths.clone(),
+                    caption: selection.caption.text(),
+                }
+            }
+            Message::List
+                if self.selection.is_none() && self.picker.is_none() && self.catalog.is_none() =>
+            {
+                self.catalog = Some(Catalog {
+                    reading: Some(ticket),
+                    ..Catalog::default()
+                });
+                FileAction::List {
+                    query: String::new(),
+                    page: 0,
+                }
+            }
+            Message::Query(query) => {
+                if let Some(catalog) = &mut self.catalog {
+                    catalog.query = query;
+                }
+                return None;
+            }
+            Message::Find | Message::Previous | Message::Next => {
+                let catalog = self
+                    .catalog
+                    .as_mut()
+                    .filter(|catalog| catalog.reading.is_none())?;
+                let page = match message {
+                    Message::Previous => catalog.page.as_ref()?.number.checked_sub(1)?,
+                    Message::Next => {
+                        let page = catalog.page.as_ref()?;
+                        (page.number + 1 < page.pages).then_some(page.number + 1)?
+                    }
+                    _ => 0,
+                };
+                catalog.reading = Some(ticket);
+                FileAction::List {
+                    query: catalog.query.clone(),
+                    page,
+                }
+            }
+            Message::File(target, operation) => {
+                if matches!(operation, FileOperation::Download | FileOperation::Verify) {
+                    self.transfers.insert(
+                        target.file_id.clone(),
+                        TrackedFile {
+                            target: target.clone(),
+                            ticket,
+                            operation,
+                            status: FileStatus::Queued,
+                        },
+                    );
+                }
+                FileAction::File { target, operation }
+            }
+            Message::Close if !self.is_sending() => {
+                self.selection = None;
+                self.catalog = None;
+                self.picker = None;
+                self.error = None;
+                return None;
+            }
+            _ => return None,
+        };
+        self.error = None;
+        Some(FileRequest {
+            destination: destination.clone(),
+            ticket,
+            action,
+        })
+    }
+
+    pub(super) fn reject(&mut self, ticket: SessionId, error: FileError) {
+        if self.picker == Some(ticket) {
+            self.picker = None;
+        }
+        if self.sending == Some(ticket) {
+            self.sending = None;
+        }
+        if let Some(catalog) = &mut self.catalog
+            && catalog.reading == Some(ticket)
+        {
+            catalog.reading = None;
+        }
+        if let Some(file) = self
+            .transfers
+            .values_mut()
+            .find(|file| file.ticket == ticket)
+        {
+            file.status = FileStatus::Failed {
+                operation: file.operation,
+                error,
+            };
+        }
+        self.error = Some(error);
+    }
+
+    pub(super) fn apply(&mut self, event: FileEvent) {
+        let Some(destination) = self.destination.as_ref() else {
+            return;
+        };
+        if destination.session_id != event.destination.session_id
+            || destination.room_id != event.destination.room_id
+        {
+            return;
+        }
+        let same_channel = destination.channel == event.destination.channel;
+        match event.update {
+            FileUpdate::Picked(result) if same_channel && self.picker == Some(event.ticket) => {
+                self.picker = None;
+                match result {
+                    Ok(paths) if !paths.is_empty() => self.select(paths),
+                    Ok(_) => {}
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            FileUpdate::Sent(result) if same_channel && self.sending == Some(event.ticket) => {
+                self.sending = None;
+                match result {
+                    Ok(()) => self.selection = None,
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            FileUpdate::Listed(result) if same_channel => {
+                if let Some(catalog) = &mut self.catalog
+                    && catalog.reading == Some(event.ticket)
+                {
+                    catalog.reading = None;
+                    match result {
+                        Ok(page) => catalog.page = Some(page),
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+            }
+            FileUpdate::File { target, status } => {
+                if let FileStatus::Failed { error, .. } = status {
+                    self.error = Some(error);
+                }
+                if let Some(file) = self.transfers.get_mut(&target.file_id)
+                    && file.target == target
+                    && (file.ticket == event.ticket
+                        || matches!(
+                            status,
+                            FileStatus::Failed {
+                                operation: FileOperation::Reveal,
+                                ..
+                            }
+                        ))
+                {
+                    file.status = status;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn select(&mut self, paths: Vec<PathBuf>) {
+        let mut combined = self
+            .selection
+            .as_ref()
+            .map_or_else(Vec::new, |selected| selected.paths.clone());
+        for path in paths {
+            if path.is_absolute() && !combined.contains(&path) {
+                combined.push(path);
+                if combined.len() > MAX_ATTACHMENTS {
+                    self.error = Some(FileError::TooManyFiles);
+                    return;
+                }
+            }
+        }
+        if combined.is_empty() {
+            self.error = Some(FileError::NoFiles);
+            return;
+        }
+        self.selection.get_or_insert_with(Selection::default).paths = combined;
+        self.error = None;
+    }
+
+    pub(super) fn view<'a>(
+        &'a self,
+        copy: RoomFilesCopy,
+        room_title: &str,
+        channel_label: &'static str,
+    ) -> Option<Element<'a, Message>> {
+        if let Some(selection) = &self.selection {
+            let editable = !self.is_sending();
+            let mut paths = column![].spacing(7);
+            for (index, path) in selection.paths.iter().enumerate() {
+                paths = paths.push(
+                    row![
+                        text(
+                            path.file_name()
+                                .unwrap_or(path.as_os_str())
+                                .to_string_lossy()
+                        )
+                        .width(Length::Fill),
+                        button(copy.remove)
+                            .on_press_maybe(editable.then_some(Message::Remove(index))),
+                    ]
+                    .spacing(7),
+                );
+            }
+            let caption = text_editor(&selection.caption)
+                .placeholder(copy.caption)
+                .height(90);
+            let caption = if editable {
+                caption.on_action(Message::Caption)
+            } else {
+                caption
+            };
+            let mut dialog = column![
+                text(copy.title).size(21),
+                text(format!("{room_title} / #{channel_label}")),
+                scrollable(paths).height(140),
+                caption,
+            ]
+            .spacing(10)
+            .width(520);
+            if let Some(error) = &self.error {
+                dialog = dialog.push(text((copy.error)(error)));
+            }
+            if !editable {
+                dialog = dialog.push(text(copy.queued));
+            }
+            return Some(
+                dialog
+                    .push(
+                        row![
+                            button(copy.attach).on_press_maybe(
+                                (editable && self.picker.is_none()).then_some(Message::Pick)
+                            ),
+                            button(copy.send).on_press_maybe(
+                                (editable && self.picker.is_none() && !selection.paths.is_empty())
+                                    .then_some(Message::Send)
+                            ),
+                            button(copy.cancel).on_press_maybe(editable.then_some(Message::Close)),
+                        ]
+                        .spacing(8),
+                    )
+                    .into(),
+            );
+        }
+        let catalog = self.catalog.as_ref()?;
+        let ready = catalog.reading.is_none();
+        let mut panel = column![
+            text(copy.room_files).size(21),
+            row![
+                text_input(copy.query, &catalog.query)
+                    .on_input(Message::Query)
+                    .on_submit_maybe(ready.then_some(Message::Find)),
+                button(copy.find).on_press_maybe(ready.then_some(Message::Find)),
+            ]
+            .spacing(8),
+        ]
+        .width(600)
+        .spacing(10);
+        if let Some(error) = &self.error {
+            panel = panel.push(text((copy.error)(error)));
+        }
+        if !ready {
+            panel = panel.push(text(copy.loading));
+        }
+        if let Some(page) = &catalog.page {
+            let mut entries = column![].spacing(10);
+            for entry in &page.entries {
+                entries = entries.push(
+                    column![
+                        text(&entry.author),
+                        self.file_rows(&entry.message, &entry.files, entry.own, copy, ready),
+                    ]
+                    .spacing(4),
+                );
+            }
+            if page.entries.is_empty() {
+                entries = entries.push(text(copy.no_files));
+            }
+            panel = panel.push(scrollable(entries).height(275)).push(
+                row![
+                    button(copy.previous)
+                        .on_press_maybe((ready && page.number > 0).then_some(Message::Previous)),
+                    text(format!("{} / {}", page.number + 1, page.pages)),
+                    button(copy.next).on_press_maybe(
+                        (ready && page.number + 1 < page.pages).then_some(Message::Next)
+                    ),
+                ]
+                .align_y(Alignment::Center)
+                .spacing(8),
+            );
+        }
+        Some(
+            panel
+                .push(button(copy.close).on_press(Message::Close))
+                .into(),
+        )
+    }
+
+    pub(super) fn attachments<'a>(
+        &'a self,
+        message: &'a RoomMessage,
+        copy: RoomFilesCopy,
+        enabled: bool,
+    ) -> Element<'a, Message> {
+        self.file_rows(
+            &MessageTarget::from(message),
+            &message.attachments,
+            message.own,
+            copy,
+            enabled,
+        )
+    }
+
+    fn file_rows<'a>(
+        &'a self,
+        message: &MessageTarget,
+        files: &'a [FileInfo],
+        own: bool,
+        copy: RoomFilesCopy,
+        enabled: bool,
+    ) -> Element<'a, Message> {
+        let mut rows = column![].spacing(5);
+        for file in files {
+            let target = FileTarget {
+                message: message.clone(),
+                file_id: file.id.clone(),
+            };
+            let tracked = self
+                .transfers
+                .get(&file.id)
+                .filter(|entry| entry.target == target);
+            let status = tracked.map(|entry| entry.status);
+            let mut file_row = row![text(&file.name).width(Length::Fill), text(size(file.size))]
+                .align_y(Alignment::Center)
+                .spacing(6);
+            let local = own
+                || matches!(
+                    status,
+                    Some(
+                        FileStatus::Downloaded
+                            | FileStatus::Verified
+                            | FileStatus::Failed {
+                                operation: FileOperation::Verify,
+                                ..
+                            }
+                    )
+                );
+            let active = matches!(
+                status,
+                Some(FileStatus::Queued | FileStatus::Downloading { .. } | FileStatus::Saving)
+            );
+            if let Some(status) = status {
+                let label = match status {
+                    FileStatus::Queued => Some(copy.queued.into()),
+                    FileStatus::Downloading { received, total } => {
+                        Some(format!("{} / {}", size(received), size(total)))
+                    }
+                    FileStatus::Saving => Some(copy.saving.into()),
+                    FileStatus::Downloaded => Some(copy.downloaded.into()),
+                    FileStatus::Verified => Some(copy.verified.into()),
+                    FileStatus::Cancelled => Some(copy.cancelled.into()),
+                    _ => None,
+                };
+                if let Some(label) = label {
+                    file_row = file_row.push(text(label));
+                }
+            }
+            if active {
+                if tracked.is_some_and(|entry| entry.operation == FileOperation::Download)
+                    && status != Some(FileStatus::Saving)
+                {
+                    file_row = file_row.push(button(copy.cancel).on_press_maybe(
+                        enabled.then_some(Message::File(target, FileOperation::Cancel)),
+                    ));
+                }
+            } else if local {
+                if !own {
+                    file_row = file_row.push(button(copy.verify).on_press_maybe(
+                        enabled.then_some(Message::File(target.clone(), FileOperation::Verify)),
+                    ));
+                }
+                file_row = file_row.push(button(copy.reveal).on_press_maybe(
+                    enabled.then_some(Message::File(target, FileOperation::Reveal)),
+                ));
+            } else {
+                let label = if matches!(
+                    status,
+                    Some(FileStatus::Cancelled | FileStatus::Failed { .. })
+                ) {
+                    copy.retry
+                } else {
+                    copy.download
+                };
+                file_row = file_row.push(button(label).on_press_maybe(
+                    enabled.then_some(Message::File(target, FileOperation::Download)),
+                ));
+            }
+            rows = rows.push(file_row);
+        }
+        rows.into()
+    }
+}
+
+fn size(bytes: u64) -> String {
+    const UNITS: [(u64, &str); 3] = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
+    UNITS.iter().find(|(unit, _)| bytes >= *unit).map_or_else(
+        || format!("{bytes} B"),
+        |(unit, label)| format!("{:.1} {label}", bytes as f64 / *unit as f64),
+    )
+}
+
+pub(super) fn shortcuts() -> Subscription<Message> {
+    iced::event::listen_with(|event, _, _| match event {
+        iced::Event::Keyboard(Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            repeat: false,
+            ..
+        }) => Some(Message::Close),
+        _ => None,
+    })
+}
+
+pub(super) fn dropped_files() -> Subscription<Message> {
+    iced::event::listen_with(|event, _, _| match event {
+        iced::Event::Window(iced::window::Event::FileDropped(path)) => Some(Message::Dropped(path)),
+        _ => None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use campfire_application::room::TextChannel;
+
+    fn destination(channel: TextChannel) -> Destination {
+        Destination {
+            room_id: "room".into(),
+            session_id: SessionId::unique(),
+            channel,
+        }
+    }
+
+    #[test]
+    fn picker_result_cannot_reopen_after_leaving_and_returning_to_a_channel() {
+        let mut state = State::default();
+        let original = destination(TextChannel::General);
+        state.set_destination(Some(original.clone()));
+        let request = state.update(Message::Pick).unwrap();
+        state.set_destination(Some(Destination {
+            channel: TextChannel::Games,
+            ..original.clone()
+        }));
+        state.set_destination(Some(original));
+        state.apply(FileEvent {
+            destination: request.destination,
+            ticket: request.ticket,
+            update: FileUpdate::Picked(Ok(vec![std::env::temp_dir().join("chosen-file")])),
+        });
+        assert!(!state.dialog_open());
+    }
+
+    #[test]
+    fn full_room_queue_keeps_selected_files_available_for_retry() {
+        let mut state = State::default();
+        state.set_destination(Some(destination(TextChannel::General)));
+        let path = std::env::temp_dir().join("dropped-file");
+        assert!(state.update(Message::Dropped(path.clone())).is_none());
+        let initial = state.update(Message::Send).unwrap();
+        state.reject(
+            initial.ticket,
+            FileError::Queue(campfire_application::session::QueueUnavailable::Full),
+        );
+        let retry = state.update(Message::Send).unwrap();
+        assert!(matches!(retry.action, FileAction::Send { paths, .. } if paths == [path]));
+    }
+}

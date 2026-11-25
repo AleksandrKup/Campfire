@@ -3,7 +3,7 @@
 use crate::{room::RoomMessage, session::QueueUnavailable};
 
 /// A message is identified by its authenticated author and its message ID.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MessageTarget {
     pub author_id: String,
     pub message_id: String,
@@ -24,16 +24,29 @@ impl From<&RoomMessage> for MessageTarget {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ChatAction {
-    Edit { target: MessageTarget, text: String },
-    Delete(MessageTarget),
-    SetPersonalPin { target: MessageTarget, pinned: bool },
-    LoadPersonalPins,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinScope {
+    Personal,
+    Shared,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PersonalPin {
+pub enum ChatAction {
+    Edit {
+        target: MessageTarget,
+        text: String,
+    },
+    Delete(MessageTarget),
+    SetPin {
+        scope: PinScope,
+        target: MessageTarget,
+        pinned: bool,
+    },
+    LoadPins(PinScope),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinPreview {
     pub target: MessageTarget,
     pub message: Option<RoomMessage>,
 }
@@ -41,8 +54,15 @@ pub struct PersonalPin {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatActionResult {
     Changed,
-    PinChanged { target: MessageTarget, pinned: bool },
-    Pins(Vec<PersonalPin>),
+    PinChanged {
+        scope: PinScope,
+        target: MessageTarget,
+        pinned: bool,
+    },
+    Pins {
+        scope: PinScope,
+        pins: Vec<PinPreview>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,5 +71,6 @@ pub enum ChatActionError {
     NotConnected,
     Unavailable,
     InvalidChange,
+    PinPermission,
     Persist,
 }

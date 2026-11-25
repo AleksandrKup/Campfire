@@ -1,4 +1,4 @@
-use super::{Controller, Output, Session, message_view};
+use super::{Controller, Output, Session};
 use crate::{
     chat::{
         ChatMessage, MessageKey,
@@ -10,7 +10,7 @@ use crate::{
 };
 use campfire_application::{
     chat::room_actions::{
-        ChatAction, ChatActionError, ChatActionResult, MessageTarget, PersonalPin,
+        ChatAction, ChatActionError, ChatActionResult, MessageTarget, PinPreview, PinScope,
     },
     history::MessageChangeJob,
     room::RoomEvent,
@@ -71,10 +71,25 @@ impl Controller {
                 session.prepare_change(&self.history, &target, MessageOperation::Delete)?;
                 Ok(None)
             }
-            ChatAction::SetPersonalPin { target, pinned } => {
+            ChatAction::SetPin {
+                scope,
+                target,
+                pinned,
+            } => {
+                if scope == PinScope::Shared && !room.can_manage_shared_pins {
+                    return Err(ChatActionError::PinPermission);
+                }
                 let key = key(&target);
                 if pinned && !session.index.row(&key).is_some_and(|row| !row.deleted) {
                     return Err(ChatActionError::Unavailable);
+                }
+                if scope == PinScope::Shared {
+                    session
+                        .connection
+                        .commands()
+                        .try_send(Command::SetSharedPin { key, pinned })
+                        .map_err(ChatActionError::Queue)?;
+                    return Ok(None);
                 }
                 set_personal_pin(
                     &self.paths.settings,
@@ -83,11 +98,25 @@ impl Controller {
                     key,
                     pinned,
                 )?;
-                Ok(Some(ChatActionResult::PinChanged { target, pinned }))
+                Ok(Some(ChatActionResult::PinChanged {
+                    scope,
+                    target,
+                    pinned,
+                }))
             }
-            ChatAction::LoadPersonalPins => session
-                .load_personal_pins(&self.history, &self.settings, &room.id)
-                .map(|pins| Some(ChatActionResult::Pins(pins))),
+            ChatAction::LoadPins(scope) => {
+                let keys = match scope {
+                    PinScope::Personal => self
+                        .settings
+                        .pinned_messages
+                        .in_room(&room.id)
+                        .map(|pin| &pin.key)
+                        .collect(),
+                    PinScope::Shared => session.shared_pins.iter().collect(),
+                };
+                let pins = session.load_pins(&self.history, &room.id, keys)?;
+                Ok(Some(ChatActionResult::Pins { scope, pins }))
+            }
         }
     }
 }
@@ -193,7 +222,7 @@ impl Session {
                 Err(error) => report_change_error(output, local, &error),
             }
         }
-        output.send(RoomEvent::Message(message_view(message, &self.own_id)));
+        output.send(RoomEvent::Message(self.message_view(message)));
     }
 
     fn publish_changes(&mut self, output: &Output<RoomEvent>) {
@@ -214,17 +243,12 @@ impl Session {
         }
     }
 
-    fn load_personal_pins(
+    fn load_pins(
         &self,
         history: &HistoryService,
-        settings: &Settings,
         room_id: &str,
-    ) -> Result<Vec<PersonalPin>, ChatActionError> {
-        let keys: Vec<_> = settings
-            .pinned_messages
-            .in_room(room_id)
-            .map(|pin| &pin.key)
-            .collect();
+        keys: Vec<&MessageKey>,
+    ) -> Result<Vec<PinPreview>, ChatActionError> {
         let rows: Vec<_> = keys
             .iter()
             .filter_map(|key| self.index.row(key))
@@ -242,23 +266,22 @@ impl Session {
             .into_iter()
             .map(|record| record.message)
             .filter(|message| !message.is_deleted())
-            .map(|message| {
-                (
-                    MessageKey::from(&message),
-                    message_view(message, &self.own_id),
-                )
-            })
+            .map(|message| (MessageKey::from(&message), self.message_view(message)))
             .collect();
         Ok(keys
             .into_iter()
-            .map(|key| PersonalPin {
-                target: MessageTarget {
-                    author_id: key.author().into(),
-                    message_id: key.id().into(),
-                },
+            .map(|key| PinPreview {
+                target: target(key),
                 message: messages.remove(key),
             })
             .collect())
+    }
+}
+
+pub(super) fn target(key: &MessageKey) -> MessageTarget {
+    MessageTarget {
+        author_id: key.author().into(),
+        message_id: key.id().into(),
     }
 }
 

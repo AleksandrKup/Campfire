@@ -1,7 +1,9 @@
 //! Friend list and private text conversations in the main window.
 
+pub(super) use campfire_application::contacts::ManagementRequest;
 use campfire_application::contacts::{
-    ContactId, Delivery, Entry, Error, Event, Friend, MAX_TEXT_BYTES, Request, Workspace,
+    ContactId, Delivery, Direction, Entry, Error, Event, Friend, FriendRequest, MAX_TEXT_BYTES,
+    Request, Workspace,
 };
 use iced::{
     Element, Length, Subscription, Task,
@@ -35,6 +37,31 @@ pub struct ContactsCopy {
     pub send_failed: &'static str,
     pub older: &'static str,
     pub newer: &'static str,
+    pub add_friend: &'static str,
+    pub friend_request: &'static str,
+    pub incoming: &'static str,
+    pub outgoing: &'static str,
+    pub accept: &'static str,
+    pub decline: &'static str,
+    pub cancel_request: &'static str,
+    pub remove_friend: &'static str,
+    pub block: &'static str,
+    pub unblock: &'static str,
+    pub cancel: &'static str,
+    pub remove_title: &'static str,
+    pub block_title: &'static str,
+    pub remove_hint: &'static str,
+    pub block_hint: &'static str,
+    pub preservation_hint: &'static str,
+    pub room_member_key: &'static str,
+    pub contact_key: &'static str,
+    pub saved_room: &'static str,
+    pub waiting_for_room: &'static str,
+    pub open_room: &'static str,
+    pub management_saved: &'static str,
+    pub blocked_contacts: fn(usize) -> String,
+    pub requests: fn(usize) -> String,
+    pub management_error: fn(Error) -> &'static str,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +75,11 @@ pub(super) enum Message {
     Retry(usize),
     Older,
     Newer,
+    Manage(ManagementRequest),
+    ConfirmRemoval { contact: ContactId, block: bool },
+    ApplyRemoval,
+    CancelRemoval,
+    OpenRoom(String),
 }
 
 #[derive(Default)]
@@ -58,6 +90,17 @@ pub(super) struct Panel {
     unread: HashSet<ContactId>,
     conversation: Option<Conversation>,
     error: Option<Error>,
+    requests: Vec<FriendRequest>,
+    blocked: Vec<Friend>,
+    managing: bool,
+    management_result: Option<Result<(), Error>>,
+    removal: Option<Removal>,
+}
+
+#[derive(Clone, Copy)]
+struct Removal {
+    contact: ContactId,
+    block: bool,
 }
 
 struct Conversation {
@@ -136,6 +179,13 @@ impl Panel {
         self.open
     }
 
+    pub(super) fn incoming_request_count(&self) -> usize {
+        self.requests
+            .iter()
+            .filter(|request| request.direction == Direction::Incoming)
+            .count()
+    }
+
     pub(super) fn update(
         &mut self,
         workspace: &mut impl Workspace,
@@ -148,10 +198,44 @@ impl Panel {
                     self.unread.remove(&conversation.contact);
                 }
             }
-            Message::Close => self.open = false,
+            Message::Close => {
+                if self.removal.take().is_none() {
+                    self.open = false;
+                }
+            }
+            Message::Manage(request @ ManagementRequest::Add { .. }) if !self.open => {
+                self.open = true;
+                self.manage(workspace, request);
+            }
             _ if !self.open => {}
+            Message::Manage(request) => self.manage(workspace, request),
+            Message::ConfirmRemoval { contact, block }
+                if !self.managing
+                    && self
+                        .conversation
+                        .as_ref()
+                        .is_some_and(|current| current.contact == contact) =>
+            {
+                self.removal = Some(Removal { contact, block });
+                self.management_result = None;
+            }
+            Message::ApplyRemoval => {
+                if let Some(removal) = self.removal.take() {
+                    self.manage(
+                        workspace,
+                        if removal.block {
+                            ManagementRequest::Block(removal.contact)
+                        } else {
+                            ManagementRequest::Remove(removal.contact)
+                        },
+                    );
+                }
+            }
+            Message::CancelRemoval => self.removal = None,
+            Message::OpenRoom(_) => {}
             Message::Select(contact) | Message::Reload(contact) => {
-                let can_open = self.friends.iter().any(|friend| friend.id == contact)
+                let can_open = self.removal.is_none()
+                    && self.friends.iter().any(|friend| friend.id == contact)
                     && self.conversation.as_ref().is_none_or(|current| {
                         !current.busy() && (current.contact != contact || current.read_failed)
                     });
@@ -228,7 +312,33 @@ impl Panel {
 
     pub(super) fn apply(&mut self, event: Event) {
         match event {
-            Event::Friends(friends) => self.friends = friends,
+            Event::Friends(friends) => {
+                let has_friend = |contact| friends.iter().any(|friend| friend.id == contact);
+                self.online.retain(|contact| has_friend(*contact));
+                self.unread.retain(|contact| has_friend(*contact));
+                if self
+                    .conversation
+                    .as_ref()
+                    .is_some_and(|current| !has_friend(current.contact))
+                {
+                    self.conversation = None;
+                }
+                if self
+                    .removal
+                    .is_some_and(|removal| !has_friend(removal.contact))
+                {
+                    self.removal = None;
+                }
+                self.friends = friends;
+            }
+            Event::Management { requests, blocked } => {
+                self.requests = requests;
+                self.blocked = blocked;
+            }
+            Event::Managed(result) => {
+                self.managing = false;
+                self.management_result = Some(result);
+            }
             Event::Online { contact, online } => {
                 if online {
                     self.online.insert(contact);
@@ -294,11 +404,23 @@ impl Panel {
         }
     }
 
+    fn manage(&mut self, workspace: &mut impl Workspace, request: ManagementRequest) {
+        if self.managing {
+            return;
+        }
+        self.management_result = None;
+        match workspace.try_contact_request(Request::Manage(request)) {
+            Ok(()) => self.managing = true,
+            Err(error) => self.management_result = Some(Err(Error::Queue(error))),
+        }
+    }
+
     pub(super) fn view(&self, copy: ContactsCopy) -> Element<'_, Message> {
-        let enabled = self
-            .conversation
-            .as_ref()
-            .is_none_or(|conversation| !conversation.busy());
+        let enabled = self.removal.is_none()
+            && self
+                .conversation
+                .as_ref()
+                .is_none_or(|conversation| !conversation.busy());
         let mut friends = column![].spacing(6);
         if self.friends.is_empty() {
             friends = friends.push(text(copy.no_friends));
@@ -327,6 +449,23 @@ impl Panel {
                 .width(Length::Fill),
             );
         }
+        friends = friends.push(self.requests_view(copy));
+        if !self.blocked.is_empty() {
+            friends = friends.push(text((copy.blocked_contacts)(self.blocked.len())).size(17));
+            for friend in &self.blocked {
+                friends = friends.push(
+                    row![
+                        text(&friend.name),
+                        button(copy.unblock).on_press_maybe(
+                            (!self.managing && self.removal.is_none())
+                                .then_some(Message::Manage(ManagementRequest::Unblock(friend.id)))
+                        ),
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center),
+                );
+            }
+        }
 
         let header = row![
             text(copy.friends).size(24),
@@ -337,7 +476,7 @@ impl Panel {
         let mut page = column![
             header,
             row![
-                scrollable(friends).width(236).height(Length::Fill),
+                scrollable(friends).width(300).height(Length::Fill),
                 container(self.conversation_view(copy))
                     .width(Length::Fill)
                     .height(Length::Fill),
@@ -353,6 +492,13 @@ impl Panel {
                 Error::Queue(_) => copy.queue_unavailable,
                 Error::ReadHistory => copy.history_failed,
                 Error::ContactUnavailable | Error::InvalidMessage | Error::Send => copy.send_failed,
+                error => (copy.management_error)(error),
+            }));
+        }
+        if let Some(result) = &self.management_result {
+            page = page.push(text(match result {
+                Ok(()) => copy.management_saved,
+                Err(error) => (copy.management_error)(*error),
             }));
         }
         container(page)
@@ -360,6 +506,60 @@ impl Panel {
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
+    }
+
+    fn requests_view(&self, copy: ContactsCopy) -> Element<'_, Message> {
+        let mut requests = column![].spacing(12);
+        if !self.requests.is_empty() {
+            requests = requests.push(text((copy.requests)(self.requests.len())).size(17));
+        }
+        let enabled = !self.managing && self.removal.is_none();
+        for request in &self.requests {
+            let mut entry = column![
+                text(match request.direction {
+                    Direction::Incoming => copy.incoming,
+                    Direction::Outgoing => copy.outgoing,
+                })
+                .size(13),
+                text(&request.name),
+                text(request.room_name.as_deref().unwrap_or(copy.saved_room)).size(13),
+            ]
+            .spacing(4);
+            if request.direction == Direction::Incoming {
+                entry = entry
+                    .push(text(copy.room_member_key).size(13))
+                    .push(text(&request.room_member_key).size(13))
+                    .push(text(copy.contact_key).size(13))
+                    .push(text(&request.contact_key).size(13))
+                    .push(
+                        row![
+                            button(copy.accept).on_press_maybe(
+                                (enabled && request.peer_available).then(|| Message::Manage(
+                                    ManagementRequest::Accept(request.id.clone())
+                                ))
+                            ),
+                            button(copy.decline).on_press_maybe(enabled.then(|| Message::Manage(
+                                ManagementRequest::Decline(request.id.clone())
+                            ))),
+                        ]
+                        .spacing(6),
+                    );
+            } else {
+                entry = entry.push(button(copy.cancel_request).on_press_maybe(
+                    enabled.then(|| Message::Manage(ManagementRequest::Cancel(request.id.clone()))),
+                ));
+            }
+            if !request.peer_available {
+                entry = entry.push(text(copy.waiting_for_room).size(13));
+                if request.room_name.is_some() && !request.in_original_room {
+                    entry = entry.push(button(copy.open_room).on_press_maybe(
+                        enabled.then(|| Message::OpenRoom(request.room_id.clone())),
+                    ));
+                }
+            }
+            requests = requests.push(container(entry).padding(10).style(container::bordered_box));
+        }
+        requests.into()
     }
 
     fn conversation_view(&self, copy: ContactsCopy) -> Element<'_, Message> {
@@ -373,7 +573,54 @@ impl Panel {
             .iter()
             .find(|friend| friend.id == conversation.contact)
             .map_or(copy.direct_messages, |friend| friend.name.as_str());
-        let mut page = column![text(name).size(22)].spacing(10);
+        let mut page = column![
+            row![
+                text(name).size(22),
+                space::horizontal(),
+                button(copy.remove_friend).on_press_maybe((!self.managing).then_some(
+                    Message::ConfirmRemoval {
+                        contact: conversation.contact,
+                        block: false,
+                    }
+                )),
+                button(copy.block).on_press_maybe((!self.managing).then_some(
+                    Message::ConfirmRemoval {
+                        contact: conversation.contact,
+                        block: true,
+                    }
+                )),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center)
+        ]
+        .spacing(10);
+        if let Some(removal) = self.removal {
+            let (title, hint, action) = if removal.block {
+                (copy.block_title, copy.block_hint, copy.block)
+            } else {
+                (copy.remove_title, copy.remove_hint, copy.remove_friend)
+            };
+            return page
+                .push(
+                    container(
+                        column![
+                            text(title).size(20),
+                            text(name),
+                            text(hint),
+                            text(copy.preservation_hint),
+                            row![
+                                button(action).on_press(Message::ApplyRemoval),
+                                button(copy.cancel).on_press(Message::CancelRemoval)
+                            ]
+                            .spacing(6),
+                        ]
+                        .spacing(10),
+                    )
+                    .padding(14)
+                    .style(container::bordered_box),
+                )
+                .into();
+        }
         if conversation.read_failed {
             page = page.push(button(copy.retry).on_press(Message::Reload(conversation.contact)));
         }

@@ -190,6 +190,11 @@ pub enum Command {
 pub enum Event {
     AdmissionDelegations(Vec<AdmissionDelegation>),
     SharedPins(Vec<SharedPin>),
+    SharedPinApplied {
+        key: crate::chat::MessageKey,
+        pinned: bool,
+        success: bool,
+    },
     MemberAccess(Vec<AccessDecision>),
     AccessRevoked,
     Reaction {
@@ -220,6 +225,9 @@ pub enum Event {
         change: crate::chat::revisions::MessageChange,
     },
     Status(String),
+    FileOfferFinished {
+        success: bool,
+    },
     FileSaved {
         id: String,
         path: PathBuf,
@@ -380,6 +388,10 @@ enum InternalRoomEvent {
         image_previews: crate::chat::image_previews::ImagePreviews,
         channel: crate::chat::channels::TextChannel,
         text: String,
+    },
+    VerifiedFile {
+        id: String,
+        result: Result<(), String>,
     },
 }
 pub(super) fn uses_router_mapping(mode: crate::networking::mode::EndpointMode) -> bool {

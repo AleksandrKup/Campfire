@@ -2,15 +2,17 @@
 
 use campfire_application::{
     chat::room_actions::{
-        ChatAction, ChatActionError, ChatActionResult, MessageTarget, PersonalPin,
+        ChatAction, ChatActionError, ChatActionResult, MessageTarget, PinPreview, PinScope,
     },
-    room::RoomMessage,
+    room::{RoomMessage, RoomWorkspace},
+    session::QueueUnavailable,
 };
 use iced::{
     Element, Length, Subscription,
     keyboard::{Event, Key, key::Named},
     widget::{button, column, row, scrollable, text, text_editor},
 };
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy)]
 pub struct ChatActionsCopy {
@@ -25,6 +27,12 @@ pub struct ChatActionsCopy {
     pub cancel: &'static str,
     pub close: &'static str,
     pub no_pins: &'static str,
+    pub shared: &'static str,
+    pub mine: &'static str,
+    pub pin_for_room: &'static str,
+    pub unpin_for_room: &'static str,
+    pub no_shared_pins: &'static str,
+    pub shared_hint: &'static str,
     pub error: fn(&ChatActionError) -> String,
 }
 
@@ -41,10 +49,11 @@ pub(super) enum Message {
     Delete(MessageTarget),
     EditText(text_editor::Action),
     Pin {
+        scope: PinScope,
         target: MessageTarget,
         pinned: bool,
     },
-    LoadPins,
+    LoadPins(PinScope),
     Submit,
     Cancel,
     ClearReply,
@@ -56,7 +65,7 @@ enum Dialog {
         content: text_editor::Content,
     },
     Delete(MessageTarget),
-    Pins(Vec<PersonalPin>),
+    Pins(PinScope, Vec<PinPreview>),
 }
 
 #[derive(Default)]
@@ -65,9 +74,62 @@ pub(super) struct State {
     dialog: Option<Dialog>,
     pending: bool,
     error: Option<ChatActionError>,
+    can_manage_shared_pins: bool,
+    shared_pins: HashMap<String, HashSet<String>>,
+    refresh_shared: bool,
 }
 
 impl State {
+    pub(super) fn new(can_manage_shared_pins: bool) -> Self {
+        Self {
+            can_manage_shared_pins,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn shared_pins_changed(&mut self, pins: Vec<MessageTarget>) {
+        let mut by_author = HashMap::<String, HashSet<String>>::new();
+        for target in pins {
+            by_author
+                .entry(target.author_id)
+                .or_default()
+                .insert(target.message_id);
+        }
+        if self.shared_pins == by_author {
+            return;
+        }
+        self.shared_pins = by_author;
+        if let Some(Dialog::Pins(PinScope::Shared, current)) = &mut self.dialog {
+            current.retain(|pin| {
+                self.shared_pins
+                    .get(&pin.target.author_id)
+                    .is_some_and(|messages| messages.contains(&pin.target.message_id))
+            });
+            self.refresh_shared = true;
+        }
+    }
+
+    pub(super) fn refresh_shared_pins(&mut self, workspace: &mut impl RoomWorkspace) {
+        if !self.refresh_shared || self.pending {
+            return;
+        }
+        if !matches!(self.dialog, Some(Dialog::Pins(PinScope::Shared, _))) {
+            self.refresh_shared = false;
+            return;
+        }
+        match workspace.chat_action(ChatAction::LoadPins(PinScope::Shared)) {
+            Ok(()) => {
+                self.pending = true;
+                self.refresh_shared = false;
+            }
+            Err(ChatActionError::Queue(QueueUnavailable::Full)) => {}
+            Err(error) => {
+                self.error = Some(error);
+                self.refresh_shared = false;
+            }
+        }
+    }
+
     pub(super) fn update(&mut self, message: Message) -> Option<ChatAction> {
         if self.pending {
             return None;
@@ -103,15 +165,23 @@ impl State {
                 self.dialog = None;
                 return None;
             }
-            Message::Pin { target, pinned } => ChatAction::SetPersonalPin { target, pinned },
-            Message::LoadPins => ChatAction::LoadPersonalPins,
+            Message::Pin {
+                scope,
+                target,
+                pinned,
+            } => ChatAction::SetPin {
+                scope,
+                target,
+                pinned,
+            },
+            Message::LoadPins(scope) => ChatAction::LoadPins(scope),
             Message::Submit => match self.dialog.as_ref()? {
                 Dialog::Edit { target, content } => ChatAction::Edit {
                     target: target.clone(),
                     text: content.text(),
                 },
                 Dialog::Delete(target) => ChatAction::Delete(target.clone()),
-                Dialog::Pins(_) => return None,
+                Dialog::Pins(_, _) => return None,
             },
         };
         self.pending = true;
@@ -125,12 +195,17 @@ impl State {
         self.pending = false;
         match result {
             Ok(ChatActionResult::Changed) => self.dialog = None,
-            Ok(ChatActionResult::Pins(pins)) => self.dialog = Some(Dialog::Pins(pins)),
+            Ok(ChatActionResult::Pins { scope, pins }) => {
+                self.dialog = Some(Dialog::Pins(scope, pins))
+            }
             Ok(ChatActionResult::PinChanged {
+                scope,
                 target,
                 pinned: false,
             }) => {
-                if let Some(Dialog::Pins(pins)) = &mut self.dialog {
+                if let Some(Dialog::Pins(active_scope, pins)) = &mut self.dialog
+                    && *active_scope == scope
+                {
                     pins.retain(|pin| pin.target != target);
                 }
             }
@@ -168,7 +243,7 @@ impl State {
         {
             self.clear_reply();
         }
-        if let Some(Dialog::Pins(pins)) = &mut self.dialog
+        if let Some(Dialog::Pins(_, pins)) = &mut self.dialog
             && let Some(pin) = pins.iter_mut().find(|pin| pin.target.matches(message))
         {
             pin.message = (!message.deleted).then(|| message.clone());
@@ -233,33 +308,67 @@ impl State {
                 .spacing(8),
             ]
             .spacing(12),
-            Dialog::Pins(pins) => {
+            Dialog::Pins(scope, pins) => {
+                let shared = *scope == PinScope::Shared;
                 let mut entries = column![].spacing(8);
                 if pins.is_empty() {
-                    entries = entries.push(text(copy.no_pins));
+                    entries = entries.push(text(if shared {
+                        copy.no_shared_pins
+                    } else {
+                        copy.no_pins
+                    }));
                 }
                 for pin in pins {
-                    let preview = pin.message.as_ref().map_or_else(
-                        || text((copy.error)(&ChatActionError::Unavailable)),
-                        |message| text(&message.text),
-                    );
-                    let unpin = button(copy.unpin);
-                    let unpin = if can_act {
-                        unpin.on_press_with(move || Message::Pin {
-                            target: pin.target.clone(),
-                            pinned: false,
-                        })
+                    let preview = if let Some(message) = &pin.message {
+                        let mut details = column![text(&message.author).size(14)].spacing(4);
+                        if !message.text.is_empty() {
+                            details = details.push(text(&message.text));
+                        }
+                        for file in &message.attachments {
+                            details = details.push(text(&file.name));
+                        }
+                        details
                     } else {
-                        unpin
+                        column![text((copy.error)(&ChatActionError::Unavailable))]
                     };
-                    entries = entries.push(row![preview.width(Length::Fill), unpin].spacing(8));
+                    let mut entry = row![preview.width(Length::Fill)].spacing(8);
+                    if !shared || self.can_manage_shared_pins {
+                        let unpin = button(if shared {
+                            copy.unpin_for_room
+                        } else {
+                            copy.unpin
+                        });
+                        entry = entry.push(if can_act {
+                            unpin.on_press_with(move || Message::Pin {
+                                scope: *scope,
+                                target: pin.target.clone(),
+                                pinned: false,
+                            })
+                        } else {
+                            unpin
+                        });
+                    }
+                    entries = entries.push(entry);
                 }
-                column![
+                let mut content = column![
                     text(copy.pinned).size(24),
-                    scrollable(entries).height(240),
-                    button(copy.close).on_press_maybe(cancel),
+                    row![
+                        button(copy.shared).on_press_maybe(
+                            (can_act && !shared).then_some(Message::LoadPins(PinScope::Shared))
+                        ),
+                        button(copy.mine).on_press_maybe(
+                            (can_act && shared).then_some(Message::LoadPins(PinScope::Personal))
+                        ),
+                    ]
+                    .spacing(8),
                 ]
-                .spacing(12)
+                .spacing(12);
+                if shared {
+                    content = content.push(text(copy.shared_hint));
+                }
+                content
+                    .push(scrollable(entries).height(240))
+                    .push(button(copy.close).on_press_maybe(cancel))
             }
         };
         if let Some(error) = &self.error {
@@ -269,11 +378,12 @@ impl State {
     }
 }
 
-pub(super) fn message_controls(
-    message: &RoomMessage,
+pub(super) fn message_controls<'a>(
+    message: &'a RoomMessage,
+    state: &State,
     copy: ChatActionsCopy,
     enabled: bool,
-) -> Element<'_, Message> {
+) -> Element<'a, Message> {
     let mut actions = row![].spacing(4);
     if !message.deleted {
         let reply = button(copy.reply).style(button::text);
@@ -288,12 +398,34 @@ pub(super) fn message_controls(
         });
         actions = actions.push(if enabled {
             pin.on_press_with(move || Message::Pin {
+                scope: PinScope::Personal,
                 target: message.into(),
                 pinned: true,
             })
         } else {
             pin
         });
+        if state.can_manage_shared_pins {
+            let pinned = state
+                .shared_pins
+                .get(&message.author_id)
+                .is_some_and(|messages| messages.contains(&message.id));
+            let shared = button(if pinned {
+                copy.unpin_for_room
+            } else {
+                copy.pin_for_room
+            })
+            .style(button::text);
+            actions = actions.push(if enabled {
+                shared.on_press_with(move || Message::Pin {
+                    scope: PinScope::Shared,
+                    target: message.into(),
+                    pinned: !pinned,
+                })
+            } else {
+                shared
+            });
+        }
         if message.editable {
             let edit = button(copy.edit).style(button::text);
             actions = actions.push(if enabled {
@@ -319,7 +451,7 @@ pub(super) fn message_controls(
 
 pub(super) fn pins_button(copy: ChatActionsCopy, enabled: bool) -> Element<'static, Message> {
     button(copy.pinned)
-        .on_press_maybe(enabled.then_some(Message::LoadPins))
+        .on_press_maybe(enabled.then_some(Message::LoadPins(PinScope::Shared)))
         .into()
 }
 

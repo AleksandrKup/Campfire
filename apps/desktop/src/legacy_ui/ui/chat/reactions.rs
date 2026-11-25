@@ -6,6 +6,17 @@ use crate::chat::{
 use eframe::egui;
 use std::collections::HashMap;
 
+pub(crate) fn label(emoji: ReactionEmoji) -> &'static str {
+    match emoji {
+        ReactionEmoji::ThumbsUp => "👍 Нравится",
+        ReactionEmoji::Heart => "❤ Сердце",
+        ReactionEmoji::Laugh => "😄 Смех",
+        ReactionEmoji::Surprise => "😮 Удивление",
+        ReactionEmoji::Sad => "😢 Грусть",
+        ReactionEmoji::Fire => "🔥 Огонь",
+    }
+}
+
 pub(crate) fn show(
     interface: &mut egui::Ui,
     book: &ReactionBook,

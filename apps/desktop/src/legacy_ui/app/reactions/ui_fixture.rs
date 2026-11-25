@@ -1,10 +1,14 @@
 use super::*;
 use crate::app::load_settings;
+use crate::chat::reactions::{ReactionBook, ReactionEmoji};
 use crate::networking::room::{self, Event, RoomHandle};
 use eframe::egui;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 fn wait_event(handle: &RoomHandle, accept: impl Fn(&Event) -> bool) -> anyhow::Result<Event> {

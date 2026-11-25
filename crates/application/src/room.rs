@@ -3,7 +3,9 @@
 use crate::{
     chat::drafts::RoomDraftSnapshot,
     chat::room_actions::{ChatAction, ChatActionError, ChatActionResult, MessageTarget},
-    session::QueueUnavailable,
+    chat::room_files::{FileError, FileEvent, FileInfo, FileRequest},
+    chat::room_reactions::{ReactionError, ReactionRequest, ReactionSummary, ReactionUpdate},
+    session::{QueueUnavailable, SessionId},
 };
 pub use campfire_domain::chat::channels::TextChannel;
 pub use campfire_domain::voice_channels::VoiceChannel;
@@ -38,6 +40,8 @@ pub enum RoomRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomInfo {
     pub id: String,
+    pub session_id: SessionId,
+    pub can_manage_shared_pins: bool,
     pub title: String,
     pub invitation: Option<String>,
 }
@@ -53,6 +57,8 @@ pub struct RoomMessage {
     pub deleted: bool,
     pub editable: bool,
     pub reply_to: Option<MessageTarget>,
+    pub reactions: ReactionSummary,
+    pub attachments: Vec<FileInfo>,
 }
 
 /// An action on the local voice session of the open room.
@@ -135,12 +141,19 @@ pub enum RoomEvent {
     },
     OpenFailed(RoomError),
     Invitation(String),
-    Members(Vec<String>),
+    Members(Vec<crate::contacts::RoomParticipant>),
     /// Insert or replace a message by its authenticated author and message ID.
     Message(RoomMessage),
     SendAccepted,
     SendFailed(RoomError),
     ChatAction(Result<ChatActionResult, ChatActionError>),
+    Reactions(ReactionUpdate),
+    ReactionFailed {
+        error: ReactionError,
+        local: bool,
+    },
+    Files(FileEvent),
+    SharedPins(Vec<MessageTarget>),
     VoiceChanged(VoiceState),
     VoiceFailed {
         error: RoomError,
@@ -173,6 +186,11 @@ pub trait RoomWorkspace {
 
     /// A completed action is delivered as `RoomEvent::ChatAction`.
     fn chat_action(&mut self, action: ChatAction) -> Result<(), ChatActionError>;
+
+    /// Queue a reaction for the authenticated local actor of the open room.
+    fn react(&mut self, request: ReactionRequest) -> Result<(), ReactionError>;
+
+    fn files(&mut self, request: FileRequest) -> Result<(), FileError>;
 
     /// Queue a voice action. `VoiceChanged` or `VoiceFailed` reports its result.
     /// Joining opens playback with the microphone muted.

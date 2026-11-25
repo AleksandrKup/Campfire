@@ -31,9 +31,11 @@ crates/
     src/main_window/room_entry.rs  диалог создания и входа в комнату
     src/main_window/settings.rs  навигация и эффекты экранов профиля и сборки
     src/main_window/chat.rs  лента и ввод чата
-    src/main_window/chat_actions.rs  ответы, правки, удаление и личные закрепления
+    src/main_window/chat_actions.rs  ответы, правки, удаление и закрепления
+    src/main_window/reactions.rs  реакции в ленте сообщений
+    src/main_window/room_files.rs  подтверждение отправки, каталог и операции над вложениями
     src/main_window/room_drafts.rs  черновик и выбранный канал текущей комнаты
-    src/main_window/contacts.rs  список друзей и личная переписка
+    src/main_window/contacts.rs  список друзей, заявки, блокировки и личная переписка
     src/main_window/history_search.rs  поиск в архиве, фильтры и контекст
     src/profile.rs        общая форма имени и языка и автономный редактор
     src/build_information.rs  сведения о сборке, страницы зависимостей и экспорт

@@ -302,6 +302,8 @@ fn main_window_copy(language: Language) -> campfire_presentation::MainWindowCopy
         },
         room_error: room_workspace_error,
         chat_actions: chat_actions_copy(),
+        reactions: reactions_copy(),
+        files: room_files_copy(),
         contacts: contacts_copy(),
         history_search: history_search_copy(),
     }
@@ -323,6 +325,12 @@ fn chat_actions_copy() -> campfire_presentation::ChatActionsCopy {
         cancel: tr!(cancel),
         close: tr!(close),
         no_pins: tr!(no_messages_yet),
+        shared: tr!(shared),
+        mine: tr!(mine),
+        pin_for_room: tr!(pin_for_room),
+        unpin_for_room: tr!(unpin),
+        no_shared_pins: tr!(no_shared_pins_yet),
+        shared_hint: tr!(the_room_owner_manages_shared_pins_original_messages_come),
         error: |error| match error {
             ChatActionError::Queue(_) => tr!(the_send_queue_is_unavailable_you_can_retry).into(),
             ChatActionError::NotConnected => tr!(join_a_room_first).into(),
@@ -330,6 +338,9 @@ fn chat_actions_copy() -> campfire_presentation::ChatActionsCopy {
                 tr!(message_was_deleted_or_is_missing_from_local_history).into()
             }
             ChatActionError::InvalidChange => tr!(iced_chat_change_invalid).into(),
+            ChatActionError::PinPermission => {
+                tr!(the_room_owner_manages_shared_pins_original_messages_come).into()
+            }
             ChatActionError::Persist => tr!(iced_chat_change_failed).into(),
         },
     }
@@ -337,6 +348,7 @@ fn chat_actions_copy() -> campfire_presentation::ChatActionsCopy {
 
 fn contacts_copy() -> campfire_presentation::ContactsCopy {
     use crate::localization::tr;
+    use campfire_application::contacts::Error;
     campfire_presentation::ContactsCopy {
         friends: tr!(friends),
         close: tr!(close),
@@ -359,6 +371,114 @@ fn contacts_copy() -> campfire_presentation::ContactsCopy {
         send_failed: tr!(message_failed_to_send_check_your_connection),
         older: tr!(older),
         newer: tr!(newer),
+        add_friend: tr!(add_friend),
+        friend_request: tr!(friend_request),
+        incoming: tr!(incoming),
+        outgoing: tr!(outgoing),
+        accept: tr!(accept),
+        decline: tr!(decline),
+        cancel_request: tr!(cancel_request),
+        remove_friend: tr!(remove_friend),
+        block: tr!(block),
+        unblock: tr!(unblock),
+        cancel: tr!(cancel),
+        remove_title: tr!(remove_friend_2),
+        block_title: tr!(block_contact),
+        remove_hint: tr!(direct_calls_and_status_sharing_will_stop_becoming_friends),
+        block_hint: tr!(friend_requests_and_direct_calls_from_this_key_will),
+        preservation_hint: tr!(history_and_files_are_kept_messages_and_voice_in),
+        room_member_key: tr!(room_member_key),
+        contact_key: tr!(contact_key),
+        saved_room: tr!(saved_room),
+        waiting_for_room: tr!(request_saved_both_members_must_join_the_original_room),
+        open_room: tr!(open_room),
+        management_saved: tr!(profile_settings_saved),
+        blocked_contacts: |count| tr!(blocked_contacts, count),
+        requests: |count| tr!(requests, count),
+        management_error: |error| match error {
+            Error::Queue(_) => tr!(the_send_queue_is_unavailable_you_can_retry),
+            Error::ContactUnavailable => tr!(iced_contact_unavailable),
+            Error::InvalidMessage => tr!(message_too_long),
+            Error::ReadHistory => tr!(could_not_read_message_history),
+            Error::Send => tr!(message_failed_to_send_check_your_connection),
+            Error::NotInOriginalRoom => tr!(both_members_must_be_in_the_original_room_to),
+            Error::Blocked => tr!(contact_blocked),
+            Error::AlreadyFriend => tr!(this_contact_key_is_already_saved_verify_the_profile),
+            Error::RequestUnavailable => tr!(request_already_handled),
+            Error::ContactConnecting => tr!(the_member_s_contact_is_still_connecting),
+            Error::Save => tr!(could_not_save_settings),
+        },
+    }
+}
+
+fn reactions_copy() -> campfire_presentation::ReactionCopy {
+    use crate::localization::tr;
+    use campfire_application::chat::room_reactions::ReactionError;
+    campfire_presentation::ReactionCopy {
+        add: tr!(add_reaction),
+        labels: [
+            tr!(iced_reaction_like),
+            tr!(iced_reaction_heart),
+            tr!(iced_reaction_laugh),
+            tr!(iced_reaction_surprise),
+            tr!(iced_reaction_sad),
+            tr!(iced_reaction_fire),
+        ],
+        error: |error| match error {
+            ReactionError::Queue(_) => tr!(could_not_send_the_reaction_try_again),
+            ReactionError::Unavailable => tr!(this_message_is_unavailable_for_reactions),
+            ReactionError::HistoryUnavailable => {
+                tr!(reaction_history_is_unavailable_the_existing_file_was_kept)
+            }
+            ReactionError::Persist => tr!(could_not_save_the_reaction_showing_the_last_saved),
+        },
+    }
+}
+
+fn room_files_copy() -> campfire_presentation::RoomFilesCopy {
+    use crate::localization::tr;
+    use campfire_application::chat::room_files::FileError;
+    campfire_presentation::RoomFilesCopy {
+        attach: tr!(attach_a_file),
+        title: tr!(send_files),
+        room_files: tr!(room_attachments),
+        close: tr!(close),
+        cancel: tr!(cancel),
+        send: tr!(send),
+        remove: tr!(remove),
+        caption: tr!(add_a_message_to_the_files),
+        query: tr!(file_name_or_sender),
+        find: tr!(refresh),
+        previous: tr!(previous),
+        next: tr!(next),
+        no_files: tr!(no_attachments_match_your_search),
+        loading: tr!(reading_saved_history),
+        download: tr!(download),
+        retry: tr!(retry),
+        reveal: tr!(show_in_folder),
+        verify: tr!(verify_integrity),
+        downloaded: tr!(file_downloaded),
+        verified: tr!(iced_file_verified),
+        queued: tr!(iced_file_queued),
+        saving: tr!(saving_verified_file),
+        cancelled: tr!(download_canceled),
+        error: |error| match error {
+            FileError::Queue(_) => tr!(the_send_queue_is_unavailable_you_can_retry).into(),
+            FileError::Busy => tr!(iced_file_busy).into(),
+            FileError::DestinationChanged => {
+                tr!(the_room_or_channel_changed_sending_attachments_was_canceled).into()
+            }
+            FileError::NoFiles => tr!(choose_files_to_attach).into(),
+            FileError::TooManyFiles => tr!(iced_files_too_many).into(),
+            FileError::CaptionTooLong => tr!(message_too_long).into(),
+            FileError::FileUnavailable => tr!(iced_file_unavailable).into(),
+            FileError::ReadHistory => tr!(could_not_read_message_history).into(),
+            FileError::OpenPicker => tr!(iced_file_picker_failed).into(),
+            FileError::Prepare => tr!(could_not_prepare_attachment).into(),
+            FileError::Download => tr!(iced_file_download_failed).into(),
+            FileError::Verify => tr!(iced_file_verify_failed).into(),
+            FileError::Reveal => tr!(iced_file_reveal_failed).into(),
+        },
     }
 }
 

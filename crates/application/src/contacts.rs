@@ -10,7 +10,45 @@ pub struct Friend {
     pub name: String,
 }
 
+/// Participants advertised by the authenticated room connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomParticipant {
+    pub id: String,
+    pub name: String,
+    pub can_add_friend: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Incoming,
+    Outgoing,
+}
+
+pub struct FriendRequest {
+    pub id: String,
+    pub name: String,
+    pub room_id: String,
+    pub room_name: Option<String>,
+    pub room_member_key: String,
+    pub contact_key: String,
+    pub direction: Direction,
+    pub in_original_room: bool,
+    pub peer_available: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum ManagementRequest {
+    Add { room_id: String, peer: String },
+    Accept(String),
+    Decline(String),
+    Cancel(String),
+    Remove(ContactId),
+    Block(ContactId),
+    Unblock(ContactId),
+}
+
 pub enum Request {
+    Manage(ManagementRequest),
     ReadHistory(ContactId),
     Send {
         contact: ContactId,
@@ -29,10 +67,21 @@ pub enum Error {
     InvalidMessage,
     ReadHistory,
     Send,
+    NotInOriginalRoom,
+    Blocked,
+    AlreadyFriend,
+    RequestUnavailable,
+    ContactConnecting,
+    Save,
 }
 
 pub enum Event {
     Friends(Vec<Friend>),
+    Management {
+        requests: Vec<FriendRequest>,
+        blocked: Vec<Friend>,
+    },
+    Managed(Result<(), Error>),
     Online {
         contact: ContactId,
         online: bool,

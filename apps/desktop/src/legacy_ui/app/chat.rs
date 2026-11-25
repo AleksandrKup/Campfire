@@ -594,7 +594,7 @@ impl Campfire {
                                 interface.menu_button(tr!(add_reaction), |interface| {
                                     for emoji in crate::chat::reactions::ReactionEmoji::ALL {
                                         let mine = self.chat.reactions.book.contains(&key, emoji, &self.room.own_id);
-                                        if interface.selectable_label(mine, emoji.label()).clicked() {
+                                        if interface.selectable_label(mine, crate::ui::chat::reactions::label(emoji)).clicked() {
                                             self.actions.push(Action::SetReaction { room_id: room_id.clone(), change: crate::chat::reactions::ReactionChange { target: key.clone(), emoji, enabled: !mine } });
                                             interface.close();
                                         }

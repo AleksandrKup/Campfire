@@ -288,6 +288,7 @@ impl Campfire {
             Event::SharedPins(pins) => {
                 self.room.shared_pins = pins;
             }
+            Event::SharedPinApplied { .. } => {}
             Event::MemberAccess(decisions) => {
                 self.room.access_decisions = decisions;
             }
@@ -437,6 +438,7 @@ impl Campfire {
                 self.apply_pending_reactions(&key);
             }
             Event::Status(status) => self.status = status,
+            Event::FileOfferFinished { .. } => {}
             Event::FileSaved { id, path } => {
                 self.chat.attachments.invalidate_preview(&id);
                 self.chat.file_verifications.remove(&id);

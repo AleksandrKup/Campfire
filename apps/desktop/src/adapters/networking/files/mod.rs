@@ -15,7 +15,6 @@ mod resume_tests;
 mod tests;
 mod transfer;
 pub(crate) mod uploads;
-#[cfg(test)]
 pub use local::existing_download;
 #[cfg(test)]
 use local::restore;

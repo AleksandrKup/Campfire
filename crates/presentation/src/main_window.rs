@@ -2,7 +2,8 @@ use crate::{ProfileCopy, VoiceCopy, WindowActivation, WindowActivationEvent};
 use campfire_application::{
     build_information::{BuildInformation, ReportExporter},
     chat::history_search::{HistorySearch, Scope, SearchRoom},
-    contacts::Workspace as ContactWorkspace,
+    chat::room_files::Destination as FileDestination,
+    contacts::{RoomParticipant, Workspace as ContactWorkspace},
     profile::{Language, Preferences, Workspace as ProfileWorkspace},
     room::{
         RoomError, RoomEvent, RoomInfo, RoomMessage, RoomRequest, RoomWorkspace, TextChannel,
@@ -25,13 +26,17 @@ mod chat;
 mod chat_actions;
 mod contacts;
 mod history_search;
+mod reactions;
 mod room_drafts;
 mod room_entry;
+mod room_files;
 mod settings;
 pub use chat_actions::ChatActionsCopy;
 pub use contacts::ContactsCopy;
 pub use history_search::HistorySearchCopy;
+pub use reactions::ReactionCopy;
 pub use room_entry::RoomEntryCopy;
+pub use room_files::RoomFilesCopy;
 pub use settings::SettingsCopy;
 
 const MAX_VISIBLE_MESSAGES: usize = 240;
@@ -60,6 +65,8 @@ pub struct MainWindowCopy {
     pub voice: VoiceCopy,
     pub settings: SettingsCopy,
     pub chat_actions: ChatActionsCopy,
+    pub reactions: ReactionCopy,
+    pub files: RoomFilesCopy,
     pub contacts: ContactsCopy,
     pub history_search: HistorySearchCopy,
     pub room_error: fn(&RoomError) -> String,
@@ -103,6 +110,8 @@ pub fn run_main_window(
                 saved: setup.saved,
                 drafts: room_drafts::Drafts::default(),
                 chat_actions: chat_actions::State::default(),
+                reactions: reactions::Controls::default(),
+                files: room_files::State::default(),
                 contacts: contacts::Panel::default(),
                 history_search: history_search::Panel::new(setup.history_search),
                 room_entry: room_entry::Dialog::default(),
@@ -145,10 +154,12 @@ struct MainWindow<Workspace, Exporter> {
     activation: WindowActivation,
     room: Option<RoomInfo>,
     messages: VecDeque<RoomMessage>,
-    members: Vec<String>,
+    members: Vec<RoomParticipant>,
     saved: Vec<SavedRoom>,
     drafts: room_drafts::Drafts,
     chat_actions: chat_actions::State,
+    reactions: reactions::Controls,
+    files: room_files::State,
     contacts: contacts::Panel,
     history_search: history_search::Panel,
     room_entry: room_entry::Dialog,
@@ -173,6 +184,8 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         if !self.settings.is_writing()
             && !self.sending
             && !self.chat_actions.is_busy()
+            && !self.reactions.is_busy()
+            && !self.files.is_sending()
             && let Some(id) = self.close_request
             && self.drafts.flush(&mut self.workspace, true) != Err(QueueUnavailable::Full)
         {
@@ -187,10 +200,15 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && !self.sending
             && !self.voice_pending
             && !self.chat_actions.is_busy()
+            && !self.reactions.is_busy()
+            && !self.files.is_sending()
     }
 
     fn room_input_available(&self) -> bool {
-        !self.room_entry.is_open() && self.panels_are_closed() && !self.chat_actions.dialog_open()
+        !self.room_entry.is_open()
+            && self.panels_are_closed()
+            && !self.chat_actions.dialog_open()
+            && !self.files.dialog_open()
     }
 
     fn panels_are_closed(&self) -> bool {
@@ -258,7 +276,13 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 let count = history.len().saturating_sub(MAX_VISIBLE_MESSAGES);
                 self.messages = history.into_iter().skip(count).collect();
                 self.drafts.restore(room.id.clone(), drafts);
-                self.chat_actions = chat_actions::State::default();
+                self.chat_actions = chat_actions::State::new(room.can_manage_shared_pins);
+                self.reactions = reactions::Controls::default();
+                self.files.set_destination(Some(FileDestination {
+                    room_id: room.id.clone(),
+                    session_id: room.session_id,
+                    channel: self.drafts.channel(),
+                }));
                 self.members.clear();
                 self.voice = VoiceState::default();
                 self.voice_pending = false;
@@ -316,6 +340,19 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 self.status = Some((self.copy.room_error)(&error));
             }
             RoomEvent::ChatAction(result) => self.chat_actions.complete(result),
+            RoomEvent::SharedPins(pins) => self.chat_actions.shared_pins_changed(pins),
+            RoomEvent::Reactions(update) => {
+                if let Some(message) = self
+                    .messages
+                    .iter_mut()
+                    .find(|message| update.target.matches(message))
+                {
+                    message.reactions = update.summary;
+                }
+                self.reactions.finished(update.local);
+            }
+            RoomEvent::ReactionFailed { error, local } => self.reactions.failed(error, local),
+            RoomEvent::Files(event) => self.files.apply(event),
             RoomEvent::SendAccepted => {
                 self.drafts.edit(String::new());
                 self.chat_actions.clear_reply();
@@ -333,6 +370,8 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         self.members.clear();
         self.messages.clear();
         self.chat_actions = chat_actions::State::default();
+        self.reactions = reactions::Controls::default();
+        self.files.set_destination(None);
         self.sending = false;
         self.voice = VoiceState::default();
         self.voice_pending = false;
@@ -352,6 +391,8 @@ enum Message {
     RoomEntry(room_entry::Message),
     Settings(settings::Message),
     ChatActions(chat_actions::Message),
+    Reactions(reactions::Message),
+    Files(room_files::Message),
     Contacts(contacts::Message),
     OpenHistory { all_rooms: bool },
     HistorySearch(history_search::Message),
@@ -391,6 +432,7 @@ fn subscriptions<Workspace, Exporter>(
     Subscription::batch([
         state.activation.subscription().map(Message::Activation),
         window::close_requests().map(Message::CloseRequested),
+        room_files::dropped_files().map(Message::Files),
         time::every(interval).map(|_| Message::Tick),
         if state.settings.is_open() {
             settings::shortcuts().map(Message::Settings)
@@ -402,6 +444,8 @@ fn subscriptions<Workspace, Exporter>(
             room_entry::shortcuts().map(Message::RoomEntry)
         } else if state.chat_actions.dialog_open() {
             chat_actions::shortcuts().map(Message::ChatActions)
+        } else if state.files.dialog_open() {
+            room_files::shortcuts().map(Message::Files)
         } else {
             Subscription::none()
         },
@@ -417,7 +461,9 @@ fn update<
 ) -> Task<Message> {
     match message {
         Message::RoomEntry(message)
-            if state.panels_are_closed() && !state.chat_actions.dialog_open() =>
+            if state.panels_are_closed()
+                && !state.chat_actions.dialog_open()
+                && !state.files.dialog_open() =>
         {
             let available = state.can_change_room();
             let opening = state.transition == Some(RoomTransition::Opening);
@@ -432,6 +478,16 @@ fn update<
         Message::Settings(message) => {
             let task = state.settings.update(&mut state.workspace, message);
             return Task::batch([task.map(Message::Settings), state.close_when_idle()]);
+        }
+        Message::Contacts(contacts::Message::OpenRoom(room_id))
+            if state.contacts.is_open() && state.can_change_room() =>
+        {
+            if state.saved.iter().any(|room| room.id == room_id) {
+                let _ = state
+                    .contacts
+                    .update(&mut state.workspace, contacts::Message::Close);
+                state.open(RoomRequest::Saved(room_id));
+            }
         }
         Message::Contacts(message) if state.contacts.is_open() || state.room_input_available() => {
             return state
@@ -470,6 +526,7 @@ fn update<
         Message::ChatActions(message)
             if state.panels_are_closed()
                 && !state.room_entry.is_open()
+                && !state.files.dialog_open()
                 && state.transition.is_none()
                 && state.room.is_some() =>
         {
@@ -477,6 +534,27 @@ fn update<
                 && let Err(error) = state.workspace.chat_action(action)
             {
                 state.chat_actions.complete(Err(error));
+            }
+        }
+        Message::Reactions(message)
+            if state.room_input_available()
+                && state.transition.is_none()
+                && state.room.is_some() =>
+        {
+            state.reactions.update(message, &mut state.workspace);
+        }
+        Message::Files(message)
+            if state.panels_are_closed()
+                && !state.room_entry.is_open()
+                && !state.chat_actions.dialog_open()
+                && state.transition.is_none()
+                && state.room.is_some() =>
+        {
+            if let Some(request) = state.files.update(message) {
+                let ticket = request.ticket;
+                if let Err(error) = state.workspace.files(request) {
+                    state.files.reject(ticket, error);
+                }
             }
         }
         Message::OpenSaved(index) if state.can_change_room() && state.room_input_available() => {
@@ -488,7 +566,10 @@ fn update<
             if state.room_input_available()
                 && state.transition != Some(RoomTransition::Leaving)
                 && !state.sending
-                && !state.voice_pending =>
+                && !state.voice_pending
+                && !state.chat_actions.is_busy()
+                && !state.reactions.is_busy()
+                && !state.files.is_sending() =>
         {
             state.leave();
         }
@@ -507,6 +588,13 @@ fn update<
             if state.drafts.channel() != channel {
                 state.chat_actions.clear_reply();
                 state.drafts.select(channel);
+                if let Some(room) = &state.room {
+                    state.files.set_destination(Some(FileDestination {
+                        room_id: room.id.clone(),
+                        session_id: room.session_id,
+                        channel,
+                    }));
+                }
             }
             return iced::widget::operation::snap_to_end(Id::new("chat"));
         }
@@ -566,6 +654,9 @@ fn update<
                 };
                 state.apply_room_event(event);
             }
+            if state.close_request.is_none() {
+                state.chat_actions.refresh_shared_pins(&mut state.workspace);
+            }
         }
         Message::CloseRequested(id) => state.close_request = Some(id),
         Message::Activation(WindowActivationEvent::Opened(id)) => {
@@ -608,13 +699,19 @@ fn view<Workspace: RoomWorkspace, Exporter>(
                         .on_press_maybe(available.then_some(Message::OpenSaved(index))),
                 )
             });
+    let incoming_requests = state.contacts.incoming_request_count();
+    let friends = if incoming_requests == 0 {
+        text(copy.contacts.friends)
+    } else {
+        text(format!("{} · {incoming_requests}", copy.contacts.friends))
+    };
     let sidebar = column![
         text(copy.rooms).size(23),
         button(copy.room_entry.add_room)
             .width(Length::Fill)
             .on_press_maybe(available.then_some(Message::RoomEntry(room_entry::Message::Open))),
         scrollable(saved).height(Length::Fill),
-        button(copy.contacts.friends)
+        button(friends)
             .width(Length::Fill)
             .on_press_maybe(available.then_some(Message::Contacts(contacts::Message::Open))),
         button(copy.history_search.all_rooms)
@@ -660,11 +757,20 @@ fn view<Workspace: RoomWorkspace, Exporter>(
                 .view(copy.room_entry, opening)
                 .map(Message::RoomEntry),
         )
+    } else if let Some(dialog) = state.chat_actions.view(copy.chat_actions) {
+        Some(dialog.map(Message::ChatActions))
     } else {
         state
-            .chat_actions
-            .view(copy.chat_actions)
-            .map(|dialog| dialog.map(Message::ChatActions))
+            .room
+            .as_ref()
+            .and_then(|room| {
+                state.files.view(
+                    copy.files,
+                    &room.title,
+                    copy.channels[channel_index(state.drafts.channel())],
+                )
+            })
+            .map(|dialog| dialog.map(Message::Files))
     };
     if let Some(dialog) = dialog {
         layers =

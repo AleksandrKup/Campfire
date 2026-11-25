@@ -34,7 +34,7 @@ impl Default for StreamVolume {
         }
     }
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct BlockedContact {
     pub(crate) name: String,
     room_peer: String,

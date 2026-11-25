@@ -18,7 +18,9 @@ use crate::{
 };
 use campfire_application::{
     chat::drafts::RoomDraftSnapshot,
-    chat::room_actions::{ChatAction, ChatActionError, MessageTarget},
+    chat::room_actions::{ChatAction, ChatActionError, ChatActionResult, MessageTarget, PinScope},
+    chat::room_files::{FileError, FileRequest},
+    chat::room_reactions::{ReactionError, ReactionRequest, ReactionSummary},
     contacts as contact_workspace,
     profile::{Preferences, SaveError, Workspace as ProfileWorkspace},
     room::{
@@ -30,6 +32,9 @@ use campfire_application::{
 
 mod chat_actions;
 mod contacts;
+mod files;
+mod friends;
+mod reactions;
 use std::{
     sync::{
         Arc,
@@ -61,6 +66,8 @@ enum Intent {
     },
     Send(TextChannel, String, Option<MessageTarget>),
     ChatAction(ChatAction),
+    Reaction(ReactionRequest),
+    Files(FileRequest),
     Voice(VoiceRequest),
     Contact(contact_workspace::Request),
     SavePreferences {
@@ -100,7 +107,9 @@ impl DesktopRoomWorkspace {
                     contacts,
                     contact_address: None,
                     contact_profile_pending: false,
+                    contact_list_pending: false,
                     drafts_need_write: false,
+                    file_jobs: files::FileJobs::default(),
                     history,
                     room: None,
                 }
@@ -133,6 +142,10 @@ impl RoomWorkspace for DesktopRoomWorkspace {
         self.queue(Intent::Leave).map_err(RoomError::Queue)
     }
 
+    fn files(&mut self, request: FileRequest) -> Result<(), FileError> {
+        self.queue(Intent::Files(request)).map_err(FileError::Queue)
+    }
+
     fn save_drafts(
         &mut self,
         room_id: String,
@@ -158,6 +171,11 @@ impl RoomWorkspace for DesktopRoomWorkspace {
 
     fn voice(&mut self, request: VoiceRequest) -> Result<(), RoomError> {
         self.queue(Intent::Voice(request)).map_err(RoomError::Queue)
+    }
+
+    fn react(&mut self, request: ReactionRequest) -> Result<(), ReactionError> {
+        self.queue(Intent::Reaction(request))
+            .map_err(ReactionError::Queue)
     }
 
     fn poll(&mut self) -> Option<RoomEvent> {
@@ -230,7 +248,9 @@ struct Controller {
     contacts: ContactsConnection,
     contact_address: Option<iroh::EndpointAddr>,
     contact_profile_pending: bool,
+    contact_list_pending: bool,
     drafts_need_write: bool,
+    file_jobs: files::FileJobs,
     history: HistoryService,
     room: Option<Session>,
 }
@@ -241,9 +261,14 @@ struct Session {
     room: Option<RoomInfo>,
     opening_status: Option<String>,
     own_id: String,
+    members: Vec<super::room::Member>,
+    friend_deliveries: std::collections::HashMap<String, std::time::Instant>,
     index: Index,
     publish_invitation: bool,
+    transfers: files::Transfers,
+    shared_pins: Vec<MessageKey>,
     message_changes: chat_actions::Changes,
+    reactions: crate::chat::reactions::ReactionState,
     voice: WorkspaceVoice,
     published_voice: Option<(VoiceState, bool)>,
     room_name_pending: bool,
@@ -258,6 +283,7 @@ impl Drop for Session {
 impl Controller {
     fn run(mut self, requests: Receiver<Intent>) {
         self.send_contacts_snapshot();
+        self.send_management_snapshot();
         while !self.output.stopping() {
             let timeout = if self.room.is_some() {
                 POLL_INTERVAL
@@ -272,6 +298,7 @@ impl Controller {
                 }
                 Ok(Intent::Leave) => {
                     self.room.take();
+                    self.send_management_snapshot();
                     self.output.send(RoomEvent::Left);
                 }
                 Ok(Intent::SaveDrafts { room_id, drafts }) => {
@@ -286,6 +313,8 @@ impl Controller {
                     self.output.send(event);
                 }
                 Ok(Intent::ChatAction(action)) => self.apply_chat_action(action),
+                Ok(Intent::Reaction(request)) => self.react(request),
+                Ok(Intent::Files(request)) => self.apply_file_request(request),
                 Ok(Intent::Voice(request)) => self.apply_voice(request),
                 Ok(Intent::Contact(request)) => self.contact_request(request),
                 Ok(Intent::SavePreferences {
@@ -299,6 +328,7 @@ impl Controller {
             }
             self.poll_contacts();
             self.poll_room();
+            self.poll_file_jobs();
         }
         // Native close may follow immediately after accepting a draft snapshot.
         // Drain those snapshots before releasing ownership of the profile.
@@ -356,13 +386,19 @@ impl Controller {
             room: None,
             opening_status: None,
             own_id: String::new(),
+            members: Vec::new(),
+            friend_deliveries: Default::default(),
             index: Default::default(),
             publish_invitation: false,
+            transfers: files::Transfers::default(),
+            shared_pins: Vec::new(),
             message_changes: chat_actions::Changes::default(),
+            reactions: crate::chat::reactions::ReactionState::default(),
             voice: WorkspaceVoice::default(),
             published_voice: None,
             room_name_pending: false,
         });
+        self.send_management_snapshot();
         self.output
             .send(RoomEvent::Status(tr!(connecting_to_room).into()));
         Ok(())
@@ -439,6 +475,7 @@ impl Controller {
     }
 
     fn poll_contacts(&mut self) {
+        self.publish_pending_friends();
         if self.contact_profile_pending {
             self.contact_profile_pending = matches!(
                 self.contacts.commands().try_send_with(&mut || {
@@ -454,6 +491,7 @@ impl Controller {
                         session.connection.publish_contact(address.clone());
                     }
                     self.contact_address = Some(address);
+                    self.send_management_snapshot();
                 }
                 Some(contacts_actor::Event::Status(status)) => {
                     self.output.send(RoomEvent::Status(status))
@@ -549,6 +587,7 @@ impl Controller {
                 Err(TryRecvError::Disconnected) => {
                     let detail = session.opening_status.take();
                     self.room.take();
+                    self.send_management_snapshot();
                     self.output.send(RoomEvent::Closed(RoomError::Disconnected));
                     if let Some(detail) = detail {
                         self.output.send(RoomEvent::Status(detail));
@@ -559,6 +598,7 @@ impl Controller {
             match event {
                 Event::AccessRevoked => {
                     self.room.take();
+                    self.send_management_snapshot();
                     self.output
                         .send(RoomEvent::Closed(RoomError::AccessRevoked));
                     return;
@@ -566,6 +606,7 @@ impl Controller {
                 event => self.apply_event(event),
             }
         }
+        self.poll_friend_requests();
         if let Some(session) = &mut self.room {
             session.flush_admissions();
             if let Some(error) = session.voice.poll(&self.settings) {
@@ -573,6 +614,7 @@ impl Controller {
             }
             session.publish_presence(&self.settings);
             session.poll_changes(&self.history, &self.output);
+            session.transfers.poll(&self.output);
         }
     }
 
@@ -591,11 +633,14 @@ impl Controller {
                 }
                 let id = invite.room_id();
                 session.opening_status = None;
-                session.publish_invitation = invite.host.id.to_string() == session.own_id
-                    && !invite.validity.automatic_admission;
+                let can_manage_shared_pins = invite.host.id.to_string() == session.own_id;
+                session.publish_invitation =
+                    can_manage_shared_pins && !invite.validity.automatic_admission;
                 let save = remember_invitation(&self.paths, &mut self.settings, &invite);
                 let room = RoomInfo {
                     id: id.clone(),
+                    session_id: session.connection.identity(),
+                    can_manage_shared_pins,
                     title: invite.name,
                     invitation: if session.publish_invitation {
                         None
@@ -604,20 +649,20 @@ impl Controller {
                     },
                 };
                 let snapshot = session.connection.take_initial_history(&id);
-                let (history, history_error) = match snapshot {
+                let (records, history_error) = match snapshot {
                     Some(Ok(startup)) => {
                         session.index = startup.index;
-                        let history = startup
-                            .recent
-                            .into_iter()
-                            .flatten()
-                            .map(|record| message_view(record.message, &session.own_id))
-                            .collect();
-                        (history, None)
+                        (startup.recent, None)
                     }
-                    Some(Err(error)) => (Vec::new(), Some(error.to_string())),
-                    None => (Vec::new(), None),
+                    Some(Err(error)) => (Default::default(), Some(error.to_string())),
+                    None => (Default::default(), None),
                 };
+                let reaction_notice = session.load_reactions(&self.history, &id);
+                let history = records
+                    .into_iter()
+                    .flatten()
+                    .map(|record| session.message_view(record.message))
+                    .collect();
                 session.room = Some(room.clone());
                 let selected = self
                     .settings
@@ -631,6 +676,9 @@ impl Controller {
                     history,
                     drafts,
                 });
+                if let Some(notice) = reaction_notice {
+                    self.output.send(notice);
+                }
                 if let Some(error) = save.error.or(history_error) {
                     self.output.send(RoomEvent::Status(error));
                 }
@@ -657,13 +705,73 @@ impl Controller {
                 session.connection.queue_automatic_admission(id)
             }
             Event::AdmissionFinished(id) => session.connection.finish_admission(&id),
-            Event::Members(members) => self.output.send(RoomEvent::Members(
-                members.into_iter().map(|member| member.name).collect(),
-            )),
+            Event::FileOfferFinished { success } => {
+                session.transfers.offer_finished(success, &self.output)
+            }
+            Event::DownloadStarted { id, progress } => session.transfers.started(&id, progress),
+            Event::FileSaved { id, .. } => session.transfers.saved(&id, &self.output),
+            Event::FileVerified { id, result } => {
+                session
+                    .transfers
+                    .verified(&id, result.is_ok(), &self.output)
+            }
+            Event::SharedPins(mut pins) => {
+                pins.retain(|pin| pin.pinned);
+                pins.sort_unstable_by(|left, right| {
+                    right
+                        .issued_at
+                        .cmp(&left.issued_at)
+                        .then_with(|| left.key.cmp(&right.key))
+                });
+                session.shared_pins = pins.into_iter().map(|pin| pin.key).collect();
+                self.output.send(RoomEvent::SharedPins(
+                    session
+                        .shared_pins
+                        .iter()
+                        .map(chat_actions::target)
+                        .collect(),
+                ));
+            }
+            Event::SharedPinApplied {
+                key,
+                pinned,
+                success,
+            } => {
+                let result = if success {
+                    Ok(ChatActionResult::PinChanged {
+                        scope: PinScope::Shared,
+                        target: chat_actions::target(&key),
+                        pinned,
+                    })
+                } else {
+                    Err(ChatActionError::Persist)
+                };
+                self.output.send(RoomEvent::ChatAction(result));
+            }
+            Event::Members(members) => self.update_friend_members(members),
+            Event::FriendRequest { peer, profile } => self.receive_friend_request(peer, profile),
+            Event::FriendAccepted {
+                peer,
+                request_token,
+                profile,
+            } => {
+                self.receive_friend_acceptance(&peer, &request_token, profile);
+            }
+            Event::FriendDeclined {
+                peer,
+                request_token,
+            } => self.receive_friend_decision(&peer, &request_token, false),
+            Event::FriendCancelled {
+                peer,
+                request_token,
+            } => self.receive_friend_decision(&peer, &request_token, true),
+            Event::FriendDecisionAck {
+                peer,
+                request_token,
+            } => self.receive_friend_ack(&peer, &request_token),
             Event::Message(message) => {
-                let location = session
-                    .connection
-                    .take_history_location(&MessageKey::from(&message));
+                let target = MessageKey::from(&message);
+                let location = session.connection.take_history_location(&target);
                 let received_at = location.map_or_else(crate::clock::timestamp, |(_, at)| at);
                 if session.index.add(
                     &message,
@@ -671,10 +779,14 @@ impl Controller {
                     received_at,
                 ) {
                     self.output
-                        .send(RoomEvent::Message(message_view(message, &session.own_id)));
+                        .send(RoomEvent::Message(session.message_view(message)));
+                    session.apply_pending_reactions(&self.history, &self.output, &target);
                 } else if let Ok(Some(change)) = MessageChange::from_snapshot(&message) {
                     session.queue_change(message.author, change);
                 }
+            }
+            Event::Reaction { actor, change } => {
+                session.receive_reaction(&self.history, &self.output, actor, change);
             }
             // Local changes are already saved before they are published.
             Event::MessageChanged { author, change } if author != session.own_id => {
@@ -775,13 +887,18 @@ fn remember_invitation(
     }
 }
 
-fn message_view(message: ChatMessage, own_id: &str) -> RoomMessage {
+fn message_view(message: ChatMessage, own_id: &str, reactions: ReactionSummary) -> RoomMessage {
     let deleted = message.is_deleted();
     let own = message.author == own_id;
     let editable = own && !deleted && !message.text.is_empty();
+    let attachments = if deleted {
+        Vec::new()
+    } else {
+        message.files().map(files::file_info).collect()
+    };
     let text = if deleted {
         tr!(message_deleted_2).into()
-    } else if message.text.is_empty() {
+    } else if message.text.is_empty() && attachments.is_empty() {
         message.file_names()
     } else {
         message.text
@@ -790,6 +907,7 @@ fn message_view(message: ChatMessage, own_id: &str) -> RoomMessage {
         own,
         deleted,
         editable,
+        attachments,
         reply_to: message.reply_to.map(|reference| {
             let (author, id) = reference.key();
             MessageTarget {
@@ -798,6 +916,7 @@ fn message_view(message: ChatMessage, own_id: &str) -> RoomMessage {
             }
         }),
         author_id: message.author,
+        reactions,
         id: message.id,
         author: message.name,
         text,
