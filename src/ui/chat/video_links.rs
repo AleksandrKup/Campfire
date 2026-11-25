@@ -1,4 +1,5 @@
 use super::preview_cache::{self, TextureCache};
+use crate::localization::tr;
 use crate::{media::image_preview, networking::vpn_bypass, ui::theme};
 use eframe::egui;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
@@ -124,7 +125,7 @@ impl VideoPreviews {
                     interface.strong(if link.youtube_id.is_some() {
                         "YouTube"
                     } else {
-                        "Видео по ссылке"
+                        tr!(linked_video)
                     });
                     if let Some(id) = &link.youtube_id {
                         self.show_cover(interface, id);
@@ -133,7 +134,7 @@ impl VideoPreviews {
                             .add(egui::Label::new(egui::RichText::new(host).small().weak()).wrap());
                     }
                     if interface
-                        .small_button("Открыть видео")
+                        .small_button(tr!(open_video))
                         .on_hover_text(link.url.as_str())
                         .clicked()
                     {
@@ -158,17 +159,17 @@ impl VideoPreviews {
         }
         let allowed = !vpn_bypass::enabled();
         let tooltip = if allowed {
-            "Загрузить только обложку с YouTube"
+            tr!(load_youtube_thumbnail_only)
         } else {
-            "Загрузка обложки недоступна при обходе VPN. Видео можно открыть в браузере."
+            tr!(thumbnail_loading_is_unavailable_while_vpn_bypass_is_on)
         };
         if interface
             .add_enabled(
                 allowed,
                 egui::Button::new(if retry {
-                    "Повторить загрузку обложки"
+                    tr!(retry_loading_thumbnail)
                 } else {
-                    "Показать обложку"
+                    tr!(show_thumbnail)
                 })
                 .small(),
             )
@@ -184,7 +185,7 @@ impl VideoPreviews {
                 .covers
                 .request(interface.ctx(), id.clone(), move || fetch_cover(&video_id));
             if !accepted {
-                interface.small("Дождитесь загрузки других обложек");
+                interface.small(tr!(wait_for_the_other_thumbnails_to_load));
             }
         }
     }

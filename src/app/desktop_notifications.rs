@@ -1,5 +1,6 @@
 use super::Campfire;
 use crate::desktop_notifications::{Delivery, Kind};
+use crate::localization::tr;
 use std::time::Instant;
 
 impl Campfire {
@@ -41,9 +42,9 @@ impl Campfire {
                 .take(180)
                 .collect()
         } else if message.has_files() {
-            format!("Файлов: {}", message.files().count())
+            tr!(files_3, message.files().count())
         } else {
-            "Отправлено изображение".into()
+            tr!(image_sent).into()
         };
         let name: String = message.name.chars().take(40).collect();
         self.notify_desktop(
@@ -66,7 +67,7 @@ impl Campfire {
 
     pub(super) fn notify_incoming_call(&mut self, name: &str) {
         let name: String = name.chars().take(40).collect();
-        self.notify_desktop(Kind::Call, &format!("Входящий звонок: {name}"), false, true);
+        self.notify_desktop(Kind::Call, &tr!(incoming_call_3, name = name), false, true);
     }
 
     pub(super) fn dismiss_suppressed_notification(&mut self) {

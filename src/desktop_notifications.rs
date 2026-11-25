@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -68,17 +69,17 @@ impl Notifications {
             Kind::Message => (
                 preferences.messages && !preferences.mentions_only,
                 &mut self.last_message,
-                "Новое сообщение в Campfire",
+                tr!(new_message_in_campfire),
             ),
             Kind::Mention => (
                 preferences.messages,
                 &mut self.last_mention,
-                "Вас упомянули в Campfire",
+                tr!(you_were_mentioned_in_campfire),
             ),
             Kind::Call => (
                 preferences.calls,
                 &mut self.last_call,
-                "Входящий звонок в Campfire",
+                tr!(incoming_call_in_campfire),
             ),
         };
         if !enabled

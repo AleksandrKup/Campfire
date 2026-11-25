@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -53,14 +54,14 @@ impl CallPhase {
     }
     pub fn label(self) -> &'static str {
         match self {
-            Self::Preparing => "Подключаемся…",
-            Self::Ringing => "Звоним…",
-            Self::Accepted => "Принят",
-            Self::Declined => "Отклонён",
-            Self::Busy => "Занято",
-            Self::Expired => "Время ожидания истекло",
-            Self::Cancelled => "Приглашение отменено",
-            Self::Unreachable => "Недоступен",
+            Self::Preparing => tr!(connecting_2),
+            Self::Ringing => tr!(calling),
+            Self::Accepted => tr!(accepted),
+            Self::Declined => tr!(declined),
+            Self::Busy => tr!(busy),
+            Self::Expired => tr!(timed_out),
+            Self::Cancelled => tr!(invite_canceled),
+            Self::Unreachable => tr!(unavailable),
         }
     }
 }

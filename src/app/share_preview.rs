@@ -1,4 +1,5 @@
 use super::Campfire;
+use crate::localization::tr;
 use crate::media::screen::PreviewCapture;
 use eframe::egui;
 use std::time::Duration;
@@ -45,11 +46,11 @@ impl Campfire {
             Some(SharePreview::Loading(_)) => {
                 interface.horizontal(|interface| {
                     interface.spinner();
-                    interface.label("Получаем кадр предпросмотра…");
+                    interface.label(tr!(getting_a_preview_frame));
                 });
             }
             Some(SharePreview::Ready(texture)) => {
-                interface.label("Предпросмотр · только на этом ПК");
+                interface.label(tr!(preview_visible_only_on_this_pc));
                 let size = texture.size_vec2();
                 let max_height =
                     (interface.ctx().content_rect().height() * 0.4).clamp(120.0, 260.0);

@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use crate::networking::room::ChatMessage;
 pub(crate) mod all_rooms;
 use crate::ui::controls::{self, Icon};
@@ -16,9 +17,9 @@ enum FileFilter {
 impl FileFilter {
     fn label(self) -> &'static str {
         match self {
-            Self::All => "Все сообщения",
-            Self::WithFiles => "С файлами",
-            Self::WithoutFiles => "Без файлов",
+            Self::All => tr!(all_messages),
+            Self::WithFiles => tr!(with_files),
+            Self::WithoutFiles => tr!(without_files),
         }
     }
 }
@@ -45,7 +46,7 @@ impl Query {
                 text.trim()
                     .parse()
                     .map(Some)
-                    .map_err(|_| "Введите дату в формате ГГГГ-ММ-ДД".into())
+                    .map_err(|_| tr!(enter_a_date_in_yyyy_mm_dd_format).into())
             }
         };
         let after = parse_date(&self.after)?;
@@ -54,7 +55,7 @@ impl Query {
             .zip(before)
             .is_some_and(|(after, before)| after > before)
         {
-            return Err("Начало периода должно быть не позже конца".into());
+            return Err(tr!(the_start_date_must_be_on_or_before_the).into());
         }
         Ok(SearchPredicate {
             terms: self
@@ -238,11 +239,11 @@ impl ChatSearch {
                 interface.set_width(width);
                 interface.spacing_mut().item_spacing.y = 10.0;
                 interface.horizontal(|interface| {
-                    interface.label(RichText::new("Поиск в истории").strong().size(21.0));
+                    interface.label(RichText::new(tr!(search_history)).strong().size(21.0));
                     interface.with_layout(
                         egui::Layout::right_to_left(egui::Align::Center),
                         |interface| {
-                            close = interface.button("Закрыть").on_hover_text("Esc").clicked();
+                            close = interface.button(tr!(close)).on_hover_text("Esc").clicked();
                         },
                     );
                 });
@@ -274,7 +275,7 @@ impl ChatSearch {
                                             .frame(egui::Frame::NONE)
                                             .margin(egui::Margin::symmetric(0, 7))
                                             .desired_width(query_width - 47.0)
-                                            .hint_text(format!("Поиск в «{room_name}»")),
+                                            .hint_text(tr!(search, room_name = room_name)),
                                     )
                                 })
                                 .inner
@@ -287,9 +288,9 @@ impl ChatSearch {
                     submit_first = field.lost_focus()
                         && interface.input(|input| input.key_pressed(egui::Key::Enter));
                     let label = if filter_count == 0 {
-                        "Фильтры".to_owned()
+                        tr!(filters).to_owned()
                     } else {
-                        format!("Фильтры · {filter_count}")
+                        tr!(filters_2, filter_count = filter_count)
                     };
                     if interface
                         .add(
@@ -315,7 +316,7 @@ impl ChatSearch {
                     return None;
                 }
                 if self.matches.is_empty() {
-                    interface.label(RichText::new("Ничего не найдено").color(muted_text_color()));
+                    interface.label(RichText::new(tr!(no_results_found)).color(muted_text_color()));
                     return None;
                 }
                 if submit_first && let Some(index) = self.matches.get(self.page * RESULTS_PER_PAGE)
@@ -341,7 +342,7 @@ impl ChatSearch {
                         egui::TextEdit::singleline(&mut query.author)
                             .char_limit(128)
                             .desired_width(170.0)
-                            .hint_text("Имя автора или ID"),
+                            .hint_text(tr!(author_name_or_id)),
                     );
                     egui::ComboBox::from_id_salt("search_file_filter")
                         .selected_text(query.files.label())
@@ -360,21 +361,21 @@ impl ChatSearch {
                         });
                 });
                 interface.horizontal_wrapped(|interface| {
-                    interface.label("С");
+                    interface.label(tr!(from));
                     interface.add(
                         egui::TextEdit::singleline(&mut query.after)
                             .char_limit(10)
                             .desired_width(101.0)
-                            .hint_text("ГГГГ-ММ-ДД"),
+                            .hint_text(tr!(yyyy_mm_dd)),
                     );
-                    interface.label("по");
+                    interface.label(tr!(to));
                     interface.add(
                         egui::TextEdit::singleline(&mut query.before)
                             .char_limit(10)
                             .desired_width(101.0)
-                            .hint_text("ГГГГ-ММ-ДД"),
+                            .hint_text(tr!(yyyy_mm_dd)),
                     );
-                    if query.active_filters() > 0 && interface.button("Сбросить фильтры").clicked()
+                    if query.active_filters() > 0 && interface.button(tr!(reset_filters)).clicked()
                     {
                         query.author.clear();
                         query.after.clear();
@@ -425,7 +426,7 @@ impl ChatSearch {
                         message
                             .files()
                             .next()
-                            .map_or("Сообщение", |file| file.name.as_str())
+                            .map_or(tr!(message_3), |file| file.name.as_str())
                     } else {
                         &snippet
                     };
@@ -443,7 +444,7 @@ impl ChatSearch {
             interface.horizontal(|interface| {
                 if interface
                     .add_enabled(self.page > 0, egui::Button::new("‹"))
-                    .on_hover_text("Новее")
+                    .on_hover_text(tr!(newer))
                     .clicked()
                 {
                     self.page -= 1;
@@ -453,7 +454,7 @@ impl ChatSearch {
                 );
                 if interface
                     .add_enabled(self.page + 1 < pages, egui::Button::new("›"))
-                    .on_hover_text("Старее")
+                    .on_hover_text(tr!(older))
                     .clicked()
                 {
                     self.page += 1;

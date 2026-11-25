@@ -1,4 +1,5 @@
 use super::Campfire;
+use crate::localization::tr;
 #[cfg(windows)]
 use crate::{
     profile_keys,
@@ -16,7 +17,7 @@ pub(super) struct KeyProtection {
 impl Campfire {
     #[cfg(windows)]
     pub(super) fn draw_key_protection(&mut self, interface: &mut egui::Ui) {
-        settings::section(interface, "Защита ключей", |interface| {
+        settings::section(interface, tr!(key_protection), |interface| {
             let mode = self.key_protection.mode.get_or_insert_with(|| {
                 profile_keys::enabled(&self.paths.settings).map_err(|error| error.to_string())
             });
@@ -27,13 +28,11 @@ impl Campfire {
                     return;
                 }
             };
-            interface.label(
-                "Защита привязывает ключи к учётной записи Windows. Для переноса на другой ПК используйте зашифрованную копию профиля.",
-            );
+            interface.label(tr!(key_protection_ties_your_keys_to_your_windows_account));
             let toggle = if enabled {
-                "Отключить защиту"
+                tr!(disable_protection)
             } else {
-                "Защитить ключи учётной записью Windows"
+                tr!(protect_keys_with_your_windows_account)
             };
             if interface.button(toggle).clicked() {
                 self.set_key_protection(!enabled);
@@ -41,7 +40,7 @@ impl Campfire {
             if let Some((requested, error)) = &self.key_protection.error {
                 interface.colored_label(theme::danger_color(), error);
                 let requested = *requested;
-                if interface.button("Повторить").clicked() {
+                if interface.button(tr!(retry)).clicked() {
                     self.set_key_protection(requested);
                 }
             }
@@ -50,8 +49,8 @@ impl Campfire {
 
     #[cfg(target_os = "linux")]
     pub(super) fn draw_key_protection(&mut self, interface: &mut egui::Ui) {
-        crate::ui::settings::section(interface, "Защита ключей", |interface| {
-            interface.label("Файлы ключей доступны только владельцу профиля. Для переноса на другой ПК используйте зашифрованную копию.");
+        crate::ui::settings::section(interface, tr!(key_protection), |interface| {
+            interface.label(tr!(only_the_profile_owner_can_access_the_key_files));
         });
     }
 

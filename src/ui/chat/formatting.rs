@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use crate::ui::theme;
 use eframe::egui::{self, RichText, text::LayoutJob};
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
@@ -193,7 +194,7 @@ fn show_code(interface: &mut egui::Ui, language: &str, text: &str) {
                             .color(theme::muted_text_color()),
                     );
                 }
-                if interface.small_button("Копировать код").clicked() {
+                if interface.small_button(tr!(copy_code)).clicked() {
                     interface.ctx().copy_text(text.to_owned());
                 }
             });

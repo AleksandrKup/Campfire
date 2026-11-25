@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use eframe::egui::{self, Color32};
 use serde::{Deserialize, Serialize};
 
@@ -14,9 +15,9 @@ impl ThemeChoice {
     pub const ALL: [Self; 3] = [Self::Classic, Self::Black, Self::Slate];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Classic => "Классическая",
-            Self::Black => "Чёрная",
-            Self::Slate => "Сланцевая",
+            Self::Classic => tr!(classic),
+            Self::Black => tr!(black),
+            Self::Slate => tr!(slate),
         }
     }
 }
@@ -42,11 +43,11 @@ impl AccentChoice {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Campfire => "Костёр",
-            Self::Blue => "Голубой",
-            Self::Purple => "Лиловый",
-            Self::Green => "Мятный",
-            Self::Pink => "Розовый",
+            Self::Campfire => tr!(campfire),
+            Self::Blue => tr!(blue),
+            Self::Purple => tr!(purple),
+            Self::Green => tr!(mint),
+            Self::Pink => tr!(pink),
         }
     }
     pub fn color(self) -> Color32 {
@@ -69,8 +70,8 @@ pub(crate) struct Preferences {
 impl Preferences {
     pub fn show(&mut self, interface: &mut egui::Ui) -> bool {
         let previous = *self;
-        crate::ui::settings::section(interface, "Оформление", |interface| {
-            interface.label("Тёмная тема");
+        crate::ui::settings::section(interface, tr!(appearance), |interface| {
+            interface.label(tr!(dark_theme));
             egui::ComboBox::from_id_salt("appearance_theme")
                 .selected_text(self.theme.label())
                 .show_ui(interface, |interface| {
@@ -78,7 +79,7 @@ impl Preferences {
                         interface.selectable_value(&mut self.theme, theme, theme.label());
                     }
                 });
-            interface.label("Акцентный цвет");
+            interface.label(tr!(accent_color));
             interface.horizontal_wrapped(|interface| {
                 for accent in AccentChoice::ALL {
                     interface.selectable_value(&mut self.accent, accent, accent.label());
@@ -89,8 +90,7 @@ impl Preferences {
                         .circle_filled(area.center(), 5.0, accent.color());
                 }
             });
-            interface
-                .small("Цвета применяются сразу и сохраняются для этого переносимого профиля.");
+            interface.small(tr!(colors_apply_immediately_and_are_saved_in_this_portable));
         });
         previous != *self
     }

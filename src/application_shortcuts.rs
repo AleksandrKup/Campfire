@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use crate::{
     talk_shortcut::TalkShortcut,
     ui::{interface_scale::InterfaceScale, settings as settings_ui, theme::muted_text_color},
@@ -61,19 +62,19 @@ impl Shortcut {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Settings => "Открыть настройки",
-            Self::Search => "Поиск в истории комнаты",
-            Self::SearchAll => "Поиск по всем комнатам",
-            Self::SaveEditedMessage => "Сохранить изменённое сообщение",
-            Self::NextPanel => "Перейти к следующей панели",
-            Self::PreviousPanel => "Перейти к предыдущей панели",
-            Self::ContextMenu => "Открыть меню действий выбранного элемента",
-            Self::Mute => "Включить или выключить микрофон",
-            Self::Deafen => "Включить или выключить звук звонка",
-            Self::Fullscreen => "Полноэкранный режим",
-            Self::ZoomIn => "Увеличить масштаб",
-            Self::ZoomOut => "Уменьшить масштаб",
-            Self::ZoomReset => "Сбросить масштаб",
+            Self::Settings => tr!(open_settings),
+            Self::Search => tr!(search_room_history),
+            Self::SearchAll => tr!(search_all_rooms),
+            Self::SaveEditedMessage => tr!(save_edited_message),
+            Self::NextPanel => tr!(focus_next_panel),
+            Self::PreviousPanel => tr!(focus_previous_panel),
+            Self::ContextMenu => tr!(open_the_selected_item_s_action_menu),
+            Self::Mute => tr!(toggle_microphone_2),
+            Self::Deafen => tr!(toggle_call_audio),
+            Self::Fullscreen => tr!(full_screen_2),
+            Self::ZoomIn => tr!(zoom_in),
+            Self::ZoomOut => tr!(zoom_out),
+            Self::ZoomReset => tr!(reset_zoom),
         }
     }
 
@@ -151,7 +152,7 @@ pub(crate) fn interface_scale(
 }
 
 pub(crate) fn show(interface: &mut egui::Ui, talk: Option<TalkShortcut>) {
-    settings_ui::section(interface, "Горячие клавиши", |interface| {
+    settings_ui::section(interface, tr!(keyboard_shortcuts), |interface| {
         for shortcut in Shortcut::ALL {
             settings_ui::row(interface, shortcut.label(), "", |interface, _| {
                 let binding = shortcut.binding();
@@ -161,12 +162,12 @@ pub(crate) fn show(interface: &mut egui::Ui, talk: Option<TalkShortcut>) {
                 interface
                     .label(RichText::new(keys).monospace().color(muted_text_color()))
                     .on_hover_text(if reserved {
-                        "Это сочетание использует Push-to-Talk"
+                        tr!(this_shortcut_is_assigned_to_push_to_talk)
                     } else {
-                        "Действует в активном окне Campfire"
+                        tr!(works_while_campfire_has_focus)
                     });
                 if reserved {
-                    interface.small("Занято Push-to-Talk");
+                    interface.small(tr!(used_by_push_to_talk));
                 }
             });
         }

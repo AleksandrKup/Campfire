@@ -1,3 +1,4 @@
+use crate::localization::tr;
 mod archive;
 
 use super::{ChatSearch, Query};
@@ -111,7 +112,7 @@ impl AllRoomsSearch {
         let result = match worker.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("Поиск прерван".into()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(tr!(search_interrupted).into()),
         };
         self.worker = None;
         self.cancelled = None;
@@ -151,7 +152,7 @@ impl AllRoomsSearch {
                 self.worker = Some(receiver);
                 self.cancelled = Some(cancelled);
             }
-            Err(_) => self.error = Some("Не удалось запустить поиск".into()),
+            Err(_) => self.error = Some(tr!(could_not_start_search).into()),
         }
     }
     fn search(&mut self, context: &egui::Context, directory: &Path) {
@@ -254,11 +255,11 @@ impl AllRoomsSearch {
         interface.set_width((context.content_rect().width() - 70.0).clamp(440.0, 760.0));
         interface.horizontal(|interface| {
             interface.heading(if self.only_room.is_some() {
-                "Поиск в истории комнаты"
+                tr!(search_room_history)
             } else {
-                "Поиск по всем комнатам"
+                tr!(search_all_rooms)
             });
-            *close = interface.button("Закрыть").on_hover_text("Esc").clicked();
+            *close = interface.button(tr!(close)).on_hover_text("Esc").clicked();
         });
         let old_query = self.query.clone();
         let mut refresh = false;
@@ -267,7 +268,7 @@ impl AllRoomsSearch {
                 egui::TextEdit::singleline(&mut self.query.text)
                     .char_limit(256)
                     .desired_width((interface.available_width() - 180.0).max(200.0))
-                    .hint_text("Текст сообщения или имя файла"),
+                    .hint_text(tr!(message_text_or_file_name)),
             );
             if self.focus {
                 field.request_focus();
@@ -275,10 +276,10 @@ impl AllRoomsSearch {
             }
             refresh =
                 field.lost_focus() && interface.input(|input| input.key_pressed(egui::Key::Enter));
-            if interface.button("Фильтры").clicked() {
+            if interface.button(tr!(filters)).clicked() {
                 self.show_filters = !self.show_filters;
             }
-            refresh |= interface.button("Обновить").clicked();
+            refresh |= interface.button(tr!(refresh)).clicked();
         });
         if self.show_filters {
             ChatSearch::draw_filters(interface, &mut self.query);
@@ -312,7 +313,7 @@ impl AllRoomsSearch {
             context.request_repaint_after(Duration::from_millis(100));
         }
         if !active {
-            interface.label("Введите слова или задайте фильтры. Поиск работает по сохранённым сообщениям на этом ПК.");
+            interface.label(tr!(enter_search_terms_or_set_filters_to_search_messages));
             return None;
         }
         if let Some(error) = &self.error {
@@ -320,7 +321,7 @@ impl AllRoomsSearch {
         }
         if self.worker.is_some() {
             interface.spinner();
-            interface.label("Читаем сохранённую историю…");
+            interface.label(tr!(reading_saved_history));
         }
         if let Some(selection) = &self.selection {
             let reset_scroll = std::mem::take(&mut self.reset_context_scroll);
@@ -332,22 +333,19 @@ impl AllRoomsSearch {
 
     fn draw_page(&mut self, interface: &mut egui::Ui) -> Option<SearchAction> {
         let page = self.page.as_ref()?;
-        interface.label(format!(
-            "Найдено: {} · страница {}",
-            page.total,
-            self.cursors.len() + 1
-        ));
+        interface.label(tr!(results_page, page.total, self.cursors.len() + 1));
         if page.skipped_lines > 0 || page.unavailable_files > 0 {
             interface.colored_label(
                 muted_text_color(),
-                format!(
-                    "Пропущено повреждённых строк: {}; недоступно файлов: {}",
-                    page.skipped_lines, page.unavailable_files
+                tr!(
+                    corrupt_lines_skipped_files_unavailable,
+                    page.skipped_lines,
+                    page.unavailable_files
                 ),
             );
         }
         if page.hits.is_empty() {
-            interface.label("Ничего не найдено");
+            interface.label(tr!(no_results_found));
         }
         let mut action = None;
         let mut results = egui::ScrollArea::vertical()
@@ -379,7 +377,7 @@ impl AllRoomsSearch {
                         hit.message
                             .files()
                             .next()
-                            .map_or("Сообщение", |file| file.name.as_str())
+                            .map_or(tr!(message_3), |file| file.name.as_str())
                     } else {
                         &snippet
                     }
@@ -398,13 +396,13 @@ impl AllRoomsSearch {
         });
         interface.horizontal(|interface| {
             if interface
-                .add_enabled(!self.cursors.is_empty(), egui::Button::new("Новее"))
+                .add_enabled(!self.cursors.is_empty(), egui::Button::new(tr!(newer)))
                 .clicked()
             {
                 action = Some(SearchAction::Newer);
             }
             if interface
-                .add_enabled(page.has_older, egui::Button::new("Старее"))
+                .add_enabled(page.has_older, egui::Button::new(tr!(older)))
                 .clicked()
                 && let Some(last) = page.hits.last()
             {
@@ -422,20 +420,17 @@ impl AllRoomsSearch {
     ) -> Option<SearchAction> {
         let mut action = None;
         interface.horizontal(|interface| {
-            if interface.button("К результатам").clicked() {
+            if interface.button(tr!(back_to_results)).clicked() {
                 action = Some(SearchAction::Back);
             }
             if interface
-                .add_enabled(
-                    self.worker.is_none(),
-                    egui::Button::new("Показать контекст"),
-                )
+                .add_enabled(self.worker.is_none(), egui::Button::new(tr!(show_context)))
                 .clicked()
             {
                 action = Some(SearchAction::Context);
             }
             if current_room == Some(selection.hit.room_id())
-                && interface.button("Перейти в чат").clicked()
+                && interface.button(tr!(go_to_chat)).clicked()
             {
                 action = Some(SearchAction::Jump);
             }
@@ -470,11 +465,7 @@ impl AllRoomsSearch {
                         RichText::new(format!(
                             "{} · {time}{}",
                             message.name,
-                            if selected {
-                                " · найденное сообщение"
-                            } else {
-                                ""
-                            }
+                            if selected { tr!(matching_message) } else { "" }
                         ))
                         .strong(),
                     );
@@ -483,7 +474,7 @@ impl AllRoomsSearch {
                     }
                     super::super::formatting::show(interface, &message.text);
                     for attachment in message.files() {
-                        interface.label(format!("Файл: {}", attachment.name));
+                        interface.label(tr!(file, attachment.name));
                     }
                     if let Some(media) = &message.media {
                         interface.label(media.name());

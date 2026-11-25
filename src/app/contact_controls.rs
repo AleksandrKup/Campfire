@@ -1,5 +1,6 @@
 use super::{Action, Campfire, Settings};
 use crate::call_states::CallTarget;
+use crate::localization::tr;
 use crate::networking::contacts::Friend;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -84,9 +85,9 @@ impl Campfire {
         self.friend_request = None;
         self.contact_list_dirty = true;
         self.status = if block {
-            "Контакт заблокирован"
+            tr!(contact_blocked)
         } else {
-            "Контакт удалён из друзей"
+            tr!(friend_removed)
         }
         .into();
         self.save_settings();
@@ -112,25 +113,43 @@ impl Campfire {
             return;
         };
         let name = friend.name.clone();
-        let dialog = crate::ui::dialog::modal(egui::Id::new("contact_removal_confirmation"))
-            .show(context, |interface| {
+        let dialog = crate::ui::dialog::modal(egui::Id::new("contact_removal_confirmation")).show(
+            context,
+            |interface| {
                 interface.set_width(460.0);
-                interface.heading(if block { "Заблокировать контакт?" } else { "Удалить из друзей?" });
-                interface.label(format!("Контакт: {name}"));
-                interface.label(if block {
-                    "Заявки и личные звонки от этого ключа будут отклоняться. Разблокировать можно в списке друзей."
+                interface.heading(if block {
+                    tr!(block_contact)
                 } else {
-                    "Личные звонки и обмен статусом прекратятся. Для восстановления дружбы понадобится новая заявка."
+                    tr!(remove_friend_2)
                 });
-                interface.label("История и файлы сохранятся. Сообщения и голос в общей комнате остаются доступны по правилам комнаты.");
+                interface.label(tr!(contact, name = name));
+                interface.label(if block {
+                    tr!(friend_requests_and_direct_calls_from_this_key_will)
+                } else {
+                    tr!(direct_calls_and_status_sharing_will_stop_becoming_friends)
+                });
+                interface.label(tr!(history_and_files_are_kept_messages_and_voice_in));
                 interface.horizontal(|interface| {
-                    if interface.button(if block { "Заблокировать" } else { "Удалить из друзей" }).clicked() {
-                        self.actions.push(Action::RemoveContact { id: identity.clone(), block });
+                    if interface
+                        .button(if block {
+                            tr!(block)
+                        } else {
+                            tr!(remove_friend)
+                        })
+                        .clicked()
+                    {
+                        self.actions.push(Action::RemoveContact {
+                            id: identity.clone(),
+                            block,
+                        });
                         self.contact_removal = None;
                     }
-                    if interface.button("Отмена").clicked() { self.contact_removal = None; }
+                    if interface.button(tr!(cancel)).clicked() {
+                        self.contact_removal = None;
+                    }
                 });
-            });
+            },
+        );
         if dialog.should_close() {
             self.contact_removal = None;
         }

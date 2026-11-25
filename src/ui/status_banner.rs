@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use eframe::egui::{self, Color32};
 
 pub(crate) fn show(interface: &mut egui::Ui, status: &str) -> bool {
@@ -11,7 +12,7 @@ pub(crate) fn show(interface: &mut egui::Ui, status: &str) -> bool {
                         .with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |interface| {
-                                let close = interface.small_button("Закрыть").clicked();
+                                let close = interface.small_button(tr!(close)).clicked();
                                 interface.add(egui::Label::new(status).wrap());
                                 close
                             },

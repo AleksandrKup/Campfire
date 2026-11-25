@@ -1,4 +1,5 @@
 use super::Campfire;
+use crate::localization::tr;
 use crate::{portable_update, ui::settings as settings_ui};
 use eframe::egui;
 use std::{path::Path, sync::mpsc};
@@ -76,7 +77,7 @@ impl PortableUpdateJob {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err(anyhow::anyhow!("Не удалось завершить проверку обновления"))
+                Err(anyhow::anyhow!(tr!(could_not_finish_checking_for_updates)))
             }
         };
         self.pending = None;
@@ -113,55 +114,54 @@ impl Campfire {
         if interface
             .checkbox(
                 &mut self.settings.check_github_updates_at_startup,
-                "Автоматически обновлять при запуске в режиме «Интернет»",
+                tr!(update_automatically_at_startup_in_internet_mode),
             )
             .changed()
         {
             self.save_settings();
         }
         if interface
-            .add_enabled(!busy, egui::Button::new("Обновить и перезапустить"))
+            .add_enabled(!busy, egui::Button::new(tr!(update_and_restart)))
             .clicked()
         {
             self.prepare_github_update(false);
         }
         match &self.portable_update_job.github_result {
             GithubStatus::Current => {
-                interface.label("Установлен последний выпуск");
+                interface.label(tr!(the_latest_release_is_installed));
             }
             GithubStatus::Unchecked => {}
         }
         if self.portable_update_job.automatic_package.is_some() {
-            interface.label("Обновление скачано. Campfire перезапустится после звонка, трансляции или загрузки файлов.");
+            interface.label(tr!(
+                update_downloaded_campfire_will_restart_once_calls_streams_and
+            ));
         }
         interface.separator();
     }
 
     pub(super) fn draw_portable_updates(&mut self, interface: &mut egui::Ui) {
-        settings_ui::section(interface, "Обновления", |interface| {
+        settings_ui::section(interface, tr!(updates), |interface| {
             #[cfg(windows)]
             self.draw_github_updates(interface);
             #[cfg(target_os = "linux")]
             if crate::desktop_integration::package_launcher().is_some() {
-                interface.label("Campfire установлен из пакета .deb. Установи новую версию через менеджер пакетов, затем перезапусти Campfire.");
+                interface.label(tr!(campfire_was_installed_from_a_deb_package_install_the));
                 return;
             }
             let pinned = portable_update::publisher_is_pinned(&self.paths.root);
             let busy = self.portable_update_job.pending.is_some();
             let button = if pinned {
-                interface.label(
-                    "Выберите подписанный манифест из папки рядом с новой сборкой Campfire.",
-                );
-                "Выбрать пакет и перезапустить"
+                interface.label(tr!(choose_the_signed_manifest_in_the_folder_containing_the));
+                tr!(choose_package_and_restart)
             } else {
-                interface
-                    .label("Для установки локального пакета добавьте открытый ключ его издателя.");
-                "Добавить ключ издателя"
+                interface.label(tr!(add_the_publisher_s_public_key_to_install_a));
+                tr!(add_publisher_key)
             };
             if busy {
                 interface.horizontal(|interface| {
                     interface.spinner();
-                    interface.label("Подготовка обновления…");
+                    interface.label(tr!(preparing_update));
                 });
             }
             if interface
@@ -180,7 +180,7 @@ impl Campfire {
                     });
                 if let Err(error) = result {
                     self.portable_update_job.error =
-                        Some(format!("Не удалось начать проверку обновления: {error}"));
+                        Some(tr!(could_not_start_checking_for_updates, error = error));
                 }
             }
             if let Some(error) = &self.portable_update_job.error {
@@ -214,7 +214,7 @@ impl Campfire {
                 }
             }
             Some(Ok(UpdateOutcome::PublisherSaved)) => {
-                self.status = "Ключ издателя сохранён".into();
+                self.status = tr!(publisher_key_saved).into();
             }
             Some(Ok(UpdateOutcome::InstallerStarted)) => {
                 self.exiting = true;
@@ -258,7 +258,7 @@ impl Campfire {
 
 fn choose_publisher_key(data: &Path) -> anyhow::Result<UpdateOutcome> {
     let Some(key_file) = rfd::FileDialog::new()
-        .add_filter("Открытый ключ издателя", &["pub"])
+        .add_filter(tr!(publisher_public_key), &["pub"])
         .pick_file()
     else {
         return Ok(UpdateOutcome::Cancelled);
@@ -269,7 +269,7 @@ fn choose_publisher_key(data: &Path) -> anyhow::Result<UpdateOutcome> {
 
 fn choose_portable_update(data: &Path) -> anyhow::Result<UpdateOutcome> {
     let Some(manifest) = rfd::FileDialog::new()
-        .add_filter("Манифест обновления Campfire", &["json"])
+        .add_filter(tr!(campfire_update_manifest), &["json"])
         .pick_file()
     else {
         return Ok(UpdateOutcome::Cancelled);

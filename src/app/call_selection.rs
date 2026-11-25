@@ -1,4 +1,5 @@
 use super::{Action, Campfire};
+use crate::localization::tr;
 use crate::{call_states::CallTarget, networking::room::Command};
 use eframe::egui;
 use std::collections::BTreeSet;
@@ -105,41 +106,82 @@ impl Campfire {
         let mut open = true;
         let mut submitted = false;
         let mut private_submission = None;
-        crate::ui::dialog::window(context, "Кому позвонить")
+        crate::ui::dialog::window(context, tr!(who_to_call))
             .id(egui::Id::new("call_recipient_selection"))
-            .open(&mut open).collapsible(false).default_width(420.0)
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(420.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(context, |interface| {
-                interface.label(format!("Комната «{}»", self.room.name));
-                interface.label("Звонок получат только выбранные люди. Голос останется общим для участников голосового канала комнаты.");
-                if candidates.is_empty() { interface.label("Сейчас некому позвонить: участники уже в звонке или недоступны."); }
+                interface.label(tr!(room, self.room.name));
+                interface.label(tr!(only_selected_people_will_ring_everyone_in_the_room));
+                if candidates.is_empty() {
+                    interface.label(tr!(there_is_no_one_to_call_members_are_already));
+                }
                 interface.horizontal(|interface| {
-                    if interface.button("Выбрать всех").clicked() {
-                        selection.selected = candidates.iter().map(|candidate| candidate.target.clone()).collect();
+                    if interface.button(tr!(select_all)).clicked() {
+                        selection.selected = candidates
+                            .iter()
+                            .map(|candidate| candidate.target.clone())
+                            .collect();
                     }
-                    if interface.button("Снять выбор").clicked() { selection.selected.clear(); }
+                    if interface.button(tr!(clear_selection)).clicked() {
+                        selection.selected.clear();
+                    }
                 });
-                egui::ScrollArea::vertical().id_salt("call_candidates")
+                egui::ScrollArea::vertical()
+                    .id_salt("call_candidates")
                     .max_height((context.content_rect().height() - 500.0).clamp(48.0, 300.0))
-                    .min_scrolled_height(0.0).show(interface, |interface| {
-                    for candidate in &candidates {
-                        interface.push_id(&candidate.target, |interface| {
-                            let mut selected = selection.selected.contains(&candidate.target);
-                            let location = if candidate.in_room { "в комнате" } else { "друг в сети" };
-                            if interface.checkbox(&mut selected, format!("{} · {location}", candidate.name)).changed() {
-                                if selected { selection.selected.insert(candidate.target.clone()); }
-                                else { selection.selected.remove(&candidate.target); }
-                            }
-                        });
-                    }
-                });
-                if interface.add_enabled(!selection.selected.is_empty() && self.call.queued_room_call.is_none(),
-                    egui::Button::new(format!("Позвонить выбранным ({})", selection.selected.len()))).clicked() {
+                    .min_scrolled_height(0.0)
+                    .show(interface, |interface| {
+                        for candidate in &candidates {
+                            interface.push_id(&candidate.target, |interface| {
+                                let mut selected = selection.selected.contains(&candidate.target);
+                                let location = if candidate.in_room {
+                                    tr!(in_the_room)
+                                } else {
+                                    tr!(friend_online)
+                                };
+                                if interface
+                                    .checkbox(
+                                        &mut selected,
+                                        format!("{} · {location}", candidate.name),
+                                    )
+                                    .changed()
+                                {
+                                    if selected {
+                                        selection.selected.insert(candidate.target.clone());
+                                    } else {
+                                        selection.selected.remove(&candidate.target);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                if interface
+                    .add_enabled(
+                        !selection.selected.is_empty() && self.call.queued_room_call.is_none(),
+                        egui::Button::new(tr!(call_selected, selection.selected.len())),
+                    )
+                    .clicked()
+                {
                     submitted = true;
                 }
                 let private_friends = self.private_call_friend_ids(&selection.selected);
-                if interface.add_enabled(private_friends.as_ref().is_some_and(|friends| !friends.is_empty()), egui::Button::new("Приватный звонок выбранным"))
-                    .on_hover_text("Отдельный временный звонок для выбранных подтверждённых друзей; остальные участники комнаты не получат доступ").clicked() { private_submission = private_friends; }
+                if interface
+                    .add_enabled(
+                        private_friends
+                            .as_ref()
+                            .is_some_and(|friends| !friends.is_empty()),
+                        egui::Button::new(tr!(start_private_call_with_selected)),
+                    )
+                    .on_hover_text(tr!(
+                        a_temporary_call_available_only_to_the_selected_confirmed
+                    ))
+                    .clicked()
+                {
+                    private_submission = private_friends;
+                }
             });
         if let Some(friends) = private_submission {
             self.actions.push(Action::PrivateCall(friends));
@@ -160,11 +202,11 @@ impl Campfire {
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.room.id.as_deref() == Some(room_id),
-            "Комната изменилась. Выбери адресатов заново"
+            tr!(the_room_changed_select_recipients_again)
         );
         anyhow::ensure!(
             self.call.queued_room_call.is_none(),
-            "Предыдущий вызов ещё отправляется"
+            tr!(the_previous_call_is_still_being_sent)
         );
         let candidates = self.call_candidates();
         let selected: BTreeSet<_> = targets
@@ -175,10 +217,7 @@ impl Campfire {
                     .any(|candidate| &candidate.target == target)
             })
             .collect();
-        anyhow::ensure!(
-            !selected.is_empty(),
-            "Выбранные участники сейчас недоступны"
-        );
+        anyhow::ensure!(!selected.is_empty(), tr!(selected_members_are_unavailable));
         self.join_voice_channel()?;
         let peers: BTreeSet<_> = selected
             .iter()
@@ -192,7 +231,7 @@ impl Campfire {
             self.room
                 .handle
                 .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("Комната отключена"))?
+                .ok_or_else(|| anyhow::anyhow!(tr!(room_disconnected)))?
                 .commands
                 .try_send(Command::Ring {
                     channel: self.call.voice_channel,
@@ -210,7 +249,7 @@ impl Campfire {
             }
         }
         if !failures.is_empty() {
-            self.status = format!("Часть вызовов не отправлена: {}", failures.join("; "));
+            self.status = tr!(some_calls_failed_to_send, failures.join("; "));
         }
         Ok(())
     }

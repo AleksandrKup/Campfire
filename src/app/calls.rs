@@ -1,5 +1,6 @@
 use super::Campfire;
 use crate::call_states::{CallOutcome, CallSignal, CallTarget};
+use crate::localization::tr;
 use crate::networking::room::{self, Command, Invite};
 use std::time::{Duration, Instant};
 
@@ -74,10 +75,10 @@ impl Campfire {
         if audio.output_device_id() != self.settings.output_device {
             let previous = audio.output_device_id().to_owned();
             match audio.change_output(&self.settings.output_device) {
-                Ok(()) => self.status = "Устройство вывода изменено".into(),
+                Ok(()) => self.status = tr!(output_device_changed).into(),
                 Err(error) => {
                     self.settings.output_device = previous;
-                    self.status = format!("Не удалось сменить устройство вывода: {error:#}");
+                    self.status = tr!(could_not_change_output_device, error = error);
                 }
             }
             changed = true;
@@ -93,7 +94,7 @@ impl Campfire {
                 &self.settings.input_device,
                 true,
             ) {
-                Ok(()) => self.status = "Микрофон изменён".into(),
+                Ok(()) => self.status = tr!(microphone_changed).into(),
                 Err(error) => {
                     if let Some(previous) = previous {
                         self.settings.input_device = previous;
@@ -101,7 +102,7 @@ impl Campfire {
                         // Retain the requested input and wait for an explicit retry.
                         self.call.muted = true;
                     }
-                    self.status = format!("Не удалось сменить микрофон: {error:#}");
+                    self.status = tr!(could_not_change_microphone, error = error);
                 }
             }
             changed = true;
@@ -134,12 +135,12 @@ impl Campfire {
             .room
             .handle
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(join_a_room_first_2)))?;
         let audio = self
             .call
             .audio
             .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("Звуковой вывод не подключён"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(audio_output_is_disconnected)))?;
         if audio.input_device_id() != Some(self.settings.input_device.as_str()) {
             audio.microphone(
                 handle.audio.capture_sender(),
@@ -162,7 +163,7 @@ impl Campfire {
             .room
             .handle
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(join_a_room_first_2)))?;
         self.call
             .audio
             .as_mut()
@@ -467,7 +468,7 @@ impl Campfire {
             .iter()
             .find(|friend| friend.address.id.to_string() == id)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("Друг не найден"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(friend_not_found)))?;
         if let Some(channel) = self
             .room
             .members
@@ -486,15 +487,15 @@ impl Campfire {
         }
         anyhow::ensure!(
             self.friend_online.get(&id) == Some(&true),
-            "Друг сейчас не в сети"
+            tr!(friend_is_offline)
         );
         anyhow::ensure!(
             self.call.pending_friend_call.is_none(),
-            "Комната для звонка ещё подключается"
+            tr!(the_call_room_is_still_connecting)
         );
         let call_id = room::random_id();
         if self.room.id.is_none() {
-            self.connect(None, Some(format!("Звонок с {}", friend.name)));
+            self.connect(None, Some(tr!(call_with, friend.name)));
             self.call
                 .outgoing_calls
                 .start(target, friend.name, call_id, Instant::now(), None);

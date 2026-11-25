@@ -1,4 +1,5 @@
 use super::Campfire;
+use crate::localization::tr;
 use crate::{chat::channels::TextChannel, networking::room::Command};
 use eframe::egui;
 use std::{path::PathBuf, sync::mpsc};
@@ -34,9 +35,11 @@ impl AttachmentPicker {
             return Ok(());
         }
         let (sender, receiver) = mpsc::sync_channel(1);
+        let language = crate::localization::selected_language();
         std::thread::Builder::new()
             .name("attachment-picker".into())
             .spawn(move || {
+                crate::localization::select(language.code);
                 let result = pick();
                 let _ = sender.send(result);
                 context.request_repaint();
@@ -71,7 +74,9 @@ impl AttachmentPicker {
                 self.pending = None;
                 let paths = paths?;
                 if invalidated && paths.is_some() {
-                    anyhow::bail!("Комната или канал изменились. Вложения не будут отправлены");
+                    anyhow::bail!(tr!(
+                        the_room_or_channel_changed_sending_attachments_was_canceled
+                    ));
                 } else {
                     Ok(paths)
                 }
@@ -79,7 +84,7 @@ impl AttachmentPicker {
             Err(mpsc::TryRecvError::Empty) => Ok(None),
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.pending = None;
-                anyhow::bail!("Не удалось подготовить вложение")
+                anyhow::bail!(tr!(could_not_prepare_attachment))
             }
         }
     }
@@ -88,7 +93,7 @@ impl Campfire {
     pub(super) fn choose_attachments(&mut self, context: &egui::Context) -> anyhow::Result<()> {
         self.start_attachment_picker(context, || {
             Ok(rfd::FileDialog::new()
-                .set_title("Выбрать файлы для сообщения")
+                .set_title(tr!(choose_files_to_attach))
                 .pick_files()
                 .map(PickedAttachment::Files))
         })
@@ -116,12 +121,12 @@ impl Campfire {
             .room
             .id
             .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("Сначала войдите в комнату"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(join_a_room_first)))?;
         let handle = self
             .room
             .handle
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Комната отключена"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(room_disconnected)))?;
         self.attachment_picker.start(
             room_id,
             self.chat.channel,
@@ -169,10 +174,10 @@ fn encode_clipboard_image(image: arboard::ImageData<'_>) -> anyhow::Result<std::
         .width
         .checked_mul(image.height)
         .filter(|pixels| (1..=MAX_PIXELS).contains(pixels))
-        .ok_or_else(|| anyhow::anyhow!("Изображение из буфера превышает 16 мегапикселей"))?;
+        .ok_or_else(|| anyhow::anyhow!(tr!(the_clipboard_image_is_larger_than_16_megapixels)))?;
     anyhow::ensure!(
         image.bytes.len() == pixels * 4,
-        "Некорректное изображение из буфера"
+        tr!(invalid_clipboard_image)
     );
     let mut encoded = Vec::new();
     image::codecs::png::PngEncoder::new(&mut encoded).write_image(

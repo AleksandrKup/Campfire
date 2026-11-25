@@ -1,5 +1,6 @@
 use super::{Action, Campfire};
 use crate::history::retention::{CleanupEvent, CleanupJob, RetentionPeriod, RetentionPolicy};
+use crate::localization::tr;
 use crate::ui::settings;
 use eframe::egui;
 use std::{
@@ -38,7 +39,7 @@ impl HistoryRetentionState {
     pub(super) fn notice(&self) -> Option<String> {
         self.load_error
             .as_ref()
-            .map(|error| format!("Автоудаление истории недоступно: {error}"))
+            .map(|error| tr!(automatic_history_deletion_is_unavailable, error = error))
     }
     pub(super) fn apply(
         &mut self,
@@ -47,7 +48,7 @@ impl HistoryRetentionState {
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.load_error.is_none(),
-            "Настройку истории не удалось прочитать; существующий файл не изменён"
+            tr!(could_not_read_the_history_setting_the_existing_file)
         );
         let policy = RetentionPolicy::with_period(period);
         self.stop();
@@ -56,8 +57,9 @@ impl HistoryRetentionState {
             self.candidate = None;
             self.retry_rooms = None;
             self.next_run = None;
-            let message = format!(
-                "Очистка остановлена до закрытия Campfire. Настройка не сохранена; при следующем запуске возможен прежний срок: {error}"
+            let message = tr!(
+                cleanup_stopped_until_campfire_closes_saving_failed_so_the,
+                error = error
             );
             self.last_result = Some(message.clone());
             anyhow::bail!("{message}");
@@ -178,7 +180,7 @@ impl Campfire {
             }
             Err(error) => {
                 eprintln!("history: {error:#}");
-                self.status = "Не удалось прочитать историю сообщений".into();
+                self.status = tr!(could_not_read_message_history).into();
             }
         }
     }
@@ -201,9 +203,7 @@ impl Campfire {
                 rooms,
             ) {
                 Ok(job) => self.history_retention.job = Some(job),
-                Err(error) => {
-                    self.status = format!("Не удалось запустить очистку истории: {error}")
-                }
+                Err(error) => self.status = tr!(could_not_start_history_cleanup, error = error),
             }
             self.history_retention.next_run = Some(Instant::now() + Duration::from_secs(86_400));
         }
@@ -216,8 +216,8 @@ impl Campfire {
                 }
                 Ok(Some(CleanupEvent::Finished(summary))) => {
                     self.history_retention.stop();
-                    let message = format!(
-                        "Удалено сообщений: {}. Комнат обновлено: {}. Нераспознанных записей оставлено: {}. Ошибок: {}.",
+                    let message = tr!(
+                        messages_deleted_rooms_updated_unrecognized_entries_kept_errors,
                         summary.removed_messages,
                         summary.updated_files,
                         summary.preserved_unknown_lines,
@@ -227,7 +227,7 @@ impl Campfire {
                         self.status = message.clone();
                     }
                     self.history_retention.last_result = Some(if summary.cancelled {
-                        format!("Очистка остановлена. {message}")
+                        tr!(cleanup_stopped, message = message)
                     } else {
                         message
                     });
@@ -255,70 +255,71 @@ impl Campfire {
     }
 
     pub(super) fn draw_history_retention_settings(&mut self, interface: &mut egui::Ui) {
-        settings::section(
-            interface,
-            "Хранение локальной истории",
-            |interface| {
-                interface.label("Настройка действует на сообщения и реакции во всех комнатах на этом ПК. Вложения и черновики не удаляются. Для новых сообщений и реакций срок считается с получения на этом ПК, для старой истории — по времени сообщения.");
-                if let Some(error) = &self.history_retention.load_error {
-                    interface.colored_label(
-                        crate::ui::theme::danger_color(),
-                        "Автоудаление отключено: настройку не удалось прочитать.",
-                    );
-                    interface.label(error);
-                    return;
+        settings::section(interface, tr!(local_history_retention), |interface| {
+            interface.label(tr!(this_setting_applies_to_messages_and_reactions_in_every));
+            if let Some(error) = &self.history_retention.load_error {
+                interface.colored_label(
+                    crate::ui::theme::danger_color(),
+                    tr!(automatic_deletion_is_off_because_the_setting_could_not),
+                );
+                interface.label(error);
+                return;
+            }
+            let previous = self
+                .history_retention
+                .candidate
+                .unwrap_or(self.history_retention.policy.period);
+            let mut chosen = previous;
+            egui::ComboBox::from_id_salt("history_retention_period")
+                .selected_text(chosen.label())
+                .show_ui(interface, |interface| {
+                    for period in RetentionPeriod::ALL {
+                        interface.selectable_value(&mut chosen, period, period.label());
+                    }
+                });
+            if previous != chosen {
+                if chosen == self.history_retention.policy.period {
+                    self.history_retention.candidate = None;
+                } else if chosen == RetentionPeriod::Forever {
+                    self.actions.push(Action::SetHistoryRetention(chosen));
+                } else {
+                    self.history_retention.candidate = Some(chosen);
                 }
-                let previous = self
-                    .history_retention
-                    .candidate
-                    .unwrap_or(self.history_retention.policy.period);
-                let mut chosen = previous;
-                egui::ComboBox::from_id_salt("history_retention_period")
-                    .selected_text(chosen.label())
-                    .show_ui(interface, |interface| {
-                        for period in RetentionPeriod::ALL {
-                            interface.selectable_value(&mut chosen, period, period.label());
-                        }
-                    });
-                if previous != chosen {
-                    if chosen == self.history_retention.policy.period {
+            }
+            if let Some(period) = self.history_retention.candidate {
+                interface.colored_label(
+                    crate::ui::theme::danger_color(),
+                    tr!(
+                        pending_messages_and_reactions_older_than_will_be_permanently,
+                        period.label()
+                    ),
+                );
+                interface.horizontal(|interface| {
+                    if interface.button(tr!(enable_and_clean_up_history)).clicked() {
+                        self.actions.push(Action::SetHistoryRetention(period));
+                    }
+                    if interface.button(tr!(cancel)).clicked() {
                         self.history_retention.candidate = None;
-                    } else if chosen == RetentionPeriod::Forever {
-                        self.actions.push(Action::SetHistoryRetention(chosen));
-                    } else {
-                        self.history_retention.candidate = Some(chosen);
                     }
-                }
-                if let Some(period) = self.history_retention.candidate {
-                    interface.colored_label(crate::ui::theme::danger_color(), format!("Не применено. Сообщения и реакции старше выбранного срока ({}) будут безвозвратно удалены из локальной истории. Это не удаляет копии у друзей.", period.label()));
+                });
+            } else if self.history_retention.policy.period != RetentionPeriod::Forever {
+                interface.label(tr!(checks_at_startup_and_daily_while_campfire_is_running));
+                if self.history_retention.job.is_some() {
                     interface.horizontal(|interface| {
-                        if interface.button("Включить и очистить историю").clicked()
-                        {
-                            self.actions.push(Action::SetHistoryRetention(period));
-                        }
-                        if interface.button("Отмена").clicked() {
-                            self.history_retention.candidate = None;
-                        }
+                        interface.spinner();
+                        interface.label(tr!(cleaning_up_history_in_the_background));
                     });
-                } else if self.history_retention.policy.period != RetentionPeriod::Forever {
-                    interface.label("Проверка при запуске и раз в сутки, пока Campfire работает.");
-                    if self.history_retention.job.is_some() {
-                        interface.horizontal(|interface| {
-                            interface.spinner();
-                            interface.label("Очищаем историю в фоне…");
-                        });
-                    } else if interface.button("Очистить сейчас").clicked() {
-                        self.actions.push(Action::RunHistoryCleanup);
-                    }
+                } else if interface.button(tr!(clean_up_now)).clicked() {
+                    self.actions.push(Action::RunHistoryCleanup);
                 }
-                if self.history_retention.retry_rooms.is_some() {
-                    interface.small("Активные комнаты проверим повторно через несколько секунд.");
-                }
-                if let Some(result) = &self.history_retention.last_result {
-                    interface.label(result);
-                }
-            },
-        );
+            }
+            if self.history_retention.retry_rooms.is_some() {
+                interface.small(tr!(active_rooms_will_be_checked_again_in_a_few));
+            }
+            if let Some(result) = &self.history_retention.last_result {
+                interface.label(result);
+            }
+        });
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use anyhow::{Context, Result};
 use std::{
     fs,
@@ -36,28 +37,22 @@ pub fn draw(interface: &mut eframe::egui::Ui, settings: &Path) -> Result<Option<
     let manifest = PARSED.get_or_init(|| {
         serde_json::from_str(MANIFEST).expect("Build script generated invalid provenance JSON")
     });
-    let text = |field: &str| manifest[field].as_str().unwrap_or("неизвестно");
+    let text = |field: &str| manifest[field].as_str().unwrap_or(tr!(unknown));
     interface.label(format!("Campfire {}", text("version")));
-    interface.label(format!("Коммит: {}", text("git_revision")));
+    interface.label(tr!(commit, text("git_revision")));
     match manifest["modified_checkout"].as_bool() {
         Some(true) => {
-            interface.label("Отслеживаемые Git файлы изменены при сборке.");
+            interface.label(tr!(tracked_git_files_were_modified_at_build_time));
         }
         None => {
-            interface.label("Состояние отслеживаемых Git файлов неизвестно.");
+            interface.label(tr!(the_state_of_tracked_git_files_is_unknown));
         }
         Some(false) => {}
     }
     interface.label(text("rustc"));
-    interface.label(format!(
-        "Платформа: {} · {}",
-        text("target"),
-        text("profile")
-    ));
-    interface.collapsing("Зависимости сборки", |interface| {
-        interface.label(
-            "Перечень Cargo.lock включает также инструменты сборки, тестов и другие платформы.",
-        );
+    interface.label(tr!(platform, text("target"), text("profile")));
+    interface.collapsing(tr!(build_dependencies), |interface| {
+        interface.label(tr!(cargo_lock_also_lists_build_and_test_tools_and));
         eframe::egui::ScrollArea::vertical()
             .max_height(220.0)
             .show(interface, |interface| {
@@ -72,7 +67,7 @@ pub fn draw(interface: &mut eframe::egui::Ui, settings: &Path) -> Result<Option<
                 }
             });
     });
-    if interface.button("Сохранить сведения о сборке").clicked() {
+    if interface.button(tr!(save_build_information)).clicked() {
         return save(settings).map(Some);
     }
     Ok(None)

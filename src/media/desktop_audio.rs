@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use crate::media::screen::Source;
 #[cfg(windows)]
 use anyhow::Result;
@@ -38,9 +39,9 @@ impl SourceSelection {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::FollowVideo => "Звук выбранного экрана или окна",
-            Self::AllApplications => "Все приложения, кроме Campfire",
-            Self::OtherWindow => "Звук другого приложения",
+            Self::FollowVideo => tr!(audio_from_the_selected_screen_or_window),
+            Self::AllApplications => tr!(all_apps_except_campfire),
+            Self::OtherWindow => tr!(audio_from_another_app),
         }
     }
 

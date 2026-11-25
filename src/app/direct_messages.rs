@@ -1,4 +1,5 @@
 use super::{Campfire, Settings};
+use crate::localization::tr;
 use crate::{
     chat::direct_messages::{Delivery, Entry, MAX_TEXT_BYTES, Message},
     networking::contacts::{Command, DirectEvent},
@@ -50,7 +51,7 @@ impl Conversation {
             self.sending = Some((message_id, from_draft));
             self.status = None;
         } else {
-            self.status = Some("Очередь недоступна. Можно повторить отправку.".into());
+            self.status = Some(tr!(the_send_queue_is_unavailable_you_can_retry).into());
         }
     }
 }
@@ -150,7 +151,7 @@ impl Campfire {
             .try_send(Command::ReadDirectHistory(contact))
             .is_err()
         {
-            self.status = "Список друзей ещё подключается".into();
+            self.status = tr!(friends_list_is_still_connecting).into();
             return;
         }
         self.direct_chat.conversation = Some(Conversation {
@@ -200,7 +201,7 @@ impl Campfire {
         self.chat.video_previews.poll(context);
         let timezone = jiff::tz::TimeZone::system();
         let mut at_bottom = false;
-        let window = crate::ui::dialog::window(context, "Личная переписка")
+        let window = crate::ui::dialog::window(context, tr!(direct_messages))
             .id(egui::Id::new(("direct_chat", conversation.contact)))
             .open(&mut open)
             .default_width(480.0)
@@ -210,7 +211,7 @@ impl Campfire {
                 if conversation.loading {
                     interface.spinner();
                 } else if conversation.entries.is_empty() {
-                    interface.weak("Здесь пока нет сообщений");
+                    interface.weak(tr!(no_messages_yet));
                 }
                 let history = egui::ScrollArea::vertical()
                     .max_height((context.content_rect().height() - 400.0).clamp(60.0, 340.0))
@@ -222,7 +223,7 @@ impl Campfire {
                                 interface.strong(if entry.delivery == Delivery::Received {
                                     &friend.name
                                 } else {
-                                    "Вы"
+                                    tr!(you_2)
                                 });
                                 interface.weak(crate::ui::message_time::format_local_date_time(
                                     entry.message.timestamp,
@@ -235,11 +236,11 @@ impl Campfire {
                                 .show(interface, &entry.message.text);
                             if entry.delivery == Delivery::Pending {
                                 interface.horizontal(|interface| {
-                                    interface.weak("Ожидает доставки");
+                                    interface.weak(tr!(awaiting_delivery));
                                     if interface
                                         .add_enabled(
                                             conversation.sending.is_none(),
-                                            egui::Button::new("Повторить"),
+                                            egui::Button::new(tr!(retry)),
                                         )
                                         .clicked()
                                     {
@@ -261,7 +262,7 @@ impl Campfire {
                     .add_enabled_ui(editable, |interface| {
                         let width = interface.available_width();
                         let field = egui::TextEdit::multiline(&mut conversation.draft)
-                            .hint_text("Личное сообщение")
+                            .hint_text(tr!(direct_message))
                             .desired_rows(3)
                             .desired_width(width);
                         crate::ui::controls::bounded_editor(
@@ -278,10 +279,8 @@ impl Campfire {
                 let text = conversation.draft.trim();
                 let fits = text.len() <= MAX_TEXT_BYTES;
                 if !fits {
-                    interface.colored_label(
-                        interface.visuals().error_fg_color,
-                        "Сообщение слишком длинное",
-                    );
+                    interface
+                        .colored_label(interface.visuals().error_fg_color, tr!(message_too_long));
                 }
                 let ready = editable && fits && !text.is_empty();
                 let shortcut = ready
@@ -290,7 +289,7 @@ impl Campfire {
                         input.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)
                     });
                 if interface
-                    .add_enabled(ready, egui::Button::new("Отправить"))
+                    .add_enabled(ready, egui::Button::new(tr!(send)))
                     .clicked()
                     || shortcut
                 {
@@ -300,7 +299,7 @@ impl Campfire {
                     }
                 }
                 if conversation.sending.is_some() {
-                    interface.weak("Отправка…");
+                    interface.weak(tr!(sending));
                 }
                 if let Some(status) = &conversation.status {
                     interface.label(status);

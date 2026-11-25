@@ -1,4 +1,5 @@
 use super::{Action, Campfire, RoomEntry, SavedRoom};
+use crate::localization::tr;
 use crate::networking::room::{self, Invite, Member, Presence, RoomHandle};
 use crate::ui::controls;
 use crate::ui::theme::{self, accent_color, danger_color, muted_text_color};
@@ -161,29 +162,27 @@ impl Campfire {
         let decision =
             crate::ui::dialog::modal(egui::Id::new("room_admission")).show(context, |interface| {
                 interface.set_width(430.0);
-                interface.heading("Запрос на вход в комнату");
-                interface.label(format!("{} хочет присоединиться", member.name));
+                interface.heading(tr!(room_join_request));
+                interface.label(tr!(wants_to_join, member.name));
                 interface.add_space(8.0);
-                interface.label("Ключ участника");
+                interface.label(tr!(member_key));
                 interface.add(
                     egui::Label::new(
                         egui::RichText::new(member.address.id.to_string()).monospace(),
                     )
                     .wrap(),
                 );
-                interface.label(
-                    "Имя можно изменить. Разрешение сохраняется для этого ключа и этой комнаты.",
-                );
-                interface.label("Запрос ожидает ответа до двух минут.");
+                interface.label(tr!(names_can_change_approval_is_saved_for_this_key));
+                interface.label(tr!(the_request_expires_after_two_minutes));
                 interface.add_space(12.0);
                 interface
                     .horizontal(|interface| {
                         if interface
-                            .add(controls::primary_button("Разрешить вход"))
+                            .add(controls::primary_button(tr!(allow_entry)))
                             .clicked()
                         {
                             Some(true)
-                        } else if interface.button("Отклонить").clicked() {
+                        } else if interface.button(tr!(decline)).clicked() {
                             Some(false)
                         } else {
                             None
@@ -209,7 +208,7 @@ impl Campfire {
                     .admission_requests
                     .retain(|(id, _)| id != &request_id);
             } else {
-                self.status = "Не удалось передать решение. Попробуйте ещё раз".into();
+                self.status = tr!(could_not_send_your_decision_try_again).into();
             }
         }
     }
@@ -251,7 +250,7 @@ impl Campfire {
                 .expect("App contacts own the shared UDP endpoint"),
             self.history_storage.clone(),
         ));
-        self.status = "Подключение к комнате…".into();
+        self.status = tr!(connecting_to_room).into();
         self.room_dialog = false;
         self.friends_page = false;
     }
@@ -275,7 +274,7 @@ impl Campfire {
             self.settings.pending_room_admission = None;
         }
         self.save_settings();
-        self.status = "Комната убрана из списка".into();
+        self.status = tr!(room_removed_from_list).into();
     }
 
     pub(super) fn leave_room(&mut self) {
@@ -297,7 +296,7 @@ impl Campfire {
             .show(context, |interface| {
                 interface.set_width(424.0);
                 interface.spacing_mut().item_spacing.y = 12.0;
-                interface.label(RichText::new("Добавить комнату").strong().size(24.0));
+                interface.label(RichText::new(tr!(add_a_room)).strong().size(24.0));
                 egui::Frame::new()
                     .fill(theme::control_surface_color())
                     .corner_radius(10)
@@ -305,8 +304,8 @@ impl Campfire {
                     .show(interface, |interface| {
                         interface.horizontal(|interface| {
                             for (entry, title) in [
-                                (RoomEntry::Create, "Создать"),
-                                (RoomEntry::Join, "По приглашению"),
+                                (RoomEntry::Create, tr!(create)),
+                                (RoomEntry::Join, tr!(use_an_invite)),
                             ] {
                                 let selected = self.room_entry == entry;
                                 let button =
@@ -327,39 +326,40 @@ impl Campfire {
                     });
                 let (field, primary, enabled) = match self.room_entry {
                     RoomEntry::Create => {
-                        interface.label(RichText::new("Название комнаты").strong());
+                        interface.label(RichText::new(tr!(room_name)).strong());
                         let field = interface.add(
                             egui::TextEdit::singleline(&mut self.new_room_name)
                                 .char_limit(60)
                                 .desired_width(f32::INFINITY)
                                 .margin(egui::Margin::symmetric(12, 10))
-                                .hint_text("Например, Вечер у костра"),
+                                .hint_text(tr!(for_example_campfire_evening)),
                         );
-                        interface.label("По действующему приглашению участники входят автоматически.");
+                        interface.label(tr!(anyone_with_a_valid_invite_can_join_automatically));
                         (
                             field,
-                            "Создать комнату",
+                            tr!(create_room),
                             !self.new_room_name.trim().is_empty(),
                         )
                     }
                     RoomEntry::Join => {
-                        interface.label(RichText::new("Приглашение").strong());
+                        interface.label(RichText::new(tr!(invite)).strong());
                         let field = interface.add(
                             egui::TextEdit::multiline(&mut self.invite_input)
                                 .desired_rows(3)
                                 .desired_width(f32::INFINITY)
                                 .margin(egui::Margin::symmetric(12, 10))
-                                .hint_text("Вставьте приглашение из Campfire"),
+                                .hint_text(tr!(paste_a_campfire_invite)),
                         );
-                        interface.label("Если участники недоступны, Campfire сохранит комнату и продолжит попытки подключения.");
-                        if Invite::parse(&self.invite_input).is_ok_and(|invite| invite.is_expired()) {
-                            interface.colored_label(danger_color(), "Приглашение истекло. Вернуться смогут только ранее одобренные участники.");
+                        interface
+                            .label(tr!(if_members_are_unavailable_campfire_saves_the_room_and));
+                        if Invite::parse(&self.invite_input).is_ok_and(|invite| invite.is_expired())
+                        {
+                            interface.colored_label(
+                                danger_color(),
+                                tr!(this_invite_has_expired_only_previously_approved_members_can),
+                            );
                         }
-                        (
-                            field,
-                            "Войти в комнату",
-                            !self.invite_input.trim().is_empty(),
-                        )
+                        (field, tr!(join_room), !self.invite_input.trim().is_empty())
                     }
                 };
                 if field.changed() {
@@ -368,7 +368,7 @@ impl Campfire {
                 if self.invalid_room_invite && self.room_entry == RoomEntry::Join {
                     interface.colored_label(
                         danger_color(),
-                        "Приглашение не распознано. Скопируйте новое приглашение campfire:… целиком.",
+                        tr!(invalid_invite_copy_the_full_campfire_invite_again),
                     );
                 }
                 let enter = self.room_entry == RoomEntry::Create
@@ -392,7 +392,7 @@ impl Campfire {
                                     RoomEntry::Join => self.invalid_room_invite = true,
                                 }
                             }
-                            interface.button("Отмена").clicked()
+                            interface.button(tr!(cancel)).clicked()
                         },
                     )
                     .inner

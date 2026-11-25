@@ -1,4 +1,5 @@
 use super::theme::{danger_color, muted_text_color, success_color};
+use crate::localization::tr;
 use crate::profile_presence::{PresenceMode, ProfilePresence};
 use eframe::egui::{self, Color32, RichText};
 
@@ -14,7 +15,7 @@ pub(crate) fn color(mode: PresenceMode) -> Color32 {
 pub(crate) fn show(interface: &mut egui::Ui, presence: &ProfilePresence, connected: bool) {
     let presence = presence.normalized();
     if !presence.visible_to_friends(connected) {
-        interface.label(RichText::new("Не в сети").color(muted_text_color()));
+        interface.label(RichText::new(tr!(offline)).color(muted_text_color()));
         return;
     }
     interface.label(RichText::new(presence.mode.label()).color(color(presence.mode)));
@@ -34,12 +35,12 @@ pub(crate) fn show(interface: &mut egui::Ui, presence: &ProfilePresence, connect
         interface
             .add(
                 egui::Label::new(
-                    RichText::new(format!("Играет в {name}"))
+                    RichText::new(tr!(playing, name = name))
                         .size(12.0)
                         .color(success_color()),
                 )
                 .truncate(),
             )
-            .on_hover_text(format!("Играет в {name}"));
+            .on_hover_text(tr!(playing, name = name));
     }
 }

@@ -1,4 +1,5 @@
 use super::super::{Action, Campfire};
+use crate::localization::tr;
 use crate::{chat::revisions::MessageOperation, networking::room::MAX_CHAT_MESSAGE_BYTES};
 use eframe::egui::{self, RichText};
 
@@ -20,10 +21,8 @@ impl Campfire {
                     interface.set_width(
                         520.0_f32.min((context.content_rect().width() - 48.0).max(200.0)),
                     );
-                    interface.heading("Изменить сообщение");
-                    interface.label(
-                        "Правка будет отправлена участникам, которые сейчас подключены к комнате.",
-                    );
+                    interface.heading(tr!(edit_message));
+                    interface.label(tr!(the_edit_will_be_sent_to_members_currently_connected));
                     let field = interface
                         .add_enabled_ui(!form.saving, |interface| {
                             let width = interface.available_width();
@@ -47,16 +46,14 @@ impl Campfire {
                         form.focus_text = false;
                     }
                     if form.text.len() > MAX_CHAT_MESSAGE_BYTES {
-                        interface.colored_label(
-                            crate::ui::theme::danger_color(),
-                            "Сообщение слишком длинное",
-                        );
+                        interface
+                            .colored_label(crate::ui::theme::danger_color(), tr!(message_too_long));
                     }
                     if let Some(error) = &form.error {
                         interface.colored_label(crate::ui::theme::danger_color(), error);
                     }
                     if form.saving {
-                        interface.label("Сохраняем изменение…");
+                        interface.label(tr!(saving_edit));
                     }
                     let shortcut = !form.saving
                         && interface.input_mut(|input| {
@@ -67,7 +64,7 @@ impl Campfire {
                         let save = interface
                             .add_enabled(
                                 !form.saving && form.text.len() <= MAX_CHAT_MESSAGE_BYTES,
-                                egui::Button::new("Сохранить"),
+                                egui::Button::new(tr!(save)),
                             )
                             .clicked();
                         if save || shortcut {
@@ -80,12 +77,12 @@ impl Campfire {
                             });
                         }
                         if interface
-                            .add_enabled(!form.saving, egui::Button::new("Отмена"))
+                            .add_enabled(!form.saving, egui::Button::new(tr!(cancel)))
                             .clicked()
                         {
                             close_edit = true;
                         }
-                        interface.small("Ctrl+Enter — сохранить");
+                        interface.small(tr!(ctrl_enter_to_save));
                     });
                 },
             );
@@ -99,20 +96,49 @@ impl Campfire {
 
         let mut close_delete = false;
         if let Some(form) = &mut self.message_changes.deleting {
-            let modal = crate::ui::dialog::modal(egui::Id::new("message_delete")).show(context, |interface| {
-                interface.set_width(480.0_f32.min((context.content_rect().width() - 48.0).max(200.0)));
-                interface.heading("Удалить сообщение?");
-                interface.label("Вместо сообщения останется отметка об удалении. Действие нельзя отменить.");
-                interface.label("Удаление отправляется подключённым участникам. Уже скачанные файлы остаются на их компьютерах.");
-                if let Some(error) = &form.error { interface.colored_label(crate::ui::theme::danger_color(), error); }
-                if form.saving { interface.label("Сохраняем удаление…"); }
-                interface.horizontal(|interface| {
-                    if interface.add_enabled(!form.saving, egui::Button::new(RichText::new("Удалить").color(crate::ui::theme::danger_color()))).clicked() {
-                        self.actions.push(Action::SubmitMessageChange { room_id: form.room_id.clone(), key: form.key.clone(), operation: MessageOperation::Delete });
+            let modal = crate::ui::dialog::modal(egui::Id::new("message_delete")).show(
+                context,
+                |interface| {
+                    interface.set_width(
+                        480.0_f32.min((context.content_rect().width() - 48.0).max(200.0)),
+                    );
+                    interface.heading(tr!(delete_message_2));
+                    interface.label(tr!(a_deletion_marker_will_replace_the_message_this_action));
+                    interface.label(tr!(
+                        connected_members_receive_the_deletion_files_they_already_downloaded
+                    ));
+                    if let Some(error) = &form.error {
+                        interface.colored_label(crate::ui::theme::danger_color(), error);
                     }
-                    if interface.add_enabled(!form.saving, egui::Button::new("Отмена")).clicked() { close_delete = true; }
-                });
-            });
+                    if form.saving {
+                        interface.label(tr!(saving_deletion));
+                    }
+                    interface.horizontal(|interface| {
+                        if interface
+                            .add_enabled(
+                                !form.saving,
+                                egui::Button::new(
+                                    RichText::new(tr!(delete_2))
+                                        .color(crate::ui::theme::danger_color()),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            self.actions.push(Action::SubmitMessageChange {
+                                room_id: form.room_id.clone(),
+                                key: form.key.clone(),
+                                operation: MessageOperation::Delete,
+                            });
+                        }
+                        if interface
+                            .add_enabled(!form.saving, egui::Button::new(tr!(cancel)))
+                            .clicked()
+                        {
+                            close_delete = true;
+                        }
+                    });
+                },
+            );
             if modal.should_close() && !form.saving {
                 close_delete = true;
             }

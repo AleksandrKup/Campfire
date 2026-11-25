@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use crate::networking::connection_status::{ConnectionStatus, Route};
 use eframe::egui::{self, RichText};
 use std::time::{Duration, Instant};
@@ -24,15 +25,17 @@ impl ConnectionStatus {
 
     fn label(self, now: Instant) -> String {
         if now.saturating_duration_since(self.observed_at) > Duration::from_secs(3) {
-            return "Обновляем маршрут…".into();
+            return tr!(refreshing_route).into();
         }
         let route = match self.route {
-            Route::Direct => "Напрямую",
-            Route::Unknown => return "Определяем маршрут…".into(),
+            Route::Direct => tr!(direct),
+            Route::Unknown => return tr!(finding_route).into(),
         };
         match self.round_trip {
-            Some(duration) if duration < Duration::from_millis(1) => format!("{route} · <1 мс"),
-            Some(duration) => format!("{route} · {} мс", duration.as_millis()),
+            Some(duration) if duration < Duration::from_millis(1) => {
+                tr!(message_1_ms, route = route)
+            }
+            Some(duration) => tr!(ms_2, duration.as_millis(), route = route),
             None => route.into(),
         }
     }
@@ -48,9 +51,9 @@ enum Quality {
 impl Quality {
     fn appearance(self) -> (&'static str, egui::Color32) {
         match self {
-            Self::Good => ("Хорошее", crate::ui::theme::success_color()),
-            Self::Fair => ("Среднее", crate::ui::theme::accent_color()),
-            Self::Poor => ("Плохое", crate::ui::theme::danger_color()),
+            Self::Good => (tr!(good), crate::ui::theme::success_color()),
+            Self::Fair => (tr!(medium), crate::ui::theme::accent_color()),
+            Self::Poor => (tr!(poor), crate::ui::theme::danger_color()),
         }
     }
 }
@@ -59,12 +62,14 @@ pub fn show(interface: &mut egui::Ui, status: Option<ConnectionStatus>) {
     let now = Instant::now();
     let label = status
         .map(|status| status.label(now))
-        .unwrap_or_else(|| "Определяем маршрут…".into());
+        .unwrap_or_else(|| tr!(finding_route).into());
     interface
-        .label(RichText::new(label).size(10.0).color(crate::ui::theme::muted_text_color()))
-        .on_hover_text(
-            "Текущий путь соединения с этим участником. Время в миллисекундах — путь пакета туда и обратно (RTT). К задержке голоса также добавляются захват и буфер воспроизведения.",
-        );
+        .label(
+            RichText::new(label)
+                .size(10.0)
+                .color(crate::ui::theme::muted_text_color()),
+        )
+        .on_hover_text(tr!(current_connection_route_to_this_member_the_time_shown));
     let Some(status) = status.filter(|status| status.is_current(now)) else {
         return;
     };
@@ -73,13 +78,26 @@ pub fn show(interface: &mut egui::Ui, status: Option<ConnectionStatus>) {
         let loss = status
             .transport_loss
             .expect("Quality requires measured loss");
-        interface.label(RichText::new(format!("{name} · потери ≈{:.1}%", loss.percent())).size(10.0).color(color))
-            .on_hover_text(format!(
-                "Оценка исходящего QUIC-соединения за {:.0} с: отправлено {} пакетов, объявлено потерянными {}. Включены служебные пакеты и повторные передачи на всех путях. Обнаружение потерь запаздывает, процент приблизительный.\nХорошее: RTT <150 мс и потери <1%; среднее: до 300 мс и 5%; иначе плохое. Это ориентир сети, а не измерение качества звука, потерь входящего голоса или задержки до уха.",
-                loss.span.as_secs_f64(), loss.sent_packets, loss.lost_packets));
+        interface
+            .label(
+                RichText::new(tr!(loss, loss.percent(), name = name))
+                    .size(10.0)
+                    .color(color),
+            )
+            .on_hover_text(tr!(
+                outgoing_quic_estimate_over_s_packets_sent_reported_lost,
+                loss.span.as_secs_f64(),
+                loss.sent_packets,
+                loss.lost_packets
+            ));
     } else {
-        interface.label(RichText::new("Качество: мало данных").size(10.0).color(crate::ui::theme::muted_text_color()))
-            .on_hover_text("Для оценки нужны минимум 3 секунды и 50 исходящих QUIC-пакетов за последние 10 секунд. При паузе в отправке, смене пути или переподключении оценка сбрасывается. Дополнительные проверочные пакеты не отправляются.");
+        interface
+            .label(
+                RichText::new(tr!(quality_insufficient_data))
+                    .size(10.0)
+                    .color(crate::ui::theme::muted_text_color()),
+            )
+            .on_hover_text(tr!(an_estimate_requires_at_least_3_seconds_and_50));
     }
 }
 

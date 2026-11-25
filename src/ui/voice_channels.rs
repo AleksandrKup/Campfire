@@ -2,6 +2,7 @@ use super::{
     controls::{self, Icon},
     theme,
 };
+use crate::localization::tr;
 use crate::{networking::room::Member, voice_channels::VoiceChannel};
 use eframe::egui::{self, RichText};
 
@@ -31,9 +32,9 @@ pub(crate) fn show(
                 selected == Some(channel),
             )
             .on_hover_text(if in_voice && selected == Some(channel) {
-                format!("Вы в канале «{}»", channel.label())
+                tr!(you_are_in, channel.label())
             } else {
-                format!("Войти в голосовой канал «{}»", channel.label())
+                tr!(join_voice_channel, channel.label())
             })
             .clicked()
             {

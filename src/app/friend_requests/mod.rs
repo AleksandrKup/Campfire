@@ -1,3 +1,4 @@
+use crate::localization::tr;
 mod state;
 pub(crate) use state::FriendRequests;
 use state::RequestState;
@@ -30,7 +31,7 @@ impl Campfire {
     pub(super) fn start_friend_request(&mut self, peer: &str) -> anyhow::Result<()> {
         anyhow::ensure!(
             !self.settings.blocks_room_peer(peer),
-            "Сначала разблокируйте контакт"
+            tr!(unblock_this_contact_first)
         );
         if self.has_pending_friend(peer) {
             return Ok(());
@@ -40,31 +41,31 @@ impl Campfire {
             .members
             .iter()
             .find(|member| member.address.id.to_string() == peer)
-            .ok_or_else(|| anyhow::anyhow!("Участник уже вышел"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(the_member_has_left)))?;
         let address = member
             .contact
             .clone()
-            .ok_or_else(|| anyhow::anyhow!("Контакт участника ещё не подключён"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(the_member_s_contact_is_still_connecting)))?;
         anyhow::ensure!(
             !self
                 .settings
                 .friends
                 .iter()
                 .any(|friend| friend.address.id == address.id),
-            "Этот ключ контакта уже сохранён. Изменившийся ключ комнаты требует отдельной проверки профиля"
+            tr!(this_contact_key_is_already_saved_verify_the_profile)
         );
         anyhow::ensure!(
             !self
                 .settings
                 .blocked_contacts
                 .contains_key(&address.id.to_string()),
-            "Контакт заблокирован"
+            tr!(contact_blocked)
         );
         let room_id = self
             .room
             .id
             .clone()
-            .ok_or_else(|| anyhow::anyhow!("Комната не подключена"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(room_is_disconnected)))?;
         use base64::Engine;
         let token =
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
@@ -78,7 +79,7 @@ impl Campfire {
             },
             RequestState::Outgoing,
         );
-        self.status = "Заявка сохранена и ожидает доставки".into();
+        self.status = tr!(request_saved_and_awaiting_delivery).into();
         self.save_settings();
         Ok(())
     }
@@ -153,11 +154,11 @@ impl Campfire {
             .and_then(|id| self.settings.friend_requests.get(id))
             .cloned()
             .filter(|request| request.state == RequestState::Incoming)
-            .ok_or_else(|| anyhow::anyhow!("Заявка уже обработана"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(request_already_handled)))?;
         if accept {
             anyhow::ensure!(
                 self.request_peer_available(&request) && self.contact_address.is_some(),
-                "Для принятия заявки оба участника должны быть в исходной комнате"
+                tr!(both_members_must_be_in_the_original_room_to)
             );
             anyhow::ensure!(
                 !self
@@ -165,7 +166,7 @@ impl Campfire {
                     .blocked_contacts
                     .contains_key(&request.profile.address.id.to_string())
                     && !self.settings.blocks_room_peer(&request.profile.room_peer),
-                "Контакт заблокирован"
+                tr!(contact_blocked)
             );
             let token = self.settings.friend_requests.accepted_token(&request);
             let own = self.own_contact(token.clone())?;
@@ -183,7 +184,7 @@ impl Campfire {
             if let Some(handle) = &self.room.handle {
                 let _ = handle.commands.try_send(command);
             }
-            self.status = "Друг добавлен".into();
+            self.status = tr!(friend_added).into();
         } else {
             if let Some(saved) = self
                 .settings
@@ -195,7 +196,7 @@ impl Campfire {
                 saved.state = RequestState::Declined;
             }
             self.request_deliveries.remove(&request.id);
-            self.status = "Отказ сохранён; доставка при подключении к исходной комнате".into();
+            self.status = tr!(decline_saved_it_will_be_sent_when_the_original).into();
             self.save_settings();
         }
         self.friend_request = None;
@@ -212,7 +213,7 @@ impl Campfire {
         {
             request.state = RequestState::Cancelled;
             self.request_deliveries.remove(id);
-            self.status = "Отмена сохранена; доставка при подключении к исходной комнате".into();
+            self.status = tr!(cancellation_saved_it_will_be_sent_when_the_original).into();
             self.save_settings();
         }
     }
@@ -238,7 +239,7 @@ impl Campfire {
                 .contains_key(&profile.address.id.to_string())
         {
             self.store_friend(profile);
-            self.status = "Друг добавлен".into();
+            self.status = tr!(friend_added).into();
         }
         if self.settings.accepts_contact(&identity.to_string())
             && self
@@ -400,7 +401,7 @@ impl Campfire {
         if requests.is_empty() {
             return;
         }
-        interface.collapsing(format!("Заявки · {}", requests.len()), |interface| {
+        interface.collapsing(tr!(requests, requests.len()), |interface| {
             egui::ScrollArea::vertical()
                 .id_salt("saved_friend_requests")
                 .max_height(220.0)
@@ -411,40 +412,39 @@ impl Campfire {
                             .rooms
                             .iter()
                             .find(|room| room.id == request.room_id)
-                            .map_or("Сохранённая комната", |room| {
-                                room.name.as_str()
-                            })
+                            .map_or(tr!(saved_room), |room| room.name.as_str())
                             .to_owned();
                         interface.horizontal_wrapped(|interface| {
                             interface
                                 .label(format!(
                                     "{} · {} · {room}",
                                     if request.state == RequestState::Incoming {
-                                        "Входящая"
+                                        tr!(incoming)
                                     } else {
-                                        "Исходящая"
+                                        tr!(outgoing)
                                     },
                                     request.profile.name
                                 ))
                                 .on_hover_text(request.profile.address.id.to_string());
                             if request.state == RequestState::Incoming {
-                                if interface.button("Посмотреть").clicked() {
+                                if interface.button(tr!(view)).clicked() {
                                     self.actions
                                         .push(Action::ShowFriendRequest(request.id.clone()));
                                 }
-                            } else if interface.button("Отменить заявку").clicked() {
+                            } else if interface.button(tr!(cancel_request)).clicked() {
                                 self.actions
                                     .push(Action::CancelFriendRequest(request.id.clone()));
                             }
                             if !self.request_peer_available(&request) {
-                                interface.small("Ожидает входа участников в исходную комнату");
+                                interface
+                                    .small(tr!(waiting_for_both_members_to_join_the_original_room));
                                 if self.room.id.as_deref() != Some(request.room_id.as_str())
                                     && let Some(index) = self
                                         .settings
                                         .rooms
                                         .iter()
                                         .position(|room| room.id == request.room_id)
-                                    && interface.button("Открыть комнату").clicked()
+                                    && interface.button(tr!(open_room)).clicked()
                                 {
                                     self.actions.push(Action::SelectRoom(index));
                                 }
@@ -471,21 +471,43 @@ impl Campfire {
             return;
         };
         let available = self.request_peer_available(&request) && self.contact_address.is_some();
-        let dialog = crate::ui::dialog::modal(egui::Id::new("saved_friend_request")).show(context, |interface| {
+        let dialog = crate::ui::dialog::modal(egui::Id::new("saved_friend_request")).show(
+            context,
+            |interface| {
                 interface.set_width(420.0);
-                interface.heading("Заявка в друзья");
-                interface.label(format!("{} хочет добавить тебя в друзья", request.profile.name));
-                interface.small("Ключ участника комнаты");
-                interface.add(egui::Label::new(egui::RichText::new(&request.profile.room_peer).monospace()).wrap());
-                interface.small("Ключ контакта");
-                interface.add(egui::Label::new(egui::RichText::new(request.profile.address.id.to_string()).monospace()).wrap());
-                if !available { interface.label("Заявка сохранена. Для принятия оба участника должны войти в исходную комнату. Отклонить можно сейчас."); }
+                interface.heading(tr!(friend_request));
+                interface.label(tr!(wants_to_add_you_as_a_friend, request.profile.name));
+                interface.small(tr!(room_member_key));
+                interface.add(
+                    egui::Label::new(egui::RichText::new(&request.profile.room_peer).monospace())
+                        .wrap(),
+                );
+                interface.small(tr!(contact_key));
+                interface.add(
+                    egui::Label::new(
+                        egui::RichText::new(request.profile.address.id.to_string()).monospace(),
+                    )
+                    .wrap(),
+                );
+                if !available {
+                    interface.label(tr!(request_saved_both_members_must_join_the_original_room));
+                }
                 interface.horizontal(|interface| {
-                    if interface.add_enabled(available, egui::Button::new("Принять")).clicked() { self.actions.push(Action::AcceptFriend); }
-                    if interface.button("Отклонить").clicked() { self.actions.push(Action::DeclineFriend); }
-                    if interface.button("Позже").clicked() { self.friend_request = None; }
+                    if interface
+                        .add_enabled(available, egui::Button::new(tr!(accept)))
+                        .clicked()
+                    {
+                        self.actions.push(Action::AcceptFriend);
+                    }
+                    if interface.button(tr!(decline)).clicked() {
+                        self.actions.push(Action::DeclineFriend);
+                    }
+                    if interface.button(tr!(later)).clicked() {
+                        self.friend_request = None;
+                    }
                 });
-            });
+            },
+        );
         if dialog.should_close() {
             self.friend_request = None;
         }

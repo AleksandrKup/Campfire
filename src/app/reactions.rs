@@ -3,6 +3,7 @@ use crate::chat::{
     MessageKey,
     reactions::{ReactionBook, ReactionChange, ReactionEmoji},
 };
+use crate::localization::tr;
 use crate::networking::room::{self, Command};
 use std::{
     collections::HashMap,
@@ -86,15 +87,13 @@ impl Campfire {
                 self.chat.reactions.book = loaded.book;
                 self.chat.reactions.writable = true;
                 if loaded.skipped_records > 0 {
-                    self.status = format!(
-                        "Пропущено повреждённых записей реакций: {}",
-                        loaded.skipped_records
-                    );
+                    self.status = tr!(corrupt_reaction_entries_skipped, loaded.skipped_records);
                 }
             }
             Err(error) => {
                 eprintln!("reaction history: {error:#}");
-                self.status = "История реакций недоступна; существующий файл сохранён".into();
+                self.status =
+                    tr!(reaction_history_is_unavailable_the_existing_file_was_kept).into();
             }
         }
     }
@@ -113,17 +112,17 @@ impl Campfire {
                     .messages
                     .iter()
                     .any(|message| change.target.matches(message) && !message.is_deleted()),
-            "Сообщение недоступно для реакции"
+            tr!(this_message_is_unavailable_for_reactions)
         );
         let handle = self
             .room
             .handle
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Нет подключения к комнате"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(the_room_is_disconnected)))?;
         handle
             .commands
             .try_send(Command::Reaction(change))
-            .map_err(|_| anyhow::anyhow!("Не удалось отправить реакцию; повторите попытку"))?;
+            .map_err(|_| anyhow::anyhow!(tr!(could_not_send_the_reaction_try_again)))?;
         Ok(())
     }
 
@@ -171,8 +170,7 @@ impl Campfire {
             storage.append_reaction(room_id, &actor, &change, received_at)
         }) {
             eprintln!("reaction history: {error:#}");
-            self.status =
-                "Не удалось сохранить реакцию; показано последнее сохранённое состояние".into();
+            self.status = tr!(could_not_save_the_reaction_showing_the_last_saved).into();
         }
     }
 

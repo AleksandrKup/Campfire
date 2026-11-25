@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -67,11 +68,11 @@ pub fn available_keys() -> Vec<(u16, String)> {
     keys.extend((b'0'..=b'9').map(|digit| (u16::from(digit), char::from(digit).to_string())));
     keys.extend(
         [
-            (0x20, "Пробел"),
-            (0xa3, "Правый Ctrl"),
-            (0xa5, "Правый Alt"),
-            (0x05, "Кнопка мыши 4"),
-            (0x06, "Кнопка мыши 5"),
+            (0x20, tr!(space)),
+            (0xa3, tr!(right_ctrl)),
+            (0xa5, tr!(right_alt)),
+            (0x05, tr!(mouse_button_4)),
+            (0x06, tr!(mouse_button_5)),
         ]
         .map(|(key, name)| (key, name.to_owned())),
     );

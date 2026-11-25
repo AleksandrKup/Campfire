@@ -1,4 +1,5 @@
 use super::Campfire;
+use crate::localization::tr;
 use crate::media::screen::{PendingSharing, ShareQuality, Sharing, Source};
 use crate::networking::room::Command;
 use bytes::Bytes;
@@ -47,7 +48,7 @@ impl Campfire {
         for selection in SourceSelection::ALL {
             #[cfg(target_os = "linux")]
             let label = if selection == SourceSelection::FollowVideo && is_wayland() {
-                "Звук экрана (все приложения, кроме Campfire)"
+                tr!(screen_audio_all_apps_except_campfire)
             } else {
                 selection.label()
             };
@@ -59,12 +60,10 @@ impl Campfire {
             #[cfg(target_os = "linux")]
             if is_wayland() {
                 self.wayland_audio_apps.draw(interface);
-                interface.label(
-                    "Передаётся звук только выбранного приложения и его дочерних процессов.",
-                );
+                interface.label(tr!(audio_is_shared_only_from_the_selected_app_and));
                 return;
             }
-            interface.label("Выбери окно приложения:");
+            interface.label(tr!(choose_an_application_window));
             egui::ScrollArea::vertical()
                 .id_salt("share_audio_windows")
                 .max_height(90.0)
@@ -83,20 +82,17 @@ impl Campfire {
         #[cfg(windows)]
         interface.label(match self.settings.share_audio_source {
             SourceSelection::FollowVideo => {
-                "Для экрана — все приложения, кроме Campfire. Для окна — его приложение \
-                 и дочерние процессы, включая другие окна этого приложения."
+                tr!(screen_sharing_captures_audio_from_all_apps_except_campfire)
             }
             SourceSelection::AllApplications => {
-                "Передаётся общий звук приложений, включая их уведомления. \
-                 Звук Campfire исключён, чтобы не возвращать голоса друзьям."
+                tr!(share_audio_from_apps_including_their_notifications_campfire_audio)
             }
             SourceSelection::OtherWindow => {
-                "Передаётся звук выбранного приложения и дочерних процессов, включая \
-                 другие его окна. После перезапуска окно нужно выбрать заново."
+                tr!(share_audio_from_the_selected_app_and_its_child)
             }
         });
         #[cfg(target_os = "linux")]
-        interface.label("Захват звука использует PulseAudio или pipewire-pulse.");
+        interface.label(tr!(audio_capture_uses_pulseaudio_or_pipewire_pulse));
     }
 
     pub(super) fn close_share_dialog(&mut self) {
@@ -182,7 +178,7 @@ impl Campfire {
             .room
             .handle
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Комната не подключена"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(room_is_disconnected)))?;
         handle.commands.try_send(Command::Watch {
             peer: id.clone(),
             enabled: true,
@@ -224,7 +220,7 @@ impl Campfire {
         self.sources
             .get(self.selected_source)
             .map(|(_, source)| source.clone())
-            .ok_or_else(|| anyhow::anyhow!("Выбери экран или окно"))
+            .ok_or_else(|| anyhow::anyhow!(tr!(choose_a_screen_or_window)))
     }
 
     fn prepare_share_audio(
@@ -252,7 +248,7 @@ impl Campfire {
     pub(super) fn start_share(&mut self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.pending_share.is_none(),
-            "Источник уже подготавливается"
+            tr!(the_source_is_already_being_prepared)
         );
         let source = self.selected_share_source()?;
         let audio_source = if self.settings.share_audio {
@@ -264,7 +260,7 @@ impl Campfire {
             .room
             .handle
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Сначала войди в комнату"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr!(join_a_room_first_2)))?;
         self.share_preview.take();
         let video = Sharing::prepare(
             source.clone(),
@@ -296,7 +292,7 @@ impl Campfire {
         let error = match pending.video.ready() {
             Ok(true) => None,
             Ok(false) if Instant::now() < pending.deadline => return,
-            Ok(false) => Some("Источник не передал первый кадр вовремя".into()),
+            Ok(false) => Some(tr!(the_source_did_not_produce_its_first_frame_in).into()),
             Err(error) => Some(error.to_string()),
         };
         let Some(pending) = self.pending_share.take() else {
@@ -304,9 +300,9 @@ impl Campfire {
         };
         if let Some(error) = error {
             let message = if self.sharing.is_some() {
-                "Не удалось сменить источник. Прежний источник продолжает работать."
+                tr!(could_not_switch_sources_the_previous_source_is_still)
             } else {
-                "Не удалось начать трансляцию."
+                tr!(could_not_start_the_stream)
             };
             self.status = format!("{message} {error}");
             return;
@@ -322,7 +318,7 @@ impl Campfire {
             .map(|(source, sender)| crate::media::desktop_audio::Capture::start(source, sender));
         self.voice_page = true;
         if replacing {
-            self.status = "Источник трансляции заменён".into();
+            self.status = tr!(stream_source_switched).into();
         }
     }
 }

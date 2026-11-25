@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use crate::{
     chat::{MessageKey, channels::TextChannel},
     history::{
@@ -118,7 +119,7 @@ impl ChatTimeline {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err(anyhow::anyhow!("Загрузка истории прервана"))
+                Err(anyhow::anyhow!(tr!(history_loading_interrupted)))
             }
         };
         self.pending = None;

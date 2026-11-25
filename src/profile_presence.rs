@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,10 +22,10 @@ impl PresenceMode {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Online => "В сети",
-            Self::Away => "Отошёл",
-            Self::DoNotDisturb => "Не беспокоить",
-            Self::Invisible => "Невидимый",
+            Self::Online => tr!(online),
+            Self::Away => tr!(away),
+            Self::DoNotDisturb => tr!(do_not_disturb),
+            Self::Invisible => tr!(invisible),
         }
     }
 
@@ -94,7 +95,7 @@ mod tests {
     fn invisible_does_not_publish_custom_status_in_a_shared_room_and_dnd_silences_ringing() {
         let presence = ProfilePresence {
             mode: PresenceMode::Invisible,
-            status: "Личный статус".into(),
+            status: tr!(custom_status_2).into(),
             activity: Some("Synthetic game".into()),
         };
         assert!(!presence.visible_to_friends(true));

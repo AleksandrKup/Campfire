@@ -1,4 +1,5 @@
 use super::Campfire;
+use crate::localization::tr;
 use crate::networking::{
     connection_status::Route,
     room::{
@@ -152,7 +153,7 @@ impl Campfire {
         own_stream: bool,
     ) {
         interface.separator();
-        interface.strong("По зрителям");
+        interface.strong(tr!(by_viewer));
         let publisher_id = publisher.address.id;
         let source = if own_stream {
             self.sharing
@@ -167,7 +168,7 @@ impl Campfire {
             publisher.presence.stream_capture_target_fps
         };
         if publisher.presence.stream_viewers.is_empty() {
-            interface.weak("Зрителей пока нет");
+            interface.weak(tr!(no_viewers_yet));
             return;
         }
         egui::ScrollArea::both()
@@ -177,11 +178,11 @@ impl Campfire {
                     .striped(true)
                     .show(interface, |interface| {
                         for heading in [
-                            "Зритель",
-                            "RTT / потери¹",
-                            "Приём",
-                            "Кадры/с²",
-                            "Отставание",
+                            tr!(viewer),
+                            tr!(rtt_loss),
+                            tr!(receive_rate),
+                            tr!(frames_s),
+                            tr!(delay),
                         ] {
                             interface.strong(heading);
                         }
@@ -193,11 +194,8 @@ impl Campfire {
                                 .iter()
                                 .find(|member| member.address.id == *viewer_id);
                             let is_self = viewer_id.to_string() == self.room.own_id;
-                            interface.label(
-                                viewer.map_or("Неизвестный зритель", |member| {
-                                    &member.name
-                                }),
-                            );
+                            interface
+                                .label(viewer.map_or(tr!(unknown_viewer), |member| &member.name));
                             let report = if is_self {
                                 self.room
                                     .last_presence
@@ -218,7 +216,7 @@ impl Campfire {
                             if let Some(report) = report {
                                 let rtt = report
                                     .rtt_ms
-                                    .map_or_else(|| "—".into(), |rtt| format!("{rtt} мс"));
+                                    .map_or_else(|| "—".into(), |rtt| tr!(ms_3, rtt = rtt));
                                 let loss = report
                                     .outbound_loss_basis_points
                                     .filter(|loss| *loss <= 10_000)
@@ -227,14 +225,12 @@ impl Campfire {
                                         |loss| format!("{:.1}%", f64::from(loss) / 100.0),
                                     );
                                 let route = match report.route {
-                                    Some(Route::Direct) => "Напрямую",
-                                    _ => "Маршрут неизвестен",
+                                    Some(Route::Direct) => tr!(direct),
+                                    _ => tr!(route_unknown),
                                 };
                                 interface.label(format!("{rtt} / {loss}\n{route}"));
-                                interface.label(format!(
-                                    "{:.2} Мбит/с",
-                                    f64::from(report.received_kbps) / 1_000.0
-                                ));
+                                interface
+                                    .label(tr!(mbps, f64::from(report.received_kbps) / 1_000.0));
                                 interface.label(format!(
                                     "{} → {} → {}",
                                     report.received_fps, report.decoded_fps, report.presented_fps
@@ -247,25 +243,25 @@ impl Campfire {
                                 interface.weak("—");
                                 interface.weak("—");
                                 interface.weak("—");
-                                interface.weak("Статистика недоступна");
+                                interface.weak(tr!(statistics_unavailable));
                             }
                             interface.end_row();
                         }
                     });
             });
-        interface.small(
-            "¹ Потери исходящих пакетов зрителя к источнику. ² Получено → декодировано → показано.",
-        );
+        interface.small(tr!(
+            packet_loss_from_viewer_to_source_received_decoded_displayed
+        ));
     }
 }
 
 fn draw_dropped_frames(interface: &mut egui::Ui, drops: ViewerStreamDrops) {
     for (count, label) in [
-        (drops.queue_full, "Очередь переполнена"),
-        (drops.late, "Устарело в очереди"),
-        (drops.waiting_keyframe, "Ожидание ключевого кадра"),
-        (drops.decode_errors, "Ошибки декодирования"),
-        (drops.before_present, "Заменено до показа"),
+        (drops.queue_full, tr!(queue_full)),
+        (drops.late, tr!(expired_in_queue)),
+        (drops.waiting_keyframe, tr!(waiting_for_keyframe)),
+        (drops.decode_errors, tr!(decoding_errors)),
+        (drops.before_present, tr!(replaced_before_display)),
     ] {
         if count > 0 {
             interface.small(format!("{label}: +{count}"));
@@ -285,20 +281,20 @@ fn bottleneck(
     let decoded = u64::from(sample.decoded_fps);
     let presented = u64::from(sample.presented_fps);
     if source.unwrap_or(0) == 0 && received == 0 {
-        "Недостаточно данных"
+        tr!(insufficient_data)
     } else if source.is_some_and(|fps| noticeably_slower(fps, received)) {
-        "Получение"
+        tr!(receiving)
     } else if noticeably_slower(received, decoded) {
-        "Декодирование"
+        tr!(decoding)
     } else if noticeably_slower(decoded, presented) {
-        "Отрисовка"
+        tr!(rendering)
     } else if source
         .zip(target)
         .is_some_and(|(fps, target)| noticeably_slower(u64::from(target), fps))
     {
-        "Источник"
+        tr!(source)
     } else if source.is_none() {
-        "Нет данных источника"
+        tr!(no_source_data)
     } else {
         "—"
     }

@@ -1,4 +1,5 @@
 use super::{Action, Campfire};
+use crate::localization::tr;
 use crate::networking::room::{self, ChatMessage, Command};
 use crate::ui::controls::{self, Icon};
 use crate::ui::keyboard::menu;
@@ -203,7 +204,7 @@ impl Campfire {
             return;
         }
         if self.chat.draft.trim_end().len() > room::MAX_CHAT_MESSAGE_BYTES {
-            self.status = "Сообщение слишком длинное. Сократи текст или отправь его файлом".into();
+            self.status = tr!(message_too_long_shorten_it_or_send_it_as).into();
             return;
         }
         if let Some(handle) = &self.room.handle {
@@ -220,7 +221,7 @@ impl Campfire {
                     self.chat.media_picker.close_panel();
                     self.remember_draft();
                 }
-                Err(_) => self.status = "Сообщение не отправлено. Проверь соединение".into(),
+                Err(_) => self.status = tr!(message_failed_to_send_check_your_connection).into(),
             }
         }
     }
@@ -278,7 +279,7 @@ impl Campfire {
                                         Icon::Plus,
                                         false,
                                         false,
-                                        "Прикрепить файл",
+                                        tr!(attach_a_file),
                                     )
                                     .clicked()
                                 })
@@ -299,8 +300,7 @@ impl Campfire {
                                         .hint_text(if editor_width < 160.0 {
                                             format!("#{}", channel.label().to_lowercase())
                                         } else {
-                                            format!(
-                                                "Сообщение в #{}",
+                                            tr!(message_2,
                                                 channel.label().to_lowercase()
                                             )
                                         });
@@ -362,7 +362,7 @@ impl Campfire {
                                         Icon::Send,
                                         false,
                                         true,
-                                        "Отправить · Enter",
+                                        tr!(send_enter),
                                     )
                                     .clicked()
                                 })
@@ -430,10 +430,10 @@ impl Campfire {
                     |index| index.rows(channel).is_empty(),
                 ) {
                     interface.add_space(25.0);
-                    interface.heading(format!("Добро пожаловать в #{}", channel.label().to_lowercase()));
+                    interface.heading(tr!(welcome_to, channel.label().to_lowercase()));
                     interface.label(
                         RichText::new(
-                            "Начало вашей переписки. Здесь можно отправлять сообщения и файлы.",
+                            tr!(this_is_the_beginning_of_your_conversation_you_can),
                         )
                         .color(muted_text_color()),
                     );
@@ -464,7 +464,7 @@ impl Campfire {
                     let row_start = interface.next_widget_position().y;
                     if first_unread.as_ref().is_some_and(|key| key.matches(message)) {
                         interface.separator();
-                        interface.colored_label(theme::danger_color(), "Новые сообщения");
+                        interface.colored_label(theme::danger_color(), tr!(new_messages));
                     }
                     interface.add_space(self.settings.chat_density.message_gap());
                     let highlight = self.chat.message_highlight.as_ref().is_some_and(|(key, time)| {
@@ -494,10 +494,10 @@ impl Campfire {
                                 }
                             }
                             if !message.is_deleted() && self.chat.history_room.as_ref().is_some_and(|room_id| self.settings.pinned_messages.contains(room_id, &crate::chat::MessageKey::from(message))) {
-                                interface.small(egui::RichText::new("Закреплено для вас").color(accent_color()));
+                                interface.small(egui::RichText::new(tr!(pinned_for_you)).color(accent_color()));
                             }
                             if self.chat.history_room.as_ref().is_some_and(|room_id| self.history_storage.message_is_pending(room_id, &crate::chat::MessageKey::from(message))) {
-                                interface.small(egui::RichText::new("Ожидает сохранения").color(muted_text_color()));
+                                interface.small(egui::RichText::new(tr!(waiting_to_be_saved)).color(muted_text_color()));
                             }
                             let replied = crate::ui::chat::layout::show_message(
                                 interface,
@@ -521,26 +521,20 @@ impl Campfire {
                                                 interface
                                                     .label(RichText::new(&file.name).color(accent_color()));
                                                 let size = if file.size < 1024 {
-                                                    format!("{} Б", file.size)
+                                                    tr!(b, file.size)
                                                 } else if file.size < 1_048_576 {
-                                                    format!("{:.1} КБ", file.size as f64 / 1024.0)
+                                                    tr!(kb, file.size as f64 / 1024.0)
                                                 } else if file.size < 1_073_741_824 {
-                                                    format!(
-                                                        "{:.2} МБ",
-                                                        file.size as f64 / 1_048_576.0
-                                                    )
+                                                    tr!(mb, file.size as f64 / 1_048_576.0)
                                                 } else {
-                                                    format!(
-                                                        "{:.2} ГБ",
-                                                        file.size as f64 / 1_073_741_824.0
-                                                    )
+                                                    tr!(gb, file.size as f64 / 1_073_741_824.0)
                                                 };
                                                 interface.label(
                                                     RichText::new(size).size(11.0).color(muted_text_color()),
                                                 );
                                                 if let Some(path) = self.chat.downloaded.get(&file.id) {
                                                     if interface
-                                                        .small_button("Показать в папке")
+                                                        .small_button(tr!(show_in_folder))
                                                         .clicked()
                                                     {
                                                         self.actions
@@ -553,7 +547,7 @@ impl Campfire {
                                                         self.chat.file_verifications.insert(file.id.clone(), crate::ui::file_transfer::VerificationStatus::Checking);
                                                     }
                                                 } else if message.author == self.room.own_id {
-                                                    interface.small("Отправленный файл");
+                                                    interface.small(tr!(sent_file));
                                                 } else if crate::ui::file_transfer::download_button(
                                                     interface,
                                                     self.chat.downloads.get(&file.id),
@@ -592,10 +586,10 @@ impl Campfire {
                     }
                     if can_reply && !message.is_deleted() {
                         let menu_id = interface.make_persistent_id(("message_menu", &message.author, &message.id));
-                        menu::over_children(interface, &row.response, menu_id, &format!("Действия с сообщением от {}", message.name), talk, |interface| {
+                        menu::over_children(interface, &row.response, menu_id, &tr!(actions_for_message_from, message.name), talk, |interface| {
                             let key = crate::chat::MessageKey::from(message);
                             if self.chat.reactions.writable && let Some(room_id) = &self.room.id {
-                                interface.menu_button("Добавить реакцию", |interface| {
+                                interface.menu_button(tr!(add_reaction), |interface| {
                                     for emoji in crate::chat::reactions::ReactionEmoji::ALL {
                                         let mine = self.chat.reactions.book.contains(&key, emoji, &self.room.own_id);
                                         if interface.selectable_label(mine, emoji.label()).clicked() {
@@ -608,27 +602,27 @@ impl Campfire {
                             if let Some(room_id) = &self.room.id {
                                 if room_creator && self.chat.history_room.as_deref() == Some(room_id.as_str()) {
                                     let pinned = self.room.shared_pins.iter().any(|pin| pin.key == key && pin.pinned);
-                                    if interface.button(if pinned { "Снять общее закрепление" } else { "Закрепить для комнаты" }).clicked() {
+                                    if interface.button(if pinned { tr!(unpin_for_room) } else { tr!(pin_for_room) }).clicked() {
                                         self.actions.push(Action::SetSharedPin {room_id: room_id.clone(), key: key.clone(), pinned: !pinned});
                                         interface.close();
                                     }
                                 }
                                 let pinned = self.settings.pinned_messages.contains(room_id, &key);
-                                if interface.button(if pinned { "Снять моё закрепление" } else { "Закрепить для себя" }).clicked() {
+                                if interface.button(if pinned { tr!(remove_my_pin) } else { tr!(pin_for_myself) }).clicked() {
                                     self.actions.push(Action::SetMessagePinned { room_id: room_id.clone(), key: key.clone(), pinned: !pinned });
                                     interface.close();
                                 }
                             }
-                            if interface.button("Ответить").clicked() {
+                            if interface.button(tr!(reply)).clicked() {
                                 self.actions.push(Action::ReplyTo(crate::chat::replies::ReplyReference::new(&message.author, &message.id)));
                                 interface.close();
                             }
                             if message.author == self.room.own_id && let Some(room_id) = &self.room.id {
-                                if interface.button("Изменить сообщение").clicked() {
+                                if interface.button(tr!(edit_message)).clicked() {
                                     self.actions.push(Action::EditMessage { room_id: room_id.clone(), key: key.clone() });
                                     interface.close();
                                 }
-                                if interface.button("Удалить сообщение").clicked() {
+                                if interface.button(tr!(delete_message)).clicked() {
                                     self.actions.push(Action::DeleteMessage { room_id: room_id.clone(), key });
                                     interface.close();
                                 }

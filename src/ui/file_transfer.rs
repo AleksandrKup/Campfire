@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use crate::networking::{
     files::{
         progress::{TransferPhase, TransferProgress, TransferSnapshot},
@@ -18,7 +19,7 @@ pub fn verification_button(
         Some(VerificationStatus::Checking) => {
             interface.horizontal(|interface| {
                 interface.spinner();
-                interface.small("Проверяем SHA-256…");
+                interface.small(tr!(checking_sha_256));
             });
             return false;
         }
@@ -27,8 +28,12 @@ pub fn verification_button(
                 *checked_at,
                 jiff::tz::TimeZone::system(),
             );
-            interface.colored_label(crate::ui::theme::success_color(), format!("Хеш совпал · {time}"))
-                .on_hover_text("Результат относится к моменту проверки. После изменения файла проверьте его ещё раз.");
+            interface
+                .colored_label(
+                    crate::ui::theme::success_color(),
+                    tr!(hash_matched, time = time),
+                )
+                .on_hover_text(tr!(the_result_applies_at_the_time_of_verification_verify));
         }
         Some(VerificationStatus::Failed(error)) => {
             interface.colored_label(crate::ui::theme::danger_color(), error);
@@ -37,25 +42,25 @@ pub fn verification_button(
     }
     interface
         .small_button(if status.is_some() {
-            "Проверить ещё раз"
+            tr!(verify_again)
         } else {
-            "Проверить целостность"
+            tr!(verify_integrity)
         })
         .clicked()
 }
 impl TransferPhase {
     fn label(&self, uploading: bool) -> &str {
         match self {
-            Self::Waiting if uploading => "Готовим файл к передаче…",
-            Self::Waiting => "Подключаемся к отправителю…",
-            Self::Receiving => "Скачивание",
-            Self::Saving => "Сохраняем проверенный файл…",
-            Self::Sending => "Передаём файл",
-            Self::Confirming => "Ждём подтверждения передачи…",
-            Self::Complete if uploading => "Данные переданы",
-            Self::Complete => "Файл скачан",
-            Self::Cancelled if uploading => "Отправка отменена",
-            Self::Cancelled => "Скачивание отменено",
+            Self::Waiting if uploading => tr!(preparing_file_for_transfer),
+            Self::Waiting => tr!(connecting_to_sender),
+            Self::Receiving => tr!(downloading),
+            Self::Saving => tr!(saving_verified_file),
+            Self::Sending => tr!(sending_file),
+            Self::Confirming => tr!(waiting_for_transfer_confirmation),
+            Self::Complete if uploading => tr!(data_sent),
+            Self::Complete => tr!(file_downloaded),
+            Self::Cancelled if uploading => tr!(upload_canceled),
+            Self::Cancelled => tr!(download_canceled),
             Self::Failed(error) => error,
         }
     }
@@ -65,20 +70,16 @@ pub fn download_button(
     progress: Option<&std::sync::Arc<TransferProgress>>,
 ) -> bool {
     let Some(progress) = progress else {
-        return interface.button("Скачать").clicked();
+        return interface.button(tr!(download)).clicked();
     };
     let snapshot = progress.snapshot();
     interface.label(snapshot.phase.label(false));
     if snapshot.phase.active() {
         if snapshot.resumed > 0 {
-            interface.small(format!(
-                "Докачка: ранее сохранено {}",
-                format_bytes(snapshot.resumed)
-            ));
+            interface.small(tr!(resuming_already_saved, format_bytes(snapshot.resumed)));
         }
         draw_progress(interface, &snapshot);
-        if snapshot.phase.cancellable() && interface.small_button("Отменить скачивание").clicked()
-        {
+        if snapshot.phase.cancellable() && interface.small_button(tr!(cancel_download)).clicked() {
             progress.cancel();
         }
         false
@@ -86,7 +87,12 @@ pub fn download_button(
         matches!(
             snapshot.phase,
             TransferPhase::Cancelled | TransferPhase::Failed(_)
-        ) && interface.small_button("Повторить / докачать").on_hover_text("После обрыва сохранённая часть используется повторно. Явная отмена удаляет частичную копию.").clicked()
+        ) && interface
+            .small_button(tr!(retry_or_resume))
+            .on_hover_text(tr!(
+                interrupted_downloads_can_resume_from_the_saved_part_canceling
+            ))
+            .clicked()
     }
 }
 
@@ -99,14 +105,14 @@ pub(crate) fn show_uploads(
         let peer_name = members
             .iter()
             .find(|member| member.address.id.to_string() == upload.peer_id)
-            .map_or("Участник вышел", |member| member.name.as_str());
+            .map_or(tr!(member_left), |member| member.name.as_str());
         let snapshot = upload.progress.snapshot();
         interface.push_id(std::sync::Arc::as_ptr(&upload.progress), |interface| {
             interface.small(format!("{peer_name} · {}", snapshot.phase.label(true)));
             if snapshot.phase.active() {
                 draw_progress(interface, &snapshot);
                 if snapshot.phase.cancellable()
-                    && interface.small_button("Отменить отправку").clicked()
+                    && interface.small_button(tr!(cancel_upload)).clicked()
                 {
                     upload.progress.cancel();
                 }
@@ -128,19 +134,19 @@ fn draw_progress(interface: &mut eframe::egui::Ui, snapshot: &TransferSnapshot) 
             format_bytes(snapshot.total)
         )),
     );
-    interface.small(format!(
-        "Средняя скорость: {}/с",
+    interface.small(tr!(
+        average_speed_s,
         format_bytes(snapshot.bytes_per_second as u64)
     ));
 }
 pub(crate) fn format_bytes(bytes: u64) -> String {
     if bytes >= 1_073_741_824 {
-        format!("{:.2} ГБ", bytes as f64 / 1_073_741_824.0)
+        tr!(gb, bytes as f64 / 1_073_741_824.0)
     } else if bytes >= 1_048_576 {
-        format!("{:.2} МБ", bytes as f64 / 1_048_576.0)
+        tr!(mb, bytes as f64 / 1_048_576.0)
     } else if bytes >= 1024 {
-        format!("{:.1} КБ", bytes as f64 / 1024.0)
+        tr!(kb, bytes as f64 / 1024.0)
     } else {
-        format!("{bytes} Б")
+        tr!(b_2, bytes = bytes)
     }
 }

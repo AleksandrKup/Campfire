@@ -21,6 +21,7 @@ mod global_shortcuts;
 mod history;
 #[cfg(test)]
 mod load_profile;
+mod localization;
 mod media;
 mod missed_calls;
 mod network_resume;

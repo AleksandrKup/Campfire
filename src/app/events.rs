@@ -1,5 +1,6 @@
 use super::Campfire;
 use crate::call_states::{CallOutcome, CallTarget};
+use crate::localization::tr;
 use crate::networking::room::{self, Command, Event, Presence};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -81,7 +82,7 @@ impl Campfire {
         if let Some(sharing) = &self.sharing
             && let Ok(error) = sharing.errors.try_recv()
         {
-            self.status = format!("Трансляция прервана. {error}");
+            self.status = tr!(stream_interrupted, error = error);
             self.stop_share();
         }
         if let Some(capture) = &self.desktop_audio
@@ -185,7 +186,7 @@ impl Campfire {
                     if invite.host.id.to_string() == self.room.own_id {
                         self.cancel_pending_room();
                     } else if self.settings.pending_room_admission.is_some() {
-                        self.status = "Комната сохранена. Ожидаем участников…".into();
+                        self.status = tr!(room_saved_waiting_for_members).into();
                     }
                     if !self.room.private_call
                         && !invite.validity.automatic_admission
@@ -229,7 +230,7 @@ impl Campfire {
                 }
                 Event::AccessRevoked => {
                     self.leave_room();
-                    self.status = "Доступ этого ключа к комнате отозван создателем".into();
+                    self.status = tr!(the_room_owner_revoked_access_for_this_key).into();
                 }
                 Event::ConnectionStatus(status) => {
                     self.room.connection_status = status;
@@ -379,7 +380,7 @@ impl Campfire {
                     self.chat.attachments.invalidate_preview(&id);
                     self.chat.file_verifications.remove(&id);
                     self.chat.downloaded.insert(id, path);
-                    self.status = "Файл скачан".into();
+                    self.status = tr!(file_downloaded).into();
                 }
                 Event::DownloadStarted { id, progress } => {
                     self.chat.downloads.insert(id, progress);
