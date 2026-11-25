@@ -123,6 +123,7 @@ impl eframe::App for Campfire {
         self.poll_portable_update();
         self.poll_message_changes();
         self.poll_friend_requests();
+        self.refresh_overlay_monitors(_frame);
         self.update_game_overlay(context);
         context.request_repaint_after(Duration::from_millis(
             if !self.players.is_empty() || self.sharing.is_some() || self.pending_share.is_some() {
@@ -328,6 +329,11 @@ impl eframe::App for Campfire {
                 &mut self.chat.media_picker,
                 &self.paths.files,
                 &self.room.own_id,
+                self.chat
+                    .timeline
+                    .index
+                    .is_some()
+                    .then_some((&self.history_storage, room_id.as_str())),
             )
         {
             self.actions.push(Action::JumpToMessage {
@@ -353,6 +359,11 @@ impl eframe::App for Campfire {
                 .as_deref()
                 .map(|room_id| (room_id, self.room.name.as_str())),
             &self.chat.messages,
+            self.chat
+                .timeline
+                .index
+                .is_some()
+                .then_some(self.paths.chats.as_path()),
         ) {
             self.actions.push(Action::JumpToMessage {
                 room_id,

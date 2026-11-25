@@ -35,13 +35,25 @@ impl Campfire {
         let Some(target) = self.chat.message_scroll_target.as_ref() else {
             return;
         };
-        let Some(channel) = self
+        let channel = self
             .chat
-            .messages
-            .iter()
-            .find(|message| target.matches(message))
-            .map(|message| message.channel)
-        else {
+            .timeline
+            .index
+            .as_ref()
+            .and_then(|index| index.location(target))
+            .map(|(channel, _)| channel)
+            .or_else(|| {
+                self.chat
+                    .messages
+                    .iter()
+                    .find(|message| target.matches(message))
+                    .map(|message| message.channel)
+            });
+        let Some(channel) = channel else {
+            if self.chat.timeline.index.is_some() {
+                self.chat.message_scroll_target = None;
+                self.status = "Сообщение отсутствует в локальной истории".into();
+            }
             return;
         };
         if channel == self.chat.channel {
@@ -57,6 +69,14 @@ impl Campfire {
     pub(super) fn reconcile_room_unread(&mut self, room_id: &str) -> bool {
         let mut changed = false;
         for channel in TextChannel::ALL {
+            if let Some(index) = &self.chat.timeline.index {
+                changed |= self.settings.read_markers.reconcile_rows(
+                    &channel.scope(room_id),
+                    index.rows(channel),
+                    &self.chat.history_own_id,
+                );
+                continue;
+            }
             changed |= self.settings.read_markers.reconcile(
                 &channel.scope(room_id),
                 self.chat

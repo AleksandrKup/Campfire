@@ -5,6 +5,7 @@ mod call_selection;
 mod call_view;
 mod calls;
 mod chat;
+mod chat_timeline;
 mod contact_controls;
 mod contacts;
 mod desktop_notifications;

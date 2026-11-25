@@ -3,7 +3,9 @@ use std::cell::{Cell, RefCell};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
-        Graphics::Gdi::ScreenToClient,
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint, ScreenToClient,
+        },
         System::Threading::GetCurrentThreadId,
         UI::{
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
@@ -19,6 +21,31 @@ use windows::{
 
 use super::TITLE;
 const SUBCLASS_ID: usize = 0x43464f56;
+
+pub(super) fn work_area(bounds: egui::Rect) -> egui::Rect {
+    let center = bounds.center();
+    let monitor = unsafe {
+        MonitorFromPoint(
+            POINT {
+                x: center.x as i32,
+                y: center.y as i32,
+            },
+            MONITOR_DEFAULTTONULL,
+        )
+    };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        let area = info.rcWork;
+        return egui::Rect::from_min_max(
+            egui::pos2(area.left as f32, area.top as f32),
+            egui::pos2(area.right as f32, area.bottom as f32),
+        );
+    }
+    bounds
+}
 
 struct State {
     destroyed: Cell<bool>,

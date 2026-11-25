@@ -9,6 +9,12 @@ pub(crate) struct MessageKey {
 }
 
 impl MessageKey {
+    pub(crate) fn from_parts(author: &str, id: &str) -> Self {
+        Self {
+            author: author.into(),
+            id: id.into(),
+        }
+    }
     pub(crate) fn author(&self) -> &str {
         &self.author
     }

@@ -55,12 +55,13 @@ fn shared_udp_port_keeps_contacts_available_before_during_and_after_a_room() -> 
     );
 
     let host_handle = room::start_shared(
-        host_directory,
+        host_directory.clone(),
         "Host".into(),
         None,
         true,
         None,
         host.shared_endpoint.clone().unwrap(),
+        crate::history::HistoryStorage::new(host_directory.join("Chats")),
     );
     let room_event = |handle: &room::RoomHandle, test: &dyn Fn(&RoomEvent) -> bool| {
         let deadline = Instant::now() + Duration::from_secs(8);
@@ -82,12 +83,13 @@ fn shared_udp_port_keeps_contacts_available_before_during_and_after_a_room() -> 
     assert_eq!(invite.host.id, host_room_key);
     assert_eq!(invite.host.addrs, host_address.addrs);
     let guest_handle = room::start_shared(
-        guest_directory,
+        guest_directory.clone(),
         "Guest".into(),
         Some(invite),
         true,
         None,
         guest.shared_endpoint.clone().unwrap(),
+        crate::history::HistoryStorage::new(guest_directory.join("Chats")),
     );
     let RoomEvent::AdmissionRequested { id, .. } = room_event(&host_handle, &|event| {
         matches!(event, RoomEvent::AdmissionRequested { .. })

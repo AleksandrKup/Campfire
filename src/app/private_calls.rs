@@ -62,6 +62,7 @@ impl Campfire {
                 .shared_endpoint
                 .clone()
                 .expect("App contacts own the shared UDP endpoint"),
+            self.history_storage.clone(),
         ));
         self.call.pending_voice_channel = Some(VoiceChannel::General);
         for (id, name) in friends {

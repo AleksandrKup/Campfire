@@ -4,7 +4,7 @@ use crate::{
     profile_presence::ProfilePresence,
 };
 use anyhow::{Context, Result};
-use std::sync::mpsc;
+use tokio::sync::mpsc;
 
 pub(crate) enum DirectEvent {
     History {
@@ -37,7 +37,9 @@ pub(super) fn read_history(
         } else {
             Err("Личная переписка доступна только с друзьями".into())
         };
-        let _ = events.send(Event::Direct(DirectEvent::History { contact, entries }));
+        let _ = events
+            .send(Event::Direct(DirectEvent::History { contact, entries }))
+            .await;
     });
 }
 
@@ -58,11 +60,13 @@ pub(super) fn send_text(
                 .map_err(|error| error.to_string()),
             None => Err("Личная переписка доступна только с друзьями".into()),
         };
-        let _ = events.send(Event::Direct(DirectEvent::Sent {
-            contact,
-            message_id,
-            entry,
-        }));
+        let _ = events
+            .send(Event::Direct(DirectEvent::Sent {
+                contact,
+                message_id,
+                entry,
+            }))
+            .await;
     });
 }
 
@@ -105,7 +109,7 @@ pub(super) async fn receive_text(
     message: Message,
     events: &mpsc::Sender<Event>,
 ) -> Result<()> {
-    let events = events.clone();
+    let event_slot = events.clone().reserve_owned().await?;
     tokio::task::spawn_blocking(move || {
         let (entry, changed) = history.record(
             contact,
@@ -115,7 +119,7 @@ pub(super) async fn receive_text(
             },
         )?;
         if changed {
-            let _ = events.send(Event::Direct(DirectEvent::Received { contact, entry }));
+            event_slot.send(Event::Direct(DirectEvent::Received { contact, entry }));
         }
         Ok(())
     })

@@ -1,8 +1,10 @@
 pub(crate) mod message_changes;
+mod pending;
 pub(crate) mod reactions;
 mod records;
 pub(crate) mod retention;
 mod rewrite;
+pub(crate) mod timeline;
 
 use crate::networking::room::ChatMessage;
 use anyhow::{Context, Result, ensure};
@@ -16,7 +18,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct HistoryRecord {
     #[serde(flatten)]
     pub(crate) message: ChatMessage,
@@ -33,13 +35,21 @@ impl HistoryRecord {
 pub(crate) struct HistoryStorage {
     directory: PathBuf,
     generations: Arc<Mutex<HashMap<String, u64>>>,
+    pending: Arc<pending::PendingHistory>,
+    timeline_cache: Arc<timeline::CheckpointCache>,
 }
 
 impl HistoryStorage {
+    #[cfg(test)]
+    pub(crate) fn pause_appends(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
+        self.generations.lock().unwrap()
+    }
     pub(crate) fn new(directory: PathBuf) -> Self {
         Self {
             directory,
             generations: Arc::default(),
+            pending: Arc::default(),
+            timeline_cache: Arc::default(),
         }
     }
 
@@ -51,12 +61,23 @@ impl HistoryStorage {
         Ok(self.directory.join(format!("{room_id}.jsonl")))
     }
 
+    #[cfg(test)]
     pub(crate) fn append(
         &self,
         room_id: &str,
         message: &ChatMessage,
         received_at: u64,
     ) -> Result<()> {
+        self.append_located(room_id, message, received_at)
+            .map(|_| ())
+    }
+
+    pub(crate) fn append_located(
+        &self,
+        room_id: &str,
+        message: &ChatMessage,
+        received_at: u64,
+    ) -> Result<u64> {
         #[derive(Serialize)]
         struct SavedMessage<'a> {
             #[serde(flatten)]
@@ -79,50 +100,70 @@ impl HistoryStorage {
             .append(true)
             .create(true)
             .open(path)?;
-        if file.metadata()?.len() > 0 {
+        let original_length = file.metadata()?.len();
+        let mut offset = original_length;
+        if offset > 0 {
             file.seek(SeekFrom::End(-1))?;
             let mut last_byte = [0];
             file.read_exact(&mut last_byte)?;
             // An interrupted record must not swallow the next complete message.
             if last_byte != *b"\n" {
                 file.write_all(b"\n")?;
+                offset += 1;
             }
         }
-        file.write_all(&bytes)?;
-        Ok(())
+        if let Err(error) = file.write_all(&bytes) {
+            let _ = file.set_len(original_length);
+            return Err(error.into());
+        }
+        Ok(offset)
     }
 
+    #[cfg(test)]
     pub(crate) fn load(&self, room_id: &str) -> Result<Vec<HistoryRecord>> {
+        let mut messages = vec![];
+        self.visit(room_id, |record| messages.push(record))?;
+        Ok(messages)
+    }
+
+    pub(crate) fn visit(
+        &self,
+        room_id: &str,
+        mut consume: impl FnMut(HistoryRecord),
+    ) -> Result<()> {
         let path = self.room_path(room_id)?;
         ensure_regular_or_missing(&path)?;
         let file = match File::open(path) {
             Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
         };
         let mut reader = BufReader::new(file);
-        let mut messages = vec![];
         loop {
             match read_record_line(&mut reader, &mut |_| Ok(()), None)? {
                 RecordLine::End => break,
                 RecordLine::Bytes(bytes) => {
-                    let record = serde_json::from_slice::<HistoryRecord>(&bytes).or_else(|_| {
-                        // Unknown receipt metadata must not hide an otherwise readable
-                        // message or make it eligible for deletion from the live view.
-                        serde_json::from_slice::<ChatMessage>(&bytes).map(|message| HistoryRecord {
-                            message,
-                            local_received_at: Some(u64::MAX),
-                        })
-                    });
-                    if let Ok(record) = record {
-                        messages.push(record);
+                    if let Some(record) = decode_record(&bytes) {
+                        consume(record);
                     }
                 }
                 RecordLine::Oversized => {}
             }
         }
-        Ok(messages)
+        Ok(())
     }
+}
+
+fn decode_record(bytes: &[u8]) -> Option<HistoryRecord> {
+    serde_json::from_slice::<HistoryRecord>(bytes)
+        .or_else(|_| {
+            // Preserve readable messages whose optional receipt metadata is unknown.
+            serde_json::from_slice::<ChatMessage>(bytes).map(|message| HistoryRecord {
+                message,
+                local_received_at: Some(u64::MAX),
+            })
+        })
+        .ok()
 }
 
 fn is_room_id(value: &str) -> bool {

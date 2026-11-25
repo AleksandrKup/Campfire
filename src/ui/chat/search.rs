@@ -138,6 +138,7 @@ impl SearchPredicate {
 
 #[derive(Default)]
 pub struct ChatSearch {
+    archive: all_rooms::AllRoomsSearch,
     open: bool,
     focus_query: bool,
     show_filters: bool,
@@ -160,6 +161,7 @@ impl ChatSearch {
     }
     pub fn close(&mut self) {
         self.open = false;
+        self.archive.close();
     }
     pub fn is_open(&self) -> bool {
         self.open
@@ -168,6 +170,7 @@ impl ChatSearch {
         *self = Self::default();
     }
     pub fn invalidate_messages(&mut self) {
+        self.archive.invalidate();
         self.cache = None;
         self.matches.clear();
     }
@@ -209,6 +212,7 @@ impl ChatSearch {
         context: &egui::Context,
         room: Option<(&str, &str)>,
         messages: &[ChatMessage],
+        history_directory: Option<&std::path::Path>,
     ) -> Option<(String, crate::chat::MessageKey)> {
         if !self.open {
             return None;
@@ -217,6 +221,14 @@ impl ChatSearch {
             self.close();
             return None;
         };
+        if let Some(history_directory) = history_directory {
+            if !self.archive.is_open() {
+                self.archive.open_room(room_id, room_name);
+            }
+            let selected = self.archive.show(context, history_directory, Some(room_id));
+            self.open = self.archive.is_open();
+            return selected;
+        }
         let width = (context.content_rect().width() - 52.0).clamp(416.0, 610.0);
         let mut close = false;
         let modal = crate::ui::dialog::modal(egui::Id::new("history_search"))

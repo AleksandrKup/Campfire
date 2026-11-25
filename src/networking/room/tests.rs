@@ -150,6 +150,229 @@ fn real_quic_delivers_one_message_with_all_files_and_downloads_each_snapshot() {
 }
 
 #[test]
+fn outgoing_media_continues_while_chat_history_write_and_room_events_are_blocked() {
+    use crate::media::{
+        video::EncodedVideoPacket,
+        voice_codec::{FRAME_SAMPLES, VoiceEncoder, VoiceHeader},
+    };
+    use std::time::Instant;
+
+    let root = crate::storage::test_fixture_root().join(format!("slow-chat-{}", random_id()));
+    let host_settings = root.join("host/DataCampfire/Settings");
+    let guest_settings = root.join("guest/DataCampfire/Settings");
+    let chats = root.join("host/DataCampfire/Chats");
+    for directory in [&host_settings, &guest_settings, &chats] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    let history = crate::history::HistoryStorage::new(chats);
+    let host = super::start_with_private_members(
+        host_settings,
+        "Host".into(),
+        None,
+        true.into(),
+        None,
+        Some((None, history.clone())),
+        false,
+    );
+    let (invitation, host_id) = super::admission_tests::ready(&host);
+    let room_id = invitation.room_id();
+    let guest = super::start(guest_settings, "Guest".into(), Some(invitation), true);
+    let (_, guest_id) = super::admission_tests::ready(&guest);
+    super::admission_tests::approve(&host, &guest_id);
+    join_fixture_voice(&[&host, &guest]);
+    host.commands
+        .blocking_send(Command::Presence(Presence {
+            sharing: true,
+            ..Default::default()
+        }))
+        .unwrap();
+    guest
+        .commands
+        .blocking_send(Command::Watch {
+            peer: host_id.clone(),
+            enabled: true,
+        })
+        .unwrap();
+    event_matching(&host, |event| {
+        matches!(event, Event::Members(members) if members.iter().any(|member|
+            member.address.id.to_string() == host_id
+            && member.presence.stream_viewers.iter().any(|id| id.to_string() == guest_id)
+        ))
+    });
+    let mut encoder = VoiceEncoder::new().unwrap();
+    let mut send_voice = |sequence| {
+        let packet = encoder
+            .encode(
+                VoiceHeader {
+                    session: 1,
+                    sequence,
+                },
+                &[500; FRAME_SAMPLES],
+            )
+            .unwrap();
+        let sent_at = Instant::now();
+        host.audio.blocking_send(packet.clone()).unwrap();
+        let (author, received) = guest
+            .audio_events
+            .recv_timeout(Duration::from_millis(500))
+            .expect("Voice must not wait for the room event queue");
+        assert_eq!(author, host_id);
+        assert_eq!(received, packet);
+        sent_at.elapsed()
+    };
+    send_voice(0);
+    let send_screen = |sequence: u64| {
+        let keyframe = sequence == 1;
+        let frame = EncodedVideoPacket {
+            session: 1,
+            sequence,
+            timestamp: sequence * 20_000,
+            width: 3840,
+            height: 2160,
+            keyframe,
+            payload: if keyframe {
+                Bytes::from_static(&[0, 0, 1, 0x65, 1, 2])
+            } else {
+                Bytes::from_static(&[0, 0, 1, 0x41, 3, 4])
+            },
+        }
+        .pack()
+        .unwrap();
+        let mut audio = vec![0; 980];
+        audio[..4].copy_from_slice(b"CFA2");
+        audio[4..12].copy_from_slice(&1_u64.to_be_bytes());
+        audio[12..20].copy_from_slice(&sequence.to_be_bytes());
+        let audio = Bytes::from(audio);
+        host.screen.blocking_send(frame.clone()).unwrap();
+        host.system_audio.blocking_send(audio.clone()).unwrap();
+        let (publisher, received) = guest
+            .screen_events
+            .recv_timeout(Duration::from_millis(500))
+            .expect("Screen video must not wait for the room event queue");
+        assert_eq!((publisher, received), (host_id.clone(), frame));
+        let (publisher, received) = guest
+            .system_audio_events
+            .recv_timeout(Duration::from_millis(500))
+            .expect("Screen audio must not wait for the room event queue");
+        assert_eq!((publisher, received), (host_id.clone(), audio));
+    };
+
+    let history_pause = history.pause_appends();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut index = 0;
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "Room command queue never backed up"
+        );
+        match host
+            .commands
+            .try_send(text_command(format!("Pending chat message {index}")))
+        {
+            Ok(()) => index += 1,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                std::thread::sleep(Duration::from_millis(60));
+                if host.commands.capacity() == 0 {
+                    break;
+                }
+            }
+            Err(error) => panic!("Room command queue closed: {error}"),
+        }
+    }
+    let mut slowest = Duration::ZERO;
+    for sequence in 1..=50 {
+        assert_eq!(
+            host.commands.capacity(),
+            0,
+            "The room is still backpressured"
+        );
+        slowest = slowest.max(send_voice(sequence));
+        send_screen(sequence);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    println!(
+        "Media under chat backpressure: 50/50 voice packets, 50/50 screen frames, 50/50 screen audio packets. Slowest voice delivery {:.1} ms",
+        slowest.as_secs_f64() * 1000.0
+    );
+    assert!(history.load(&room_id).unwrap().is_empty());
+    drop(history_pause);
+    event_matching(
+        &host,
+        |event| matches!(event, Event::Message(message) if message.text == "Pending chat message 0"),
+    );
+    assert!(!history.load(&room_id).unwrap().is_empty());
+    guest.stop_and_wait().unwrap();
+    host.stop_and_wait().unwrap();
+}
+
+#[test]
+fn real_quic_deleting_a_message_stops_new_downloads_without_leaving_the_room() {
+    use crate::chat::revisions::{MessageChange, MessageOperation};
+    let root = crate::storage::test_fixture_root().join(format!("file-revocation-{}", random_id()));
+    let host_settings = root.join("host/DataCampfire/Settings");
+    let guest_settings = root.join("guest/DataCampfire/Settings");
+    for directory in [&host_settings, &guest_settings] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    let source = root.join("sample.txt");
+    std::fs::write(&source, "Sample attachment").unwrap();
+    let host = start(host_settings, "Host".into(), None, true);
+    let (invitation, host_id) = super::admission_tests::ready(&host);
+    let guest = start(guest_settings, "Guest".into(), Some(invitation), true);
+    super::admission_tests::members(&guest, 2);
+    super::admission_tests::members(&host, 2);
+    host.commands
+        .blocking_send(Command::OfferFiles {
+            paths: vec![source],
+            clipboard_images: vec![],
+            channel: Default::default(),
+            text: String::new(),
+        })
+        .unwrap();
+    let Event::Message(message) = event_matching(
+        &guest,
+        |event| matches!(event, Event::Message(message) if message.has_files()),
+    ) else {
+        unreachable!()
+    };
+    let attachment = message.files().next().unwrap().clone();
+    host.commands
+        .blocking_send(Command::ChangeMessage(
+            MessageChange::new(&message, &host_id, MessageOperation::Delete).unwrap(),
+        ))
+        .unwrap();
+    event_matching(&guest, |event| {
+        matches!(
+            event,
+            Event::MessageChanged { change, .. } if change.message_id == message.id
+        )
+    });
+    guest
+        .commands
+        .blocking_send(Command::Download {
+            peer: host_id,
+            attachment,
+        })
+        .unwrap();
+    event_matching(&guest, |event| match event {
+        Event::FileSaved { .. } => panic!("A deleted attachment was served"),
+        Event::Status(status) => status.starts_with("Ошибка скачивания"),
+        _ => false,
+    });
+    host.commands
+        .blocking_send(text_command("Still connected"))
+        .unwrap();
+    event_matching(&guest, |event| {
+        matches!(
+            event,
+            Event::Message(message) if message.text == "Still connected"
+        )
+    });
+    guest.stop_and_wait().unwrap();
+    host.stop_and_wait().unwrap();
+}
+
+#[test]
 fn real_quic_reactions_bind_actor_to_connection_and_remain_idempotent() {
     use crate::chat::{
         MessageKey,

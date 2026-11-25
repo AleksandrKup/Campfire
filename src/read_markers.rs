@@ -44,8 +44,12 @@ impl ReadMarkers {
     }
 
     pub(crate) fn read_all(&mut self, room: &str, last_message: Option<&ChatMessage>) -> bool {
+        self.read_through(room, last_message.map(MessageKey::from))
+    }
+
+    pub(crate) fn read_through(&mut self, room: &str, last_read: Option<MessageKey>) -> bool {
         let replacement = RoomMarker {
-            last_read: last_message.map(MessageKey::from),
+            last_read,
             ..Default::default()
         };
         if self.rooms.get(room) == Some(&replacement) {
@@ -76,39 +80,66 @@ impl ReadMarkers {
         messages: impl IntoIterator<Item = &'message ChatMessage>,
         own_id: &str,
     ) -> bool {
-        let messages: Vec<_> = messages.into_iter().collect();
+        let keys: Vec<_> = messages
+            .into_iter()
+            .map(|message| (MessageKey::from(message), message.is_deleted()))
+            .collect();
+        self.reconcile_keys(
+            room,
+            keys.iter().map(|(key, deleted)| (key, *deleted)),
+            own_id,
+        )
+    }
+
+    pub(crate) fn reconcile_rows(
+        &mut self,
+        room: &str,
+        rows: &[crate::history::timeline::Row],
+        own_id: &str,
+    ) -> bool {
+        self.reconcile_keys(room, rows.iter().map(|row| (&row.key, row.deleted)), own_id)
+    }
+
+    fn reconcile_keys<'key>(
+        &mut self,
+        room: &str,
+        messages: impl DoubleEndedIterator<Item = (&'key MessageKey, bool)> + Clone,
+        own_id: &str,
+    ) -> bool {
+        let last = || messages.clone().next_back().map(|(key, _)| key.clone());
         let Some(existing) = self.rooms.get(room) else {
             // A profile created before this feature starts with its saved
             // history read. Only subsequently received messages are new.
-            return self.read_all(room, messages.last().copied());
+            return self.read_through(room, last());
         };
         if existing.read_saved_history_on_open {
-            return self.read_all(room, messages.last().copied());
+            return self.read_through(room, last());
         }
         let mut replacement = existing.clone();
         let start = existing
             .first_unread
             .as_ref()
-            .and_then(|key| messages.iter().position(|message| key.matches(message)))
+            .and_then(|key| messages.clone().position(|(message, _)| key == message))
             .or_else(|| {
                 existing
                     .last_read
                     .as_ref()
-                    .and_then(|key| messages.iter().position(|message| key.matches(message)))
+                    .and_then(|key| messages.clone().position(|(message, _)| key == message))
                     .map(|index| index + 1)
             })
             .unwrap_or(0);
-        let mut unread = messages[start..]
-            .iter()
-            .filter(|message| message.author != own_id && !message.is_deleted());
-        replacement.first_unread = unread.next().map(|message| MessageKey::from(*message));
+        let mut unread = messages
+            .clone()
+            .skip(start)
+            .filter(|(message, deleted)| message.author() != own_id && !deleted);
+        replacement.first_unread = unread.next().map(|(message, _)| message.clone());
         replacement.unread = if replacement.first_unread.is_some() {
             1 + unread.count() as u64
         } else {
             0
         };
         if replacement.unread == 0 {
-            replacement.last_read = messages.last().map(|message| MessageKey::from(*message));
+            replacement.last_read = last();
         }
         if replacement == *existing {
             return false;

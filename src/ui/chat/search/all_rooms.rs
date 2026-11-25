@@ -2,7 +2,7 @@ mod archive;
 
 use super::{ChatSearch, Query};
 use crate::ui::theme::{danger_color, muted_text_color};
-use archive::{ArchiveHit, ArchiveKey, ArchivePage};
+use archive::{ArchiveHit, ArchiveKey, ArchivePage, SearchMatches};
 use eframe::egui::{self, RichText};
 use std::{
     collections::HashMap,
@@ -16,7 +16,7 @@ use std::{
 };
 
 enum JobResult {
-    Page(ArchivePage),
+    Page(ArchivePage, Arc<SearchMatches>),
     Context(Vec<crate::networking::room::ChatMessage>),
 }
 enum SearchAction {
@@ -40,9 +40,11 @@ pub(crate) struct AllRoomsSearch {
     show_filters: bool,
     query: Query,
     names: HashMap<String, String>,
+    only_room: Option<String>,
     changed_at: Option<Instant>,
     cursors: Vec<ArchiveKey>,
     page: Option<ArchivePage>,
+    matches: Option<Arc<SearchMatches>>,
     selection: Option<Selection>,
     worker: Option<mpsc::Receiver<Result<JobResult, String>>>,
     cancelled: Option<Arc<AtomicBool>>,
@@ -62,6 +64,7 @@ impl AllRoomsSearch {
         self.cancel();
         self.cursors.clear();
         self.page = None;
+        self.matches = None;
         self.selection = None;
         self.error = None;
         self.changed_at = self.open.then(Instant::now);
@@ -73,19 +76,27 @@ impl AllRoomsSearch {
         self.open = true;
         self.focus = true;
         self.names = names;
+        self.only_room = None;
         self.changed_at = Some(Instant::now());
         self.cursors.clear();
         self.page = None;
+        self.matches = None;
         self.selection = None;
         self.error = None;
+    }
+    pub(super) fn open_room(&mut self, room_id: &str, room_name: &str) {
+        self.open(HashMap::from([(room_id.into(), room_name.into())]));
+        self.only_room = Some(room_id.into());
     }
     pub(crate) fn is_open(&self) -> bool {
         self.open
     }
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         self.cancel();
         self.open = false;
         self.selection = None;
+        self.page = None;
+        self.matches = None;
     }
     fn cancel(&mut self) {
         if let Some(cancelled) = self.cancelled.take() {
@@ -105,8 +116,9 @@ impl AllRoomsSearch {
         self.worker = None;
         self.cancelled = None;
         match result {
-            Ok(JobResult::Page(page)) => {
+            Ok(JobResult::Page(page, matches)) => {
                 self.page = Some(page);
+                self.matches = Some(matches);
                 self.reset_results_scroll = true;
             }
             Ok(JobResult::Context(messages)) => {
@@ -150,9 +162,20 @@ impl AllRoomsSearch {
         let names = self.names.clone();
         let query = self.query.clone();
         let before = self.cursors.last().cloned();
+        let only_room = self.only_room.clone();
+        let matches = self.matches.clone();
         self.spawn(context, move |cancelled| {
-            archive::scan(&directory, &names, &query, before.as_ref(), &cancelled)
-                .map(JobResult::Page)
+            let matches = match matches {
+                Some(matches) => matches,
+                None => Arc::new(archive::find_matches(
+                    &directory,
+                    &query,
+                    &cancelled,
+                    only_room.as_deref(),
+                )?),
+            };
+            let page = matches.page(&directory, &names, before.as_ref(), &cancelled)?;
+            Ok(JobResult::Page(page, matches))
         });
     }
     pub(crate) fn show(
@@ -230,7 +253,11 @@ impl AllRoomsSearch {
     ) -> Option<SearchAction> {
         interface.set_width((context.content_rect().width() - 70.0).clamp(440.0, 760.0));
         interface.horizontal(|interface| {
-            interface.heading("Поиск по всем комнатам");
+            interface.heading(if self.only_room.is_some() {
+                "Поиск в истории комнаты"
+            } else {
+                "Поиск по всем комнатам"
+            });
             *close = interface.button("Закрыть").on_hover_text("Esc").clicked();
         });
         let old_query = self.query.clone();
@@ -262,10 +289,12 @@ impl AllRoomsSearch {
             self.cursors.clear();
             self.selection = None;
             self.page = None;
+            self.matches = None;
             self.error = None;
         }
         if refresh {
             self.cursors.clear();
+            self.matches = None;
             self.changed_at = Some(Instant::now() - Duration::from_secs(1));
         }
         let active = !self.query.text.trim().is_empty() || self.query.active_filters() > 0;
@@ -497,6 +526,7 @@ mod tests {
             &query,
             None,
             &AtomicBool::new(false),
+            None,
         )
         .unwrap();
         let hit = page.hits[0].clone();
@@ -506,6 +536,7 @@ mod tests {
             open: true,
             query,
             page: Some(page),
+            matches: Some(Arc::new(SearchMatches::default())),
             selection: Some(Selection {
                 hit: hit.clone(),
                 context: Some(vec![message.clone()]),
@@ -516,6 +547,7 @@ mod tests {
             focus: false,
             show_filters: false,
             names: HashMap::new(),
+            only_room: None,
             changed_at: None,
             error: None,
             reset_results_scroll: false,
@@ -526,6 +558,7 @@ mod tests {
         assert!(sender.send(Ok(JobResult::Context(vec![message]))).is_err());
         search.poll();
         assert!(search.page.is_none());
+        assert!(search.matches.is_none());
         assert!(search.selection.is_none());
         assert!(search.cursors.is_empty());
         assert!(search.changed_at.is_some());

@@ -6,7 +6,16 @@ use std::time::{Duration, Instant};
 
 impl Campfire {
     pub(super) fn poll_events(&mut self, context: &eframe::egui::Context) {
-        self.poll_contacts();
+        if self.status == room::HISTORY_WRITE_PENDING
+            && self
+                .room
+                .id
+                .as_deref()
+                .is_some_and(|room| !self.history_storage.has_pending_messages(room))
+        {
+            self.status.clear();
+        }
+        self.poll_contacts(context);
         self.poll_attachment_picker();
         self.poll_history_retention();
         self.reconcile_unread_after_cleanup();
@@ -81,12 +90,18 @@ impl Campfire {
             self.status = error;
             self.desktop_audio.take();
         }
-        while let Some(event) = self
-            .room
-            .handle
-            .as_ref()
-            .and_then(|network_handle| network_handle.events.try_recv().ok())
+        const ROOM_EVENTS_PER_FRAME: usize = 24;
+        let mut remaining_room_events = ROOM_EVENTS_PER_FRAME;
+        let room_event_deadline = Instant::now() + Duration::from_millis(4);
+        while remaining_room_events > 0
+            && Instant::now() < room_event_deadline
+            && let Some(event) = self
+                .room
+                .handle
+                .as_ref()
+                .and_then(|network_handle| network_handle.events.try_recv().ok())
         {
+            remaining_room_events -= 1;
             match event {
                 Event::InvitationUpdated(mut invite) => {
                     if self.room.id.as_deref() == Some(invite.room_id().as_str()) {
@@ -307,6 +322,24 @@ impl Campfire {
                 }
                 Event::Reaction { actor, change } => self.receive_reaction(actor, change),
                 Event::Message(message) => {
+                    let key = crate::chat::MessageKey::from(&message);
+                    let location = self
+                        .room
+                        .handle
+                        .as_ref()
+                        .and_then(|handle| handle.take_history_location(&key));
+                    let received_at =
+                        location.map_or_else(room::timestamp, |(_, received_at)| received_at);
+                    if let Some(index) = &mut self.chat.timeline.index
+                        && !index.add(
+                            &message,
+                            location.and_then(|(offset, _)| offset),
+                            received_at,
+                        )
+                    {
+                        self.receive_message_snapshot(message);
+                        continue;
+                    }
                     if !self
                         .chat
                         .seen
@@ -323,7 +356,6 @@ impl Campfire {
                         self.status.clear();
                     }
                     self.notify_message(&message);
-                    let received_at = room::timestamp();
                     if let Some(room_id) = &self.room.id
                         && self.settings.read_markers.receive(
                             &message.channel.scope(room_id),
@@ -332,12 +364,6 @@ impl Campfire {
                         )
                     {
                         self.settings_changed_at.get_or_insert_with(Instant::now);
-                    }
-                    if let Some(room) = &self.room.id
-                        && let Err(error) = self.history_storage.append(room, &message, received_at)
-                    {
-                        eprintln!("history: {error:#}");
-                        self.status = "Не удалось сохранить сообщение".into();
                     }
                     self.chat
                         .received_at
@@ -423,6 +449,9 @@ impl Campfire {
                     request_token,
                 } => self.receive_friend_decision_ack(&peer, &request_token),
             }
+        }
+        if remaining_room_events == 0 || Instant::now() >= room_event_deadline {
+            context.request_repaint_of(eframe::egui::ViewportId::ROOT);
         }
         if self.room.presence_tick.elapsed() >= Duration::from_millis(100) {
             let mut presence = Presence {

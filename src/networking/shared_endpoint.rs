@@ -47,6 +47,13 @@ impl IncomingConnection {
             Self::Shared(incoming) => incoming.await,
         }
     }
+
+    pub(super) fn refuse(self) {
+        if let Self::Dedicated(incoming) = self {
+            incoming.refuse();
+        }
+        // Dropping the shared Accepting future cancels its handshake.
+    }
 }
 
 #[derive(Clone)]

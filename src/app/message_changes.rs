@@ -121,6 +121,13 @@ impl MessageChangesState {
 }
 
 impl Campfire {
+    pub(super) fn message_change_target(&self) -> Option<&MessageKey> {
+        self.message_changes
+            .editing
+            .as_ref()
+            .map(|form| &form.key)
+            .or_else(|| self.message_changes.deleting.as_ref().map(|form| &form.key))
+    }
     fn own_message_for_change(&self, room_id: &str, key: &MessageKey) -> Result<&ChatMessage> {
         ensure!(
             self.room.id.as_deref() == Some(room_id) && self.room.handle.is_some(),
@@ -210,16 +217,26 @@ impl Campfire {
         let Some(room_id) = self.room.id.clone() else {
             return;
         };
-        let Some(message) = self
+        let message = self
             .chat
             .messages
             .iter()
-            .find(|message| message.author == author && message.id == change.message_id)
-        else {
-            return;
+            .find(|message| message.author == author && message.id == change.message_id);
+        let known = if let Some(message) = message {
+            matches!(change.apply_to(&author, &mut message.clone()), Ok(true))
+        } else {
+            change.validate().is_ok()
+                && self
+                    .chat
+                    .timeline
+                    .index
+                    .as_ref()
+                    .and_then(|index| {
+                        index.row(&MessageKey::from_parts(&author, &change.message_id))
+                    })
+                    .is_some_and(|row| !row.deleted)
         };
-        let mut preview = message.clone();
-        if !matches!(change.apply_to(&author, &mut preview), Ok(true)) {
+        if !known {
             return;
         }
         if let Err(error) = self.queue_message_change(PendingChange {
@@ -239,8 +256,21 @@ impl Campfire {
     }
 
     fn apply_saved_message_change(&mut self, pending: PendingChange, saved: ChatMessage) {
+        if pending.local
+            && saved.is_deleted()
+            && self.room.id.as_ref() == Some(&pending.room_id)
+            && let Some(handle) = &self.room.handle
+        {
+            handle.uploads.revoke_message(&saved.id);
+        }
         self.all_history.invalidate();
         if self.chat.history_room.as_ref() == Some(&pending.room_id) {
+            self.chat.timeline.invalidate_reads();
+            if saved.is_deleted()
+                && let Some(index) = &mut self.chat.timeline.index
+            {
+                index.mark_deleted(&crate::chat::MessageKey::from(&saved));
+            }
             if let Some(message) = self
                 .chat
                 .messages

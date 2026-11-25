@@ -97,6 +97,7 @@ impl Fixture {
             self.application.active_network_mode,
             None,
             self.application.contacts.shared_endpoint.clone().unwrap(),
+            self.application.history_storage.clone(),
         ));
         let deadline = Instant::now() + Duration::from_secs(10);
         while self.application.room.invite_output.is_empty() {

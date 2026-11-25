@@ -170,10 +170,15 @@ mod tests {
     async fn a_valid_new_gop_overtakes_a_stalled_old_stream() -> anyhow::Result<()> {
         let (host, guest, receiver, sender) = video_pair().await?;
         let (delivered, mut inbox) = tokio::sync::mpsc::unbounded_channel();
-        receive(receiver, "test".into(), move |_, bytes| {
-            let _ = delivered.send(bytes);
-            false
-        });
+        receive(
+            receiver,
+            "test".into(),
+            |_| true,
+            move |_, bytes| {
+                let _ = delivered.send(bytes);
+                false
+            },
+        );
         let mut old = sender.open_uni().await?;
         write_frame(&mut old, &frame(0, true)).await?;
         let received = |packet| EncodedVideoPacket::parse(packet).unwrap().sequence;

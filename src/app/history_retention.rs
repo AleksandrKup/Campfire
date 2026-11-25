@@ -122,9 +122,16 @@ impl Campfire {
     pub(super) fn load_room_history(&mut self, room_id: &str) {
         self.chat.history_room = Some(room_id.into());
         self.chat.history_own_id.clone_from(&self.room.own_id);
-        match self.history_storage.load(room_id) {
-            Ok(records) => {
-                for record in records {
+        let history = self
+            .room
+            .handle
+            .as_ref()
+            .and_then(|handle| handle.take_initial_history(room_id))
+            .unwrap_or_else(|| self.history_storage.build_timeline(room_id));
+        match history {
+            Ok(startup) => {
+                self.chat.timeline.index = Some(startup.index);
+                for record in startup.recent.into_iter().flatten() {
                     let received_at = record.received_at();
                     let message = record.message;
                     if !self
@@ -167,14 +174,6 @@ impl Campfire {
                         // newly queued delivery can be appended to history.
                         self.save_settings();
                     }
-                }
-                if self.chat.message_scroll_target.is_none()
-                    && let Some(key) = self
-                        .settings
-                        .read_markers
-                        .first(&self.chat.channel.scope(room_id))
-                {
-                    self.chat.message_scroll_target = Some(key.clone());
                 }
             }
             Err(error) => {

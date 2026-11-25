@@ -100,6 +100,9 @@ impl TransferProgress {
             self.cancellation.send_replace(true);
         }
     }
+    pub(super) fn revoke_upload(&self) {
+        self.cancellation.send_replace(true);
+    }
     pub(crate) fn cancellation_requested(&self) -> bool {
         *self.cancellation.borrow()
     }

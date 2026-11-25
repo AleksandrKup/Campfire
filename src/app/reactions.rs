@@ -76,8 +76,12 @@ impl Campfire {
         self.chat.reactions = ReactionState::default();
         match self
             .history_storage
-            .load_reactions(room_id, &self.chat.seen)
-        {
+            .load_reactions_matching(room_id, |key| {
+                self.chat.timeline.index.as_ref().map_or_else(
+                    || self.chat.seen.contains(key),
+                    |index| index.location(key).is_some(),
+                )
+            }) {
             Ok(loaded) => {
                 self.chat.reactions.book = loaded.book;
                 self.chat.reactions.writable = true;
@@ -131,16 +135,24 @@ impl Campfire {
         {
             return;
         }
-        let Some(message) = self
+        let indexed = self
+            .chat
+            .timeline
+            .index
+            .as_ref()
+            .and_then(|index| index.row(&change.target));
+        let message = self
             .chat
             .messages
             .iter()
-            .find(|message| change.target.matches(message))
-        else {
+            .find(|message| change.target.matches(message));
+        if indexed.is_none() && message.is_none() {
             self.chat.reactions.defer(actor, change);
             return;
-        };
-        if message.is_deleted() {
+        }
+        if indexed.is_some_and(|row| row.deleted)
+            || message.is_some_and(|message| message.is_deleted())
+        {
             return;
         }
         let received_at = room::timestamp().max(
@@ -148,7 +160,8 @@ impl Campfire {
                 .received_at
                 .get(&change.target)
                 .copied()
-                .unwrap_or(message.timestamp),
+                .or_else(|| indexed.map(|row| row.received_at))
+                .unwrap_or_else(|| message.map_or(0, |message| message.timestamp)),
         );
         let Some(room_id) = self.room.id.as_deref() else {
             return;

@@ -11,7 +11,6 @@ use crate::profile_avatar::ProfileAvatar;
 use crate::profile_keys::{self, Identity};
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use bytes::Bytes;
 use iroh::{
     Endpoint,
     endpoint::{Connection, Side},
@@ -24,6 +23,8 @@ use std::{
 use tokio::sync::mpsc;
 
 type ConnectedPeers = BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)>;
+const MAX_PENDING_INCOMING_ROOM_CONNECTIONS: usize = 64;
+const INCOMING_ROOM_TRANSPORT_TIMEOUT: Duration = Duration::from_secs(12);
 
 fn queue_access_updates(sender: mpsc::Sender<RoomMessage>, decisions: Vec<super::AccessDecision>) {
     tokio::spawn(async move {
@@ -43,15 +44,14 @@ fn broadcast_access(peers: &ConnectedPeers, decision: &super::AccessDecision) {
         queue_access_updates(sender.clone(), vec![decision.clone()]);
     }
 }
-fn enforce_access(
+async fn enforce_access(
     admission: &super::admission::Admission,
     peers: &ConnectedPeers,
     voice_gates: &mut voice::PeerVoiceGates,
     own: iroh::PublicKey,
     access_recovery: &super::access::SelfAccessRecovery,
-    events: &std::sync::mpsc::Sender<Event>,
+    events: &mpsc::Sender<Event>,
 ) -> bool {
-    let _ = events.send(Event::MemberAccess(admission.access.all()));
     for (id, (member, connection, _)) in peers {
         if let Some(decision) = admission.access.decision(member.address.id)
             && decision.revoked
@@ -62,8 +62,11 @@ fn enforce_access(
             }
         }
     }
+    let _ = events
+        .send(Event::MemberAccess(admission.access.all()))
+        .await;
     if admission.access.is_revoked(own) && !access_recovery.waiting(std::time::Instant::now()) {
-        let _ = events.send(Event::AccessRevoked);
+        let _ = events.send(Event::AccessRevoked).await;
         true
     } else {
         false
@@ -98,17 +101,14 @@ fn close_invalid_authority(
     }
     connection.close(0u32.into(), b"admission authority revoked");
 }
-fn enforce_delegations(
+async fn enforce_delegations(
     admission: &super::admission::Admission,
     peers: &ConnectedPeers,
     authorizations: &BTreeMap<String, super::admission::Permit>,
     voice_gates: &mut voice::PeerVoiceGates,
-    events: &std::sync::mpsc::Sender<Event>,
+    events: &mpsc::Sender<Event>,
 ) {
-    let _ = events.send(Event::AdmissionDelegations(admission.delegations.all()));
-    if let Err(error) = admission.refresh_own_permit() {
-        let _ = events.send(Event::Status(error.to_string()));
-    }
+    let permit_update = admission.refresh_own_permit();
     for (id, (member, connection, _)) in peers {
         if let Some(permit) = authorizations.get(id)
             && admission
@@ -118,6 +118,12 @@ fn enforce_delegations(
             voice_gates.remove(id);
             close_invalid_authority(admission, connection, member.address.id, permit);
         }
+    }
+    let _ = events
+        .send(Event::AdmissionDelegations(admission.delegations.all()))
+        .await;
+    if let Err(error) = permit_update {
+        let _ = events.send(Event::Status(error.to_string())).await;
     }
 }
 fn room_members(own: &Member, peers: &ConnectedPeers) -> Vec<Member> {
@@ -283,11 +289,11 @@ pub(super) async fn run_room_service(
         mut shutdown,
         mut contact_address,
         events,
-        mut audio,
+        audio,
         audio_events,
         voice_route,
-        mut system_audio,
-        mut screen,
+        system_audio,
+        screen,
         screen_events,
         uploads,
         video_send_pressure,
@@ -371,14 +377,19 @@ pub(super) async fn run_room_service(
     > = std::collections::HashMap::new();
     let mut directory = PeerDirectory::load(&settings, invite.room_id(), endpoint.id())?;
     if let Some(notice) = directory.notice() {
-        let _ = events.send(Event::Status(notice.into()));
+        let _ = events.send(Event::Status(notice.into())).await;
     }
     let (internal, mut incoming) = mpsc::channel(256);
+    let incoming_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(
+        MAX_PENDING_INCOMING_ROOM_CONNECTIONS,
+    ));
     let mut peers = ConnectedPeers::new();
     #[cfg(test)]
     let mut voice_trace_routes = BTreeMap::new();
     let mut active_authorizations = BTreeMap::<String, super::admission::Permit>::new();
     let mut voice_gates = voice::PeerVoiceGates::default();
+    let voice_egress = voice::VoiceEgress::default();
+    let screen_egress = super::screens::ScreenEgress::default();
     let mut connection_samplers =
         BTreeMap::<String, crate::networking::connection_status::ConnectionSampler>::new();
     let mut connecting = PendingConnections::default();
@@ -397,7 +408,6 @@ pub(super) async fn run_room_service(
     let mut pending_watch_updates = BTreeMap::<String, bool>::new();
     let mut presence_needs_retry = false;
     let mut pending_contacts = HashSet::new();
-    let mut video_links = std::collections::HashMap::new();
     let mut downloads: std::collections::HashMap<String, ActiveDownload> =
         std::collections::HashMap::new();
     let mut verifications: std::collections::HashMap<String, tokio::task::JoinHandle<()>> =
@@ -407,7 +417,31 @@ pub(super) async fn run_room_service(
         .parent()
         .context("Не найдена DataCampfire")?
         .join("Files");
-    crate::networking::files::restore(&files_root, &registry).await?;
+    let restored_files = files_root.clone();
+    let restored_room = invite.room_id();
+    let restored_author = own_id.clone();
+    let chats = settings
+        .parent()
+        .context("Не найдена DataCampfire")?
+        .join("Chats");
+    let published = tokio::task::spawn_blocking(move || {
+        crate::networking::files::published_snapshots(
+            &restored_files,
+            chats,
+            &restored_room,
+            &restored_author,
+        )
+    })
+    .await?;
+    match published {
+        Ok(published) => {
+            for (message, attachments) in published.messages {
+                uploads.publish(message, attachments);
+            }
+            *registry.write().await = published.files;
+        }
+        Err(error) => eprintln!("outgoing room attachments: {error:#}"),
+    }
     if !is_host {
         connecting.connect(
             endpoint.clone(),
@@ -453,18 +487,22 @@ pub(super) async fn run_room_service(
     if let Some(mapping) = &mut shared_mapping
         && let Some(status) = mapping.borrow_and_update().clone()
     {
-        let _ = events.send(Event::RouterMapping(status));
+        let _ = events.send(Event::RouterMapping(status)).await;
     }
     if mapping_enabled {
-        let _ = events.send(Event::RouterMapping(super::PortMappingStatus::Pending));
+        let _ = events
+            .send(Event::RouterMapping(super::PortMappingStatus::Pending))
+            .await;
     }
-    let _ = events.send(Event::Ready {
-        invite: invite.clone(),
-        own_id: own_id.clone(),
-    });
+    let _ = events
+        .send(Event::Ready {
+            invite: invite.clone(),
+            own_id: own_id.clone(),
+        })
+        .await;
     let local_socket = crate::networking::shared_endpoint::local_ipv4(&endpoint);
     if let Some(socket) = local_socket {
-        let _ = events.send(Event::LocalUdpAddress(socket));
+        let _ = events.send(Event::LocalUdpAddress(socket)).await;
     }
     let mut router_mapping = if mapping_enabled {
         match local_socket {
@@ -474,21 +512,25 @@ pub(super) async fn run_room_service(
                 &settings,
             )),
             None => {
-                let _ = events.send(Event::RouterMapping(super::PortMappingStatus::Unavailable(
-                    "У комнаты нет сокета IPv4".into(),
-                )));
+                let _ = events
+                    .send(Event::RouterMapping(super::PortMappingStatus::Unavailable(
+                        "У комнаты нет сокета IPv4".into(),
+                    )))
+                    .await;
                 None
             }
         }
     } else {
         None
     };
-    let _ = events.send(Event::Members(vec![own.clone()]));
-    let _ = events.send(Event::AdmissionDelegations(admission.delegations.all()));
-    let _ = events.send(Event::SharedPins(shared_pins.all()));
+    let _ = events.send(Event::Members(vec![own.clone()])).await;
+    let _ = events
+        .send(Event::AdmissionDelegations(admission.delegations.all()))
+        .await;
+    let _ = events.send(Event::SharedPins(shared_pins.all())).await;
     let access_decisions = admission.access.all();
     if !access_decisions.is_empty() {
-        let _ = events.send(Event::MemberAccess(access_decisions));
+        let _ = events.send(Event::MemberAccess(access_decisions)).await;
     }
     if !is_host {
         let status = if invite.validity.automatic_admission && admission.own_permit().is_none() {
@@ -498,12 +540,47 @@ pub(super) async fn run_room_service(
         } else {
             "Подключение: первый вход требует подтверждения организатора комнаты…"
         };
-        let _ = events.send(Event::Status(status.into()));
+        let _ = events.send(Event::Status(status.into())).await;
     }
     let mut refresh = tokio::time::interval(Duration::from_secs(4));
     let mut own_avatar: Option<ProfileAvatar> = None;
     let mut connection_status_tick = tokio::time::interval(Duration::from_secs(1));
     connection_status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let outgoing_voice = tokio::spawn(voice_egress.clone().run(
+        audio,
+        voice_route.clone(),
+        shutdown.clone(),
+        admission.clone(),
+        endpoint.id(),
+    ));
+    let outgoing_screen_audio = tokio::spawn(super::screens::run_output(
+        system_audio,
+        shutdown.clone(),
+        {
+            let screen_egress = screen_egress.clone();
+            let admission = admission.clone();
+            let own_id = endpoint.id();
+            move |packet| {
+                if !admission.access.is_revoked(own_id) {
+                    screen_egress.send_audio(&packet);
+                }
+            }
+        },
+    ));
+    let outgoing_screen_video =
+        tokio::spawn(super::screens::run_output(screen, shutdown.clone(), {
+            let screen_egress = screen_egress.clone();
+            let screen_events = screen_events.clone();
+            let admission = admission.clone();
+            let own_key = endpoint.id();
+            let own_id = own_id.clone();
+            move |frame| {
+                if !admission.access.is_revoked(own_key) {
+                    screen_egress.send_video(&frame);
+                    screen_events.deliver(&own_id, frame);
+                }
+            }
+        }));
     loop {
         tokio::select! {
             _ = shutdown.changed() => break,
@@ -523,16 +600,16 @@ pub(super) async fn run_room_service(
                 if changed.is_err() { break; }
                 own.presence.set_voice_route(*voice_changes.borrow_and_update());
                 presence_needs_retry = send_own_presence(&own, &peers);
-                let _ = events.send(Event::Members(room_members(&own, &peers)));
+                let _ = events.send(Event::Members(room_members(&own, &peers))).await;
             }
             _ = connection_status_tick.tick() => {
                 if admission.access.is_revoked(own.address.id) && !access_recovery.waiting(std::time::Instant::now()) {
-                    let _ = events.send(Event::AccessRevoked); break;
+                    let _ = events.send(Event::AccessRevoked).await; break;
                 }
                 if !admission.can_approve() {
                     for (id, (_, decision)) in std::mem::take(&mut pending_admissions) {
                         let _ = decision.send(false);
-                        let _ = events.send(Event::AdmissionFinished(id));
+                        let _ = events.send(Event::AdmissionFinished(id)).await;
                     }
                 }
                 pending_watch_updates.retain(|peer, enabled| {
@@ -544,47 +621,12 @@ pub(super) async fn run_room_service(
                 if presence_needs_retry {
                     presence_needs_retry = send_own_presence(&own, &peers);
                 }
-                if let Err(error) = admission.refresh_own_permit() { let _ = events.send(Event::Status(error.to_string())); }
+                if let Err(error) = admission.refresh_own_permit() { let _ = events.send(Event::Status(error.to_string())).await; }
                 connection_samplers.retain(|id, _| peers.contains_key(id));
                 let status = peers.iter().map(|(id, (_, connection, _))| {
                     (id.clone(), connection_samplers.entry(id.clone()).or_default().sample(connection))
                 }).collect();
-                let _ = events.send(Event::ConnectionStatus(status));
-            }
-            Some(packet)=system_audio.recv() => {
-                for id in viewers.keys() {
-                    if let Some((_, connection, _)) = peers.get(id) {
-                        let _ = connection.send_datagram(packet.clone());
-                    }
-                }
-            }
-            Some(frame)=screen.recv() => {
-                for id in viewers.keys() {
-                    if let Some(sender) = video_links.get(id) {
-                        let _ =
-                            tokio::sync::broadcast::Sender::<Bytes>::send(sender, frame.clone());
-                    }
-                }
-                screen_events.deliver(&own_id, frame);
-            }
-            Some(packet) = audio.recv() => {
-                #[cfg(test)]
-                let header = crate::media::voice_codec::VoiceHeader::parse(&packet.packet);
-                #[cfg(test)]
-                if let Some(header) = header {
-                    crate::voice_timing_fixture::record(header, "dequeued");
-                }
-                if packet.route != voice_route.current() || packet.route.channel.is_none() { continue; }
-                for (member, connection, _) in peers.values() {
-                    if let Some(encoded) = voice::encode(&packet, member.presence.voice_route()) {
-                        let _send_result = connection.send_datagram(encoded);
-                        #[cfg(test)]
-                        if let (Some(header), Some((route, _))) = (header, voice_trace_routes.get(&connection.stable_id())) {
-                            let stage = if _send_result.is_ok() { "send_ok" } else { "send_error" };
-                            crate::voice_timing_fixture::record_route(header, stage, *route);
-                        }
-                    }
-                }
+                let _ = events.send(Event::ConnectionStatus(status)).await;
             }
             command = commands.recv() => match command {
                 Some(Command::CreateInvitation(lifetime)) => {
@@ -598,9 +640,9 @@ pub(super) async fn run_room_service(
                         Ok(updated) => {
                             invite = updated;
                             for (_, _, sender) in peers.values() { let _ = sender.try_send(RoomMessage::InvitationUpdated(invite.clone())); }
-                            let _ = events.send(Event::InvitationUpdated(invite.clone()));
+                            let _ = events.send(Event::InvitationUpdated(invite.clone())).await;
                         }
-                        Err(error) => { let _ = events.send(Event::Status(error.to_string())); }
+                        Err(error) => { let _ = events.send(Event::Status(error.to_string())).await; }
                     }
                 }
                 Some(Command::AdmissionDecision { id, allow }) => {
@@ -608,7 +650,7 @@ pub(super) async fn run_room_service(
                 }
                 Some(Command::Text { channel, mut text, media, reply_to }) => {
                     if text.len() > MAX_CHAT_MESSAGE_BYTES {
-                        let _ = events.send(Event::Status("Сообщение слишком длинное".into()));
+                        let _ = events.send(Event::Status("Сообщение слишком длинное".into())).await;
                         continue;
                     }
                     if text.trim().is_empty() {
@@ -634,47 +676,50 @@ pub(super) async fn run_room_service(
                         if sender.try_send(RoomMessage::Text(message.clone())).is_err() {
                             let _ = events.send(Event::Status(
                                 "Очередь отправки заполнена: сообщение могло не дойти".into(),
-                            ));
+                            )).await;
                         }
                     }
-                    let _ = events.send(Event::Message(message));
+                    let _ = events.send(Event::Message(message)).await;
                 }
                 Some(Command::ChangeMessage(change)) => {
                     if change.validate().is_err() {
-                        let _ = events.send(Event::Status("Некорректная правка сообщения".into()));
+                        let _ = events.send(Event::Status("Некорректная правка сообщения".into())).await;
                         continue;
                     }
                     recent_messages.apply_change(&own_id, &change);
+                    if matches!(change.operation, crate::chat::revisions::MessageOperation::Delete) {
+                        uploads.revoke_message(&change.message_id);
+                    }
                     for (_, _, sender) in peers.values() {
                         if sender.try_send(RoomMessage::ChangeMessage(change.clone())).is_err() {
-                            let _ = events.send(Event::Status("Очередь отправки заполнена: правка могла не дойти".into()));
+                            let _ = events.send(Event::Status("Очередь отправки заполнена: правка могла не дойти".into())).await;
                         }
                     }
-                    let _ = events.send(Event::MessageChanged { author: own_id.clone(), change });
+                    let _ = events.send(Event::MessageChanged { author: own_id.clone(), change }).await;
                 }
                 Some(Command::Reaction(change)) => {
                     if !change.is_valid() {
-                        let _ = events.send(Event::Status("Некорректная реакция".into()));
+                        let _ = events.send(Event::Status("Некорректная реакция".into())).await;
                         continue;
                     }
                     for (_, _, sender) in peers.values() {
                         if sender.try_send(RoomMessage::Reaction(change.clone())).is_err() {
-                            let _ = events.send(Event::Status("Очередь отправки заполнена: реакция могла не дойти".into()));
+                            let _ = events.send(Event::Status("Очередь отправки заполнена: реакция могла не дойти".into())).await;
                         }
                     }
-                    let _ = events.send(Event::Reaction { actor: own_id.clone(), change });
+                    let _ = events.send(Event::Reaction { actor: own_id.clone(), change }).await;
                 }
                 Some(Command::OfferFiles { paths, clipboard_images, channel, text }) => {
                     if text.len() > MAX_CHAT_MESSAGE_BYTES {
-                        let _ = events.send(Event::Status("Сообщение слишком длинное".into()));
+                        let _ = events.send(Event::Status("Сообщение слишком длинное".into())).await;
                         continue;
                     }
-                    let registry = registry.clone();
                     let root = files_root.clone();
                     let sender = internal.clone();
                     let events = events.clone();
                     tokio::spawn(async move {
-                        match crate::networking::files::prepare_batch(paths, clipboard_images, root.clone(), registry).await {
+                        let staged = crate::networking::files::Registry::default();
+                        match crate::networking::files::prepare_batch(paths, clipboard_images, root.clone(), staged.clone()).await {
                             Ok(attachments) => {
                                 let preview_attachments = attachments.clone();
                                 let image_previews = tokio::task::spawn_blocking(move || {
@@ -682,10 +727,10 @@ pub(super) async fn run_room_service(
                                 })
                                 .await
                                 .unwrap_or_default();
-                                let _ = sender.send(InternalRoomEvent::PreparedFiles { attachments, image_previews, channel, text }).await;
+                                let _ = sender.send(InternalRoomEvent::PreparedFiles { staged, attachments, image_previews, channel, text }).await;
                             }
                             Err(error) => {
-                                let _ = events.send(Event::Status(format!("Файлы не отправлены: {error:#}")));
+                                let _ = events.send(Event::Status(format!("Файлы не отправлены: {error:#}"))).await;
                             }
                         }
                     });
@@ -707,12 +752,13 @@ pub(super) async fn run_room_service(
                     }
                     if own.presence.sharing && !presence.sharing {
                         viewers.clear();
+                        screen_egress.clear_viewers();
                         video_send_pressure.set_viewers(0);
                     }
                     presence.update_stream_viewers(viewers.values().copied());
                     own.presence = presence;
                     presence_needs_retry = send_own_presence(&own, &peers);
-                    let _ = events.send(Event::Members(room_members(&own, &peers)));
+                    let _ = events.send(Event::Members(room_members(&own, &peers))).await;
                 }
                 Some(Command::SetAvatar(avatar)) => {
                     let digest = avatar.as_ref().map(ProfileAvatar::digest);
@@ -720,7 +766,7 @@ pub(super) async fn run_room_service(
                         own_avatar = avatar;
                         own.presence.avatar_digest = digest;
                         presence_needs_retry = send_own_presence(&own, &peers);
-                        let _ = events.send(Event::Members(room_members(&own, &peers)));
+                        let _ = events.send(Event::Members(room_members(&own, &peers))).await;
                     }
                 }
                 Some(Command::FetchAvatar { peer, digest }) => {
@@ -784,9 +830,9 @@ pub(super) async fn run_room_service(
                         }
                     }
                     if !targets.is_empty() {
-                        let _ = events.send(Event::OutgoingRoomCall { call_id, targets });
+                        let _ = events.send(Event::OutgoingRoomCall { call_id, targets }).await;
                     } else {
-                        let _ = events.send(Event::OutgoingRoomCall { call_id, targets });
+                        let _ = events.send(Event::OutgoingRoomCall { call_id, targets }).await;
                         let message = if eligible > 0 {
                             "Не удалось отправить вызов"
                         } else if recipients.is_some() {
@@ -796,7 +842,7 @@ pub(super) async fn run_room_service(
                         } else {
                             "Все уже участвуют в звонке"
                         };
-                        let _ = events.send(Event::Status(message.into()));
+                        let _ = events.send(Event::Status(message.into())).await;
                     }
                 }
                 Some(Command::CallSignal { peer, signal }) => {
@@ -810,11 +856,11 @@ pub(super) async fn run_room_service(
                 Some(Command::Download { peer, attachment }) => {
                     downloads.retain(|_, download| !download.worker.is_finished());
                     if let Some(download) = downloads.get(&attachment.id) {
-                        let _ = events.send(Event::DownloadStarted { id: attachment.id, progress: download.progress.clone() });
+                        let _ = events.send(Event::DownloadStarted { id: attachment.id, progress: download.progress.clone() }).await;
                         continue;
                     }
                     let progress = std::sync::Arc::new(crate::networking::files::progress::TransferProgress::new(attachment.size));
-                    let _ = events.send(Event::DownloadStarted { id: attachment.id.clone(), progress: progress.clone() });
+                    let _ = events.send(Event::DownloadStarted { id: attachment.id.clone(), progress: progress.clone() }).await;
                     if let Some((_, connection, _)) = peers.get(&peer) {
                         let connection = connection.clone();
                         let root = files_root.clone();
@@ -825,13 +871,13 @@ pub(super) async fn run_room_service(
                             let id = attachment.id.clone();
                             match crate::networking::files::download(connection, attachment, root, transfer_progress.clone()).await {
                                 Ok(path) => {
-                                    let _ = events.send(Event::FileSaved { id, path });
+                                    let _ = events.send(Event::FileSaved { id, path }).await;
                                 }
                                 Err(error) => {
                                     let status = if transfer_progress.snapshot().phase == crate::networking::files::progress::TransferPhase::Cancelled {
                                         "Скачивание отменено".into()
                                     } else { format!("Ошибка скачивания: {error:#}") };
-                                    let _ = events.send(Event::Status(status));
+                                    let _ = events.send(Event::Status(status)).await;
                                 }
                             }
                         });
@@ -839,7 +885,7 @@ pub(super) async fn run_room_service(
                     } else {
                         progress.fail(&anyhow::anyhow!("Отправитель файла сейчас не в сети"));
                         let _ =
-                            events.send(Event::Status("Отправитель файла сейчас не в сети".into()));
+                            events.send(Event::Status("Отправитель файла сейчас не в сети".into())).await;
                     }
                 }
                 Some(Command::VerifyFile(attachment)) => {
@@ -855,7 +901,7 @@ pub(super) async fn run_room_service(
                             crate::networking::files::verify_download(&root, &attachment).await
                         }.await;
                         let _ = events.send(Event::FileVerified { id: attachment.id,
-                            result: result.map_err(|error: anyhow::Error| format!("{error:#}")) });
+                            result: result.map_err(|error: anyhow::Error| format!("{error:#}")) }).await;
                     });
                     verifications.insert(id, worker);
                 }
@@ -874,8 +920,8 @@ pub(super) async fn run_room_service(
                         invitation.validate()?;
                         Ok(invitation)
                     })();
-                    match result { Ok(invitation) => { let _ = events.send(Event::InvitationUpdated(invitation)); },
-                        Err(error) => { let _ = events.send(Event::Status(error.to_string())); } }
+                    match result { Ok(invitation) => { let _ = events.send(Event::InvitationUpdated(invitation)).await; },
+                        Err(error) => { let _ = events.send(Event::Status(error.to_string())).await; } }
                 }
                 Some(Command::SetAdmissionDelegation {member, may_admit}) => {
                     let name = peers.get(&member.to_string()).map(|(member, _, _)| member.name.clone())
@@ -883,18 +929,18 @@ pub(super) async fn run_room_service(
                     match admission.set_delegation(member, &name, may_admit) {
                         Ok(decision) => {
                             for (_, _, sender) in peers.values() { super::delegations::send(sender.clone(), vec![decision.clone()]); }
-                            enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events);
+                            enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events).await;
                         }
-                        Err(error) => { let _ = events.send(Event::Status(error.to_string())); }
+                        Err(error) => { let _ = events.send(Event::Status(error.to_string())).await; }
                     }
                 }
                 Some(Command::SetSharedPin { key, pinned }) => {
                     match shared_pins.set(&secret_key, key, pinned) {
                         Ok(decision) => {
                             for (_, _, sender) in peers.values() { super::pins::send(sender.clone(), vec![decision.clone()]); }
-                            let _ = events.send(Event::SharedPins(shared_pins.all()));
+                            let _ = events.send(Event::SharedPins(shared_pins.all())).await;
                         }
-                        Err(error) => { let _ = events.send(Event::Status(error.to_string())); }
+                        Err(error) => { let _ = events.send(Event::Status(error.to_string())).await; }
                     }
                 }
                 Some(Command::SetMemberAccess { member, revoked }) => {
@@ -903,10 +949,10 @@ pub(super) async fn run_room_service(
                     match admission.set_access(member, &name, revoked) {
                         Ok(decision) => {
                             broadcast_access(&peers, &decision);
-                            if enforce_access(&admission, &peers, &mut voice_gates, own.address.id, &access_recovery, &events) { break; }
-                        enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events);
+                            if enforce_access(&admission, &peers, &mut voice_gates, own.address.id, &access_recovery, &events).await { break; }
+                        enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events).await;
                         }
-                        Err(error) => { let _ = events.send(Event::Status(error.to_string())); }
+                        Err(error) => { let _ = events.send(Event::Status(error.to_string())).await; }
                     }
                 }
                 #[cfg(test)]
@@ -950,6 +996,10 @@ pub(super) async fn run_room_service(
                 None => break,
             },
             Some(incoming_connection) = IncomingConnection::next(&endpoint, &mut incoming_room) => {
+                let Ok(permit) = incoming_slots.clone().try_acquire_owned() else {
+                    incoming_connection.refuse();
+                    continue;
+                };
                 #[cfg(test)]
                 let mut incoming_trace = match &incoming_connection {
                     IncomingConnection::Dedicated(incoming) => crate::networking::reconnect_fixture::IncomingHandshake::start(
@@ -971,11 +1021,12 @@ pub(super) async fn run_room_service(
                 let sender = internal.clone();
                 let admission = admission.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let lifetime = Duration::from_secs(140);
                     match tokio::time::timeout(lifetime, async {
                         #[cfg(test)]
                         let observation = super::fixture_activity::handshakes::Attempt::start(false);
-                        let handshake = incoming_connection.finish().await;
+                        let handshake = tokio::time::timeout(INCOMING_ROOM_TRANSPORT_TIMEOUT, incoming_connection.finish()).await?;
                         #[cfg(test)]
                         if let Some(trace) = incoming_trace.take() {
                             match &handshake {
@@ -1017,13 +1068,13 @@ pub(super) async fn run_room_service(
                 InternalRoomEvent::Received(ref id, _, _) if peers.get(id).is_some_and(|(member, _, _)| admission.access.is_revoked(member.address.id)) => continue,
                 InternalRoomEvent::InvitationUpdated(updated) => {
                     invite = updated;
-                    let _ = events.send(Event::InvitationUpdated(invite.clone()));
+                    let _ = events.send(Event::InvitationUpdated(invite.clone())).await;
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::InvitationUpdated(updated))
                     if id == invite.host.id.to_string() && !is_host => {
                     if admission.remember_invitation(updated.clone()).is_ok_and(|changed| changed) {
                         invite = updated;
-                        let _ = events.send(Event::InvitationUpdated(invite.clone()));
+                        let _ = events.send(Event::InvitationUpdated(invite.clone())).await;
                     }
                 }
                 InternalRoomEvent::AdmissionRejected(id) => { rejected.insert(id); }
@@ -1033,43 +1084,43 @@ pub(super) async fn run_room_service(
                         let _ = decision.send(false);
                     } else {
                         pending_admissions.insert(id.clone(), (key, decision));
-                        let _ = events.send(Event::AdmissionRequested { id, member });
+                        let _ = events.send(Event::AdmissionRequested { id, member }).await;
                     }
                 }
                 InternalRoomEvent::OwnAccessRevoked => {
-                    if admission.access.is_revoked(own.address.id) && !access_recovery.waiting(std::time::Instant::now()) { let _ = events.send(Event::AccessRevoked); break; }
+                    if admission.access.is_revoked(own.address.id) && !access_recovery.waiting(std::time::Instant::now()) { let _ = events.send(Event::AccessRevoked).await; break; }
                 }
                 InternalRoomEvent::DelegationsChanged(decisions) => {
                     for (_, _, sender) in peers.values() { super::delegations::send(sender.clone(), decisions.clone()); }
-                    enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events);
+                    enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events).await;
                 }
                 InternalRoomEvent::Received(_, _, RoomMessage::AdmissionDelegations(decisions)) => {
                     if let Ok(changed) = admission.delegations.apply_many(decisions) && !changed.is_empty() {
                         for (_, _, sender) in peers.values() { super::delegations::send(sender.clone(), changed.clone()); }
-                        enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events);
+                        enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events).await;
                     }
                 }
                 InternalRoomEvent::AccessChanged(decision) => {
                     broadcast_access(&peers, &decision);
-                    if enforce_access(&admission, &peers, &mut voice_gates, own.address.id, &access_recovery, &events) { break; }
-                        enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events);
+                    if enforce_access(&admission, &peers, &mut voice_gates, own.address.id, &access_recovery, &events).await { break; }
+                        enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events).await;
                 }
                 InternalRoomEvent::Received(_, _, RoomMessage::SharedPins(decisions)) => {
                     if let Ok(changed) = shared_pins.apply_many(decisions) && !changed.is_empty() {
                         for (_, _, sender) in peers.values() { super::pins::send(sender.clone(), changed.clone()); }
-                        let _ = events.send(Event::SharedPins(shared_pins.all()));
+                        let _ = events.send(Event::SharedPins(shared_pins.all())).await;
                     }
                 }
                 InternalRoomEvent::Received(_, _, RoomMessage::AccessDecision(decision)) => {
                     if let Ok(true) = admission.access.apply(decision.clone()) {
                         broadcast_access(&peers, &decision);
-                        if enforce_access(&admission, &peers, &mut voice_gates, own.address.id, &access_recovery, &events) { break; }
-                        enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events);
+                        if enforce_access(&admission, &peers, &mut voice_gates, own.address.id, &access_recovery, &events).await { break; }
+                        enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events).await;
                     }
                 }
                 InternalRoomEvent::AdmissionFinished(id) => {
                     pending_admissions.remove(&id);
-                    let _ = events.send(Event::AdmissionFinished(id));
+                    let _ = events.send(Event::AdmissionFinished(id)).await;
                 }
                 InternalRoomEvent::Connected {
                     attempt,
@@ -1142,16 +1193,26 @@ pub(super) async fn run_room_service(
                         video_send_pressure.clone(),
                     );
                     let incoming_screen = screen_events.clone();
+                    let video_subscription = screen_events.clone();
                     crate::media::video_wire::receive(
                         connection.clone(),
                         id.clone(),
+                        move |peer| video_subscription.is_watching(peer),
                         move |peer, packet| incoming_screen.deliver(peer, packet),
                     );
-                    video_links.insert(id.clone(), video_sender);
+                    screen_egress.insert(id.clone(), connection.clone(), video_sender, viewers.contains_key(&id));
                     let audio_connection = connection.clone();
                     let audio_sender = audio_events.clone();
                     let audio_id = id.clone();
                     let peer_gate = voice_gates.insert(id.clone(), member.presence.voice_route());
+                    #[cfg(test)]
+                    let voice_trace = crate::voice_timing_fixture::allocate_route();
+                    voice_egress.insert(id.clone(), voice::OutgoingVoicePeer {
+                        connection: connection.clone(),
+                        gate: peer_gate.clone(),
+                        #[cfg(test)]
+                        trace: voice_trace,
+                    });
                     let receiver_route = voice_route.clone();
                     let incoming_screen_audio = screen_events.clone();
                     let keyframe_requests = internal.clone();
@@ -1186,7 +1247,7 @@ pub(super) async fn run_room_service(
                     directory.remember_connection(&member.address, &connection);
                     recent_messages.replay(&id, &sender);
                     #[cfg(test)]
-                    if let Some(route) = crate::voice_timing_fixture::allocate_route() {
+                    if let Some(route) = voice_trace {
                         if let Some((_, previous, _)) = peers.get(&id) {
                             voice_trace_routes.remove(&previous.stable_id());
                         }
@@ -1199,23 +1260,23 @@ pub(super) async fn run_room_service(
                     DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
                         .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
                     if !is_host {
-                        let _ = events.send(Event::Status(String::new()));
+                        let _ = events.send(Event::Status(String::new())).await;
                     }
                     let mut members = vec![own.clone()];
                     members.extend(peers.values().map(|(member, _, _)| member.clone()));
-                    let _ = events.send(Event::Members(members.clone()));
+                    let _ = events.send(Event::Members(members.clone())).await;
                     if coordinates_discovery(&own_id, &invite.host.id.to_string(), &peers) {
                         broadcast_roster(&peers, &members);
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::ChangeMessage(change)) => {
                     if peers.contains_key(&id) && change.validate().is_ok() {
-                        let _ = events.send(Event::MessageChanged { author: id, change });
+                        let _ = events.send(Event::MessageChanged { author: id, change }).await;
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::Reaction(change)) => {
                     if peers.contains_key(&id) && change.is_valid() {
-                        let _ = events.send(Event::Reaction { actor: id, change });
+                        let _ = events.send(Event::Reaction { actor: id, change }).await;
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::Text(mut message)) => {
@@ -1239,10 +1300,10 @@ pub(super) async fn run_room_service(
                             .filter(|reference| !reference.points_to(&id, &message.id));
                         message.author = id;
                         message.name = member.name.clone();
-                        let _ = events.send(Event::Message(message));
+                        let _ = events.send(Event::Message(message)).await;
                     }
                 }
-                InternalRoomEvent::PreparedFiles { attachments, image_previews, channel, text } => {
+                InternalRoomEvent::PreparedFiles { staged, attachments, image_previews, channel, text } => {
                     let message = ChatMessage {
                         channel,
                         revision: None,
@@ -1257,13 +1318,15 @@ pub(super) async fn run_room_service(
                         media: None,
                         reply_to: None,
                     };
+                    uploads.publish(message.id.clone(), message.files().map(|file| file.id.clone()).collect());
+                    registry.write().await.extend(staged.write().await.drain());
                     recent_messages.remember(&message, peers.keys());
                     for (_, _, sender) in peers.values() {
                         if sender.try_send(RoomMessage::Text(message.clone())).is_err() {
-                            let _ = events.send(Event::Status("Очередь отправки заполнена: сообщение с файлами могло не дойти".into()));
+                            let _ = events.send(Event::Status("Очередь отправки заполнена: сообщение с файлами могло не дойти".into())).await;
                         }
                     }
-                    let _ = events.send(Event::Message(message));
+                    let _ = events.send(Event::Message(message)).await;
                 }
                 InternalRoomEvent::VideoKeyframeRequested(id, _) => {
                     if viewers.contains_key(&id) {
@@ -1274,6 +1337,7 @@ pub(super) async fn run_room_service(
                     let Some((viewer, _, _)) = peers.get(&id) else {
                         continue;
                     };
+                    screen_egress.set_watching(&id, watch);
                     if watch {
                         viewers.insert(id, viewer.address.id);
                     } else {
@@ -1282,7 +1346,7 @@ pub(super) async fn run_room_service(
                     video_send_pressure.set_viewers(viewers.len());
                     if own.presence.update_stream_viewers(viewers.values().copied()) {
                         presence_needs_retry = send_own_presence(&own, &peers);
-                        let _ = events.send(Event::Members(room_members(&own, &peers)));
+                        let _ = events.send(Event::Members(room_members(&own, &peers))).await;
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::Presence(mut presence)) => {
@@ -1297,7 +1361,7 @@ pub(super) async fn run_room_service(
                         }
                         member.presence = presence;
                     }
-                    let _ = events.send(Event::Members(room_members(&own, &peers)));
+                    let _ = events.send(Event::Members(room_members(&own, &peers))).await;
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::RequestAvatar(digest)) => {
                     if let Some((_, _, sender)) = peers.get(&id)
@@ -1310,7 +1374,7 @@ pub(super) async fn run_room_service(
                     if peers.get(&id).is_some_and(|(member, _, _)| {
                         member.presence.avatar_digest == Some(avatar.digest())
                     }) {
-                        let _ = events.send(Event::Avatar { peer: id, avatar });
+                        let _ = events.send(Event::Avatar { peer: id, avatar }).await;
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::Contact(address)) => {
@@ -1319,7 +1383,7 @@ pub(super) async fn run_room_service(
                     }
                     let mut members = vec![own.clone()];
                     members.extend(peers.values().map(|(member, _, _)| member.clone()));
-                    let _ = events.send(Event::Members(members));
+                    let _ = events.send(Event::Members(members)).await;
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::FriendRequest(mut profile)) => {
                     if let Some((member, _, _)) = peers.get(&id)
@@ -1331,7 +1395,7 @@ pub(super) async fn run_room_service(
                     {
                         profile.name = member.name.clone();
                         profile.room_peer = id.clone();
-                        let _ = events.send(Event::FriendRequest { peer: id, profile });
+                        let _ = events.send(Event::FriendRequest { peer: id, profile }).await;
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::FriendAccepted { request_token, mut profile }) => {
@@ -1345,7 +1409,7 @@ pub(super) async fn run_room_service(
                     {
                         profile.name = member.name.clone();
                         profile.room_peer = id.clone();
-                        let _ = events.send(Event::FriendAccepted { peer: id, request_token, profile });
+                        let _ = events.send(Event::FriendAccepted { peer: id, request_token, profile }).await;
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::Ring) => {
@@ -1355,13 +1419,13 @@ pub(super) async fn run_room_service(
                             name: member.name.clone(),
                             call_id: None,
                             channel: crate::voice_channels::VoiceChannel::General,
-                        });
+                        }).await;
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::CallInChannel { signal, channel }) => {
                     if signal.is_valid() && signal.outcome == CallOutcome::Ringing
                         && let Some((member, _, _)) = peers.get(&id) {
-                        let _ = events.send(Event::Ring { peer: id, name: member.name.clone(), call_id: Some(signal.call_id), channel });
+                        let _ = events.send(Event::Ring { peer: id, name: member.name.clone(), call_id: Some(signal.call_id), channel }).await;
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::CallSignal(signal)) => {
@@ -1369,22 +1433,22 @@ pub(super) async fn run_room_service(
                         let event = if signal.outcome == CallOutcome::Ringing {
                             Event::Ring { peer: id, name: member.name.clone(), call_id: Some(signal.call_id), channel: crate::voice_channels::VoiceChannel::General }
                         } else { Event::CallAnswered { peer: id, signal } };
-                        let _ = events.send(event);
+                        let _ = events.send(event).await;
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::FriendDeclined(request_token)) => {
                     if request_token.len() == 43 {
-                        let _ = events.send(Event::FriendDeclined { peer: id, request_token });
+                        let _ = events.send(Event::FriendDeclined { peer: id, request_token }).await;
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::FriendCancelled(request_token)) => {
                     if request_token.len() == 43 {
-                        let _ = events.send(Event::FriendCancelled { peer: id, request_token });
+                        let _ = events.send(Event::FriendCancelled { peer: id, request_token }).await;
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::FriendDecisionAck(request_token)) => {
                     if request_token.len() == 43 {
-                        let _ = events.send(Event::FriendDecisionAck { peer: id, request_token });
+                        let _ = events.send(Event::FriendDecisionAck { peer: id, request_token }).await;
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::Roster(members))
@@ -1396,7 +1460,7 @@ pub(super) async fn run_room_service(
                         && advertised.address != peer.address
                     {
                         peer.address = advertised.address.clone();
-                        let _ = events.send(Event::Members(room_members(&own, &peers)));
+                        let _ = events.send(Event::Members(room_members(&own, &peers))).await;
                     }
                     directory.observe_roster(members.into_iter().map(|member| member.address));
                     DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
@@ -1407,13 +1471,13 @@ pub(super) async fn run_room_service(
                         && let Ok(changed) = admission.delegations.apply_many(vec![decision])
                         && !changed.is_empty() {
                         for (_, _, sender) in peers.values() { super::delegations::send(sender.clone(), changed.clone()); }
-                        enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events);
+                        enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events).await;
                     }
                     if let Some(decision) = access_decision
                         && let Ok(changed) = admission.access.apply(decision.clone()) {
                         if changed { broadcast_access(&peers, &decision); }
-                        if enforce_access(&admission, &peers, &mut voice_gates, own.address.id, &access_recovery, &events) { break; }
-                        enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events);
+                        if enforce_access(&admission, &peers, &mut voice_gates, own.address.id, &access_recovery, &events).await { break; }
+                        enforce_delegations(&admission, &peers, &active_authorizations, &mut voice_gates, &events).await;
                     }
                     if peers
                         .get(&id)
@@ -1424,7 +1488,7 @@ pub(super) async fn run_room_service(
                     viewers.remove(&id);
                     video_send_pressure.set_viewers(viewers.len());
                     pending_watch_updates.remove(&id);
-                    video_links.remove(&id);
+                    screen_egress.remove(&id);
                     if peers.remove(&id).is_some() {
                         #[cfg(test)]
                         crate::networking::reconnect_fixture::record_room_link_lost(endpoint.id(), &id);
@@ -1432,11 +1496,12 @@ pub(super) async fn run_room_service(
                         voice_trace_routes.remove(&connection_id);
                         active_authorizations.remove(&id);
                         voice_gates.remove(&id);
+                        voice_egress.remove(&id);
                         if own.presence.update_stream_viewers(viewers.values().copied()) {
                             presence_needs_retry = send_own_presence(&own, &peers);
                         }
                         let members = room_members(&own, &peers);
-                        let _ = events.send(Event::Members(members.clone()));
+                        let _ = events.send(Event::Members(members.clone())).await;
                         if coordinates_discovery(&own_id, &invite.host.id.to_string(), &peers) {
                             broadcast_roster(&peers, &members);
                         }
@@ -1460,18 +1525,22 @@ pub(super) async fn run_room_service(
                     let status = if id == invite.host.id.to_string() && !peers.is_empty() {
                         "Создатель сейчас недоступен. Связь с остальными участниками сохранена.".into()
                     } else { error };
-                    let _ = events.send(Event::Status(status));
+                    let _ = events.send(Event::Status(status)).await;
                 }
                 _ => {}
             },
             _ = refresh.tick() => {
                 // A handshake can be cancelled while its approval dialog is open.
+                let mut expired_admissions = Vec::new();
                 pending_admissions.retain(|id, (_, decision)| {
                     if decision.is_closed() {
-                        let _ = events.send(Event::AdmissionFinished(id.clone()));
+                        expired_admissions.push(id.clone());
                         false
                     } else { true }
                 });
+                for id in expired_admissions {
+                    let _ = events.send(Event::AdmissionFinished(id)).await;
+                }
                 let mapping_status = if let Some(mapping) = &mut shared_mapping {
                     if mapping.has_changed().unwrap_or(false) {
                         mapping.borrow_and_update().clone()
@@ -1492,11 +1561,11 @@ pub(super) async fn run_room_service(
                     if admission.remember_invitation(refreshed.clone()).is_ok() {
                         invite = refreshed;
                         recovering_creator = true;
-                        let _ = events.send(Event::InvitationUpdated(invite.clone()));
+                        let _ = events.send(Event::InvitationUpdated(invite.clone())).await;
                     }
                 }
                 if let Some(status) = mapping_status {
-                    let _ = events.send(Event::RouterMapping(status));
+                    let _ = events.send(Event::RouterMapping(status)).await;
                 }
                 let mut members = vec![own.clone()];
                 members.extend(peers.values().map(|(member, _, _)| member.clone()));
@@ -1530,6 +1599,14 @@ pub(super) async fn run_room_service(
             }
         }
     }
+    for worker in [
+        &outgoing_voice,
+        &outgoing_screen_audio,
+        &outgoing_screen_video,
+    ] {
+        worker.abort();
+    }
+    let _ = tokio::join!(outgoing_voice, outgoing_screen_audio, outgoing_screen_video);
     if let Some(mapping) = router_mapping.as_mut() {
         mapping.request_stop();
     }
