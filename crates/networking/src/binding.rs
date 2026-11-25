@@ -1,5 +1,7 @@
 use super::mode::EndpointMode;
 use anyhow::{Context, Result, ensure};
+pub(crate) use campfire_application::network_settings::binding::ServiceKind;
+use campfire_application::network_settings::binding::{BindingReason, ProfileBindingFailure};
 use iroh::{Endpoint, SecretKey, endpoint::BindOpts};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -9,37 +11,12 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Copy)]
-pub(crate) enum ServiceKind {
-    Room,
-    Contacts,
-}
-impl ServiceKind {
-    fn filename(self) -> &'static str {
-        match self {
-            Self::Room => "room-ports.json",
-            Self::Contacts => "contacts-ports.json",
-        }
-    }
-    fn label(self) -> &'static str {
-        match self {
-            Self::Room => "комнаты",
-            Self::Contacts => "списка друзей",
-        }
-    }
-    fn error(self, text: &str) -> ProfileBindingError {
-        ProfileBindingError(format!("Сетевая служба {}: {text}", self.label()))
+fn filename(service: ServiceKind) -> &'static str {
+    match service {
+        ServiceKind::Room => "room-ports.json",
+        ServiceKind::Contacts => "contacts-ports.json",
     }
 }
-
-#[derive(Debug)]
-pub(crate) struct ProfileBindingError(String);
-impl std::fmt::Display for ProfileBindingError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-impl std::error::Error for ProfileBindingError {}
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct SavedPorts {
@@ -82,11 +59,20 @@ pub(super) async fn bind_with_protocols(
     mode: EndpointMode,
     service: ServiceKind,
 ) -> Result<Endpoint> {
-    let adapter = super::vpn_bypass::active().map_err(|error| service.error(error))?;
+    let failure = |reason| ProfileBindingFailure { service, reason };
+    let adapter = super::vpn_bypass::active()
+        .map_err(|error| failure(BindingReason::Adapter(error.clone())))?;
     if mode != EndpointMode::LocalNetwork {
-        let builder = mode.builder()?;
+        let builder = mode
+            .builder()
+            .context(failure(BindingReason::StartFailed))?;
+        let reason = if adapter.is_some() {
+            BindingReason::AdapterQuicUnavailable
+        } else {
+            BindingReason::StartFailed
+        };
         let builder = if let Some(adapter) = adapter {
-            bind_adapter(builder, adapter, 0, None)?
+            bind_adapter(builder, adapter, 0, None).context(failure(reason.clone()))?
         } else {
             builder
         };
@@ -95,35 +81,38 @@ pub(super) async fn bind_with_protocols(
             .alpns(protocols)
             .bind()
             .await
-            .with_context(|| {
-                if adapter.is_some() {
-                    service.error("QUIC недоступен через выбранный адаптер")
-                } else {
-                    service.error("не удалось запустить сетевое подключение")
-                }
-            });
+            .context(failure(reason));
     }
-    let path = directory.join(service.filename());
-    let saved = load(&path).context(
-        service.error("не удалось прочитать сохранённые UDP-порты. Файл настройки не изменён."),
-    )?;
+    let path = directory.join(filename(service));
+    let saved = load(&path).context(failure(BindingReason::SavedPortsUnreadable))?;
     // A just-disconnected room may still be releasing its sockets. Retry briefly
     // at the same ports, never silently replace a saved address with a new one.
     let ipv4_port = saved.as_ref().map_or(0, |ports| ports.ipv4_port);
     let ipv6_port = saved.as_ref().and_then(|ports| ports.ipv6_port);
     let mut attempt = 0;
+    let reason = match (adapter.is_some(), saved.is_some()) {
+        (true, true) => BindingReason::AdapterPortsUnavailable,
+        (true, false) => BindingReason::AdapterQuicUnavailable,
+        (false, true) => BindingReason::SavedPortsUnavailable,
+        (false, false) => BindingReason::StartFailed,
+    };
     let binding = loop {
-        let builder = mode.builder()?;
+        let builder = mode
+            .builder()
+            .context(failure(BindingReason::StartFailed))?;
         let builder = if let Some(adapter) = adapter {
-            bind_adapter(builder, adapter, ipv4_port, ipv6_port)?
+            bind_adapter(builder, adapter, ipv4_port, ipv6_port).context(failure(reason.clone()))?
         } else {
             builder
                 .clear_ip_transports()
-                .bind_addr((Ipv4Addr::UNSPECIFIED, ipv4_port))?
-                .bind_addr_with_opts(
-                    (Ipv6Addr::UNSPECIFIED, ipv6_port.unwrap_or(0)),
-                    BindOpts::default().set_is_required(ipv6_port.is_some()),
-                )?
+                .bind_addr((Ipv4Addr::UNSPECIFIED, ipv4_port))
+                .and_then(|builder| {
+                    builder.bind_addr_with_opts(
+                        (Ipv6Addr::UNSPECIFIED, ipv6_port.unwrap_or(0)),
+                        BindOpts::default().set_is_required(ipv6_port.is_some()),
+                    )
+                })
+                .context(failure(reason.clone()))?
         };
         let builder = builder
             .secret_key(identity.clone())
@@ -139,20 +128,14 @@ pub(super) async fn bind_with_protocols(
             }
         }
     };
-    let endpoint = binding.with_context(|| {
-        if adapter.is_some() {
-            service.error("QUIC недоступен через выбранный адаптер. Проверьте адаптер и сохранённые UDP-порты.")
-        } else {
-            service.error("сохранённые UDP-порты заняты или недоступны. Освободите их и перезапустите Campfire; прежние порты сохранены.")
-        }
-    })?;
+    let endpoint = binding.context(failure(reason))?;
     let sockets = endpoint.bound_sockets();
     let ports = SavedPorts {
         schema_version: 1,
         ipv4_port: sockets
             .iter()
             .find(|address| address.is_ipv4())
-            .context("No IPv4 socket")?
+            .context(failure(BindingReason::StartFailed))?
             .port(),
         ipv6_port: sockets
             .iter()
@@ -161,10 +144,12 @@ pub(super) async fn bind_with_protocols(
             .or(ipv6_port),
     };
     if saved.as_ref() != Some(&ports) {
-        let result = crate::storage::write_atomically(&path, &serde_json::to_vec_pretty(&ports)?);
+        let result = serde_json::to_vec_pretty(&ports)
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| crate::storage::write_atomically(&path, &bytes));
         if let Err(error) = result {
             endpoint.close().await;
-            return Err(error).context(service.error("не удалось сохранить UDP-порты в DataCampfire. Служба остановлена, чтобы не выдавать временный адрес за постоянный."));
+            return Err(error).context(failure(BindingReason::SavePortsFailed));
         }
     }
     Ok(endpoint)

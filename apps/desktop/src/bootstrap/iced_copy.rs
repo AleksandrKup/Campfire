@@ -126,8 +126,10 @@ pub(super) fn main_window_copy(language: Language) -> campfire_presentation::Mai
                 close: tr!(close),
             },
         },
-        room_error: room_workspace_error,
-        room_notice: super::room_notice::text,
+        room_status: campfire_presentation::RoomStatusCopy {
+            error: room_workspace_error,
+            notice: super::room_notice::text,
+        },
         chat_actions: chat_actions_copy(),
         reactions: reactions_copy(),
         files: room_files_copy(),
@@ -644,9 +646,7 @@ fn room_workspace_error(error: &campfire_application::room::RoomError) -> String
     match error {
         RoomError::Queue(_) => tr!(the_send_queue_is_unavailable_you_can_retry).into(),
         RoomError::InvalidTitle => tr!(enter_a_room_name).into(),
-        RoomError::InvalidInvitation(_) => {
-            tr!(invalid_invite_copy_the_full_campfire_invite_again).into()
-        }
+        RoomError::InvalidInvitation(failure) => super::room_notice::admission(*failure).into(),
         RoomError::PrivateInvitation => tr!(iced_private_invitation).into(),
         RoomError::MissingSavedRoom => tr!(iced_saved_room_missing).into(),
         RoomError::NotConnected => tr!(join_a_room_first).into(),
@@ -654,6 +654,10 @@ fn room_workspace_error(error: &campfire_application::room::RoomError) -> String
         RoomError::MessageTooLong => tr!(message_too_long_shorten_it_or_send_it_as).into(),
         RoomError::ReplyUnavailable => tr!(could_not_select_the_original_message).into(),
         RoomError::AccessRevoked => tr!(the_room_owner_revoked_access_for_this_key).into(),
+        RoomError::ConnectionFailed(cause) => super::room_notice::connection(
+            campfire_application::room::notice::Operation::Room,
+            cause,
+        ),
         RoomError::Disconnected => tr!(room_disconnected).into(),
         RoomError::Voice(error) => {
             use campfire_application::room::VoiceError;

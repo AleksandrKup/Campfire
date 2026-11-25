@@ -2,6 +2,7 @@ use super::ALPN;
 use super::protocol::{RoomMessage, read_wire, write_wire};
 use super::{InternalRoomEvent, Member};
 use anyhow::{Context, Result, bail, ensure};
+use campfire_application::room::admission::AdmissionFailure;
 use campfire_application::room::notice::{ConnectionCause, ConnectionFailure, Notice, Operation};
 use iroh::{Endpoint, EndpointAddr, endpoint::Connection};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -223,9 +224,7 @@ async fn establish_handshake(
                         .send(InternalRoomEvent::DelegationsChanged(changed))
                         .await;
                 }
-                bail!(
-                    "Допуск организатора отозван или заменён. Создатель может подтвердить вход заново"
-                );
+                bail!(AdmissionFailure::AuthorityRevoked);
             }
             RoomMessage::AccessRevoked(decision) => {
                 if admission.access.apply(decision.clone())? {
@@ -235,9 +234,9 @@ async fn establish_handshake(
                 }
                 if admission.access.is_revoked(own.address.id) {
                     let _ = internal.send(InternalRoomEvent::OwnAccessRevoked).await;
-                    bail!(super::access::RevokedAccess);
+                    bail!(AdmissionFailure::AccessRevoked);
                 }
-                bail!("Узел использует устаревшее решение доступа");
+                bail!(AdmissionFailure::StaleAccessDecision);
             }
             RoomMessage::AdmissionRejected { expired_invitation } => {
                 let _ = internal
@@ -246,11 +245,9 @@ async fn establish_handshake(
                     ))
                     .await;
                 if expired_invitation {
-                    bail!(super::invitations::ExpiredInvitation);
+                    bail!(AdmissionFailure::InvitationExpired);
                 }
-                bail!(
-                    "Вход не подтверждён. Для нового запроса выйдите и подключитесь к комнате снова"
-                );
+                bail!(AdmissionFailure::Rejected);
             }
             RoomMessage::SecureHello {
                 invitation,
@@ -267,16 +264,16 @@ async fn establish_handshake(
                 access_decisions,
                 admission_delegations,
             ),
-            _ => bail!("Версия допуска в комнату не совпала"),
+            _ => bail!(AdmissionFailure::ProtocolMismatch),
         };
     ensure!(
         member.address.id == connection.remote_id(),
-        "Идентичность не совпала"
+        AdmissionFailure::IdentityMismatch
     );
     if let Some(grant) = &grant {
         ensure!(
             grant.delegated_by().unwrap_or(invitation.host.id) == member.address.id,
-            "Допуск должен выдать подключённый организатор"
+            AdmissionFailure::PermitInvalid
         );
     }
     let members = policy_members(
@@ -287,18 +284,18 @@ async fn establish_handshake(
     );
     ensure!(
         access_decisions.len() <= 4 && admission_delegations.len() <= 4,
-        "Слишком много решений политики в приветствии"
+        AdmissionFailure::InvalidPolicy
     );
     for decision in &access_decisions {
         ensure!(
             members.contains(&decision.member),
-            "Решение доступа не относится к этому соединению"
+            AdmissionFailure::InvalidPolicy
         );
     }
     for decision in &admission_delegations {
         ensure!(
             members.contains(&decision.member),
-            "Полномочия не относятся к этому соединению"
+            AdmissionFailure::InvalidPolicy
         );
     }
     let mut delegations = admission_delegations;
@@ -320,7 +317,7 @@ async fn establish_handshake(
     }
     if admission.access.is_revoked(own.address.id) {
         let _ = internal.send(InternalRoomEvent::OwnAccessRevoked).await;
-        bail!(super::access::RevokedAccess);
+        bail!(AdmissionFailure::AccessRevoked);
     }
     member.name = member.name.chars().take(40).collect();
     let granted = {
@@ -328,7 +325,7 @@ async fn establish_handshake(
         progress(SetupPhase::Admission);
         let decision = tokio::select! {
             decision = admission.authorize(&member, permit.as_ref(), &invitation, &internal) => decision,
-            _ = connection.closed() => bail!("Соединение закрыто до подтверждения входа"),
+            _ = connection.closed() => bail!(AdmissionFailure::ClosedBeforeApproval),
         };
         let granted = match decision {
             Ok(granted) => granted,
@@ -336,12 +333,14 @@ async fn establish_handshake(
                 if !outgoing {
                     let _ = write_wire(
                         &mut send_stream,
-                        &if error.is::<super::access::RevokedAccess>() {
+                        &if error.downcast_ref::<AdmissionFailure>()
+                            == Some(&AdmissionFailure::AccessRevoked)
+                        {
                             RoomMessage::AccessRevoked(
                                 admission
                                     .access
                                     .decision(member.address.id)
-                                    .context("Нет подтверждения отзыва")?,
+                                    .context(AdmissionFailure::InvalidPolicy)?,
                             )
                         } else if let Some(certificate) = permit
                             .as_ref()
@@ -352,8 +351,8 @@ async fn establish_handshake(
                             RoomMessage::AdmissionAuthorityRejected(current)
                         } else {
                             RoomMessage::AdmissionRejected {
-                                expired_invitation: error
-                                    .is::<super::invitations::ExpiredInvitation>(),
+                                expired_invitation: error.downcast_ref::<AdmissionFailure>()
+                                    == Some(&AdmissionFailure::InvitationExpired),
                             }
                         },
                     )

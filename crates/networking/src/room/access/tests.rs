@@ -116,14 +116,27 @@ pub(crate) fn corrupted_or_future_access_files_are_never_replaced_and_close_proo
     restored
         .verify(authority.public(), &invitation.room_id())
         .unwrap();
-    for bytes in [
-        b"not json".to_vec(),
-        br#"{"version":2,"decisions":[]}"#.to_vec(),
+    for (bytes, expected) in [
+        (b"not json".as_slice(), AdmissionFailure::LocalPolicyInvalid),
+        (
+            br#"{"version":2,"decisions":[]}"#,
+            AdmissionFailure::LocalPolicyNewerVersion,
+        ),
     ] {
-        std::fs::write(&store.path, &bytes).unwrap();
-        assert!(AccessStore::load(&directory, &invitation).is_err());
+        std::fs::write(&store.path, bytes).unwrap();
+        let error = AccessStore::load(&directory, &invitation).err().unwrap();
+        assert_eq!(error.downcast_ref(), Some(&expected));
         assert_eq!(std::fs::read(&store.path).unwrap(), bytes);
     }
+    std::fs::remove_file(&store.path).unwrap();
+    std::fs::create_dir(&store.path).unwrap();
+    let error = AccessStore::load(&directory, &invitation).err().unwrap();
+    assert_eq!(
+        error.downcast_ref(),
+        Some(&AdmissionFailure::LocalPolicyUnreadable)
+    );
+    assert!(error.downcast_ref::<std::io::Error>().is_some());
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 pub(crate) fn real_quic_revocation_disconnects_the_key_rejects_its_old_permit_and_allows_a_newer_restoration()

@@ -121,7 +121,12 @@ pub(in crate::main_window) fn update<Workspace: RoomWorkspace, Exporter>(
             if candidates.is_empty() {
                 match state.workspace.voice(VoiceRequest::Join(channel)) {
                     Ok(()) => state.voice_pending = true,
-                    Err(error) => state.status = Some((state.copy.room_error)(&error)),
+                    Err(error) => {
+                        state.status = Some(crate::main_window::Status::error(
+                            error,
+                            state.copy.room_status,
+                        ))
+                    }
                 }
                 return;
             }

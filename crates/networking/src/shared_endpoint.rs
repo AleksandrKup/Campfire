@@ -1,5 +1,9 @@
 use super::{contacts, room};
 use anyhow::{Context, Result};
+use campfire_application::network_settings::{
+    LocalEndpoint,
+    binding::{BindingReason, ProfileBindingFailure, ServiceKind},
+};
 use iroh::{
     Endpoint,
     endpoint::{Accepting, ConnectingError, Connection, Incoming},
@@ -15,9 +19,11 @@ const INCOMING_CAPACITY: usize = 64;
 
 #[derive(Clone)]
 pub(crate) struct SharedEndpoint {
-    binding: watch::Receiver<Option<Binding>>,
+    binding: watch::Receiver<Option<Result<Binding, ProfileBindingFailure>>>,
     room: RoomIncoming,
 }
+
+pub(super) type BindingPublisher = watch::Sender<Option<Result<Binding, ProfileBindingFailure>>>;
 
 type RoomIncoming = Arc<Mutex<Option<mpsc::Sender<Accepting>>>>;
 
@@ -63,19 +69,19 @@ pub(super) struct Binding {
 }
 
 impl SharedEndpoint {
-    pub(super) fn network_status(&self) -> (Option<SocketAddrV4>, Option<room::PortMappingStatus>) {
-        self.binding
-            .borrow()
-            .as_ref()
-            .map_or((None, None), |binding| {
-                (
-                    local_ipv4(&binding.endpoint),
-                    binding.mapping.borrow().clone(),
-                )
-            })
+    pub(super) fn network_status(&self) -> (LocalEndpoint, Option<room::PortMappingStatus>) {
+        match &*self.binding.borrow() {
+            Some(Ok(binding)) => (
+                local_ipv4(&binding.endpoint)
+                    .map_or(LocalEndpoint::Unpublished, LocalEndpoint::Bound),
+                binding.mapping.borrow().clone(),
+            ),
+            Some(Err(reason)) => (LocalEndpoint::Failed(reason.clone()), None),
+            None => (LocalEndpoint::Unpublished, None),
+        }
     }
 
-    pub(super) fn new() -> (Self, watch::Sender<Option<Binding>>) {
+    pub(super) fn new() -> (Self, BindingPublisher) {
         let (publisher, binding) = watch::channel(None);
         (
             Self {
@@ -90,12 +96,17 @@ impl SharedEndpoint {
         &mut self,
         shutdown: &mut watch::Receiver<bool>,
     ) -> Result<Option<(Binding, mpsc::Receiver<Accepting>)>> {
+        let unavailable = || ProfileBindingFailure {
+            service: ServiceKind::Room,
+            reason: BindingReason::SharedPortUnavailable,
+        };
         let binding = tokio::select! {
             biased;
             _ = shutdown.wait_for(|stopped| *stopped) => return Ok(None),
             ready = self.binding.wait_for(Option::is_some) => {
-                ready.context("Общий UDP-порт Campfire недоступен")?
-                    .clone().context("Общий UDP-порт Campfire недоступен")?
+                let published = ready.with_context(unavailable)?;
+                let outcome = published.as_ref().ok_or_else(unavailable)?;
+                outcome.clone()?
             }
         };
         let (incoming, receiver) = mpsc::channel(INCOMING_CAPACITY);

@@ -148,7 +148,7 @@ pub(crate) fn real_quic_shares_pins_with_late_joiners_and_rejects_changes_from_a
     event_matching(&guest, |event| {
         matches!(
             event,
-            Event::Status(Notice::Reported(detail)) if detail.contains("создатель комнаты")
+            Event::Status(Notice::Admission(AdmissionFailure::PinsCreatorOnly))
         )
     });
     assert!(

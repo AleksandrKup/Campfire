@@ -1,6 +1,6 @@
 //! Room-entry dialog state and messages. The shell executes room requests.
 
-use super::appearance;
+use super::{RoomStatusCopy, Status, appearance};
 use campfire_application::room::RoomRequest;
 use iced::{
     Element, Subscription, Task, Theme,
@@ -55,7 +55,7 @@ pub(super) struct Dialog {
     title: String,
     invitation: text_editor::Content,
     has_invitation: bool,
-    error: Option<String>,
+    error: Option<Status>,
 }
 
 impl Dialog {
@@ -68,8 +68,12 @@ impl Dialog {
         self.error = None;
     }
 
-    pub(super) fn show_error(&mut self, error: String) {
+    pub(super) fn show_error(&mut self, error: Status) {
         self.error = Some(error);
+    }
+
+    pub(super) fn set_copy(&mut self, copy: RoomStatusCopy) {
+        self.error = self.error.take().and_then(|status| status.translate(copy));
     }
 
     pub(super) fn update(
@@ -196,7 +200,7 @@ impl Dialog {
         if let Some(opening) = opening {
             content = content.push(text(opening));
         }
-        if let Some(error) = self.error.as_deref() {
+        if let Some(error) = self.error.as_ref().map(Status::text) {
             content = content.push(text(error).style(|theme: &Theme| text::Style {
                 color: Some(theme.palette().danger),
             }));

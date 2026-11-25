@@ -1,5 +1,6 @@
 use super::tests::event_matching;
 use super::{Command, Event, Invite, Member, Presence, RoomHandle, RoomMessage, random_id};
+use campfire_application::room::admission::AdmissionFailure;
 use campfire_application::room::notice::{ConnectionCause, Notice, Operation};
 use std::{path::PathBuf, time::Duration};
 
@@ -158,8 +159,10 @@ pub(crate) fn approval_is_required_for_a_new_key_and_survives_host_and_guest_res
     event_matching(&stranger, |event| {
         matches!(
             event,
-            Event::Status(Notice::Connection(Operation::Dial, ConnectionCause::Reported(detail)))
-                if detail.contains("Вход не подтверждён")
+            Event::Status(Notice::Connection(
+                Operation::Dial,
+                ConnectionCause::Admission(AdmissionFailure::Rejected)
+            ))
         )
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(5);

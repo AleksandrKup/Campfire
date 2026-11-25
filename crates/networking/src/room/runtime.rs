@@ -13,6 +13,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use campfire_application::chat::attachment_storage::{
     DownloadStorage, LocalCopies, OutgoingAttachments,
 };
+use campfire_application::room::admission::AdmissionFailure;
 use campfire_application::room::notice::{Delivery, Notice, Operation};
 use campfire_application::session::Identity;
 use campfire_infrastructure::profile_avatar::ProfileAvatar;
@@ -132,11 +133,11 @@ async fn enforce_delegations(
     }
 }
 fn policy_notice(error: &anyhow::Error) -> Notice {
-    if error.chain().any(|cause| cause.is::<std::io::Error>()) {
-        Notice::SettingsSaveFailed
-    } else {
-        Notice::Reported(error.to_string())
-    }
+    error
+        .downcast_ref::<AdmissionFailure>()
+        .map_or(Notice::SettingsSaveFailed, |reason| {
+            Notice::Admission(*reason)
+        })
 }
 
 fn room_members(own: &Member, peers: &ConnectedPeers) -> Vec<Member> {
@@ -934,7 +935,7 @@ pub(super) async fn run_room_service(
                         anyhow::ensure!(
                             invite.private_call_members.is_none()
                                 && (invite.validity.automatic_admission || admission.can_approve()),
-                            "На этом ПК нельзя подготовить приглашение"
+                            AdmissionFailure::CannotPrepareInvitation
                         );
                         let mut invitation = admission.invitation();
                         invitation.ensure_unexpired_at(timestamp())?;

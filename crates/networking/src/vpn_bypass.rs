@@ -1,3 +1,4 @@
+use campfire_application::network_settings::binding::AdapterFailure;
 #[cfg(any(windows, target_os = "linux"))]
 use std::num::NonZeroU32;
 use std::{
@@ -8,11 +9,12 @@ use std::{
 pub(crate) struct PhysicalInterface {
     #[cfg(any(windows, target_os = "linux"))]
     pub(super) index: NonZeroU32,
+    pub(crate) name: String,
     pub(crate) ipv4: Ipv4Addr,
     pub(crate) ipv6: Option<Ipv6Addr>,
 }
 
-static PHYSICAL_INTERFACE: OnceLock<Result<PhysicalInterface, String>> = OnceLock::new();
+static PHYSICAL_INTERFACE: OnceLock<Result<PhysicalInterface, AdapterFailure>> = OnceLock::new();
 
 pub fn configure(selected: Option<&AdapterChoice>) {
     let interface = PHYSICAL_INTERFACE.get_or_init(|| detect(selected));
@@ -21,29 +23,26 @@ pub fn configure(selected: Option<&AdapterChoice>) {
         interface
             .as_ref()
             .map(|adapter| adapter.index)
-            .map_err(Clone::clone),
+            .map_err(ToString::to_string),
     );
     #[cfg(not(any(windows, target_os = "linux")))]
     let _ = interface;
 }
 
-pub(crate) fn active() -> Result<Option<&'static PhysicalInterface>, &'static str> {
-    PHYSICAL_INTERFACE
-        .get()
-        .map(|interface| interface.as_ref().map_err(String::as_str))
-        .transpose()
+pub(crate) fn active() -> Result<Option<&'static PhysicalInterface>, &'static AdapterFailure> {
+    PHYSICAL_INTERFACE.get().map(Result::as_ref).transpose()
 }
 
 pub use campfire_application::network_settings::Adapter as AdapterChoice;
 
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn adapters() -> Result<Vec<AdapterChoice>, String> {
-    Err("Обход VPN доступен только в Windows и Linux.".into())
+pub fn adapters() -> Result<Vec<AdapterChoice>, AdapterFailure> {
+    Err(AdapterFailure::UnsupportedPlatform)
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn detect(_: Option<&AdapterChoice>) -> Result<PhysicalInterface, String> {
-    Err("Обход VPN доступен только в Windows и Linux.".into())
+fn detect(_: Option<&AdapterChoice>) -> Result<PhysicalInterface, AdapterFailure> {
+    Err(AdapterFailure::UnsupportedPlatform)
 }
 
 #[cfg(target_os = "linux")]
@@ -55,7 +54,7 @@ use linux::detect;
 
 #[cfg(windows)]
 mod windows_adapters {
-    use super::{AdapterChoice, PhysicalInterface};
+    use super::{AdapterChoice, AdapterFailure, PhysicalInterface};
     use std::{
         ffi::c_void,
         net::{Ipv4Addr, Ipv6Addr},
@@ -86,11 +85,14 @@ mod windows_adapters {
         active: bool,
     }
 
-    fn physical_adapters() -> Result<Vec<Adapter>, String> {
+    fn physical_adapters() -> Result<Vec<Adapter>, AdapterFailure> {
         let mut interfaces = ptr::null_mut();
         unsafe { GetIfTable2(&mut interfaces) }
             .ok()
-            .map_err(|error| format!("Не удалось прочитать сетевые адаптеры: {error}"))?;
+            .map_err(|error| {
+                eprintln!("GetIfTable2: {error}");
+                AdapterFailure::ReadInterfacesFailed
+            })?;
         let _interfaces = Table(interfaces.cast());
         // IP Helper returns a variable-length table with entries following the header.
         let rows: &[MIB_IF_ROW2] = unsafe {
@@ -132,22 +134,18 @@ mod windows_adapters {
         Ok(adapters)
     }
 
-    pub fn adapters() -> Result<Vec<AdapterChoice>, String> {
+    pub fn adapters() -> Result<Vec<AdapterChoice>, AdapterFailure> {
         Ok(physical_adapters()?
             .into_iter()
             .map(|adapter| adapter.choice)
             .collect())
     }
 
-    pub(super) fn detect(selected: Option<&AdapterChoice>) -> Result<PhysicalInterface, String> {
-        let selected = selected
-            .ok_or("Обход VPN включён. Выберите физический адаптер и перезапустите Campfire.")?;
-        let unavailable = || {
-            format!(
-                "Адаптер «{}» недоступен. Подключите его или выберите другой и перезапустите Campfire.",
-                selected.name
-            )
-        };
+    pub(super) fn detect(
+        selected: Option<&AdapterChoice>,
+    ) -> Result<PhysicalInterface, AdapterFailure> {
+        let selected = selected.ok_or(AdapterFailure::SelectionRequired)?;
+        let unavailable = || AdapterFailure::Unavailable(selected.name.clone());
         let adapter = physical_adapters()?
             .into_iter()
             .find(|adapter| adapter.choice.id == selected.id && adapter.active)
@@ -156,7 +154,10 @@ mod windows_adapters {
         let mut addresses = ptr::null_mut();
         unsafe { GetUnicastIpAddressTable(AF_UNSPEC, &mut addresses) }
             .ok()
-            .map_err(|error| format!("Не удалось прочитать IP-адреса адаптеров: {error}"))?;
+            .map_err(|error| {
+                eprintln!("GetUnicastIpAddressTable: {error}");
+                AdapterFailure::ReadAddressesFailed
+            })?;
         let _addresses = Table(addresses.cast());
         let addresses: &[MIB_UNICASTIPADDRESS_ROW] = unsafe {
             std::slice::from_raw_parts(
@@ -191,6 +192,7 @@ mod windows_adapters {
             }
         }
         Ok(PhysicalInterface {
+            name: adapter.choice.name,
             index: adapter.index,
             ipv4: ipv4.ok_or_else(unavailable)?,
             ipv6,
@@ -215,13 +217,14 @@ pub(crate) fn connected_test_adapter() -> anyhow::Result<AdapterChoice> {
 #[cfg(all(feature = "test-support", windows))]
 pub(crate) fn old_settings_keep_vpn_bypass_enabled_but_require_manual_choice() -> anyhow::Result<()>
 {
-    assert!(detect(None).is_err());
-    assert!(
-        detect(Some(&AdapterChoice {
-            id: "missing".into(),
-            name: "Missing adapter".into()
-        }))
-        .is_err()
+    assert_eq!(detect(None).err(), Some(AdapterFailure::SelectionRequired));
+    let missing = AdapterChoice {
+        id: "missing".into(),
+        name: "Missing adapter".into(),
+    };
+    assert_eq!(
+        detect(Some(&missing)).err(),
+        Some(AdapterFailure::Unavailable(missing.name))
     );
     Ok(())
 }
@@ -245,12 +248,18 @@ pub(crate) async fn unavailable_physical_adapter_blocks_direct_quic() -> anyhow:
         super::binding::ServiceKind::Contacts,
     )
     .await;
-    ensure!(
-        binding
-            .err()
-            .context("Campfire started without a physical adapter")?
-            .to_string()
-            .contains(&missing.name)
+    use campfire_application::network_settings::binding::{
+        BindingReason, ProfileBindingFailure, ServiceKind,
+    };
+    let error = binding
+        .err()
+        .context("Campfire started without a physical adapter")?;
+    assert_eq!(
+        crate::errors::cause(&error),
+        campfire_application::room::notice::ConnectionCause::Binding(ProfileBindingFailure {
+            service: ServiceKind::Contacts,
+            reason: BindingReason::Adapter(AdapterFailure::Unavailable(missing.name)),
+        })
     );
     let ordinary_udp = UdpSocket::bind("127.0.0.1:0")?;
     ensure!(noq_udp::UdpSocketState::new((&ordinary_udp).into()).is_err());

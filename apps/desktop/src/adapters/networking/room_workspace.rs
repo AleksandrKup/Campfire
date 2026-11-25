@@ -24,7 +24,8 @@ use campfire_application::{
     profile::{Avatar, SaveError},
     room::{
         RoomError, RoomEvent, RoomInfo, RoomMessage, RoomRequest, RoomWorkspace, TextChannel,
-        VoiceChannel, VoiceRequest, VoiceState, notice::Notice,
+        VoiceChannel, VoiceRequest, VoiceState,
+        notice::{ConnectionCause, Notice, Operation},
     },
     session::{EventSignal, EventSource, IdentityStore, QueueUnavailable},
 };
@@ -45,6 +46,8 @@ mod profile_preferences;
 mod reactions;
 mod retention;
 pub(crate) mod screen_share;
+#[cfg(test)]
+mod tests;
 mod voice;
 use voice::WorkspaceVoice;
 mod voice_preferences;
@@ -217,15 +220,6 @@ impl DesktopRoomWorkspace {
                     Instant::now(),
                     retention::emit(&output),
                 );
-                let active_vpn_adapter = settings
-                    .bypass_vpn
-                    .then(|| {
-                        settings
-                            .vpn_adapter
-                            .as_ref()
-                            .map(|adapter| adapter.name.clone())
-                    })
-                    .flatten();
                 if settings.bypass_vpn {
                     super::vpn_bypass::configure(settings.vpn_adapter.as_ref());
                 }
@@ -247,7 +241,6 @@ impl DesktopRoomWorkspace {
                     settings,
                     local_avatar,
                     avatar_picker: None,
-                    active_vpn_adapter,
                     notification_audio: None,
                     last_ringtone: None,
                     retention,
@@ -414,7 +407,6 @@ struct Controller {
     settings: Settings,
     local_avatar: Option<Avatar>,
     avatar_picker: Option<avatar_settings::Picker>,
-    active_vpn_adapter: Option<String>,
     notification_audio: Option<notifications::Playing>,
     last_ringtone: Option<std::time::Instant>,
     retention: RetentionController,
@@ -442,7 +434,7 @@ struct Session {
     invite: Option<Invite>,
     mapping_pending: bool,
     room: Option<RoomInfo>,
-    opening_status: Option<Notice>,
+    terminal_failure: Option<ConnectionCause>,
     own_id: String,
     members: Vec<super::room::Member>,
     avatars: avatars::RemoteAvatars,
@@ -607,8 +599,7 @@ impl Controller {
 
     fn open(&mut self, request: RoomRequest) -> Result<(), RoomError> {
         let parse_invite = |code: &str| -> Result<Invite, RoomError> {
-            let invitation = Invite::parse(code)
-                .map_err(|error| RoomError::InvalidInvitation(error.to_string()))?;
+            let invitation = Invite::parse(code).map_err(RoomError::InvalidInvitation)?;
             if invitation.is_private_call() {
                 return Err(RoomError::PrivateInvitation);
             }
@@ -669,7 +660,7 @@ impl Controller {
             invite: None,
             mapping_pending: false,
             room: None,
-            opening_status: None,
+            terminal_failure: None,
             own_id: String::new(),
             members: Vec::new(),
             avatars: avatars::RemoteAvatars::default(),
@@ -859,15 +850,15 @@ impl Controller {
                 Ok(event) => event,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    let detail = session.opening_status.take();
+                    let error = session
+                        .terminal_failure
+                        .take()
+                        .map_or(RoomError::Disconnected, RoomError::ConnectionFailed);
                     self.cancel_calls();
                     self.cancel_share_preview();
                     self.room.take();
                     self.send_management_snapshot();
-                    self.output.send(RoomEvent::Closed(RoomError::Disconnected));
-                    if let Some(detail) = detail {
-                        self.output.send(RoomEvent::Status(detail));
-                    }
+                    self.output.send(RoomEvent::Closed(error));
                     return;
                 }
             };
@@ -944,7 +935,6 @@ impl Controller {
                     invite.name = name;
                 }
                 let id = invite.room_id();
-                session.opening_status = None;
                 let can_manage_shared_pins =
                     !session.private_call && invite.host.id.to_string() == session.own_id;
                 session.publish_invitation =
@@ -1165,8 +1155,8 @@ impl Controller {
                 session.queue_change(author, change);
             }
             Event::Status(status) => {
-                if session.room.is_none() {
-                    session.opening_status = (status != Notice::Clear).then(|| status.clone());
+                if let Notice::Connection(Operation::Room, cause) = &status {
+                    session.terminal_failure = Some(cause.clone());
                 }
                 self.output.send(RoomEvent::Status(status));
             }

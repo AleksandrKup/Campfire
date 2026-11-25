@@ -1,6 +1,9 @@
 //! Preferences for binding the shared UDP endpoint, and a read model of its status.
 
+pub mod binding;
+
 use crate::session::QueueUnavailable;
+use binding::{AdapterFailure, ProfileBindingFailure};
 use serde::{Deserialize, Serialize};
 use std::{fmt, net::SocketAddrV4};
 
@@ -29,12 +32,29 @@ pub enum Mapping {
     Unavailable,
 }
 
+/// Adapter selected for this running endpoint. Preferences may already have changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ActiveAdapter {
+    #[default]
+    Disabled,
+    Bound(String),
+    Failed(AdapterFailure),
+}
+
+/// Current publication of the shared endpoint's local IPv4 address.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LocalEndpoint {
+    #[default]
+    Unpublished,
+    Bound(SocketAddrV4),
+    Failed(ProfileBindingFailure),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Route {
-    pub local: Option<SocketAddrV4>,
+    pub local: LocalEndpoint,
     pub mapping: Option<Mapping>,
-    pub active_adapter: Option<String>,
-    pub adapter_unavailable: bool,
+    pub adapter: ActiveAdapter,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,7 +66,7 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Refreshed {
-        adapters: Option<Vec<Adapter>>,
+        adapters: Result<Vec<Adapter>, AdapterFailure>,
         route: Route,
     },
     Saved(Preferences),

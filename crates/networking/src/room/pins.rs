@@ -1,8 +1,10 @@
+use super::protocol::decode_signature;
 use super::{Invite, timestamp};
 use crate::chat::MessageKey;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use iroh::{PublicKey, SecretKey, Signature};
+use campfire_application::room::admission::AdmissionFailure;
+use iroh::{PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -39,7 +41,7 @@ impl SharedPin {
             .key
             .author()
             .parse()
-            .context("Некорректный автор закрепления")?;
+            .context(AdmissionFailure::InvalidPolicy)?;
         ensure!(
             self.version == 1
                 && self.room == invitation.room_id()
@@ -51,14 +53,13 @@ impl SharedPin {
                 && self.issued_at > 0
                 && self.issued_at <= timestamp().saturating_add(300)
                 && self.signature.len() == 86,
-            "Некорректное общее закрепление"
+            AdmissionFailure::InvalidPolicy
         );
+        let signature =
+            decode_signature(&self.signature).context(AdmissionFailure::InvalidPolicy)?;
         self.authority
-            .verify(
-                &self.signed_bytes(),
-                &Signature::try_from(URL_SAFE_NO_PAD.decode(&self.signature)?.as_slice())?,
-            )
-            .context("Подпись общего закрепления не совпала")?;
+            .verify(&self.signed_bytes(), &signature)
+            .context(AdmissionFailure::InvalidPolicy)?;
         Ok(())
     }
 }
@@ -81,21 +82,20 @@ impl SharedPins {
         match std::fs::read(&path) {
             Ok(bytes) => {
                 let stored: StoredPins =
-                    serde_json::from_slice(&bytes).context("Повреждён список общих закреплений")?;
-                ensure!(
-                    stored.version == 1,
-                    "Список закреплений создан более новой версией Campfire"
-                );
+                    serde_json::from_slice(&bytes).context(AdmissionFailure::LocalPolicyInvalid)?;
+                super::admission::check_policy_version(stored.version, 1)?;
                 for decision in stored.decisions {
-                    decision.verify(invitation)?;
+                    decision
+                        .verify(invitation)
+                        .context(AdmissionFailure::LocalPolicyInvalid)?;
                     ensure!(
                         decisions.insert(decision.key.clone(), decision).is_none(),
-                        "Повтор общего закрепления"
+                        AdmissionFailure::LocalPolicyInvalid
                     );
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context("Не удалось прочитать общие закрепления"),
+            Err(error) => return Err(error).context(AdmissionFailure::LocalPolicyUnreadable),
         }
         Ok(Self {
             invitation: invitation.clone(),
@@ -110,10 +110,7 @@ impl SharedPins {
         Ok(!self.apply_many(vec![decision])?.is_empty())
     }
     pub(super) fn apply_many(&mut self, incoming: Vec<SharedPin>) -> Result<Vec<SharedPin>> {
-        ensure!(
-            incoming.len() <= 64,
-            "Слишком большой пакет общих закреплений"
-        );
+        ensure!(incoming.len() <= 64, AdmissionFailure::InvalidPolicy);
         for decision in &incoming {
             decision.verify(&self.invitation)?;
         }
@@ -125,10 +122,7 @@ impl SharedPins {
                     continue;
                 }
                 if decision.generation == current.generation {
-                    ensure!(
-                        *current == decision,
-                        "Конфликт поколений общего закрепления"
-                    );
+                    ensure!(*current == decision, AdmissionFailure::InvalidPolicy);
                     continue;
                 }
             }
@@ -154,7 +148,7 @@ impl SharedPins {
     ) -> Result<SharedPin> {
         ensure!(
             identity.public() == self.invitation.host.id,
-            "Общие закрепления изменяет создатель комнаты"
+            AdmissionFailure::PinsCreatorOnly
         );
         if let Some(current) = self.decisions.get(&key)
             && current.pinned == pinned
@@ -166,7 +160,7 @@ impl SharedPins {
             .get(&key)
             .map_or(0, |pin| pin.generation)
             .checked_add(1)
-            .context("Исчерпаны поколения общего закрепления")?;
+            .context(AdmissionFailure::InvalidPolicy)?;
         let mut decision = SharedPin {
             version: 1,
             room: self.invitation.room_id(),

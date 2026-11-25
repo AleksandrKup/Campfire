@@ -67,7 +67,7 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
         rule::horizontal(1).style(separator)
     ];
     if let Some(status) = &state.status {
-        center = center.push(notice(status, copy.dismiss_notice));
+        center = center.push(notice(status.text(), copy.dismiss_notice));
     }
     center = center.push(timeline(state, room_ready));
     if let Some(error) = state.chat_actions.error() {

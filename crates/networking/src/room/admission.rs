@@ -1,7 +1,9 @@
+use super::protocol::decode_signature;
 use super::{InternalRoomEvent, Invite, Member, random_id, timestamp};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use iroh::{PublicKey, SecretKey, Signature};
+use campfire_application::room::admission::AdmissionFailure;
+use iroh::{PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -71,7 +73,7 @@ impl Permit {
             invite.private_call_members.is_none()
                 && certificate.member == identity.public()
                 && certificate.active_at(timestamp()),
-            "Нет действующих полномочий допуска"
+            AdmissionFailure::AuthorityUnavailable
         );
         let issued = timestamp();
         let mut permit = Self {
@@ -100,17 +102,17 @@ impl Permit {
         let now = timestamp();
         ensure!(
             self.room == invite.room_id() && self.member == member,
-            "Допуск выдан другому ключу или другой комнате"
+            AdmissionFailure::PermitInvalid
         );
         ensure!(
             self.issued <= now.saturating_add(300)
                 && self.expires > now
                 && self.expires > self.issued
                 && self.expires - self.issued <= PERMIT_LIFETIME,
-            "Срок допуска истёк или часы компьютера настроены неверно"
+            AdmissionFailure::PermitExpired
         );
-        let signature = URL_SAFE_NO_PAD.decode(&self.signature)?;
-        let signature = Signature::try_from(signature.as_slice())?;
+        let signature =
+            decode_signature(&self.signature).context(AdmissionFailure::PermitInvalid)?;
         let issuer = match (self.version, &self.delegation) {
             (2, None) => invite.host.id,
             (3, Some(certificate)) => {
@@ -120,13 +122,15 @@ impl Permit {
                         && certificate.active_at(now)
                         && self.expires <= certificate.expires_at
                         && self.issued >= certificate.issued_at.saturating_sub(300),
-                    "Допуск выходит за пределы полномочий участника"
+                    AdmissionFailure::PermitInvalid
                 );
                 certificate.member
             }
-            _ => anyhow::bail!("Версия полномочий допуска не поддерживается"),
+            _ => anyhow::bail!(AdmissionFailure::ProtocolMismatch),
         };
-        issuer.verify(&self.signed_bytes(), &signature)?;
+        issuer
+            .verify(&self.signed_bytes(), &signature)
+            .context(AdmissionFailure::PermitInvalid)?;
         Ok(())
     }
 }
@@ -151,6 +155,14 @@ enum StoredApprovals {
     Legacy(BTreeSet<PublicKey>),
 }
 
+pub(super) fn check_policy_version(stored: u8, supported: u8) -> Result<(), AdmissionFailure> {
+    match stored.cmp(&supported) {
+        std::cmp::Ordering::Greater => Err(AdmissionFailure::LocalPolicyNewerVersion),
+        std::cmp::Ordering::Less => Err(AdmissionFailure::LocalPolicyInvalid),
+        std::cmp::Ordering::Equal => Ok(()),
+    }
+}
+
 pub(super) struct Admission {
     pub(super) access: super::access::AccessStore,
     pub(super) delegations: super::delegations::Delegations,
@@ -172,7 +184,7 @@ impl Admission {
         let access = super::access::AccessStore::load(settings, &invite)?;
         let delegations = super::delegations::Delegations::load(settings, &invite)?;
         let directory = settings.join("RoomAdmission");
-        std::fs::create_dir_all(&directory)?;
+        std::fs::create_dir_all(&directory).context(AdmissionFailure::LocalPolicyUnreadable)?;
         let approved_path = directory.join(format!("{}.approved.json", invite.room_id()));
         let approved = if let Some(members) = &invite.private_call_members {
             members
@@ -182,10 +194,10 @@ impl Admission {
         } else {
             match std::fs::read(&approved_path) {
                 Ok(bytes) => match serde_json::from_slice::<StoredApprovals>(&bytes)
-                    .context("Не удалось прочитать сохранённые допуски комнаты")?
+                    .context(AdmissionFailure::LocalPolicyInvalid)?
                 {
                     StoredApprovals::Scoped { version, members } => {
-                        ensure!(version == 1, "Версия местных одобрений не поддерживается");
+                        check_policy_version(version, 1)?;
                         members
                     }
                     // Legacy approvals were creator-only before delegated admission.
@@ -199,7 +211,7 @@ impl Admission {
                     StoredApprovals::Legacy(_) => BTreeMap::new(),
                 },
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(error).context(AdmissionFailure::LocalPolicyUnreadable),
             }
         };
         let permit_path = directory.join(format!("{}.permit.json", invite.room_id()));
@@ -226,7 +238,7 @@ impl Admission {
 
     pub(super) fn ensure_access(&self, member: PublicKey) -> Result<()> {
         if self.access.is_revoked(member) {
-            return Err(super::access::RevokedAccess.into());
+            return Err(AdmissionFailure::AccessRevoked.into());
         }
         Ok(())
     }
@@ -251,7 +263,7 @@ impl Admission {
         if let Some(certificate) = &permit.delegation {
             ensure!(
                 !self.access.is_revoked(certificate.member),
-                "Доступ выдавшего допуск участника отозван"
+                AdmissionFailure::AuthorityRevoked
             );
             // A creator-signed organizer lease also admits that organizer personally.
             // Removing admission power does not revoke their individual room access.
@@ -268,7 +280,7 @@ impl Admission {
         {
             ensure!(
                 !self.access.is_revoked(certificate.member),
-                "Доступ выдавшего допуск участника отозван"
+                AdmissionFailure::AuthorityRevoked
             );
             // Existing voice sessions survive natural expiry, as with creator-issued permits.
             // Explicit revocation still closes their delegated authorizations immediately.
@@ -344,12 +356,12 @@ impl Admission {
         invitation.validate()?;
         ensure!(
             invitation.room_id() == self.invite.room_id(),
-            "Приглашение относится к другой комнате"
+            AdmissionFailure::InvitationWrongRoom
         );
         let mut current = self.current_invitation.lock().unwrap();
         ensure!(
             invitation.validity.issued_at >= current.validity.issued_at,
-            "Приглашение старее сохранённого"
+            AdmissionFailure::InvitationSuperseded
         );
         let changed = current.validity != invitation.validity
             || current.host != invitation.host
@@ -366,7 +378,7 @@ impl Admission {
     ) -> Result<Invite> {
         ensure!(
             self.identity.public() == self.invite.host.id,
-            "Новое приглашение может выдать только создатель комнаты"
+            AdmissionFailure::InvitationCreatorOnly
         );
         let mut invitation = self.invitation();
         invitation.host = address;
@@ -416,7 +428,7 @@ impl Admission {
         invitation.validate()?;
         ensure!(
             invitation.room_id() == self.invite.room_id(),
-            "Приглашение относится к другой комнате"
+            AdmissionFailure::InvitationWrongRoom
         );
         self.ensure_access(member.address.id)?;
         self.invite.ensure_private_call_member(member.address.id)?;
@@ -441,14 +453,14 @@ impl Admission {
                 return Ok(None);
             }
             self.verify_permit(
-                permit.context("Вход ещё не подтверждён организатором комнаты")?,
+                permit.context(AdmissionFailure::AwaitingApproval)?,
                 member.address.id,
             )?;
             return Ok(None);
         }
         let authority = self
             .approval_authority()
-            .context("Полномочия допуска истекли или отозваны")?;
+            .context(AdmissionFailure::AuthorityUnavailable)?;
         let locally_approved =
             self.approved.lock().unwrap().get(&member.address.id) == Some(&authority);
         let valid_existing =
@@ -475,15 +487,12 @@ impl Admission {
                 let _ = internal
                     .send(InternalRoomEvent::AdmissionFinished(id))
                     .await;
-                ensure!(
-                    matches!(allowed, Ok(Ok(true))),
-                    "Вход не подтверждён организатором комнаты"
-                );
+                ensure!(matches!(allowed, Ok(Ok(true))), AdmissionFailure::Rejected);
                 invitation.ensure_unexpired_at(clock())?;
             }
             ensure!(
                 self.approval_authority().as_ref() == Some(&authority),
-                "Полномочия допуска изменились до подтверждения"
+                AdmissionFailure::AuthorityChanged
             );
             self.ensure_access(member.address.id)?;
             let mut approved = self.approved.lock().unwrap();
@@ -504,7 +513,7 @@ impl Admission {
         self.ensure_access(member.address.id)?;
         ensure!(
             self.approval_authority().as_ref() == Some(&authority),
-            "Полномочия допуска изменились"
+            AdmissionFailure::AuthorityChanged
         );
         let permit = if self.identity.public() == self.invite.host.id {
             Permit::issue(&self.invite, &self.identity, member.address.id)
@@ -512,14 +521,14 @@ impl Admission {
             let certificate = self
                 .delegations
                 .active(self.identity.public())
-                .context("Полномочия допуска истекли или отозваны")?;
+                .context(AdmissionFailure::AuthorityUnavailable)?;
             ensure!(
                 authority
                     == ApprovalAuthority::Organizer {
                         issuer: self.identity.public(),
                         permission_epoch: certificate.permission_epoch
                     },
-                "Полномочия допуска изменились"
+                AdmissionFailure::AuthorityChanged
             );
             Permit::issue_delegated(&self.invite, &self.identity, member.address.id, certificate)?
         };
@@ -574,7 +583,10 @@ pub(crate) mod tests {
         advancing_clock.store(expires, Ordering::SeqCst);
         decision.send(true).unwrap();
         let error = authorization.await.unwrap().unwrap_err();
-        assert!(error.is::<super::super::invitations::ExpiredInvitation>());
+        assert_eq!(
+            error.downcast_ref(),
+            Some(&AdmissionFailure::InvitationExpired)
+        );
         assert!(!approved_path.exists());
     }
 

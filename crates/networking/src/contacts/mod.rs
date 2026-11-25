@@ -4,6 +4,7 @@ use crate::profile_presence::ProfilePresence;
 use anyhow::{Context, Result, ensure};
 use campfire_application::{
     chat::direct_messages::History,
+    network_settings::binding::ProfileBindingFailure,
     room::notice::{Notice, Operation},
     session::{Identity, IdentityStore},
 };
@@ -35,7 +36,7 @@ use protocol::{
 const ALPN: &[u8] = b"campfire/contacts/8";
 const MAX_PENDING_CONTACT_CONNECTIONS: usize = 32;
 pub(super) const SHARED_ALPN: &[u8] = b"campfire/contacts/9";
-use super::shared_endpoint::{Binding, IncomingConnection, SharedEndpoint};
+use super::shared_endpoint::{Binding, BindingPublisher, IncomingConnection, SharedEndpoint};
 use iroh::{Endpoint, endpoint::Connection};
 use tokio::sync::watch;
 
@@ -342,7 +343,7 @@ async fn run_contact_service(
     profile: Profile,
     friends: Vec<Friend>,
     mode: crate::mode::EndpointMode,
-    shared: Option<(SharedEndpoint, watch::Sender<Option<Binding>>)>,
+    shared: Option<(SharedEndpoint, BindingPublisher)>,
     ContactChannels {
         mut commands,
         mut shutdown,
@@ -362,7 +363,12 @@ async fn run_contact_service(
             mode,
             super::binding::ServiceKind::Room,
         )
-        .await?;
+        .await
+        .inspect_err(|error| {
+            if let Some(failure) = error.downcast_ref::<ProfileBindingFailure>() {
+                publisher.send_replace(Some(Err(failure.clone())));
+            }
+        })?;
         incoming_contacts = Some(shared.route_incoming(endpoint.clone()));
         if super::room::uses_router_mapping(mode) {
             if let Some(port) = endpoint
@@ -382,10 +388,10 @@ async fn run_contact_service(
                 )));
             }
         }
-        publisher.send_replace(Some(Binding {
+        publisher.send_replace(Some(Ok(Binding {
             endpoint: endpoint.clone(),
             mapping,
-        }));
+        })));
         // Keep the publication alive until the endpoint has released its lease.
         (endpoint, Some(publisher))
     } else {

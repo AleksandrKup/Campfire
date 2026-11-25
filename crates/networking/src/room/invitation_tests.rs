@@ -1,6 +1,7 @@
 use super::admission_tests::{directory, members, ready};
 use super::tests::event_matching;
 use super::{Command, Event, InvitationLifetime, Invite, Notice, Operation, timestamp};
+use campfire_application::room::admission::AdmissionFailure;
 use campfire_application::room::notice::ConnectionCause;
 use std::time::{Duration, Instant};
 
@@ -30,8 +31,10 @@ pub(crate) fn expiration_blocks_new_keys_renewal_reaches_peers_and_approved_keys
     event_matching(&rejected, |event| {
         matches!(
             event,
-            Event::Status(Notice::Connection(Operation::Dial, ConnectionCause::Reported(detail)))
-                if detail.contains("Срок приглашения истёк")
+            Event::Status(Notice::Connection(
+                Operation::Dial,
+                ConnectionCause::Admission(AdmissionFailure::InvitationExpired)
+            ))
         )
     });
     let deadline = Instant::now() + Duration::from_millis(500);
@@ -80,7 +83,7 @@ pub(crate) fn expiration_blocks_new_keys_renewal_reaches_peers_and_approved_keys
     event_matching(&guest, |event| {
         matches!(
             event,
-            Event::Status(Notice::Reported(detail)) if detail.contains("только создатель")
+            Event::Status(Notice::Admission(AdmissionFailure::InvitationCreatorOnly))
         )
     });
     drop(guest);

@@ -23,12 +23,8 @@ impl Controller {
     pub(super) fn apply_network_settings(&mut self, request: Request) {
         let event = match request {
             Request::Refresh => Event::Refreshed {
-                adapters: vpn_bypass::adapters()
-                    .map_err(|error| eprintln!("network adapters: {error}"))
-                    .ok(),
-                route: self
-                    .contacts
-                    .network_route(self.active_vpn_adapter.as_deref()),
+                adapters: vpn_bypass::adapters(),
+                route: self.contacts.network_route(),
             },
             Request::Save(preferences)
                 if preferences.bypass_vpn && preferences.adapter.is_none() =>

@@ -1,5 +1,6 @@
 use super::Invite;
 use anyhow::{Result, ensure};
+use campfire_application::room::admission::AdmissionFailure;
 use iroh::{EndpointAddr, PublicKey, SecretKey};
 use std::collections::BTreeSet;
 
@@ -20,19 +21,17 @@ impl Invite {
         invite.renew(identity, super::InvitationLifetime::OneHour)?;
         Ok(invite)
     }
-    pub(super) fn validate_private_call_members(&self) -> Result<()> {
-        if let Some(members) = &self.private_call_members {
-            ensure!(
-                self.validity
-                    .expires_at
-                    .saturating_sub(self.validity.issued_at)
-                    <= 3600,
-                "Приглашение приватного звонка действует не больше часа"
-            );
-            ensure!(
-                members.len() >= 2 && members.contains(&self.host.id),
-                "Неверный состав приватного звонка"
-            );
+    pub(super) fn validate_private_call_members(&self) -> Result<(), AdmissionFailure> {
+        if let Some(members) = &self.private_call_members
+            && (self
+                .validity
+                .expires_at
+                .saturating_sub(self.validity.issued_at)
+                > 3600
+                || members.len() < 2
+                || !members.contains(&self.host.id))
+        {
+            return Err(AdmissionFailure::InvitationInvalid);
         }
         Ok(())
     }
@@ -41,7 +40,7 @@ impl Invite {
             self.private_call_members
                 .as_ref()
                 .is_none_or(|members| members.contains(&member)),
-            "Этот ключ не приглашён в приватный звонок"
+            AdmissionFailure::PrivateCallNotInvited
         );
         Ok(())
     }

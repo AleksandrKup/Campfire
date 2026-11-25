@@ -1,6 +1,7 @@
 use super::super::appearance;
 use campfire_application::network_settings::{
-    Adapter, Event, Mapping, Preferences, Request, Route, Workspace,
+    ActiveAdapter, Adapter, Event, LocalEndpoint, Mapping, Preferences, Request, Route, Workspace,
+    binding::{AdapterFailure, ProfileBindingFailure},
 };
 use iced::{
     Element, Length,
@@ -14,13 +15,13 @@ pub struct NetworkCopy {
     pub bypass: &'static str,
     pub adapter_hint: &'static str,
     pub no_adapters: &'static str,
-    pub adapter_failed: &'static str,
+    pub adapter_failure: fn(&AdapterFailure) -> String,
     pub bypass_hint: &'static str,
     pub restart: &'static str,
     pub active_adapter: fn(&str) -> String,
-    pub unavailable_adapter: &'static str,
     pub addresses: &'static str,
     pub shared_port_unavailable: &'static str,
+    pub binding_failure: fn(&ProfileBindingFailure) -> String,
     pub mapping_pending: &'static str,
     pub mapping_unavailable: &'static str,
     pub private_ip: fn(&str) -> String,
@@ -45,10 +46,9 @@ pub(super) struct Panel {
     startup: Preferences,
     saved: Preferences,
     draft: Preferences,
-    adapters: Option<Vec<Adapter>>,
+    adapters: Option<Result<Vec<Adapter>, AdapterFailure>>,
     route: Route,
     loading: bool,
-    loaded: bool,
     saving: bool,
     failed: bool,
 }
@@ -62,7 +62,6 @@ impl Panel {
             adapters: None,
             route: Route::default(),
             loading: false,
-            loaded: false,
             saving: false,
             failed: false,
         }
@@ -86,9 +85,8 @@ impl Panel {
     pub(super) fn apply(&mut self, event: Event) {
         match event {
             Event::Refreshed { adapters, route } => {
-                self.loaded = true;
                 self.loading = false;
-                self.adapters = adapters;
+                self.adapters = Some(adapters);
                 self.route = route;
             }
             Event::Saved(preferences) => {
@@ -141,10 +139,11 @@ impl Panel {
         }
         page = page.push(bypass);
         if self.draft.bypass_vpn {
-            if let Some(adapters) = &self.adapters {
-                if adapters.is_empty() {
+            match &self.adapters {
+                Some(Ok(adapters)) if adapters.is_empty() => {
                     page = page.push(text(copy.no_adapters).size(14));
-                } else {
+                }
+                Some(Ok(adapters)) => {
                     page = page.push(
                         pick_list(
                             adapters.as_slice(),
@@ -155,8 +154,14 @@ impl Panel {
                         .width(Length::Fill),
                     );
                 }
-            } else if self.loaded {
-                page = page.push(text(copy.adapter_failed).size(14).color(appearance::DANGER));
+                Some(Err(reason)) => {
+                    page = page.push(
+                        text((copy.adapter_failure)(reason))
+                            .size(14)
+                            .color(appearance::DANGER),
+                    );
+                }
+                None => {}
             }
         }
         page = page.push(text(copy.bypass_hint).size(14).color(appearance::MUTED));
@@ -165,15 +170,18 @@ impl Panel {
         {
             page = page.push(text(copy.restart).size(14));
         }
-        if let Some(name) = &self.route.active_adapter {
-            page = page.push(text((copy.active_adapter)(name)).size(14));
-        }
-        if self.route.adapter_unavailable {
-            page = page.push(
-                text(copy.unavailable_adapter)
-                    .size(14)
-                    .color(appearance::DANGER),
-            );
+        match &self.route.adapter {
+            ActiveAdapter::Disabled => {}
+            ActiveAdapter::Bound(name) => {
+                page = page.push(text((copy.active_adapter)(name)).size(14));
+            }
+            ActiveAdapter::Failed(reason) => {
+                page = page.push(
+                    text((copy.adapter_failure)(reason))
+                        .size(14)
+                        .color(appearance::DANGER),
+                );
+            }
         }
         page = page.push(
             row![
@@ -194,17 +202,25 @@ impl Panel {
         }
 
         page = page.push(text(copy.addresses).size(17));
-        if let Some(local) = self.route.local {
-            let private_ip = if local.ip().is_unspecified() {
-                "—".into()
-            } else {
-                local.ip().to_string()
-            };
-            page = page
-                .push(text((copy.private_ip)(&private_ip)))
-                .push(text((copy.private_port)(local.port())));
-        } else if self.loaded {
-            page = page.push(text(copy.shared_port_unavailable));
+        match &self.route.local {
+            LocalEndpoint::Bound(local) => {
+                let private_ip = if local.ip().is_unspecified() {
+                    "—".into()
+                } else {
+                    local.ip().to_string()
+                };
+                page = page
+                    .push(text((copy.private_ip)(&private_ip)))
+                    .push(text((copy.private_port)(local.port())));
+            }
+            LocalEndpoint::Failed(reason) => {
+                page = page.push(text((copy.binding_failure)(reason)).color(appearance::DANGER));
+            }
+            LocalEndpoint::Unpublished => {
+                if self.adapters.is_some() {
+                    page = page.push(text(copy.shared_port_unavailable));
+                }
+            }
         }
         match self.route.mapping {
             Some(Mapping::Active(external)) => {

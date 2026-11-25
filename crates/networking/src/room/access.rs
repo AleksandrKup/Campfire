@@ -1,8 +1,10 @@
+use super::protocol::decode_signature;
 use super::{Invite, normalized_display_name, timestamp};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use campfire_application::room::admission::AdmissionFailure;
 use iroh::{
-    PublicKey, SecretKey, Signature,
+    PublicKey, SecretKey,
     endpoint::{Connection, ConnectionError},
 };
 use serde::{Deserialize, Serialize};
@@ -53,15 +55,13 @@ impl AccessDecision {
                 && self.issued_at <= timestamp().saturating_add(300)
                 && normalized_display_name(&self.name).as_deref() == Some(self.name.as_str())
                 && self.signature.len() == 86,
-            "Некорректное решение о доступе к комнате"
+            AdmissionFailure::InvalidPolicy
         );
-        let bytes = URL_SAFE_NO_PAD.decode(&self.signature)?;
+        let signature =
+            decode_signature(&self.signature).context(AdmissionFailure::InvalidPolicy)?;
         authority
-            .verify(
-                &self.signed_bytes(),
-                &Signature::try_from(bytes.as_slice())?,
-            )
-            .context("Подпись решения о доступе не совпала")?;
+            .verify(&self.signed_bytes(), &signature)
+            .context(AdmissionFailure::InvalidPolicy)?;
         Ok(())
     }
 }
@@ -87,23 +87,22 @@ impl AccessStore {
         let mut decisions = BTreeMap::new();
         match std::fs::read(&path) {
             Ok(bytes) => {
-                let stored: StoredAccess = serde_json::from_slice(&bytes)
-                    .context("Повреждён сохранённый список доступа к комнате")?;
-                ensure!(
-                    stored.version == 1,
-                    "Список доступа создан более новой версией Campfire"
-                );
+                let stored: StoredAccess =
+                    serde_json::from_slice(&bytes).context(AdmissionFailure::LocalPolicyInvalid)?;
+                super::admission::check_policy_version(stored.version, 1)?;
                 for decision in stored.decisions {
-                    decision.verify(invitation.host.id, &room)?;
+                    decision
+                        .verify(invitation.host.id, &room)
+                        .context(AdmissionFailure::LocalPolicyInvalid)?;
                     ensure!(
                         decisions.insert(decision.member, decision).is_none(),
-                        "Сохранённый список доступа содержит повтор ключа"
+                        AdmissionFailure::LocalPolicyInvalid
                     );
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(error).context("Не удалось прочитать список доступа к комнате");
+                return Err(error).context(AdmissionFailure::LocalPolicyUnreadable);
             }
         }
         Ok(Self {
@@ -164,10 +163,7 @@ impl AccessStore {
                     continue;
                 }
                 if decision.generation == current.generation {
-                    ensure!(
-                        current == &decision,
-                        "Получены разные решения доступа с одним поколением"
-                    );
+                    ensure!(current == &decision, AdmissionFailure::InvalidPolicy);
                     continue;
                 }
             }
@@ -189,11 +185,11 @@ impl AccessStore {
     ) -> Result<AccessDecision> {
         ensure!(
             identity.public() == self.authority,
-            "Доступ изменяет только создатель комнаты"
+            AdmissionFailure::AccessCreatorOnly
         );
         ensure!(
             member != self.authority,
-            "Создатель не может отозвать собственный доступ"
+            AdmissionFailure::CreatorCannotRevokeSelf
         );
         let mut decisions = self
             .decisions
@@ -208,7 +204,7 @@ impl AccessStore {
             .get(&member)
             .map_or(0, |current| current.generation)
             .checked_add(1)
-            .context("Исчерпаны поколения доступа к комнате")?;
+            .context(AdmissionFailure::InvalidPolicy)?;
         let mut decision = AccessDecision {
             version: 1,
             room: self.room.clone(),
@@ -232,7 +228,7 @@ impl AccessStore {
     }
     fn save(&self, decisions: &BTreeMap<PublicKey, AccessDecision>) -> Result<()> {
         write_access_file(&self.path, decisions.values().cloned().collect())
-            .context("Не удалось сохранить изменение доступа к комнате")
+            .context("writing room access policy")
     }
 }
 
@@ -244,7 +240,10 @@ pub(super) fn write_access_file(
         version: 1,
         decisions,
     })?;
-    std::fs::create_dir_all(path.parent().context("Не найдена папка политики доступа")?)?;
+    std::fs::create_dir_all(
+        path.parent()
+            .context("missing access policy parent directory")?,
+    )?;
     // One authoritative file: no fallible backup write after committing the policy.
     crate::storage::write_atomically(path, &bytes)
 }
@@ -258,7 +257,7 @@ fn close_reason_bytes(decision: &AccessDecision) -> Result<Vec<u8>> {
     reason.extend(serde_json::to_vec(decision)?);
     ensure!(
         reason.len() <= MAX_CLOSE_BYTES,
-        "Подтверждение отзыва слишком большое"
+        AdmissionFailure::InvalidPolicy
     );
     Ok(reason)
 }
@@ -271,15 +270,6 @@ pub(super) fn decision_from_close(connection: &Connection) -> Option<AccessDecis
     }
     serde_json::from_slice(close.reason.strip_prefix(CLOSE_PREFIX)?).ok()
 }
-
-#[derive(Debug)]
-pub(super) struct RevokedAccess;
-impl std::fmt::Display for RevokedAccess {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Доступ этого ключа к комнате отозван создателем")
-    }
-}
-impl std::error::Error for RevokedAccess {}
 
 mod profile_backup;
 pub use profile_backup::export_profile_access;

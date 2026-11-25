@@ -1,5 +1,7 @@
 use crate::localization::tr;
-use campfire_application::{history::retention::Error, notifications::Kind};
+use campfire_application::{
+    history::retention::Error, network_settings::binding::AdapterFailure, notifications::Kind,
+};
 use campfire_presentation::{AvatarCopy, BackupCopy, NetworkCopy, NotificationCopy, RetentionCopy};
 
 pub(super) fn avatar() -> AvatarCopy {
@@ -56,13 +58,13 @@ pub(super) fn network() -> NetworkCopy {
         bypass: tr!(bypass_vpn),
         adapter_hint: tr!(select_a_physical_adapter),
         no_adapters: tr!(no_physical_wi_fi_or_ethernet_adapters_found),
-        adapter_failed: tr!(iced_network_adapters_failed),
+        adapter_failure,
         bypass_hint: tr!(direct_quic_uses_the_selected_wi_fi_or_ethernet),
         restart: tr!(restart_campfire_to_apply_this_change),
         active_adapter: |name| tr!(active_adapter, name),
-        unavailable_adapter: tr!(iced_network_adapter_unavailable),
         addresses: tr!(direct_access_from_another_network),
         shared_port_unavailable: tr!(the_shared_udp_port_is_unavailable),
+        binding_failure: super::room_notice::binding,
         mapping_pending: tr!(getting_the_public_address_and_udp_port),
         mapping_unavailable: tr!(could_not_open_a_temporary_udp_port),
         private_ip: |address| tr!(private_ip, ip = address),
@@ -74,6 +76,17 @@ pub(super) fn network() -> NetworkCopy {
         wait: tr!(waiting_to_be_saved),
         failed: tr!(could_not_save_settings),
     }
+}
+
+pub(super) fn adapter_failure(failure: &AdapterFailure) -> String {
+    match failure {
+        AdapterFailure::UnsupportedPlatform => tr!(iced_binding_bypass_unsupported),
+        AdapterFailure::SelectionRequired => tr!(iced_binding_select_adapter),
+        AdapterFailure::Unavailable(name) => return tr!(iced_network_adapter_unavailable, name),
+        AdapterFailure::ReadInterfacesFailed => tr!(iced_network_adapters_failed),
+        AdapterFailure::ReadAddressesFailed => tr!(iced_binding_adapter_addresses),
+    }
+    .into()
 }
 
 pub(super) fn notifications() -> NotificationCopy {

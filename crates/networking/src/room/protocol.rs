@@ -1,17 +1,23 @@
 use super::MAX_CONTROL_PACKET_BYTES;
 use crate::call_states::CallSignal;
 use crate::chat::ChatMessage;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use campfire_application::room::admission::AdmissionFailure;
 use campfire_domain::voice_channels::VoiceRoute;
 use campfire_infrastructure::profile_avatar::{AvatarDigest, ProfileAvatar};
 use iroh::{
-    EndpointAddr,
+    EndpointAddr, Signature,
     endpoint::{RecvStream, SendStream},
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 const INVITATION_PREFIX: &str = "campfire:";
+
+pub(super) fn decode_signature(encoded: &str) -> Result<Signature> {
+    let bytes = URL_SAFE_NO_PAD.decode(encoded)?;
+    Ok(Signature::try_from(bytes.as_slice())?)
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Invite {
@@ -32,36 +38,36 @@ pub fn default_room_name() -> String {
     "Своя компания".into()
 }
 impl Invite {
-    pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.version == 2 && self.secret.len() == 43,
-            "Приглашение устарело или повреждено. Создайте новую комнату"
-        );
-        ensure!(
-            self.admission_seed
-                .as_ref()
-                .is_none_or(|seed| self.private_call_members.is_none() && seed.addrs.len() <= 16),
-            "Некорректный маршрут через организатора"
-        );
+    pub fn validate(&self) -> Result<(), AdmissionFailure> {
+        if self.version != 2 || self.secret.len() != 43 {
+            return Err(AdmissionFailure::InvitationInvalid);
+        }
+        if self
+            .admission_seed
+            .as_ref()
+            .is_some_and(|seed| self.private_call_members.is_some() || seed.addrs.len() > 16)
+        {
+            return Err(AdmissionFailure::InvitationInvalid);
+        }
         self.validate_private_call_members()?;
-        ensure!(
-            self.participant_routes.len() <= 8
-                && self
-                    .participant_routes
-                    .iter()
-                    .all(|route| route.addrs.len() <= 4)
-                && (self.participant_routes.is_empty()
-                    || (self.validity.automatic_admission && self.private_call_members.is_none())),
-            "Некорректные маршруты участников"
-        );
-        ensure!(
-            std::iter::once(&self.host)
-                .chain(self.admission_seed.iter())
-                .chain(self.participant_routes.iter())
-                .flat_map(|address| &address.addrs)
-                .all(|route| matches!(route, iroh::TransportAddr::Ip(_))),
-            "Приглашение содержит непрямой маршрут. Попросите новое приглашение"
-        );
+        if self.participant_routes.len() > 8
+            || self
+                .participant_routes
+                .iter()
+                .any(|route| route.addrs.len() > 4)
+            || (!self.participant_routes.is_empty()
+                && (!self.validity.automatic_admission || self.private_call_members.is_some()))
+        {
+            return Err(AdmissionFailure::InvitationInvalid);
+        }
+        if std::iter::once(&self.host)
+            .chain(self.admission_seed.iter())
+            .chain(self.participant_routes.iter())
+            .flat_map(|address| &address.addrs)
+            .any(|route| !matches!(route, iroh::TransportAddr::Ip(_)))
+        {
+            return Err(AdmissionFailure::InvitationIndirectRoute);
+        }
         self.validate_signature()
     }
     pub fn encode(&self) -> Result<String> {
@@ -71,18 +77,19 @@ impl Invite {
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?)
         ))
     }
-    pub fn parse(text: &str) -> Result<Self> {
-        ensure!(text.len() < 32_768, "Слишком длинное приглашение");
+    pub fn parse(text: &str) -> Result<Self, AdmissionFailure> {
+        if text.len() >= 32_768 {
+            return Err(AdmissionFailure::InvitationTooLong);
+        }
         let trimmed = text.trim();
         let raw = trimmed
             .strip_prefix(INVITATION_PREFIX)
-            .context("Нужно приглашение campfire:…")?;
+            .ok_or(AdmissionFailure::InvitationPrefix)?;
         let bytes = URL_SAFE_NO_PAD
             .decode(raw)
-            .map_err(|_| anyhow::anyhow!("Приглашение повреждено. Скопируйте его целиком"))?;
-        let invite: Self = serde_json::from_slice(&bytes).map_err(|_| {
-            anyhow::anyhow!("Приглашение устарело или повреждено. Попросите новое приглашение")
-        })?;
+            .map_err(|_| AdmissionFailure::InvitationIncomplete)?;
+        let invite: Self =
+            serde_json::from_slice(&bytes).map_err(|_| AdmissionFailure::InvitationInvalid)?;
         invite.validate()?;
         Ok(invite)
     }
@@ -355,7 +362,10 @@ pub(crate) mod mutation_tests {
                 "{INVITATION_PREFIX}{}",
                 URL_SAFE_NO_PAD.encode(serde_json::to_vec(&invalid)?)
             );
-            assert!(Invite::parse(&old_code).is_err());
+            assert_eq!(
+                Invite::parse(&old_code).err(),
+                Some(AdmissionFailure::InvitationIndirectRoute)
+            );
         }
         Ok(())
     }
@@ -442,7 +452,10 @@ pub(crate) mod mutation_tests {
             }
         }
         assert!(accepted > 0);
-        assert!(Invite::parse(&"x".repeat(32_768)).is_err());
+        assert_eq!(
+            Invite::parse(&"x".repeat(32_768)).err(),
+            Some(AdmissionFailure::InvitationTooLong)
+        );
         println!(
             "Invitation mutation seed={}, cases={cases}, accepted={accepted}",
             0xca6f_3002u64
@@ -477,8 +490,15 @@ pub(crate) mod prefix_tests {
             assert_eq!(restored.version, 2);
             assert_eq!(restored.encode().unwrap(), encoded);
         }
+        assert_eq!(
+            Invite::parse("campfire:!").err(),
+            Some(AdmissionFailure::InvitationIncomplete)
+        );
         for prefix in ["campfire1:", "campfire2:", "campfire3:"] {
-            assert!(Invite::parse(&format!("{prefix}{payload}")).is_err());
+            assert_eq!(
+                Invite::parse(&format!("{prefix}{payload}")).err(),
+                Some(AdmissionFailure::InvitationPrefix)
+            );
         }
     }
 
@@ -489,11 +509,17 @@ pub(crate) mod prefix_tests {
             let mut changed = serde_json::to_value(&invitation).unwrap();
             changed["version"] = version.into();
             let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&changed).unwrap());
-            assert!(Invite::parse(&format!("campfire:{payload}")).is_err());
+            assert_eq!(
+                Invite::parse(&format!("campfire:{payload}")).err(),
+                Some(AdmissionFailure::InvitationInvalid)
+            );
         }
         let mut changed = serde_json::to_value(&invitation).unwrap();
-        changed["validity"]["expires_at"] = (invitation.validity.expires_at + 1).into();
+        changed["validity"]["expires_at"] = (invitation.validity.expires_at - 1).into();
         let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&changed).unwrap());
-        assert!(Invite::parse(&format!("campfire:{payload}")).is_err());
+        assert_eq!(
+            Invite::parse(&format!("campfire:{payload}")).err(),
+            Some(AdmissionFailure::InvitationSignatureInvalid)
+        );
     }
 }

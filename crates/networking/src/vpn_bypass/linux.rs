@@ -1,4 +1,4 @@
-use super::{AdapterChoice, NonZeroU32, PhysicalInterface};
+use super::{AdapterChoice, AdapterFailure, NonZeroU32, PhysicalInterface};
 use netdev::{Interface, interface::types::InterfaceType};
 use std::{net::Ipv4Addr, path::Path};
 
@@ -21,7 +21,7 @@ fn choice(interface: &Interface) -> AdapterChoice {
     }
 }
 
-pub fn adapters() -> Result<Vec<AdapterChoice>, String> {
+pub fn adapters() -> Result<Vec<AdapterChoice>, AdapterFailure> {
     let mut adapters: Vec<_> = physical_adapters()
         .map(|interface| choice(&interface))
         .collect();
@@ -29,15 +29,11 @@ pub fn adapters() -> Result<Vec<AdapterChoice>, String> {
     Ok(adapters)
 }
 
-pub(super) fn detect(selected: Option<&AdapterChoice>) -> Result<PhysicalInterface, String> {
-    let selected = selected
-        .ok_or("Обход VPN включён. Выберите физический адаптер и перезапустите Campfire.")?;
-    let unavailable = || {
-        format!(
-            "Адаптер «{}» недоступен. Подключите его или выберите другой и перезапустите Campfire.",
-            selected.name
-        )
-    };
+pub(super) fn detect(
+    selected: Option<&AdapterChoice>,
+) -> Result<PhysicalInterface, AdapterFailure> {
+    let selected = selected.ok_or(AdapterFailure::SelectionRequired)?;
+    let unavailable = || AdapterFailure::Unavailable(selected.name.clone());
     let interface = physical_adapters()
         .find(|interface| {
             interface.is_up() && interface.is_running() && choice(interface).id == selected.id
@@ -55,7 +51,12 @@ pub(super) fn detect(selected: Option<&AdapterChoice>) -> Result<PhysicalInterfa
         .iter()
         .map(|network| network.addr())
         .find(|address| !(address.is_unspecified() || address.is_unicast_link_local()));
-    Ok(PhysicalInterface { index, ipv4, ipv6 })
+    Ok(PhysicalInterface {
+        name: interface.name,
+        index,
+        ipv4,
+        ipv6,
+    })
 }
 
 fn usable_ipv4(address: Ipv4Addr) -> bool {

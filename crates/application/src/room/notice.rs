@@ -1,5 +1,8 @@
 //! Room notices carry causes and operation context to the presentation boundary.
 
+use super::admission::AdmissionFailure;
+use crate::network_settings::binding::ProfileBindingFailure;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Notice {
     Clear,
@@ -28,19 +31,7 @@ pub enum Notice {
     NoOtherMembers,
     EveryoneInCall,
     HistoryWritePending,
-    /// Explicit detail from older admission and profile validation APIs.
-    Reported(String),
-}
-
-impl Notice {
-    pub fn reported(&self) -> Option<&str> {
-        match self {
-            Self::Reported(detail) | Self::Connection(_, ConnectionCause::Reported(detail)) => {
-                Some(detail)
-            }
-            _ => None,
-        }
-    }
+    Admission(AdmissionFailure),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +54,8 @@ pub enum Operation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionCause {
     Transport(ConnectionFailure),
-    Reported(String),
+    Admission(AdmissionFailure),
+    Binding(ProfileBindingFailure),
 }
 
 /// Classified transport failures exclude endpoint addresses and remote reason strings.

@@ -1,7 +1,9 @@
+use super::protocol::decode_signature;
 use super::{Invite, timestamp};
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use iroh::{EndpointAddr, SecretKey, Signature};
+use campfire_application::room::admission::AdmissionFailure;
+use iroh::{EndpointAddr, SecretKey};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,15 +44,6 @@ impl InvitationValidity {
         self.automatic_admission
     }
 }
-
-#[derive(Debug)]
-pub(super) struct ExpiredInvitation;
-impl std::fmt::Display for ExpiredInvitation {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Срок приглашения истёк. Попросите создателя выдать новое приглашение")
-    }
-}
-impl std::error::Error for ExpiredInvitation {}
 
 impl Invite {
     pub(crate) fn include_participants<'a>(
@@ -118,7 +111,7 @@ impl Invite {
         &mut self,
         identity: &SecretKey,
         lifetime: InvitationLifetime,
-    ) -> Result<()> {
+    ) -> Result<(), AdmissionFailure> {
         self.renew_at(identity, lifetime, timestamp())
     }
 
@@ -126,7 +119,7 @@ impl Invite {
         &mut self,
         identity: &SecretKey,
         lifetime: InvitationLifetime,
-    ) -> Result<()> {
+    ) -> Result<(), AdmissionFailure> {
         if self.private_call_members.is_none() {
             self.validity.automatic_admission = true;
         }
@@ -138,40 +131,33 @@ impl Invite {
         identity: &SecretKey,
         lifetime: InvitationLifetime,
         issued_at: u64,
-    ) -> Result<()> {
-        ensure!(
-            identity.public() == self.host.id,
-            "Новое приглашение может выдать только создатель комнаты"
-        );
+    ) -> Result<(), AdmissionFailure> {
+        if identity.public() != self.host.id {
+            return Err(AdmissionFailure::InvitationCreatorOnly);
+        }
         self.validity.issued_at = issued_at;
         self.validity.expires_at = issued_at
             .checked_add(lifetime.seconds())
-            .ok_or_else(|| anyhow::anyhow!("Неверное время приглашения"))?;
+            .ok_or(AdmissionFailure::InvitationInvalid)?;
         self.validity.signature =
             URL_SAFE_NO_PAD.encode(identity.sign(&self.invitation_bytes()).to_bytes());
         self.validate()
     }
 
-    pub(super) fn validate_signature(&self) -> Result<()> {
-        ensure!(
-            self.validity.expires_at > self.validity.issued_at
-                && self.validity.expires_at - self.validity.issued_at
-                    <= InvitationLifetime::SevenDays.seconds()
-                && self.validity.signature.len() == 86,
-            "Неверный срок приглашения"
-        );
-        let bytes = URL_SAFE_NO_PAD
-            .decode(&self.validity.signature)
-            .map_err(|_| {
-                anyhow::anyhow!("Подпись приглашения повреждена. Попросите новое приглашение")
-            })?;
-        let signature = Signature::try_from(bytes.as_slice())?;
+    pub(super) fn validate_signature(&self) -> Result<(), AdmissionFailure> {
+        if self.validity.expires_at <= self.validity.issued_at
+            || self.validity.expires_at - self.validity.issued_at
+                > InvitationLifetime::SevenDays.seconds()
+            || self.validity.signature.len() != 86
+        {
+            return Err(AdmissionFailure::InvitationInvalid);
+        }
+        let signature = decode_signature(&self.validity.signature)
+            .map_err(|_| AdmissionFailure::InvitationSignatureInvalid)?;
         self.host
             .id
             .verify(&self.invitation_bytes(), &signature)
-            .map_err(|_| {
-                anyhow::anyhow!("Подпись приглашения не совпала. Попросите новое приглашение")
-            })?;
+            .map_err(|_| AdmissionFailure::InvitationSignatureInvalid)?;
         Ok(())
     }
 
@@ -184,10 +170,10 @@ impl Invite {
         self.validate()?;
         ensure!(
             self.validity.issued_at <= now.saturating_add(300),
-            "Проверьте часы компьютера: приглашение выдано в будущем"
+            AdmissionFailure::InvitationFromFuture
         );
         if self.validity.expires_at <= now {
-            return Err(ExpiredInvitation.into());
+            return Err(AdmissionFailure::InvitationExpired.into());
         }
         Ok(())
     }
@@ -207,23 +193,21 @@ pub(crate) mod tests {
             "campfire:{}",
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&missing_deadline).unwrap())
         );
-        assert!(
-            Invite::parse(&obsolete)
-                .err()
-                .expect("An invitation without a deadline must be rejected")
-                .to_string()
-                .contains("устарело")
+        assert_eq!(
+            Invite::parse(&obsolete).err(),
+            Some(AdmissionFailure::InvitationInvalid)
         );
         let issued = 1_800_000_000;
         invite
             .renew_at(&host, InvitationLifetime::OneHour, issued)
             .unwrap();
         invite.ensure_unexpired_at(issued + 3599).unwrap();
-        assert!(
+        assert_eq!(
             invite
                 .ensure_unexpired_at(issued + 3600)
                 .unwrap_err()
-                .is::<ExpiredInvitation>()
+                .downcast_ref(),
+            Some(&AdmissionFailure::InvitationExpired)
         );
         let mut edited = invite.clone();
         edited.validity.expires_at += 1;

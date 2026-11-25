@@ -14,7 +14,7 @@ use campfire_application::{
     },
     room::{
         RoomError, RoomEvent, RoomInfo, RoomRequest, RoomWorkspace, TextChannel, VoiceRequest,
-        VoiceState,
+        VoiceState, notice::Notice,
     },
     screen_share::Workspace as ScreenShareWorkspace,
     session::{EventSignal, QueueUnavailable},
@@ -47,6 +47,8 @@ mod reactions;
 mod room_drafts;
 mod room_entry;
 mod room_files;
+mod room_status;
+
 mod screen_share;
 mod settings;
 mod stream_window;
@@ -59,6 +61,8 @@ pub use participant_voice::ParticipantVoiceCopy;
 pub use reactions::ReactionCopy;
 pub use room_entry::RoomEntryCopy;
 pub use room_files::RoomFilesCopy;
+pub use room_status::RoomStatusCopy;
+use room_status::Status;
 pub use screen_share::ScreenShareCopy;
 pub use settings::{
     AvatarCopy, BackupCopy, InterfaceCopy, NetworkCopy, NotificationCopy, RetentionCopy,
@@ -109,8 +113,7 @@ pub struct MainWindowCopy {
     pub files: RoomFilesCopy,
     pub contacts: ContactsCopy,
     pub history_search: HistorySearchCopy,
-    pub room_error: fn(&RoomError) -> String,
-    pub room_notice: fn(campfire_application::room::notice::Notice) -> Option<String>,
+    pub room_status: RoomStatusCopy,
 }
 
 pub struct MainWindowSetup {
@@ -187,7 +190,7 @@ pub fn run_main_window<
                 contacts: contacts::Panel::default(),
                 history_search: history_search::Panel::new(setup.history_search),
                 room_entry: room_entry::Dialog::default(),
-                status: setup.notice,
+                status: setup.notice.map(Status::Text),
                 transition: None,
                 sending: false,
                 voice: VoiceState::default(),
@@ -248,7 +251,7 @@ struct MainWindow<Workspace, Exporter> {
     contacts: contacts::Panel,
     history_search: history_search::Panel,
     room_entry: room_entry::Dialog,
-    status: Option<String>,
+    status: Option<Status>,
     transition: Option<RoomTransition>,
     sending: bool,
     voice: VoiceState,
@@ -360,14 +363,14 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         match result {
             Ok(()) => {
                 self.transition = Some(RoomTransition::Opening);
-                self.status = Some(self.copy.opening.into());
+                self.status = Status::notice(Notice::Connecting, self.copy.room_status);
             }
             Err(error) => self.show_open_error(error),
         }
     }
 
     fn show_open_error(&mut self, error: RoomError) {
-        let message = (self.copy.room_error)(&error);
+        let message = Status::error(error, self.copy.room_status);
         if self.room_entry.is_open() {
             self.status = None;
             self.room_entry.show_error(message);
@@ -562,7 +565,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     Instant::now(),
                 );
             }
-            RoomEvent::Status(status) => self.status = (self.copy.room_notice)(status),
+            RoomEvent::Status(status) => {
+                self.status = Status::notice(status, self.copy.room_status)
+            }
             RoomEvent::OpenFailed(error) => {
                 self.transition = None;
                 self.show_open_error(error);
@@ -577,7 +582,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 if self.transition == Some(RoomTransition::Opening) {
                     self.show_open_error(error);
                 } else {
-                    self.status = Some((self.copy.room_error)(&error));
+                    self.status = Some(Status::error(error, self.copy.room_status));
                 }
                 self.transition = None;
             }
@@ -612,7 +617,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             RoomEvent::VoiceFailed { error, state } => {
                 self.voice_pending = false;
                 self.voice = state;
-                self.status = Some((self.copy.room_error)(&error));
+                self.status = Some(Status::error(error, self.copy.room_status));
             }
             RoomEvent::ChatAction(result) => self.chat_actions.complete(result),
             RoomEvent::SharedPins(pins) => self.chat_actions.shared_pins_changed(pins),
@@ -636,7 +641,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             }
             RoomEvent::SendFailed(error) => {
                 self.sending = false;
-                self.status = Some((self.copy.room_error)(&error));
+                self.status = Some(Status::error(error, self.copy.room_status));
             }
         }
         None
@@ -940,7 +945,7 @@ fn update<
         Message::CallVoice(request) if state.voice.channel.is_some() && !state.voice_pending => {
             match state.workspace.voice(request) {
                 Ok(()) => state.voice_pending = true,
-                Err(error) => state.status = Some((state.copy.room_error)(&error)),
+                Err(error) => state.status = Some(Status::error(error, state.copy.room_status)),
             }
         }
         Message::ShowCall => {
@@ -1076,7 +1081,7 @@ fn update<
         {
             match state.workspace.voice(request) {
                 Ok(()) => state.voice_pending = true,
-                Err(error) => state.status = Some((state.copy.room_error)(&error)),
+                Err(error) => state.status = Some(Status::error(error, state.copy.room_status)),
             }
         }
         Message::Channel(channel) if state.room_input_available() && !state.sending => {
@@ -1106,7 +1111,7 @@ fn update<
                 state.chat_actions.reply_target(),
             ) {
                 Ok(()) => state.sending = true,
-                Err(error) => state.status = Some((state.copy.room_error)(&error)),
+                Err(error) => state.status = Some(Status::error(error, state.copy.room_status)),
             }
         }
         Message::CopyInvitation if state.room_input_available() => {
@@ -1161,6 +1166,11 @@ fn update<
             let profile_focus = match state.settings.poll_profile(&mut state.workspace) {
                 Some(Ok(language)) => {
                     state.copy = (state.copy_for_language)(language);
+                    state.status = state
+                        .status
+                        .take()
+                        .and_then(|status| status.translate(state.copy.room_status));
+                    state.room_entry.set_copy(state.copy.room_status);
                     state.screen_share.set_copy(state.copy.screen_share);
                     state.settings.set_copy(state.copy.settings);
                     Task::none()
@@ -1335,7 +1345,7 @@ fn view<Workspace: RoomWorkspace, Exporter>(
         Some(panel.map(Message::Settings))
     } else if state.room_entry.is_open() {
         let opening = (state.transition == Some(RoomTransition::Opening))
-            .then_some(state.status.as_deref().unwrap_or(copy.opening));
+            .then_some(state.status.as_ref().map_or(copy.opening, Status::text));
         Some(
             state
                 .room_entry
@@ -1371,7 +1381,7 @@ fn empty_workspace<'a, Workspace, Exporter>(
 ) -> Element<'a, Message> {
     let mut body = column![].width(Length::Fill).height(Length::Fill);
     if let Some(status) = &state.status {
-        body = body.push(chat::notice(status, state.copy.dismiss_notice));
+        body = body.push(chat::notice(status.text(), state.copy.dismiss_notice));
     }
     container(body.push(container(content).center(Length::Fill).padding(20)))
         .width(Length::Fill)

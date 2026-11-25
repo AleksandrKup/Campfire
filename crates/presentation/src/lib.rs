@@ -16,9 +16,9 @@ mod main_window;
 pub use main_window::{
     AvatarCopy, BackupCopy, CallCopy, ChatActionsCopy, ContactsCopy, HistorySearchCopy,
     InterfaceCopy, MainWindowCopy, MainWindowSetup, NetworkCopy, NotificationCopy,
-    ParticipantVoiceCopy, ReactionCopy, RetentionCopy, RoomEntryCopy, RoomFilesCopy, SavedRoom,
-    ScreenShareCopy, SettingsCopy, SettingsSetup, StatusCopy, StorageCopy, VoiceSettingsCopy,
-    run_main_window,
+    ParticipantVoiceCopy, ReactionCopy, RetentionCopy, RoomEntryCopy, RoomFilesCopy,
+    RoomStatusCopy, SavedRoom, ScreenShareCopy, SettingsCopy, SettingsSetup, StatusCopy,
+    StorageCopy, VoiceSettingsCopy, run_main_window,
 };
 
 mod room_voice;

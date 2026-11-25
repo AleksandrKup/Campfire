@@ -1,0 +1,89 @@
+use super::{DesktopRoomWorkspace, Settings};
+use campfire_application::{
+    network_settings::{
+        self, LocalEndpoint, Workspace,
+        binding::{BindingReason, ProfileBindingFailure, ServiceKind},
+    },
+    room::{
+        RoomError, RoomEvent, RoomRequest, RoomWorkspace, admission::AdmissionFailure,
+        notice::ConnectionCause,
+    },
+};
+use campfire_infrastructure::{
+    attachments::LocalAttachments, history::rooms::JsonRetentionSettings,
+    profile_keys::PortableIdentityStore, storage::DataPaths,
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+#[test]
+fn room_entry_receives_the_invitation_error_and_the_final_shared_socket_failure()
+-> anyhow::Result<()> {
+    let fixture = crate::storage::test_fixture_root().join(crate::identifiers::random_id());
+    let paths = DataPaths::in_directory(&fixture)?;
+    let port_file = paths.settings.join("room-ports.json");
+    std::fs::write(&port_file, b"broken")?;
+    let history = crate::history::start(paths.chats.clone());
+    let attachments = LocalAttachments::new(paths.files.clone());
+    let retention = Box::new(JsonRetentionSettings(paths.settings.clone()));
+    let mut workspace = DesktopRoomWorkspace::new(
+        paths,
+        Settings::default(),
+        history,
+        attachments,
+        retention,
+        None,
+        Arc::new(PortableIdentityStore),
+    )?;
+    let failure = ProfileBindingFailure {
+        service: ServiceKind::Room,
+        reason: BindingReason::SavedPortsUnreadable,
+    };
+    for (request, expected) in [
+        (
+            RoomRequest::Join("not an invitation".into()),
+            RoomEvent::OpenFailed(RoomError::InvalidInvitation(
+                AdmissionFailure::InvitationPrefix,
+            )),
+        ),
+        (
+            RoomRequest::Create("Fixture".into()),
+            RoomEvent::Closed(RoomError::ConnectionFailed(ConnectionCause::Binding(
+                failure.clone(),
+            ))),
+        ),
+    ] {
+        workspace.open(request)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let event = workspace
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+            if matches!(
+                event,
+                RoomEvent::Closed(_) | RoomEvent::OpenFailed(_) | RoomEvent::Opened { .. }
+            ) {
+                assert_eq!(event, expected);
+                break;
+            }
+        }
+    }
+    workspace.request_network_settings(network_settings::Request::Refresh)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let event = workspace
+            .events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+        if let RoomEvent::NetworkSettings(network_settings::Event::Refreshed { route, .. }) = event
+        {
+            assert_eq!(route.local, LocalEndpoint::Failed(failure));
+            break;
+        }
+    }
+    assert_eq!(std::fs::read(port_file)?, b"broken");
+    drop(workspace);
+    std::fs::remove_dir_all(fixture)?;
+    Ok(())
+}

@@ -1,4 +1,10 @@
-use campfire_application::room::notice::{ConnectionCause, ConnectionFailure};
+use campfire_application::{
+    network_settings::binding::ProfileBindingFailure,
+    room::{
+        admission::AdmissionFailure,
+        notice::{ConnectionCause, ConnectionFailure},
+    },
+};
 use iroh::endpoint::{ConnectError, ConnectWithOptsError, ConnectingError, ConnectionError};
 
 // TLS alert no_application_protocol, carried in the QUIC crypto-error range.
@@ -121,14 +127,13 @@ fn classify(error: &anyhow::Error) -> Option<ConnectionFailure> {
 }
 
 pub(crate) fn cause(error: &anyhow::Error) -> ConnectionCause {
-    if let Some(error) = error.downcast_ref::<super::binding::ProfileBindingError>() {
-        // The adapter provides a fixed explanation without the underlying bind error.
-        return ConnectionCause::Reported(error.to_string());
+    if let Some(failure) = error.downcast_ref::<ProfileBindingFailure>() {
+        return ConnectionCause::Binding(failure.clone());
     }
-    classify(error).map_or_else(
-        || ConnectionCause::Reported(error.to_string()),
-        ConnectionCause::Transport,
-    )
+    if let Some(failure) = error.downcast_ref::<AdmissionFailure>() {
+        return ConnectionCause::Admission(*failure);
+    }
+    ConnectionCause::Transport(classify(error).unwrap_or(ConnectionFailure::OperationFailed))
 }
 
 #[cfg(feature = "test-support")]
@@ -279,10 +284,16 @@ pub(crate) mod tests {
         let malformed =
             anyhow::Error::new(serde_json::from_str::<serde_json::Value>("bad").unwrap_err());
         assert_eq!(classify(&malformed), Some(ConnectionFailure::Protocol));
-        let denied = anyhow::anyhow!("Вход не подтверждён создателем комнаты");
+        let denied = malformed.context(AdmissionFailure::InvitationExpired);
         assert_eq!(
             cause(&denied),
-            ConnectionCause::Reported("Вход не подтверждён создателем комнаты".into())
+            ConnectionCause::Admission(AdmissionFailure::InvitationExpired)
+        );
+        assert_eq!(
+            cause(&anyhow::anyhow!(
+                "private path and remote address 192.0.2.1"
+            )),
+            ConnectionCause::Transport(ConnectionFailure::OperationFailed)
         );
         for (alert, expected) in [
             (120, ConnectionFailure::IncompatibleVersion),

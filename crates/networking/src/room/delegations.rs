@@ -1,7 +1,9 @@
+use super::protocol::decode_signature;
 use super::{Invite, normalized_display_name, timestamp};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use iroh::{PublicKey, SecretKey, Signature};
+use campfire_application::room::admission::AdmissionFailure;
+use iroh::{PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -56,14 +58,13 @@ impl AdmissionDelegation {
                 && self.expires_at - self.issued_at <= MAX_DELEGATION_LIFETIME
                 && normalized_display_name(&self.name).as_deref() == Some(self.name.as_str())
                 && self.signature.len() == 86,
-            "Некорректные полномочия допуска"
+            AdmissionFailure::InvalidPolicy
         );
+        let signature =
+            decode_signature(&self.signature).context(AdmissionFailure::InvalidPolicy)?;
         authority
-            .verify(
-                &self.signed_bytes(),
-                &Signature::try_from(URL_SAFE_NO_PAD.decode(&self.signature)?.as_slice())?,
-            )
-            .context("Подпись полномочий допуска не совпала")?;
+            .verify(&self.signed_bytes(), &signature)
+            .context(AdmissionFailure::InvalidPolicy)?;
         Ok(())
     }
     pub(super) fn active_at(&self, now: u64) -> bool {
@@ -97,26 +98,25 @@ impl Delegations {
         let mut decisions = BTreeMap::new();
         match std::fs::read(&path) {
             Ok(bytes) => {
-                let stored: StoredDelegations = serde_json::from_slice(&bytes)
-                    .context("Повреждены сохранённые полномочия допуска")?;
-                ensure!(
-                    stored.version == 1,
-                    "Полномочия созданы более новой версией Campfire"
-                );
+                let stored: StoredDelegations =
+                    serde_json::from_slice(&bytes).context(AdmissionFailure::LocalPolicyInvalid)?;
+                super::admission::check_policy_version(stored.version, 1)?;
                 ensure!(
                     invitation.private_call_members.is_none() || stored.decisions.is_empty(),
-                    "В частном звонке нельзя делегировать допуск"
+                    AdmissionFailure::PrivateCallDelegation
                 );
                 for decision in stored.decisions {
-                    decision.verify(invitation.host.id, &room)?;
+                    decision
+                        .verify(invitation.host.id, &room)
+                        .context(AdmissionFailure::LocalPolicyInvalid)?;
                     ensure!(
                         decisions.insert(decision.member, decision).is_none(),
-                        "Повтор полномочий участника"
+                        AdmissionFailure::LocalPolicyInvalid
                     );
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context("Не удалось прочитать полномочия допуска"),
+            Err(error) => return Err(error).context(AdmissionFailure::LocalPolicyUnreadable),
         }
         Ok(Self {
             authority: invitation.host.id,
@@ -157,18 +157,15 @@ impl Delegations {
     }
     pub(super) fn ensure_not_revoked(&self, certificate: &AdmissionDelegation) -> Result<()> {
         certificate.verify(self.authority, &self.room)?;
-        ensure!(
-            !self.private_call,
-            "В частном звонке нельзя делегировать допуск"
-        );
+        ensure!(!self.private_call, AdmissionFailure::PrivateCallDelegation);
         let current = self
             .decision(certificate.member)
-            .context("Полномочия допуска ещё не получены")?;
+            .context(AdmissionFailure::AuthorityUnavailable)?;
         ensure!(
             current.may_admit
                 && current.generation >= certificate.generation
                 && current.permission_epoch == certificate.permission_epoch,
-            "Полномочия допуска отозваны или заменены"
+            AdmissionFailure::AuthorityRevoked
         );
         Ok(())
     }
@@ -176,7 +173,7 @@ impl Delegations {
         self.ensure_not_revoked(certificate)?;
         ensure!(
             certificate.active_at(timestamp()) && self.active(certificate.member).is_some(),
-            "Полномочия допуска истекли"
+            AdmissionFailure::AuthorityExpired
         );
         Ok(())
     }
@@ -186,12 +183,9 @@ impl Delegations {
     ) -> Result<Vec<AdmissionDelegation>> {
         ensure!(
             !self.private_call || incoming.is_empty(),
-            "В частном звонке нельзя делегировать допуск"
+            AdmissionFailure::PrivateCallDelegation
         );
-        ensure!(
-            incoming.len() <= 64,
-            "Слишком много решений полномочий в пакете"
-        );
+        ensure!(incoming.len() <= 64, AdmissionFailure::InvalidPolicy);
         for decision in &incoming {
             decision.verify(self.authority, &self.room)?;
         }
@@ -207,10 +201,7 @@ impl Delegations {
                     continue;
                 }
                 if decision.generation == current.generation {
-                    ensure!(
-                        *current == decision,
-                        "Конфликт поколений полномочий допуска"
-                    );
+                    ensure!(*current == decision, AdmissionFailure::InvalidPolicy);
                     continue;
                 }
             }
@@ -219,7 +210,7 @@ impl Delegations {
                     decision.permission_epoch >= current.permission_epoch
                         && (decision.may_admit == current.may_admit
                             || decision.permission_epoch > current.permission_epoch),
-                    "Нарушена последовательность отзыва полномочий допуска"
+                    AdmissionFailure::InvalidPolicy
                 );
             }
             updated.insert(decision.member, decision.clone());
@@ -243,7 +234,7 @@ impl Delegations {
     ) -> Result<AdmissionDelegation> {
         ensure!(
             identity.public() == self.authority && !self.private_call && member != self.authority,
-            "Полномочия допуска изменяет создатель общей комнаты"
+            AdmissionFailure::DelegationCreatorOnly
         );
         let mut decisions = self
             .decisions
@@ -259,14 +250,14 @@ impl Delegations {
             .get(&member)
             .map_or(0, |decision| decision.generation)
             .checked_add(1)
-            .context("Исчерпаны поколения полномочий допуска")?;
+            .context(AdmissionFailure::InvalidPolicy)?;
         // Renewal preserves existing permits; a revoke/restore starts a new permission epoch.
         let permission_epoch = match decisions.get(&member) {
             Some(current) if current.may_admit == may_admit => current.permission_epoch,
             Some(current) => current
                 .permission_epoch
                 .checked_add(1)
-                .context("Исчерпаны эпохи полномочий допуска")?,
+                .context(AdmissionFailure::InvalidPolicy)?,
             None => 1,
         };
         let issued_at = timestamp();
@@ -313,7 +304,7 @@ pub(super) fn close_revoked(
     reason.extend(serde_json::to_vec(decision)?);
     ensure!(
         reason.len() <= MAX_CLOSE_BYTES,
-        "Подтверждение полномочий слишком большое"
+        AdmissionFailure::InvalidPolicy
     );
     connection.close(CLOSE_CODE.into(), &reason);
     Ok(())
@@ -355,6 +346,9 @@ pub(super) fn write_delegation_file(
         version: 1,
         decisions,
     })?;
-    std::fs::create_dir_all(path.parent().context("Не найдена папка полномочий")?)?;
+    std::fs::create_dir_all(
+        path.parent()
+            .context("missing delegation policy parent directory")?,
+    )?;
     crate::storage::write_atomically(path, &bytes)
 }

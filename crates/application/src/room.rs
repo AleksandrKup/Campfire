@@ -12,6 +12,7 @@ pub use campfire_domain::chat::channels::TextChannel;
 pub use campfire_domain::voice_channels::VoiceChannel;
 use std::{error::Error, fmt, sync::Arc};
 
+pub mod admission;
 pub mod layout;
 pub mod notice;
 
@@ -101,7 +102,7 @@ impl Default for VoiceState {
 pub enum RoomError {
     Queue(QueueUnavailable),
     InvalidTitle,
-    InvalidInvitation(String),
+    InvalidInvitation(admission::AdmissionFailure),
     PrivateInvitation,
     MissingSavedRoom,
     NotConnected,
@@ -109,6 +110,7 @@ pub enum RoomError {
     MessageTooLong,
     ReplyUnavailable,
     AccessRevoked,
+    ConnectionFailed(notice::ConnectionCause),
     Disconnected,
     Voice(VoiceError),
 }

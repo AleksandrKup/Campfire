@@ -88,7 +88,10 @@ pub(crate) fn revoking_an_organizer_invalidates_delegated_permits_without_markin
         .set(&creator, organizer.public(), "Organizer", true)
         .unwrap();
     let error = verifier.verify_permit(&current, member).unwrap_err();
-    assert!(!error.is::<super::super::access::RevokedAccess>());
+    assert_eq!(
+        error.downcast_ref(),
+        Some(&AdmissionFailure::AuthorityRevoked)
+    );
     assert!(!verifier.access.is_revoked(member));
     std::fs::remove_dir_all(directory).unwrap();
 }

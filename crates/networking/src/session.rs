@@ -36,18 +36,20 @@ impl<Command> CommandSink<Command> for Queue<'_, Command> {
 pub struct ContactsConnection(contacts::Service);
 
 impl ContactsConnection {
-    pub fn network_route(
-        &self,
-        configured_adapter: Option<&str>,
-    ) -> campfire_application::network_settings::Route {
-        use campfire_application::network_settings::{Mapping, Route};
+    pub fn network_route(&self) -> campfire_application::network_settings::Route {
+        use campfire_application::network_settings::{ActiveAdapter, Mapping, Route};
         use room::PortMappingStatus;
         let (local, mapping) = self
             .0
             .shared_endpoint
             .as_ref()
-            .map_or((None, None), |endpoint| endpoint.network_status());
-        let active = super::vpn_bypass::active();
+            .map(|endpoint| endpoint.network_status())
+            .unwrap_or_default();
+        let adapter = match super::vpn_bypass::active() {
+            Ok(None) => ActiveAdapter::Disabled,
+            Ok(Some(adapter)) => ActiveAdapter::Bound(adapter.name.clone()),
+            Err(error) => ActiveAdapter::Failed(error.clone()),
+        };
         let mapping = mapping.map(|status| match status {
             PortMappingStatus::Pending => Mapping::Waiting,
             PortMappingStatus::Active { external, .. } => Mapping::Active(external),
@@ -56,12 +58,7 @@ impl ContactsConnection {
         Route {
             local,
             mapping,
-            active_adapter: active
-                .as_ref()
-                .is_ok_and(Option::is_some)
-                .then(|| configured_adapter.map(str::to_owned))
-                .flatten(),
-            adapter_unavailable: active.is_err(),
+            adapter,
         }
     }
 
