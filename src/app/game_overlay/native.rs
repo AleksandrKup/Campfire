@@ -12,8 +12,9 @@ use windows::{
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
                 EnumThreadWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowTextW, HTCAPTION,
-                MA_NOACTIVATE, SWP_NOACTIVATE, SetWindowLongPtrW, WINDOWPOS, WM_MOUSEACTIVATE,
-                WM_NCDESTROY, WM_NCHITTEST, WM_WINDOWPOSCHANGING, WS_EX_NOACTIVATE,
+                HTTRANSPARENT, MA_NOACTIVATE, SWP_NOACTIVATE, SetWindowLongPtrW, WINDOWPOS,
+                WM_MOUSEACTIVATE, WM_NCDESTROY, WM_NCHITTEST, WM_WINDOWPOSCHANGING,
+                WS_EX_NOACTIVATE,
             },
         },
     },
@@ -49,7 +50,6 @@ pub(super) fn work_area(bounds: egui::Rect) -> egui::Rect {
 
 struct State {
     destroyed: Cell<bool>,
-    non_activating: Cell<bool>,
     drag_region: Cell<Option<egui::Rect>>,
     #[cfg(test)]
     hit_tests: Cell<usize>,
@@ -109,7 +109,6 @@ fn configure(update: impl FnOnce(&Hook)) {
                 window,
                 state: Box::new(State {
                     destroyed: Cell::new(false),
-                    non_activating: Cell::new(true),
                     drag_region: Cell::new(None),
                     #[cfg(test)]
                     hit_tests: Cell::new(0),
@@ -131,15 +130,11 @@ fn configure(update: impl FnOnce(&Hook)) {
     });
 }
 
-pub(super) fn set_non_activating(enabled: bool) {
+pub(super) fn keep_non_activating() {
     configure(|hook| {
-        hook.state.non_activating.set(enabled);
-        if enabled {
-            hook.state.drag_region.set(None);
-        }
         let style = unsafe { GetWindowLongPtrW(hook.window, GWL_EXSTYLE) };
         let mask = WS_EX_NOACTIVATE.0 as isize;
-        let updated = if enabled { style | mask } else { style & !mask };
+        let updated = style | mask;
         if updated != style {
             unsafe {
                 SetWindowLongPtrW(hook.window, GWL_EXSTYLE, updated);
@@ -150,9 +145,9 @@ pub(super) fn set_non_activating(enabled: bool) {
 
 /// Native caption hit-testing starts movement before a queued UI frame, including
 /// a fast press/move/release that has already finished by the next egui update.
-pub(super) fn set_drag_region(region: Option<egui::Rect>, pixels_per_point: f32) {
+pub(super) fn set_drag_region(region: egui::Rect, pixels_per_point: f32) {
     configure(|hook| {
-        hook.state.drag_region.set(region.map(|region| {
+        hook.state.drag_region.set(Some({
             egui::Rect::from_min_max(
                 egui::pos2(
                     region.min.x * pixels_per_point,
@@ -186,20 +181,17 @@ unsafe extern "system" fn procedure(
     if message == WM_NCHITTEST {
         state.hit_tests.set(state.hit_tests.get() + 1);
     }
-    if state.non_activating.get() {
-        if message == WM_MOUSEACTIVATE {
-            return LRESULT(MA_NOACTIVATE as isize);
+    if message == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
+    if message == WM_WINDOWPOSCHANGING && argument.0 != 0 {
+        // Winit may rewrite extended styles during visibility changes.
+        // Protect focus for those native position/show operations as well.
+        unsafe {
+            (*(argument.0 as *mut WINDOWPOS)).flags |= SWP_NOACTIVATE;
         }
-        if message == WM_WINDOWPOSCHANGING && argument.0 != 0 {
-            // Winit may rewrite extended styles during visibility changes.
-            // Protect focus for those native position/show operations as well.
-            unsafe {
-                (*(argument.0 as *mut WINDOWPOS)).flags |= SWP_NOACTIVATE;
-            }
-        }
-    } else if message == WM_NCHITTEST
-        && let Some(region) = state.drag_region.get()
-    {
+    }
+    if message == WM_NCHITTEST {
         // Use this message's point, not the live cursor which may already have
         // moved by the time a fast queued drag is dispatched. Sign extension
         // preserves negative coordinates on monitors left/above the primary.
@@ -208,12 +200,16 @@ unsafe extern "system" fn procedure(
             y: ((argument.0 >> 16) as u16 as i16) as i32,
         };
         if unsafe { ScreenToClient(window, &mut point) }.as_bool()
-            && region.contains(egui::pos2(point.x as f32, point.y as f32))
+            && state
+                .drag_region
+                .get()
+                .is_some_and(|region| region.contains(egui::pos2(point.x as f32, point.y as f32)))
         {
             #[cfg(test)]
             state.caption_hits.set(state.caption_hits.get() + 1);
             return LRESULT(HTCAPTION as isize);
         }
+        return LRESULT(HTTRANSPARENT as isize);
     }
     unsafe { DefSubclassProc(window, message, word, argument) }
 }
@@ -250,8 +246,7 @@ pub(super) fn diagnostic_state() -> String {
             || "not installed".into(),
             |hook| {
                 format!(
-                    "no_activate={}, header={:?}, hit_tests={}, caption_hits={}",
-                    hook.state.non_activating.get(),
+                    "header={:?}, hit_tests={}, caption_hits={}",
                     hook.state.drag_region.get(),
                     hook.state.hit_tests.get(),
                     hook.state.caption_hits.get()

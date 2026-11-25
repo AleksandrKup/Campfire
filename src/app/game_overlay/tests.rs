@@ -16,7 +16,6 @@ use windows::Win32::{
 use winit::platform::windows::EventLoopBuilderExtWindows;
 
 enum Stage {
-    EnterEditing,
     CheckDrag,
     Move,
     WaitingHidden,
@@ -24,12 +23,12 @@ enum Stage {
     StabilizeHidden(usize, Instant),
     ShowPending(HWND),
     CheckFocus(Instant, HWND),
+    VerifyLive,
     LeaveCall,
 }
 impl Stage {
     fn label(&self) -> &'static str {
         match self {
-            Self::EnterEditing => "open positioning controls",
             Self::CheckDrag => "native drag target",
             Self::Move => "position",
             Self::WaitingHidden => "hide main",
@@ -37,6 +36,7 @@ impl Stage {
             Self::StabilizeHidden(_, _) => "settle hidden windows",
             Self::ShowPending(_) => "show from logic",
             Self::CheckFocus(_, _) => "focus and live snapshot",
+            Self::VerifyLive => "voice indicators with root hidden",
             Self::LeaveCall => "leave voice",
         }
     }
@@ -83,9 +83,8 @@ impl Fixture {
         let found = native::window();
         if self.last_reported_stage != self.stage.label() {
             println!(
-                "Overlay checkpoint {}: editing={}, position={:?}, native_found={}, {}",
+                "Overlay checkpoint {}: position={:?}, native_found={}, {}",
                 self.stage.label(),
-                self.app.game_overlay.editing,
                 self.app.settings.game_overlay.position,
                 found.is_some(),
                 native::diagnostic_state()
@@ -98,7 +97,7 @@ impl Fixture {
         let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
         let visible = unsafe { IsWindowVisible(window) }.as_bool();
         match self.stage {
-            Stage::EnterEditing if visible => {
+            Stage::CheckDrag if visible && style & WS_EX_NOACTIVATE.0 != 0 => {
                 let Some(snapshot) = self.app.game_overlay.presented.lock().unwrap().clone() else {
                     return Ok(false);
                 };
@@ -112,27 +111,16 @@ impl Fixture {
                         }),
                     "Overlay indicators must match the voice roster even when local audio is newer"
                 );
-                self.app.edit_game_overlay(context);
-                self.stage = Stage::CheckDrag;
-            }
-            Stage::CheckDrag if style & (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) == 0 => {
                 if let Some(is_caption) = native::test_drag_caption(window) {
                     ensure!(
                         is_caption,
-                        "The right side of the editing header is not draggable"
+                        "The right side of the overlay header is not draggable"
                     );
-                    self.app
-                        .game_overlay
-                        .commands
-                        .lock()
-                        .unwrap()
-                        .finish_editing = true;
                     self.stage = Stage::Move;
                 }
             }
             Stage::Move
-                if !self.app.game_overlay.editing
-                    && visible
+                if visible
                     && self.saved_position_is_applied(context)
                     && (!self.interactive
                         || self
@@ -143,7 +131,7 @@ impl Fixture {
                             .is_some_and(|position| {
                                 egui::Pos2::from(position).distance(egui::pos2(120.0, 100.0)) > 20.0
                             }))
-                    && style & WS_EX_TRANSPARENT.0 != 0
+                    && style & WS_EX_TRANSPARENT.0 == 0
                     && style & WS_EX_NOACTIVATE.0 != 0 =>
             {
                 ensure!(style & WS_EX_TOPMOST.0 != 0, "Overlay is not topmost");
@@ -226,7 +214,7 @@ impl Fixture {
                 );
                 ensure!(
                     style & WS_EX_NOACTIVATE.0 != 0
-                        && style & WS_EX_TRANSPARENT.0 != 0
+                        && style & WS_EX_TRANSPARENT.0 == 0
                         && style & WS_EX_TOPMOST.0 != 0,
                     "Overlay window flags were lost after reopening"
                 );
@@ -236,12 +224,31 @@ impl Fixture {
                         .is_some_and(|snapshot| snapshot.muted && snapshot.participants.len() == 3),
                     "Hidden-root overlay did not render the new snapshot"
                 );
-                self.app.call.in_voice = false;
-                self.stage = Stage::LeaveCall;
+                self.members[1].presence.speaking = false;
+                self.members[2].presence.speaking = true;
+                self.stage = Stage::VerifyLive;
+            }
+            Stage::VerifyLive => {
+                let rendered = self.app.game_overlay.presented.lock().unwrap().clone();
+                if rendered.is_some_and(|snapshot| {
+                    snapshot
+                        .participants
+                        .iter()
+                        .filter(|participant| participant.speaking)
+                        .map(|participant| participant.identity.as_str())
+                        .eq([self.members[2].address.id.to_string().as_str()])
+                }) {
+                    ensure!(
+                        !self.registration()?.is_visible(),
+                        "Voice refresh restored the root window"
+                    );
+                    self.app.call.in_voice = false;
+                    self.stage = Stage::LeaveCall;
+                }
             }
             Stage::LeaveCall if !visible => {
                 println!(
-                    "Overlay: viewport position/save, mouse passthrough, topmost, hidden-root hotkey hide/show, focus preservation, live snapshot and hide on leaving voice passed; no audio devices opened"
+                    "Overlay: draggable header, saved position, topmost, hidden-root hotkey and live voice updates passed; no audio devices opened"
                 );
                 return Ok(true);
             }
@@ -258,7 +265,7 @@ impl eframe::App for Fixture {
     fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
         self.app.logic(context, frame);
         self.app.room.members.clone_from(&self.members);
-        if matches!(self.stage, Stage::EnterEditing) {
+        if matches!(self.stage, Stage::CheckDrag) {
             self.app.call.last_spoke = Instant::now();
         }
         self.app.update_game_overlay(context);
@@ -284,7 +291,7 @@ impl eframe::App for Fixture {
 }
 
 #[test]
-#[ignore = "Native isolated overlay: move it and press Done; remaining checks are automatic, no microphone or screen capture"]
+#[ignore = "Native isolated overlay: drag its header; remaining checks are automatic, no microphone or screen capture"]
 fn game_overlay_ui_fixture() -> Result<()> {
     run_fixture(true)
 }
@@ -342,7 +349,6 @@ fn run_fixture(interactive: bool) -> Result<()> {
             app.friends_page = false;
             app.voice_page = false;
             app.call.in_voice = true; // Deliberately no Audio object and no microphone.
-            app.game_overlay.editing = interactive;
             let members: Vec<_> = [
                 (own_id.parse().unwrap(), "Вы", false),
                 (
@@ -398,7 +404,7 @@ fn run_fixture(interactive: bool) -> Result<()> {
                 stage: if interactive {
                     Stage::Move
                 } else {
-                    Stage::EnterEditing
+                    Stage::CheckDrag
                 },
                 members,
                 interactive,

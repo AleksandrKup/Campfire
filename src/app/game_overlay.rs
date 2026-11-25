@@ -18,7 +18,6 @@ mod tests;
 #[derive(Clone, Default, PartialEq)]
 struct WindowLayout {
     visible: bool,
-    editing: bool,
     origin: egui::Pos2,
     size: egui::Vec2,
 }
@@ -33,16 +32,15 @@ struct ViewState {
 #[derive(Default)]
 struct Commands {
     position: Option<[f32; 2]>,
-    finish_editing: bool,
     disable: bool,
 }
 
 #[derive(Default)]
 pub(super) struct GameOverlay {
-    editing: bool,
     commands: Arc<Mutex<Commands>>,
     view: Arc<Mutex<ViewState>>,
     last_layout: Option<WindowLayout>,
+    initial_origin: Option<egui::Pos2>,
     pending_origin: Option<egui::Pos2>,
     monitors: Vec<placement::Monitor>,
     monitor_refresh: Option<Instant>,
@@ -70,12 +68,11 @@ fn draw_cached_overlay(
     interface: &mut egui::Ui,
     view: &ViewState,
     avatars: &super::profile_avatar::AvatarCache,
-) -> game_overlay::DrawResult {
+) -> egui::Rect {
     game_overlay::draw(
         interface,
         &view.snapshot,
         &view.preferences,
-        view.layout.editing,
         |interface, participant| {
             avatars.show(
                 interface,
@@ -90,9 +87,7 @@ fn draw_cached_overlay(
 
 impl Campfire {
     pub(super) fn refresh_overlay_monitors(&mut self, frame: &eframe::Frame) {
-        if (self.settings.game_overlay.enabled
-            || self.game_overlay.editing
-            || self.settings.global_shortcuts.overlay.enabled)
+        if (self.settings.game_overlay.enabled || self.settings.global_shortcuts.overlay.enabled)
             && self
                 .game_overlay
                 .monitor_refresh
@@ -105,14 +100,7 @@ impl Campfire {
 
     pub(super) fn toggle_game_overlay(&mut self) {
         self.settings.game_overlay.enabled = !self.settings.game_overlay.enabled;
-        self.game_overlay.editing = false;
         self.settings_changed_at = Some(Instant::now());
-    }
-
-    pub(super) fn edit_game_overlay(&mut self, context: &egui::Context) {
-        self.game_overlay.editing = true;
-        self.update_game_overlay(context);
-        context.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Focus);
     }
 
     pub(super) fn draw_game_overlay_settings(&mut self, interface: &mut egui::Ui) {
@@ -138,15 +126,11 @@ impl Campfire {
             interface.small(tr!(
                 speakers_appear_first_other_participants_stay_in_the_call
             ));
-            if interface.button(tr!(adjust_position)).clicked() {
-                self.edit_game_overlay(interface.ctx());
-            }
             if interface
                 .button(tr!(move_overlay_back_to_the_main_window))
                 .clicked()
             {
                 self.settings.game_overlay.position = None;
-                self.game_overlay.editing = true;
                 self.game_overlay.pending_origin = Some(default_origin(interface.ctx()));
                 self.game_overlay
                     .commands
@@ -171,13 +155,8 @@ impl Campfire {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
-        if commands.finish_editing {
-            self.game_overlay.editing = false;
-            self.game_overlay.pending_origin = None;
-        }
         if commands.disable {
             self.settings.game_overlay.enabled = false;
-            self.game_overlay.editing = false;
             self.settings_changed_at = Some(Instant::now());
         }
         if let Some(position) = commands.position
@@ -188,18 +167,15 @@ impl Campfire {
             self.settings_changed_at = Some(Instant::now());
         }
         let mut preferences = self.settings.game_overlay.normalized();
-        if !preferences.enabled
-            && !self.game_overlay.editing
-            && !self.settings.global_shortcuts.overlay.enabled
-        {
+        if !preferences.enabled && !self.settings.global_shortcuts.overlay.enabled {
             if self.game_overlay.last_layout.take().is_some() {
                 context.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Visible(false));
             }
             self.game_overlay.pending_origin = None;
+            self.game_overlay.initial_origin = None;
             return;
         }
-        let visible = self.game_overlay.editing
-            || (preferences.enabled && self.call.in_voice && self.room.handle.is_some());
+        let visible = preferences.enabled && self.call.in_voice && self.room.handle.is_some();
         let mut members = if visible {
             self.room.members.clone()
         } else {
@@ -220,7 +196,6 @@ impl Campfire {
             muted: self.call.muted,
             deafened: self.call.deafened,
         };
-        let editing = self.game_overlay.editing;
         let requested_origin = self
             .game_overlay
             .pending_origin
@@ -255,10 +230,10 @@ impl Campfire {
             |monitor| monitor.available(zoom),
         );
         let participant_count = snapshot.participants.len();
-        game_overlay::limit_rows(&mut preferences, participant_count, editing, available.y);
+        game_overlay::limit_rows(&mut preferences, participant_count, available.y);
         let size = egui::vec2(
             284.0_f32.min(available.x),
-            game_overlay::window_height(&preferences, participant_count, editing).min(available.y),
+            game_overlay::window_height(&preferences, participant_count).min(available.y),
         );
         let origin = monitor.map_or(requested_origin, |monitor| {
             (monitor.clamp_origin(requested_pixels, size, zoom).to_vec2() / pixels_per_point)
@@ -275,7 +250,6 @@ impl Campfire {
         }
         let layout = WindowLayout {
             visible,
-            editing,
             origin,
             size,
         };
@@ -293,15 +267,11 @@ impl Campfire {
         *current = view;
         drop(current);
         let previous = self.game_overlay.last_layout.as_ref();
-        if previous.is_none_or(|previous| previous.editing != editing) {
-            #[cfg(windows)]
-            native::set_non_activating(!editing);
-            context.send_viewport_cmd_to(
-                viewport_id(),
-                egui::ViewportCommand::MousePassthrough(!editing),
-            );
-        }
-        if previous.is_none_or(|previous| previous.origin != origin) {
+        if previous.is_none_or(|previous| previous.origin != origin)
+            && commands
+                .position
+                .is_none_or(|position| origin.distance(egui::Pos2::from(position)) >= 1.0)
+        {
             context
                 .send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::OuterPosition(origin));
         }
@@ -311,7 +281,7 @@ impl Campfire {
         }
         if previous.is_none_or(|previous| previous.visible != layout.visible) {
             #[cfg(windows)]
-            native::set_non_activating(!editing);
+            native::keep_non_activating();
             context.send_viewport_cmd_to(
                 viewport_id(),
                 egui::ViewportCommand::Visible(layout.visible),
@@ -325,10 +295,7 @@ impl Campfire {
 
     pub(super) fn draw_game_overlay(&mut self, context: &egui::Context) {
         self.update_game_overlay(context);
-        if !self.settings.game_overlay.enabled
-            && !self.game_overlay.editing
-            && !self.settings.global_shortcuts.overlay.enabled
-        {
+        if !self.settings.game_overlay.enabled && !self.settings.global_shortcuts.overlay.enabled {
             return;
         }
         // Prepare a hidden child while the root is visible, so a native hotkey can
@@ -352,8 +319,14 @@ impl Campfire {
             .with_always_on_top()
             .with_active(false)
             .with_visible(layout.visible)
-            .with_mouse_passthrough(!layout.editing)
-            .with_position(layout.origin)
+            // Runtime position changes are handled above to avoid repositioning
+            // the native window while it is being dragged.
+            .with_position(
+                *self
+                    .game_overlay
+                    .initial_origin
+                    .get_or_insert(layout.origin),
+            )
             .with_inner_size(layout.size);
         context.show_viewport_deferred(viewport_id(), builder, move |interface, class| {
             let view = view
@@ -361,36 +334,35 @@ impl Campfire {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone();
             #[cfg(windows)]
-            native::set_non_activating(!view.layout.editing);
+            native::keep_non_activating();
             let native = class != egui::ViewportClass::EmbeddedWindow;
-            let (close, escape, position) = interface.input(|input| {
+            let (close, position) = interface.input(|input| {
                 (
                     native && input.viewport().close_requested(),
-                    view.layout.editing && input.key_pressed(egui::Key::Escape),
                     input
                         .viewport()
                         .outer_rect
                         .map(|rect| [rect.min.x, rect.min.y]),
                 )
             });
-            let result = egui::CentralPanel::default()
+            let header = egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(interface, |interface| {
                     draw_cached_overlay(interface, &view, &avatars)
                 })
                 .inner;
             #[cfg(windows)]
-            native::set_drag_region(result.drag_region, interface.ctx().pixels_per_point());
+            native::set_drag_region(header, interface.ctx().pixels_per_point());
             #[cfg(target_os = "linux")]
-            if view.layout.editing
-                && let Some(region) = result.drag_region
-            {
+            if native && view.layout.visible {
                 let drag = interface.interact(
-                    region,
+                    header,
                     interface.id().with("overlay_drag"),
                     egui::Sense::drag(),
                 );
-                if drag.drag_started() {
+                if drag.is_pointer_button_down_on()
+                    && interface.input(|input| input.pointer.primary_pressed())
+                {
                     interface
                         .ctx()
                         .send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -400,20 +372,26 @@ impl Campfire {
             {
                 *presented.lock().unwrap() = Some(view.snapshot.clone());
             }
-            if close || escape || result.finish || (view.layout.editing && position.is_some()) {
+            if close || (native && view.layout.visible && position.is_some()) {
                 let mut commands = commands
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 commands.disable |= close;
-                commands.finish_editing |= escape || result.finish;
-                if view.layout.editing {
+                if view.layout.visible {
                     commands.position = position;
                 }
-                interface.ctx().request_repaint_of(egui::ViewportId::ROOT);
             }
-            interface
-                .ctx()
-                .request_repaint_after(Duration::from_millis(100));
+            if close {
+                interface.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            } else if view.layout.visible {
+                // Keep polling the room and repainting when the root is occluded.
+                interface
+                    .ctx()
+                    .request_repaint_after_for(Duration::from_millis(50), egui::ViewportId::ROOT);
+                interface
+                    .ctx()
+                    .request_repaint_after(Duration::from_millis(50));
+            }
         });
     }
 }
