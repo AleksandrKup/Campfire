@@ -85,20 +85,12 @@ pub(crate) fn participants(members: &[Member]) -> Vec<Participant> {
     participants
 }
 
-#[derive(Default)]
-pub(crate) struct DrawResult {
-    pub(crate) finish: bool,
-    pub(crate) drag_region: Option<egui::Rect>,
-}
-
 pub(crate) fn draw(
     interface: &mut egui::Ui,
     snapshot: &Snapshot,
     preferences: &Preferences,
-    editing: bool,
     mut draw_avatar: impl FnMut(&mut egui::Ui, &Participant),
-) -> DrawResult {
-    let mut result = DrawResult::default();
+) -> egui::Rect {
     egui::Frame::new()
         .fill(egui::Color32::from_black_alpha(
             (u16::from(preferences.opacity_percent) * 255 / 100) as u8,
@@ -107,18 +99,8 @@ pub(crate) fn draw(
         .inner_margin(12)
         .show(interface, |interface| {
             interface.set_width(interface.available_width());
-            if editing {
-                let drag = interface.add_sized(
-                    [interface.available_width(), 24.0],
-                    egui::Label::new(tr!(drag_this_line_to_move_the_overlay)).truncate(),
-                );
-                result.drag_region = Some(drag.rect);
-                result.finish = interface
-                    .button(tr!(done_send_clicks_to_the_game))
-                    .clicked();
-                interface.separator();
-            }
-            interface.add(
+            let header = interface.add_sized(
+                [interface.available_width(), preferences.font_size + 8.0],
                 egui::Label::new(
                     egui::RichText::new(&snapshot.room)
                         .strong()
@@ -188,33 +170,26 @@ pub(crate) fn draw(
             if snapshot.participants.is_empty() {
                 interface.label(tr!(you_are_the_only_person_in_voice_chat));
             }
-        });
-    result
+            header.rect
+        })
+        .inner
 }
 
 pub(crate) fn participant_row_height(font_size: f32) -> f32 {
     controls::avatar_extent(24.0).max(font_size * 1.5) + 6.0
 }
 
-pub(crate) fn window_height(preferences: &Preferences, participants: usize, editing: bool) -> f32 {
+pub(crate) fn window_height(preferences: &Preferences, participants: usize) -> f32 {
     let visible = usize::from(preferences.visible_members).min(participants);
     // Reserve the two heading lines at the chosen font size as well as the rows.
     let heading = 105.0 + (preferences.font_size - 14.0).max(0.0) * 3.0;
     heading
         + visible as f32 * participant_row_height(preferences.font_size)
         + if participants > visible { 22.0 } else { 0.0 }
-        + if editing { 65.0 } else { 0.0 }
 }
 
-pub(crate) fn limit_rows(
-    preferences: &mut Preferences,
-    participants: usize,
-    editing: bool,
-    height: f32,
-) {
-    while preferences.visible_members > 0
-        && window_height(preferences, participants, editing) > height
-    {
+pub(crate) fn limit_rows(preferences: &mut Preferences, participants: usize, height: f32) {
+    while preferences.visible_members > 0 && window_height(preferences, participants) > height {
         preferences.visible_members -= 1;
     }
 }
@@ -244,7 +219,7 @@ mod tests {
                     muted: false,
                     deafened: false,
                 };
-                let height = window_height(&preferences, snapshot.participants.len(), false);
+                let height = window_height(&preferences, snapshot.participants.len());
                 let mut used = egui::Rect::NOTHING;
                 let mut output = context.run_ui(
                     egui::RawInput {
@@ -259,7 +234,6 @@ mod tests {
                             interface,
                             &snapshot,
                             &preferences,
-                            false,
                             |interface, participant| {
                                 controls::avatar(
                                     interface,
@@ -289,12 +263,12 @@ mod tests {
             font_size: 24.0,
             ..Default::default()
         };
-        limit_rows(&mut preferences, 20, false, 680.0);
+        limit_rows(&mut preferences, 20, 680.0);
         assert!(preferences.visible_members > 0 && preferences.visible_members < 20);
-        let height = window_height(&preferences, 20, false);
+        let height = window_height(&preferences, 20);
         assert!(height <= 680.0);
         preferences.visible_members += 1;
-        assert!(window_height(&preferences, 20, false) > 680.0);
+        assert!(window_height(&preferences, 20) > 680.0);
     }
 
     #[test]
