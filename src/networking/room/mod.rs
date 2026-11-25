@@ -82,6 +82,12 @@ pub enum Command {
         completed: std::sync::mpsc::Sender<()>,
     },
     #[cfg(test)]
+    RetryFixtureAdmissionOnce {
+        peer: iroh::PublicKey,
+        armed: std::sync::mpsc::Sender<()>,
+        observed: std::sync::mpsc::Sender<()>,
+    },
+    #[cfg(test)]
     DisconnectFixturePeer {
         peer: String,
         completed: std::sync::mpsc::Sender<bool>,

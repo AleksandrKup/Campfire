@@ -239,7 +239,13 @@ async fn establish_handshake(
                 }
                 bail!("Узел использует устаревшее решение доступа");
             }
-            RoomMessage::AdmissionRejected { expired_invitation } => {
+            RoomMessage::AdmissionRejected {
+                expired_invitation,
+                retryable,
+            } => {
+                if retryable && !expired_invitation {
+                    return Err(super::admission::RetryAdmission.into());
+                }
                 let _ = internal
                     .send(InternalRoomEvent::AdmissionRejected(
                         connection.remote_id().to_string(),
@@ -343,9 +349,10 @@ async fn establish_handshake(
                                     .decision(member.address.id)
                                     .context("Нет подтверждения отзыва")?,
                             )
-                        } else if let Some(certificate) = permit
-                            .as_ref()
-                            .and_then(|permit| permit.delegation.as_ref())
+                        } else if !error.is::<super::admission::RetryAdmission>()
+                            && let Some(certificate) = permit
+                                .as_ref()
+                                .and_then(|permit| permit.delegation.as_ref())
                             && let Some(current) =
                                 admission.delegations.decision(certificate.member)
                         {
@@ -354,6 +361,7 @@ async fn establish_handshake(
                             RoomMessage::AdmissionRejected {
                                 expired_invitation: error
                                     .is::<super::invitations::ExpiredInvitation>(),
+                                retryable: error.is::<super::admission::RetryAdmission>(),
                             }
                         },
                     )

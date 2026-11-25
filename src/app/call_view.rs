@@ -120,6 +120,12 @@ impl Campfire {
             {
                 self.actions.push(Action::ToggleGameOverlay);
             }
+            if self.settings.game_overlay.enabled
+                && controls::icon_button(interface, Icon::Settings, false, tr!(adjust_position))
+                    .clicked()
+            {
+                self.edit_game_overlay(interface.ctx());
+            }
             interface.checkbox(&mut self.settings.only_streams, tr!(streams_only));
             if controls::icon_button(
                 interface,

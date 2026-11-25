@@ -16,6 +16,8 @@ use windows::Win32::{
 use winit::platform::windows::EventLoopBuilderExtWindows;
 
 enum Stage {
+    EnterEditing,
+    CheckDrag,
     Move,
     WaitingHidden,
     HideOverlay,
@@ -27,6 +29,8 @@ enum Stage {
 impl Stage {
     fn label(&self) -> &'static str {
         match self {
+            Self::EnterEditing => "open positioning controls",
+            Self::CheckDrag => "native drag target",
             Self::Move => "position",
             Self::WaitingHidden => "hide main",
             Self::HideOverlay => "hide overlay",
@@ -94,6 +98,38 @@ impl Fixture {
         let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
         let visible = unsafe { IsWindowVisible(window) }.as_bool();
         match self.stage {
+            Stage::EnterEditing if visible => {
+                let Some(snapshot) = self.app.game_overlay.presented.lock().unwrap().clone() else {
+                    return Ok(false);
+                };
+                ensure!(
+                    snapshot.participants.len() == self.members.len()
+                        && snapshot.participants.iter().all(|participant| {
+                            self.members.iter().any(|member| {
+                                member.address.id.to_string() == participant.identity
+                                    && member.presence.shows_speaking() == participant.speaking
+                            })
+                        }),
+                    "Overlay indicators must match the voice roster even when local audio is newer"
+                );
+                self.app.edit_game_overlay(context);
+                self.stage = Stage::CheckDrag;
+            }
+            Stage::CheckDrag if style & (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) == 0 => {
+                if let Some(is_caption) = native::test_drag_caption(window) {
+                    ensure!(
+                        is_caption,
+                        "The right side of the editing header is not draggable"
+                    );
+                    self.app
+                        .game_overlay
+                        .commands
+                        .lock()
+                        .unwrap()
+                        .finish_editing = true;
+                    self.stage = Stage::Move;
+                }
+            }
             Stage::Move
                 if !self.app.game_overlay.editing
                     && visible
@@ -222,6 +258,9 @@ impl eframe::App for Fixture {
     fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
         self.app.logic(context, frame);
         self.app.room.members.clone_from(&self.members);
+        if matches!(self.stage, Stage::EnterEditing) {
+            self.app.call.last_spoke = Instant::now();
+        }
         self.app.update_game_overlay(context);
         match self.advance(context) {
             Ok(false) => {}
@@ -356,7 +395,11 @@ fn run_fixture(interactive: bool) -> Result<()> {
             }
             Ok(Box::new(Fixture {
                 app,
-                stage: Stage::Move,
+                stage: if interactive {
+                    Stage::Move
+                } else {
+                    Stage::EnterEditing
+                },
                 members,
                 interactive,
                 ui_calls: 0,

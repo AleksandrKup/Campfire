@@ -109,6 +109,12 @@ impl Campfire {
         self.settings_changed_at = Some(Instant::now());
     }
 
+    pub(super) fn edit_game_overlay(&mut self, context: &egui::Context) {
+        self.game_overlay.editing = true;
+        self.update_game_overlay(context);
+        context.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Focus);
+    }
+
     pub(super) fn draw_game_overlay_settings(&mut self, interface: &mut egui::Ui) {
         let previous = self.settings.game_overlay.clone();
         crate::ui::settings::section(interface, tr!(game_overlay), |interface| {
@@ -133,10 +139,7 @@ impl Campfire {
                 speakers_appear_first_other_participants_stay_in_the_call
             ));
             if interface.button(tr!(adjust_position)).clicked() {
-                self.game_overlay.editing = true;
-                interface
-                    .ctx()
-                    .send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Focus);
+                self.edit_game_overlay(interface.ctx());
             }
             if interface
                 .button(tr!(move_overlay_back_to_the_main_window))
@@ -202,16 +205,6 @@ impl Campfire {
         } else {
             vec![]
         };
-        if let Some(own) = members
-            .iter_mut()
-            .find(|member| member.address.id.to_string() == self.room.own_id)
-        {
-            own.presence.voice = self.call.in_voice;
-            own.presence.voice_channel = self.call.in_voice.then_some(self.call.voice_channel);
-            own.presence.muted = self.call.muted;
-            own.presence.deafened = self.call.deafened;
-            own.presence.speaking = self.call.last_spoke.elapsed() < Duration::from_millis(180);
-        }
         members.retain(|member| member.presence.is_in_voice_channel(self.call.voice_channel));
         let snapshot = Snapshot {
             room: if self.call.in_voice {

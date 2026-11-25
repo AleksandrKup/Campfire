@@ -58,8 +58,9 @@ impl Campfire {
             if audio.input_clipped.swap(false, Ordering::Relaxed) {
                 self.last_microphone_clip = Some(Instant::now());
             }
-            if audio.transmitting.load(Ordering::Relaxed)
-                && f32::from_bits(audio.level.load(Ordering::Relaxed)) > 0.025
+            if audio.speech_activity.swap(false, Ordering::Relaxed)
+                && !audio.muted.load(Ordering::Relaxed)
+                && !self.call.deafened
             {
                 self.call.last_spoke = Instant::now();
             }

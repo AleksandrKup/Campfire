@@ -1,3 +1,4 @@
+use crate::localization::tr;
 use eframe::egui;
 use std::cell::{Cell, RefCell};
 use windows::{
@@ -19,7 +20,6 @@ use windows::{
     core::BOOL,
 };
 
-use super::TITLE;
 const SUBCLASS_ID: usize = 0x43464f56;
 
 pub(super) fn work_area(bounds: egui::Rect) -> egui::Rect {
@@ -72,7 +72,9 @@ pub(super) fn window() -> Option<HWND> {
     unsafe extern "system" fn find(window: HWND, argument: LPARAM) -> BOOL {
         let mut title = [0_u16; 96];
         let length = unsafe { GetWindowTextW(window, &mut title) };
-        if length > 0 && String::from_utf16_lossy(&title[..length as usize]) == TITLE {
+        if length > 0
+            && String::from_utf16_lossy(&title[..length as usize]) == tr!(campfire_game_overlay)
+        {
             // The pointer is valid for the synchronous enumeration below.
             unsafe {
                 *(argument.0 as *mut Option<HWND>) = Some(window);
@@ -214,6 +216,31 @@ unsafe extern "system" fn procedure(
         }
     }
     unsafe { DefSubclassProc(window, message, word, argument) }
+}
+
+#[cfg(test)]
+pub(super) fn test_drag_caption(window: HWND) -> Option<bool> {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+    let region = HOOK.with_borrow(|hook| hook.as_ref()?.state.drag_region.get())?;
+    let mut point = POINT {
+        x: (region.right() - 3.0) as i32,
+        y: region.center().y as i32,
+    };
+    if !unsafe { ClientToScreen(window, &mut point) }.as_bool() {
+        return Some(false);
+    }
+    let coordinates = u32::from(point.x as u16) | (u32::from(point.y as u16) << 16);
+    let result = unsafe {
+        SendMessageW(
+            window,
+            WM_NCHITTEST,
+            None,
+            Some(LPARAM(coordinates as isize)),
+        )
+    };
+    Some(result.0 == HTCAPTION as isize)
 }
 
 #[cfg(test)]

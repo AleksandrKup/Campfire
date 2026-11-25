@@ -70,9 +70,7 @@ pub(crate) fn participants(members: &[Member]) -> Vec<Participant> {
         .map(|member| Participant {
             identity: member.address.id.to_string(),
             name: member.name.clone(),
-            speaking: member.presence.speaking
-                && !member.presence.muted
-                && !member.presence.deafened,
+            speaking: member.presence.shows_speaking(),
             muted: member.presence.muted,
             deafened: member.presence.deafened,
         })
@@ -110,7 +108,10 @@ pub(crate) fn draw(
         .show(interface, |interface| {
             interface.set_width(interface.available_width());
             if editing {
-                let drag = interface.label(tr!(drag_this_line_to_move_the_overlay));
+                let drag = interface.add_sized(
+                    [interface.available_width(), 24.0],
+                    egui::Label::new(tr!(drag_this_line_to_move_the_overlay)).truncate(),
+                );
                 result.drag_region = Some(drag.rect);
                 result.finish = interface
                     .button(tr!(done_send_clicks_to_the_game))
