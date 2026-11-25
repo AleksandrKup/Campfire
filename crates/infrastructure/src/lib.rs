@@ -1,6 +1,7 @@
 //! Portable filesystem and platform adapters.
 
 pub mod attachment_preview;
+pub mod attachments;
 pub mod history;
 mod identifiers;
 pub mod network_resume;

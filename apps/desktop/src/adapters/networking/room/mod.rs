@@ -8,7 +8,11 @@ use crate::media::video_wire::VideoSendPressure;
 use anyhow::Result;
 pub(crate) use attachment_offer::RoomAttachmentOutbox;
 use bytes::Bytes;
-use campfire_infrastructure::profile_avatar::{AvatarDigest, ProfileAvatar};
+use campfire_application::chat::attachment_storage::PreparedBatch;
+use campfire_infrastructure::{
+    attachments::LocalAttachments,
+    profile_avatar::{AvatarDigest, ProfileAvatar},
+};
 use iroh::{
     Endpoint, EndpointAddr,
     endpoint::{Connection, presets},
@@ -382,9 +386,7 @@ enum InternalRoomEvent {
         error: String,
     },
     PreparedFiles {
-        staged: crate::networking::files::Registry,
-        attachments: Vec<crate::chat::attachments::Attachment>,
-        image_previews: crate::chat::image_previews::ImagePreviews,
+        batch: PreparedBatch,
         channel: crate::chat::channels::TextChannel,
         text: String,
     },
@@ -416,6 +418,24 @@ struct RoomChannels {
     uploads: crate::networking::files::uploads::Uploads,
     video_send_pressure: Arc<VideoSendPressure>,
 }
+pub(crate) struct RoomStorage {
+    pub(crate) history: Option<crate::history::HistoryService>,
+    pub(crate) attachments: LocalAttachments,
+}
+
+#[cfg(test)]
+impl RoomStorage {
+    pub(crate) fn fixture(
+        settings: &std::path::Path,
+        history: Option<crate::history::HistoryService>,
+    ) -> Self {
+        Self {
+            history,
+            attachments: LocalAttachments::new(settings.with_file_name("Files")),
+        }
+    }
+}
+
 #[cfg(test)]
 pub fn start(
     settings: PathBuf,
@@ -423,13 +443,14 @@ pub fn start(
     invite: Option<Invite>,
     mode: impl Into<crate::networking::mode::EndpointMode>,
 ) -> RoomHandle {
+    let storage = RoomStorage::fixture(&settings, None);
     start_with_private_members(
         settings,
         name,
         invite,
         mode.into(),
         None,
-        None,
+        (None, storage),
         #[cfg(test)]
         false,
     )
@@ -442,13 +463,14 @@ pub(crate) fn start_private_call(
     members: std::collections::BTreeSet<iroh::PublicKey>,
     mode: impl Into<crate::networking::mode::EndpointMode>,
 ) -> RoomHandle {
+    let storage = RoomStorage::fixture(&settings, None);
     start_with_private_members(
         settings,
         name,
         None,
         mode.into(),
         Some(members),
-        None,
+        (None, storage),
         #[cfg(test)]
         false,
     )
@@ -461,7 +483,7 @@ pub(crate) fn start_shared(
     mode: impl Into<crate::networking::mode::EndpointMode>,
     members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
     shared: super::shared_endpoint::SharedEndpoint,
-    history: crate::history::HistoryService,
+    storage: RoomStorage,
 ) -> RoomHandle {
     start_with_private_members(
         settings,
@@ -469,7 +491,7 @@ pub(crate) fn start_shared(
         invite,
         mode.into(),
         members,
-        Some((Some(shared), history)),
+        (Some(shared), storage),
         #[cfg(test)]
         false,
     )
@@ -481,10 +503,7 @@ fn start_with_private_members(
     invite: Option<Invite>,
     mode: crate::networking::mode::EndpointMode,
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
-    services: Option<(
-        Option<super::shared_endpoint::SharedEndpoint>,
-        crate::history::HistoryService,
-    )>,
+    (shared_endpoint, storage): (Option<super::shared_endpoint::SharedEndpoint>, RoomStorage),
     #[cfg(test)] fixture_listen_only: bool,
 ) -> RoomHandle {
     #[cfg(test)]
@@ -492,8 +511,10 @@ fn start_with_private_members(
     let (commands, receiver) = mpsc::channel(64);
     let (shutdown, shutdown_requested) = tokio::sync::watch::channel(false);
     let (contact_address, contact_updates) = tokio::sync::watch::channel(None);
-    let (shared_endpoint, history) = services.unzip();
-    let shared_endpoint = shared_endpoint.flatten();
+    let RoomStorage {
+        history,
+        attachments,
+    } = storage;
     let initial_history = event_bridge::InitialHistory::default();
     let (events, event_receiver) =
         event_bridge::channel(history, shutdown_requested.clone(), initial_history.clone());
@@ -547,6 +568,7 @@ fn start_with_private_members(
                     uploads: service_uploads,
                     video_send_pressure: service_video_send_pressure,
                 },
+                attachments,
             ))
         })();
         if let Err(error) = result {

@@ -171,10 +171,13 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
     let report_exporter = build_info::report_exporter(paths.settings.clone());
     let retention =
         campfire_infrastructure::history::rooms::JsonRetentionSettings(paths.settings.clone());
+    let attachment_files =
+        campfire_infrastructure::attachments::LocalAttachments::new(paths.files.clone());
     let workspace = DesktopRoomWorkspace::new(
         paths,
         loaded.value,
         history,
+        attachment_files,
         Box::new(retention),
         local_avatar,
     )?;

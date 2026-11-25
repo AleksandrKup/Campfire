@@ -116,12 +116,14 @@ mod tests {
                 size: 100,
                 sha256: "0".repeat(64),
             };
-            let transfer = tokio::spawn(files::download(
-                connected?,
-                attachment,
+            let attachment_files = campfire_infrastructure::attachments::LocalAttachments::new(
                 fixture.directory.join("Files"),
-                progress.clone(),
-            ));
+            );
+            let connection = connected?;
+            let transfer_progress = progress.clone();
+            let transfer = tokio::spawn(async move {
+                files::download(connection, attachment, &attachment_files, transfer_progress).await
+            });
             let waiting = tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
                     if scan(&mut observer).await?.copies.iter().any(|copy| copy.partial) {

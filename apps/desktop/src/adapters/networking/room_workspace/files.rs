@@ -10,6 +10,7 @@ use crate::{
 use campfire_application::{
     chat::{
         attachment_offer::{AttachmentOffer, AttachmentOutbox},
+        attachment_storage::LocalCopies,
         room_actions::MessageTarget,
         room_files::{
             ArchivedFiles, Destination, FileAction, FileError, FileEvent, FileInfo, FileOperation,
@@ -312,7 +313,7 @@ impl Controller {
                 } else {
                     session
                         .locate_attachment(
-                            &self.paths.files,
+                            &self.attachment_files,
                             self.history.as_ref(),
                             &destination.room_id,
                             &target,
@@ -349,7 +350,7 @@ impl Controller {
             FileAction::File { target, operation } => {
                 let status = session
                     .file_operation(
-                        &self.paths.files,
+                        &self.attachment_files,
                         self.history.as_ref(),
                         &destination,
                         ticket,
@@ -399,7 +400,7 @@ impl Session {
 
     fn file_operation(
         &mut self,
-        root: &Path,
+        attachment_files: &impl LocalCopies,
         history: &dyn DesktopHistory,
         destination: &Destination,
         ticket: SessionId,
@@ -425,7 +426,7 @@ impl Session {
             return Err(FileError::Busy);
         }
         let (attachment, local, own) =
-            self.locate_attachment(root, history, &destination.room_id, target)?;
+            self.locate_attachment(attachment_files, history, &destination.room_id, target)?;
         let command = match operation {
             FileOperation::Download if local.is_some() => return Ok(FileStatus::Downloaded),
             FileOperation::Download if own => return Err(FileError::FileUnavailable),
@@ -458,7 +459,7 @@ impl Session {
 
     fn locate_attachment(
         &self,
-        root: &Path,
+        attachment_files: &impl LocalCopies,
         history: &dyn DesktopHistory,
         room_id: &str,
         target: &FileTarget,
@@ -485,9 +486,9 @@ impl Session {
             .ok_or(FileError::FileUnavailable)?;
         let own = target.message.author_id == self.own_id;
         let local = if own {
-            files::existing_outgoing(root, attachment)
+            attachment_files.existing_outgoing(attachment)
         } else {
-            files::existing_download(root, attachment)
+            attachment_files.existing_download(attachment)
         };
         Ok((attachment.clone(), local, own))
     }

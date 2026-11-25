@@ -1,10 +1,11 @@
-pub(crate) use campfire_domain::chat::attachments::{Attachment, MAX_ATTACHMENTS, valid_metadata};
+pub(crate) use campfire_domain::chat::attachments::Attachment;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::chat::ChatMessage;
     use crate::chat::revisions::MessageOperation;
+    use campfire_domain::chat::attachments::MAX_ATTACHMENTS;
 
     fn file(index: usize) -> Attachment {
         Attachment {

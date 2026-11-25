@@ -109,14 +109,14 @@ impl ContactsConnection {
         invite: Option<room::Invite>,
         mode: super::mode::NetworkMode,
         members: Option<BTreeSet<iroh::PublicKey>>,
-        history: crate::history::HistoryService,
+        storage: room::RoomStorage,
     ) -> RoomConnection {
         let endpoint = self
             .0
             .shared_endpoint
             .clone()
             .expect("Desktop contacts own the shared UDP endpoint");
-        room::start_shared(settings, name, invite, mode, members, endpoint, history).into()
+        room::start_shared(settings, name, invite, mode, members, endpoint, storage).into()
     }
 }
 

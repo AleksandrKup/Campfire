@@ -1,6 +1,7 @@
-use super::partial::{PartialDownload, partial_path};
 use super::progress::{TransferPhase, TransferProgress};
 use super::*;
+use campfire_application::chat::attachment_storage::{DownloadStorage, PendingDownload};
+use campfire_infrastructure::attachments::{LocalAttachments, test_support::partial_path};
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -318,16 +319,23 @@ async fn corrupt_prefix_is_discarded_and_invalid_offsets_preserve_the_existing_p
 #[tokio::test]
 async fn concurrent_downloads_and_final_file_races_never_overwrite_completed_data() {
     let fixture = Fixture::new(100);
-    let partial = PartialDownload::open(&fixture.root, &fixture.attachment, &fixture.progress())
+    let storage = LocalAttachments::new(fixture.root.clone());
+    let partial = storage
+        .begin_download(&fixture.attachment, &|| false)
         .await
         .unwrap();
     assert!(
-        PartialDownload::open(&fixture.root, &fixture.attachment, &fixture.progress())
+        storage
+            .begin_download(&fixture.attachment, &|| false)
             .await
             .is_err()
     );
-    std::fs::write(&partial.destination, b"keep existing data").unwrap();
-    let destination = partial.destination.clone();
+    let destination = fixture
+        .root
+        .join("Received")
+        .join(&fixture.attachment.id)
+        .join(native_filename(safe_name(&fixture.attachment.name)));
+    std::fs::write(&destination, b"keep existing data").unwrap();
     assert!(partial.publish().await.is_err());
     assert_eq!(std::fs::read(destination).unwrap(), b"keep existing data");
     assert!(fixture.partial().exists());
@@ -396,7 +404,7 @@ async fn real_quic_sender_resumes_an_interruption_and_accepts_an_explicit_zero_o
             download(
                 connected.clone(),
                 fixture.attachment.clone(),
-                fixture.root.clone(),
+                &LocalAttachments::new(fixture.root.clone()),
                 interrupted.clone()
             )
             .await
@@ -416,7 +424,7 @@ async fn real_quic_sender_resumes_an_interruption_and_accepts_an_explicit_zero_o
         let path = download(
             connected.clone(),
             fixture.attachment.clone(),
-            fixture.root.clone(),
+            &LocalAttachments::new(fixture.root.clone()),
             progress.clone(),
         )
         .await?;

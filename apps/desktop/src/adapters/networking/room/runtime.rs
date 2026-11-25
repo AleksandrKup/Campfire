@@ -11,6 +11,9 @@ use crate::chat::{ChatMessage, MAX_CHAT_MESSAGE_BYTES};
 use crate::profile_keys::{self, Identity};
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use campfire_application::chat::attachment_storage::{
+    DownloadStorage, LocalCopies, OutgoingAttachments,
+};
 use campfire_infrastructure::profile_avatar::ProfileAvatar;
 use iroh::{
     Endpoint,
@@ -280,6 +283,7 @@ pub(super) async fn run_room_service(
     initial: Option<Invite>,
     mode: crate::networking::mode::EndpointMode,
     channels: RoomChannels,
+    attachment_files: impl OutgoingAttachments + DownloadStorage + LocalCopies + Clone + 'static,
 ) -> Result<()> {
     let RoomChannels {
         shared_endpoint,
@@ -414,11 +418,7 @@ pub(super) async fn run_room_service(
     let mut verifications: std::collections::HashMap<String, tokio::task::JoinHandle<()>> =
         std::collections::HashMap::new();
     let verification_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
-    let files_root = settings
-        .parent()
-        .context("Не найдена DataCampfire")?
-        .join("Files");
-    let restored_files = files_root.clone();
+    let restored_files = attachment_files.clone();
     let restored_room = invite.room_id();
     let restored_author = own_id.clone();
     let chats = settings
@@ -716,22 +716,16 @@ pub(super) async fn run_room_service(
                         let _ = events.send(Event::FileOfferFinished { success: false }).await;
                         continue;
                     }
-                    let root = files_root.clone();
+                    let attachment_files = attachment_files.clone();
                     let sender = internal.clone();
                     let events = events.clone();
                     tokio::spawn(async move {
-                        let staged = crate::networking::files::Registry::default();
-                        match crate::networking::files::prepare_batch(paths, clipboard_images, root.clone(), staged.clone()).await {
-                            Ok(attachments) => {
-                                let preview_attachments = attachments.clone();
-                                let image_previews = tokio::task::spawn_blocking(move || {
-                                    crate::networking::files::prepare_image_previews(&root, &preview_attachments)
-                                })
-                                .await
-                                .unwrap_or_default();
-                                let _ = sender.send(InternalRoomEvent::PreparedFiles { staged, attachments, image_previews, channel, text }).await;
+                        match attachment_files.prepare_batch(paths, clipboard_images).await {
+                            Ok(batch) => {
+                                let _ = sender.send(InternalRoomEvent::PreparedFiles { batch, channel, text }).await;
                             }
                             Err(error) => {
+                                let error = anyhow::Error::from_boxed(error);
                                 let _ = events.send(Event::Status(format!("Файлы не отправлены: {error:#}"))).await;
                                 let _ = events.send(Event::FileOfferFinished { success: false }).await;
                             }
@@ -866,13 +860,13 @@ pub(super) async fn run_room_service(
                     let _ = events.send(Event::DownloadStarted { id: attachment.id.clone(), progress: progress.clone() }).await;
                     if let Some((_, connection, _)) = peers.get(&peer) {
                         let connection = connection.clone();
-                        let root = files_root.clone();
+                        let attachment_files = attachment_files.clone();
                         let events = events.clone();
                         let transfer_progress = progress.clone();
                         let id = attachment.id.clone();
                         let worker = tokio::spawn(async move {
                             let id = attachment.id.clone();
-                            match crate::networking::files::download(connection, attachment, root, transfer_progress.clone()).await {
+                            match crate::networking::files::download(connection, attachment, &attachment_files, transfer_progress.clone()).await {
                                 Ok(path) => {
                                     let _ = events.send(Event::FileSaved { id, path }).await;
                                 }
@@ -894,13 +888,13 @@ pub(super) async fn run_room_service(
                 Some(Command::VerifyFile(attachment)) => {
                     if verifications.contains_key(&attachment.id) { continue; }
                     let id = attachment.id.clone();
-                    let root = files_root.clone();
+                    let attachment_files = attachment_files.clone();
                     let internal = internal.clone();
                     let slots = verification_slots.clone();
                     let worker = tokio::spawn(async move {
                         let result = async {
                             let _permit = slots.acquire_owned().await?;
-                            crate::networking::files::verify_download(&root, &attachment).await
+                            attachment_files.verify_download(&attachment).await.map_err(anyhow::Error::from_boxed)
                         }.await;
                         let _ = internal.send(InternalRoomEvent::VerifiedFile { id: attachment.id,
                             result: result.map_err(|error: anyhow::Error| format!("{error:#}")) }).await;
@@ -1310,7 +1304,14 @@ pub(super) async fn run_room_service(
                         let _ = events.send(Event::Message(message)).await;
                     }
                 }
-                InternalRoomEvent::PreparedFiles { staged, attachments, image_previews, channel, text } => {
+                InternalRoomEvent::PreparedFiles { batch, channel, text } => {
+                    let mut published = registry.write().await;
+                    let attachments = batch.snapshots.into_iter().map(|snapshot| {
+                        let attachment = snapshot.attachment;
+                        published.insert(attachment.id.clone(), (attachment.clone(), snapshot.path));
+                        attachment
+                    }).collect();
+                    drop(published);
                     let message = ChatMessage {
                         channel,
                         revision: None,
@@ -1321,12 +1322,11 @@ pub(super) async fn run_room_service(
                         timestamp: timestamp(),
                         attachment: None,
                         attachments,
-                        image_previews,
+                        image_previews: batch.image_previews,
                         media: None,
                         reply_to: None,
                     };
                     uploads.publish(message.id.clone(), message.files().map(|file| file.id.clone()).collect());
-                    registry.write().await.extend(staged.write().await.drain());
                     recent_messages.remember(&message, peers.keys());
                     for (_, _, sender) in peers.values() {
                         if sender.try_send(RoomMessage::Text(message.clone())).is_err() {

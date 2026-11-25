@@ -3,7 +3,7 @@
 use super::{
     contacts as contacts_actor,
     desktop::{ContactsConnection, RoomConnection, start_contacts},
-    room::{Command, Event, InvitationLifetime, Invite, Presence},
+    room::{Command, Event, InvitationLifetime, Invite, Presence, RoomStorage},
 };
 use crate::{
     chat::{
@@ -44,6 +44,7 @@ mod profile_preferences;
 mod reactions;
 mod retention;
 mod voice_preferences;
+use campfire_infrastructure::attachments::LocalAttachments;
 pub(crate) use network_settings::read as read_network_preferences;
 pub(crate) use notifications::read as read_notification_preferences;
 pub(crate) use profile_preferences::{interface_preferences, status_preferences};
@@ -109,6 +110,7 @@ impl DesktopRoomWorkspace {
         paths: DataPaths,
         settings: Settings,
         history: HistoryService,
+        attachment_files: LocalAttachments,
         retention_settings: Box<dyn RetentionSettings + Send>,
         local_avatar: Option<Avatar>,
     ) -> std::io::Result<Self> {
@@ -157,6 +159,7 @@ impl DesktopRoomWorkspace {
                     drafts_need_write: false,
                     file_jobs: files::FileJobs::default(),
                     history,
+                    attachment_files,
                     room: None,
                 }
                 .run(requests);
@@ -282,6 +285,7 @@ struct Controller {
     drafts_need_write: bool,
     file_jobs: files::FileJobs,
     history: HistoryService,
+    attachment_files: LocalAttachments,
     room: Option<Session>,
 }
 
@@ -426,7 +430,10 @@ impl Controller {
             invite,
             self.settings.network_mode,
             None,
-            self.history.clone(),
+            RoomStorage {
+                history: Some(self.history.clone()),
+                attachments: self.attachment_files.clone(),
+            },
         );
         self.room = Some(Session {
             connection,

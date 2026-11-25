@@ -9,6 +9,6 @@ pub(crate) mod reactions;
 pub(crate) mod replies;
 pub(crate) mod revisions;
 
-pub(crate) use campfire_domain::chat::{MAX_CHAT_MESSAGE_BYTES, image_previews};
+pub(crate) use campfire_domain::chat::MAX_CHAT_MESSAGE_BYTES;
 pub(crate) use identity::{MessageKey, valid_message_key};
 pub(crate) type ChatMessage = campfire_domain::chat::ChatMessage<replies::ReplyReference>;

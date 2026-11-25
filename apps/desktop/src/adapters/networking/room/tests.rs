@@ -165,13 +165,14 @@ fn outgoing_media_continues_while_chat_history_write_and_room_events_are_blocked
         std::fs::create_dir_all(directory).unwrap();
     }
     let history = crate::history::new_storage(chats);
+    let storage = super::RoomStorage::fixture(&host_settings, Some(Arc::new(history.clone())));
     let host = super::start_with_private_members(
         host_settings,
         "Host".into(),
         None,
         true.into(),
         None,
-        Some((None, Arc::new(history.clone()))),
+        (None, storage),
         false,
     );
     let (invitation, host_id) = super::admission_tests::ready(&host);

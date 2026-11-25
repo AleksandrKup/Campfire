@@ -1,14 +1,19 @@
 use anyhow::{Context, Result, ensure};
+use campfire_application::chat::attachment_storage::{
+    AttachmentIoError, DownloadCancelled, DownloadStorage, PendingDownload,
+};
+#[cfg(test)]
+use campfire_infrastructure::attachments::{
+    LocalAttachments, test_support::begin_download_with_open,
+};
 use iroh::endpoint::{Connection, SendStream};
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use super::{
     Attachment, Registry,
-    partial::PartialDownload,
-    progress::{TransferProgress, upload_cancellation_error},
+    progress::{TransferProgress, cancellation_error, upload_cancellation_error},
     uploads::Uploads,
 };
 
@@ -22,6 +27,17 @@ struct FileHeader {
 #[cfg(test)]
 mod request_tests {
     use super::*;
+
+    #[test]
+    fn cancelled_partial_open_keeps_the_cancelled_progress_state() {
+        let progress = TransferProgress::new(1);
+        progress.fail(&begin_download_error(Box::new(DownloadCancelled)));
+        assert_eq!(
+            progress.snapshot().phase,
+            crate::networking::files::progress::TransferPhase::Cancelled
+        );
+    }
+
     #[tokio::test]
     async fn only_exact_eight_byte_offsets_are_accepted() {
         assert_eq!(
@@ -178,19 +194,23 @@ async fn send_attachment(
 pub async fn download(
     connection: Connection,
     expected: Attachment,
-    root: PathBuf,
+    store: &impl DownloadStorage,
     progress: Arc<TransferProgress>,
 ) -> Result<PathBuf> {
     let result = async {
-        let partial = PartialDownload::open(&root, &expected, &progress).await?;
+        let partial = store
+            .begin_download(&expected, &|| progress.cancellation_requested())
+            .await
+            .map_err(begin_download_error)?;
+        let offset = partial.offset();
         let opening = tokio::select! {
             biased;
-            _ = progress.cancelled() => Err(super::progress::cancellation_error()),
+            _ = progress.cancelled() => Err(cancellation_error()),
             result = async {
                 let (mut request, response) = connection.open_bi().await?;
                 request.write_u32(expected.id.len() as u32).await?;
                 request.write_all(expected.id.as_bytes()).await?;
-                request.write_u64(partial.offset).await?;
+                request.write_u64(offset).await?;
                 request.finish()?;
                 Ok::<_, anyhow::Error>(response)
             } => result,
@@ -198,7 +218,10 @@ pub async fn download(
         match opening {
             Ok(response) => receive_partial(response, &expected, partial, &progress).await,
             Err(error) => {
-                partial.close(progress.cancellation_requested()).await?;
+                partial
+                    .close(progress.cancellation_requested())
+                    .await
+                    .map_err(anyhow::Error::from_boxed)?;
                 Err(error)
             }
         }
@@ -210,6 +233,14 @@ pub async fn download(
     result
 }
 
+fn begin_download_error(error: AttachmentIoError) -> anyhow::Error {
+    if error.is::<DownloadCancelled>() {
+        cancellation_error()
+    } else {
+        anyhow::Error::from_boxed(error)
+    }
+}
+
 #[cfg(test)]
 pub(super) async fn receive_download(
     reader: impl tokio::io::AsyncRead + Unpin,
@@ -217,7 +248,10 @@ pub(super) async fn receive_download(
     root: PathBuf,
     progress: &TransferProgress,
 ) -> Result<PathBuf> {
-    let partial = PartialDownload::open(&root, expected, progress).await?;
+    let partial = LocalAttachments::new(root)
+        .begin_download(expected, &|| progress.cancellation_requested())
+        .await
+        .map_err(begin_download_error)?;
     receive_partial(reader, expected, partial, progress).await
 }
 
@@ -227,12 +261,19 @@ pub(super) async fn receive_download_with_open<OpenFile>(
     expected: &Attachment,
     root: PathBuf,
     progress: &TransferProgress,
-    open_file: impl FnOnce(PathBuf) -> OpenFile,
+    open_file: impl FnOnce(PathBuf) -> OpenFile + Send,
 ) -> Result<PathBuf>
 where
-    OpenFile: std::future::Future<Output = std::io::Result<tokio::fs::File>>,
+    OpenFile: std::future::Future<Output = std::io::Result<tokio::fs::File>> + Send,
 {
-    let partial = PartialDownload::open_with(&root, expected, progress, open_file).await?;
+    let partial = begin_download_with_open(
+        &LocalAttachments::new(root),
+        expected,
+        &|| progress.cancellation_requested(),
+        open_file,
+    )
+    .await
+    .map_err(begin_download_error)?;
     receive_partial(reader, expected, partial, progress).await
 }
 
@@ -242,7 +283,7 @@ async fn read_with_cancellation<T>(
 ) -> Result<T> {
     tokio::select! {
         biased;
-        _ = progress.cancelled() => Err(super::progress::cancellation_error()),
+        _ = progress.cancelled() => Err(cancellation_error()),
         result = tokio::time::timeout(Duration::from_secs(30), read) => Ok(result??),
     }
 }
@@ -259,7 +300,7 @@ impl std::error::Error for InvalidPayload {}
 async fn receive_partial(
     mut response: impl tokio::io::AsyncRead + Unpin,
     expected: &Attachment,
-    mut partial: PartialDownload,
+    mut partial: impl PendingDownload,
     progress: &TransferProgress,
 ) -> Result<PathBuf> {
     let received = async {
@@ -269,10 +310,14 @@ async fn receive_partial(
         read_with_cancellation(progress, response.read_exact(&mut header)).await?;
         let header: FileHeader = serde_json::from_slice(&header)?;
         ensure!(&header.attachment == expected, "Данные файла не совпали с предложением");
-        ensure!(header.resume_offset == partial.offset, "Отправитель подтвердил неверное смещение");
-        progress.resume_from(partial.offset);
+        let offset = partial.offset();
+        ensure!(header.resume_offset == offset, "Отправитель подтвердил неверное смещение");
+        let mut remaining = expected
+            .size
+            .checked_sub(offset)
+            .context("Смещение больше размера файла")?;
+        progress.resume_from(offset);
         progress.receiving();
-        let mut remaining = expected.size - partial.offset;
         let mut buffer = vec![0; 64 * 1024];
         while remaining > 0 {
             let limit = remaining.min(buffer.len() as u64) as usize;
@@ -280,9 +325,10 @@ async fn receive_partial(
             ensure!(count > 0, "Передача прервалась. Частичная копия сохранена для докачки");
             // File operations are awaited without selecting cancellation: their
             // native work must finish before closing or removing the partial.
-            partial.file.write_all(&buffer[..count]).await?;
-            partial.file.flush().await?;
-            partial.digest.update(&buffer[..count]);
+            partial
+                .append(&buffer[..count])
+                .await
+                .map_err(anyhow::Error::from_boxed)?;
             remaining -= count as u64;
             progress.advance(count);
         }
@@ -290,8 +336,7 @@ async fn receive_partial(
         if read_with_cancellation(progress, response.read(&mut extra)).await? != 0 {
             return Err(InvalidPayload("Файл больше заявленного").into());
         }
-        let actual = format!("{:x}", partial.digest.clone().finalize());
-        if !actual.eq_ignore_ascii_case(&expected.sha256) {
+        if !partial.matches_checksum(&expected.sha256) {
             return Err(InvalidPayload("Контрольная сумма файла не совпала. Частичная копия удалена; повтор начнёт скачивание заново").into());
         }
         Ok::<(), anyhow::Error>(())
@@ -299,14 +344,18 @@ async fn receive_partial(
     if let Err(error) = received {
         partial
             .close(progress.cancellation_requested() || error.is::<InvalidPayload>())
-            .await?;
+            .await
+            .map_err(anyhow::Error::from_boxed)?;
         return Err(error);
     }
     if !progress.begin_saving() {
-        partial.close(true).await?;
-        return Err(super::progress::cancellation_error());
+        partial
+            .close(true)
+            .await
+            .map_err(anyhow::Error::from_boxed)?;
+        return Err(cancellation_error());
     }
-    let path = partial.publish().await?;
+    let path = partial.publish().await.map_err(anyhow::Error::from_boxed)?;
     progress.complete();
     Ok(path)
 }

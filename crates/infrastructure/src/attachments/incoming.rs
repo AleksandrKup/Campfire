@@ -1,24 +1,32 @@
-use super::progress::{TransferProgress, cancellation_error};
-use super::{Attachment, native_filename, safe_name, valid_id};
+//! File-backed receive transactions and resumable attachment prefixes.
+
+use super::{LocalAttachments, native_filename, safe_name};
+use crate::{
+    platform_files::{is_redirected, publish_new_file},
+    storage_usage::DOWNLOAD_LOCK_FILE,
+};
 use anyhow::{Context, Result, ensure};
-use campfire_infrastructure::platform_files::{is_redirected, publish_new_file};
+use campfire_application::chat::attachment_storage::{
+    AttachmentIoError, DownloadCancelled, DownloadStorage, PendingDownload,
+};
+use campfire_domain::chat::{attachments::Attachment, valid_id};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
-pub(super) struct PartialDownload {
-    pub file: tokio::fs::File,
-    pub path: PathBuf,
-    pub destination: PathBuf,
-    pub offset: u64,
-    pub digest: Sha256,
+pub struct PartialDownload {
+    file: tokio::fs::File,
+    path: PathBuf,
+    destination: PathBuf,
+    offset: u64,
+    digest: Sha256,
     transfer_lock: fs::File,
 }
 
-pub(super) fn partial_path(root: &Path, expected: &Attachment) -> Result<PathBuf> {
+pub fn partial_path(root: &Path, expected: &Attachment) -> Result<PathBuf> {
     ensure!(valid_id(&expected.id), "Некорректный ID файла");
     ensure!(
         expected.sha256.len() == 64 && expected.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
@@ -48,13 +56,15 @@ async fn ordinary_path(path: &Path, directory: bool) -> Result<()> {
     Ok(())
 }
 
-impl PartialDownload {
-    pub async fn open(
-        root: &Path,
+impl DownloadStorage for LocalAttachments {
+    type Pending = PartialDownload;
+
+    async fn begin_download(
+        &self,
         expected: &Attachment,
-        progress: &TransferProgress,
-    ) -> Result<Self> {
-        Self::open_with(root, expected, progress, |path| async move {
+        cancelled: &(impl Fn() -> bool + Sync),
+    ) -> Result<Self::Pending, AttachmentIoError> {
+        PartialDownload::open_with(&self.root, expected, cancelled, |path| async move {
             tokio::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -64,12 +74,37 @@ impl PartialDownload {
                 .await
         })
         .await
+        .map_err(begin_error)
     }
+}
 
-    pub async fn open_with<OpenFile>(
+fn begin_error(error: anyhow::Error) -> AttachmentIoError {
+    match error.downcast::<DownloadCancelled>() {
+        Ok(cancelled) => Box::new(cancelled),
+        Err(error) => error.into_boxed_dyn_error(),
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub async fn begin_download_with_open<OpenFile>(
+    store: &LocalAttachments,
+    expected: &Attachment,
+    cancelled: &(impl Fn() -> bool + Sync),
+    open_file: impl FnOnce(PathBuf) -> OpenFile + Send,
+) -> Result<PartialDownload, AttachmentIoError>
+where
+    OpenFile: std::future::Future<Output = std::io::Result<tokio::fs::File>> + Send,
+{
+    PartialDownload::open_with(&store.root, expected, cancelled, open_file)
+        .await
+        .map_err(begin_error)
+}
+
+impl PartialDownload {
+    async fn open_with<OpenFile>(
         root: &Path,
         expected: &Attachment,
-        progress: &TransferProgress,
+        cancelled: &(impl Fn() -> bool + Sync),
         open_file: impl FnOnce(PathBuf) -> OpenFile,
     ) -> Result<Self>
     where
@@ -82,7 +117,7 @@ impl PartialDownload {
         tokio::fs::create_dir_all(&received).await?;
         ordinary_path(&directory, true).await?;
         tokio::fs::create_dir_all(&directory).await?;
-        let lock_path = directory.join(super::DOWNLOAD_LOCK_FILE);
+        let lock_path = directory.join(DOWNLOAD_LOCK_FILE);
         ordinary_path(&lock_path, false).await?;
         let lock = fs::OpenOptions::new()
             .read(true)
@@ -109,15 +144,19 @@ impl PartialDownload {
             digest: Sha256::new(),
             transfer_lock: lock,
         };
-        let prepared = partial.hash_prefix(expected.size, progress).await;
+        let prepared = partial.hash_prefix(expected.size, cancelled).await;
         if let Err(error) = prepared {
-            partial.close(progress.cancellation_requested()).await?;
+            partial.finish_partial(cancelled()).await?;
             return Err(error);
         }
         Ok(partial)
     }
 
-    async fn hash_prefix(&mut self, expected_size: u64, progress: &TransferProgress) -> Result<()> {
+    async fn hash_prefix(
+        &mut self,
+        expected_size: u64,
+        cancelled: &(impl Fn() -> bool + Sync),
+    ) -> Result<()> {
         let metadata = self.file.metadata().await?;
         ensure!(
             metadata.is_file(),
@@ -131,22 +170,18 @@ impl PartialDownload {
         let mut remaining = self.offset;
         let mut buffer = vec![0; 64 * 1024];
         while remaining > 0 {
-            if progress.cancellation_requested() {
-                return Err(cancellation_error());
-            }
+            ensure!(!cancelled(), DownloadCancelled);
             let limit = remaining.min(buffer.len() as u64) as usize;
             let count = self.file.read(&mut buffer[..limit]).await?;
             ensure!(count > 0, "Частичная копия изменилась во время чтения");
             self.digest.update(&buffer[..count]);
             remaining -= count as u64;
         }
-        if progress.cancellation_requested() {
-            return Err(cancellation_error());
-        }
+        ensure!(!cancelled(), DownloadCancelled);
         Ok(())
     }
 
-    pub async fn close(self, discard: bool) -> Result<()> {
+    async fn finish_partial(self, discard: bool) -> Result<()> {
         let Self {
             file,
             path,
@@ -168,7 +203,7 @@ impl PartialDownload {
         Ok(())
     }
 
-    pub async fn publish(self) -> Result<PathBuf> {
+    async fn publish_partial(self) -> Result<PathBuf> {
         self.file.sync_all().await?;
         let Self {
             file,
@@ -180,6 +215,8 @@ impl PartialDownload {
         drop(file);
         let published = destination.clone();
         tokio::task::spawn_blocking(move || -> Result<()> {
+            // Keep the lock even if the task waiting for the native rename is dropped.
+            let _transfer_lock = transfer_lock;
             ensure!(
                 path.parent() == destination.parent(),
                 "Файлы публикации должны находиться в одной папке"
@@ -192,7 +229,36 @@ impl PartialDownload {
             Ok(())
         })
         .await??;
-        drop(transfer_lock);
         Ok(published)
+    }
+}
+
+impl PendingDownload for PartialDownload {
+    fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    async fn append(&mut self, bytes: &[u8]) -> Result<(), AttachmentIoError> {
+        self.file.write_all(bytes).await?;
+        self.file.flush().await?;
+        self.digest.update(bytes);
+        Ok(())
+    }
+
+    fn matches_checksum(&self, sha256: &str) -> bool {
+        let actual = format!("{:x}", self.digest.clone().finalize());
+        actual.eq_ignore_ascii_case(sha256)
+    }
+
+    async fn close(self, discard: bool) -> Result<(), AttachmentIoError> {
+        self.finish_partial(discard)
+            .await
+            .map_err(anyhow::Error::into_boxed_dyn_error)
+    }
+
+    async fn publish(self) -> Result<PathBuf, AttachmentIoError> {
+        self.publish_partial()
+            .await
+            .map_err(anyhow::Error::into_boxed_dyn_error)
     }
 }

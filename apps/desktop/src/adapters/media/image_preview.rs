@@ -1,9 +1,7 @@
+pub(crate) use campfire_infrastructure::attachment_preview::is_supported_name;
 #[cfg(test)]
 pub(crate) use campfire_infrastructure::attachment_preview::{
-    MAX_SOURCE_BYTES, decode_attachment_thumbnail,
-};
-pub(crate) use campfire_infrastructure::attachment_preview::{
-    encode_thumbnail, is_supported_name, load,
+    MAX_SOURCE_BYTES, decode_attachment_thumbnail, load,
 };
 
 #[cfg(test)]

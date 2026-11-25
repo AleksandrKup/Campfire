@@ -565,13 +565,14 @@ fn run_guest_recovery(
     let mut obsolete = invitation.clone();
     obsolete.host =
         iroh::EndpointAddr::new(invitation.host.id).with_ip_addr(blackhole.local_addr().unwrap());
+    let storage = super::RoomStorage::fixture(&guest_settings, None);
     let guest = super::start_with_private_members(
         guest_settings,
         "Guest returned".into(),
         Some(obsolete),
         NetworkMode::LocalNetwork.into(),
         None,
-        None,
+        (None, storage),
         listen_only,
     );
     assert_eq!(ready(&guest).1, guest_id);
