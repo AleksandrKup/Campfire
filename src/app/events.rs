@@ -6,6 +6,15 @@ use std::time::{Duration, Instant};
 
 impl Campfire {
     pub(super) fn poll_events(&mut self, context: &eframe::egui::Context) {
+        if self.status == room::HISTORY_WRITE_PENDING
+            && self
+                .room
+                .id
+                .as_deref()
+                .is_some_and(|room| !self.history_storage.has_pending_messages(room))
+        {
+            self.status.clear();
+        }
         self.poll_contacts(context);
         self.poll_attachment_picker();
         self.poll_history_retention();
@@ -313,6 +322,24 @@ impl Campfire {
                 }
                 Event::Reaction { actor, change } => self.receive_reaction(actor, change),
                 Event::Message(message) => {
+                    let key = crate::chat::MessageKey::from(&message);
+                    let location = self
+                        .room
+                        .handle
+                        .as_ref()
+                        .and_then(|handle| handle.take_history_location(&key));
+                    let received_at =
+                        location.map_or_else(room::timestamp, |(_, received_at)| received_at);
+                    if let Some(index) = &mut self.chat.timeline.index
+                        && !index.add(
+                            &message,
+                            location.and_then(|(offset, _)| offset),
+                            received_at,
+                        )
+                    {
+                        self.receive_message_snapshot(message);
+                        continue;
+                    }
                     if !self
                         .chat
                         .seen
@@ -329,7 +356,6 @@ impl Campfire {
                         self.status.clear();
                     }
                     self.notify_message(&message);
-                    let received_at = room::timestamp();
                     if let Some(room_id) = &self.room.id
                         && self.settings.read_markers.receive(
                             &message.channel.scope(room_id),

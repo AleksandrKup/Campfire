@@ -7,11 +7,15 @@ use crate::{
     ui::{controls, message_time, theme},
 };
 use eframe::egui::{self, RichText};
-use std::path::Path;
+use std::{
+    collections::VecDeque,
+    path::Path,
+    sync::{Arc, mpsc},
+};
 
 const PAGE_SIZE: usize = 20;
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Filter {
     #[default]
     All,
@@ -59,6 +63,24 @@ pub struct RoomAttachments {
     cached_query: String,
     cached_filter: Filter,
     cached_length: usize,
+    archive: Option<(ArchiveQuery, ArchivePage)>,
+    archive_worker: Option<(ArchiveQuery, mpsc::Receiver<anyhow::Result<ArchivePage>>)>,
+    archive_error: Option<(ArchiveQuery, String)>,
+    archive_revision: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ArchiveQuery {
+    room: String,
+    query: String,
+    filter: Filter,
+    page: usize,
+    revision: u64,
+}
+
+struct ArchivePage {
+    total: usize,
+    messages: Arc<[ChatMessage]>,
 }
 impl RoomAttachments {
     pub(crate) fn poll_previews(&mut self, context: &egui::Context) {
@@ -127,6 +149,9 @@ impl RoomAttachments {
         self.open
     }
     pub fn open(&mut self) {
+        if !self.open {
+            self.invalidate_messages();
+        }
         self.open = true;
     }
     pub fn reset_room(&mut self) {
@@ -137,13 +162,81 @@ impl RoomAttachments {
         self.matches.clear();
         self.cached_length = usize::MAX;
         self.previews.invalidate(|_| true);
+        self.invalidate_messages();
     }
     pub fn invalidate_preview(&mut self, attachment_id: &str) {
         self.previews
             .invalidate(|key| key.attachment.id == attachment_id);
     }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn has_preview_texture(&mut self, attachment_id: &str) -> bool {
+        self.previews
+            .get_matching(|key| key.attachment.id == attachment_id)
+            .flatten()
+            .is_some()
+    }
+
     pub fn invalidate_messages(&mut self) {
         self.cached_length = usize::MAX;
+        self.archive = None;
+        self.archive_error = None;
+        self.archive_revision = self.archive_revision.wrapping_add(1);
+    }
+
+    fn archive_page(
+        &mut self,
+        context: &egui::Context,
+        storage: &crate::history::HistoryStorage,
+        room: &str,
+    ) -> bool {
+        let query = ArchiveQuery {
+            room: room.into(),
+            query: self.query.clone(),
+            filter: self.filter,
+            page: self.page,
+            revision: self.archive_revision,
+        };
+        if let Some((current, worker)) = &self.archive_worker {
+            let result = match worker.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Err(anyhow::anyhow!("Загрузка вложений прервана"))
+                }
+            };
+            if current == &query {
+                match result {
+                    Ok(page) => self.archive = Some((query.clone(), page)),
+                    Err(error) => self.archive_error = Some((query.clone(), error.to_string())),
+                }
+            }
+            self.archive_worker = None;
+        }
+        if self
+            .archive
+            .as_ref()
+            .is_some_and(|(cached, _)| cached == &query)
+        {
+            return true;
+        }
+        if self
+            .archive_error
+            .as_ref()
+            .is_some_and(|(cached, _)| cached == &query)
+        {
+            return false;
+        }
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let storage = storage.clone();
+        let request = query.clone();
+        let repaint = context.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(read_archive_page(&storage, &request));
+            repaint.request_repaint();
+        });
+        self.archive_worker = Some((query, receiver));
+        false
     }
     pub fn show(
         &mut self,
@@ -152,6 +245,7 @@ impl RoomAttachments {
         media: &mut ChatMediaPicker,
         files_directory: &Path,
         own_id: &str,
+        history: Option<(&crate::history::HistoryStorage, &str)>,
     ) -> Option<crate::chat::MessageKey> {
         if !self.open {
             return None;
@@ -177,6 +271,7 @@ impl RoomAttachments {
                     }
                     if interface.button("Обновить").clicked() {
                         self.previews.invalidate(|_| true);
+                        self.invalidate_messages();
                     }
                 });
                 interface.horizontal_wrapped(|interface| {
@@ -189,7 +284,16 @@ impl RoomAttachments {
                         }
                     }
                 });
-                if self.cached_length != messages.len()
+                if let Some((storage, room)) = history {
+                    if !self.archive_page(context, storage, room) {
+                        if let Some((_, error)) = &self.archive_error {
+                            interface.label(error);
+                        } else {
+                            interface.spinner();
+                        }
+                        return interface.add(controls::primary_button("Закрыть")).clicked();
+                    }
+                } else if self.cached_length != messages.len()
                     || self.cached_filter != self.filter
                     || self.cached_query != self.query
                 {
@@ -198,11 +302,14 @@ impl RoomAttachments {
                     self.cached_filter = self.filter;
                     self.cached_query.clone_from(&self.query);
                 }
-                let page_count = self.matches.len().div_ceil(PAGE_SIZE).max(1);
+                let total = if history.is_some() {
+                    self.archive.as_ref().map_or(0, |(_, page)| page.total)
+                } else { self.matches.len() };
+                let page_count = total.div_ceil(PAGE_SIZE).max(1);
                 self.page = self.page.min(page_count - 1);
                 interface.small(format!(
                     "Найдено: {} · Страница {} из {}",
-                    self.matches.len(),
+                    total,
                     self.page + 1,
                     page_count,
                 ));
@@ -210,14 +317,17 @@ impl RoomAttachments {
                     .id_salt(("room_attachment_rows", self.page, self.filter as u8))
                     .max_height((context.content_rect().height() - 300.0).clamp(110.0, 500.0))
                     .show(interface, |interface| {
-                        if self.matches.is_empty() {
+                        if total == 0 {
                             interface.label("Вложений по этому запросу пока нет");
                         }
-                        let start = self.page * PAGE_SIZE;
-                        let end = (start + PAGE_SIZE).min(self.matches.len());
-                        for position in start..end {
-                            let index = self.matches[position];
-                            let message = &messages[index];
+                        let archived = history.and_then(|_| self.archive.as_ref().map(|(_, page)| page.messages.clone()));
+                        let displayed: Vec<_> = if let Some(archived) = &archived {
+                            archived.iter().collect()
+                        } else {
+                            self.matches.iter().skip(self.page * PAGE_SIZE).take(PAGE_SIZE)
+                                .map(|&index| &messages[index]).collect()
+                        };
+                        for message in displayed {
                             egui::Frame::new()
                                 .fill(theme::surface_color())
                                 .corner_radius(8)
@@ -293,32 +403,110 @@ fn matching(messages: &[ChatMessage], filter: Filter, query: &str) -> Vec<usize>
         .iter()
         .enumerate()
         .rev()
-        .filter_map(|(index, message)| {
-            if message.is_deleted() || !filter.accepts(message) {
-                return None;
-            }
-            let searchable = format!(
-                "{} {} {}",
-                message.name,
-                message.file_names(),
-                message
-                    .media
-                    .as_ref()
-                    .map(|media| media.name())
-                    .unwrap_or_default()
-            )
-            .to_lowercase();
-            terms
-                .iter()
-                .all(|term| searchable.contains(term))
-                .then_some(index)
-        })
+        .filter_map(|(index, message)| matches_query(message, filter, &terms).then_some(index))
         .collect()
+}
+
+fn matches_query(message: &ChatMessage, filter: Filter, terms: &[&str]) -> bool {
+    if message.is_deleted() || !filter.accepts(message) {
+        return false;
+    }
+    let searchable = format!(
+        "{} {} {}",
+        message.name,
+        message.file_names(),
+        message
+            .media
+            .as_ref()
+            .map(|media| media.name())
+            .unwrap_or_default()
+    )
+    .to_lowercase();
+    terms.iter().all(|term| searchable.contains(term))
+}
+
+fn read_archive_page(
+    storage: &crate::history::HistoryStorage,
+    query: &ArchiveQuery,
+) -> anyhow::Result<ArchivePage> {
+    let words = query.query.to_lowercase();
+    let terms: Vec<_> = words.split_whitespace().collect();
+    let mut tail = VecDeque::with_capacity(PAGE_SIZE);
+    let mut total = 0usize;
+    storage.visit(&query.room, |record| {
+        if matches_query(&record.message, query.filter, &terms) {
+            total += 1;
+            if query.page == 0 {
+                if tail.len() == PAGE_SIZE {
+                    tail.pop_front();
+                }
+                tail.push_back(record.message);
+            }
+        }
+    })?;
+    if query.page != 0 {
+        let end = total.saturating_sub(query.page.saturating_mul(PAGE_SIZE));
+        let start = end.saturating_sub(PAGE_SIZE);
+        let mut ordinal = 0;
+        storage.visit(&query.room, |record| {
+            if matches_query(&record.message, query.filter, &terms) {
+                if (start..end).contains(&ordinal) {
+                    tail.push_back(record.message);
+                }
+                ordinal += 1;
+            }
+        })?;
+    }
+    Ok(ArchivePage {
+        total,
+        messages: tail.into_iter().rev().collect(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archived_attachment_search_keeps_only_the_selected_page() {
+        let directory = crate::storage::test_fixture_root().join(format!(
+            "attachment-history-{}",
+            crate::networking::room::random_id(),
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let room = "c".repeat(64);
+        let storage = crate::history::HistoryStorage::new(directory);
+        for index in 0..43 {
+            let message = serde_json::from_value(serde_json::json!({
+                "id": format!("message-{index}"), "author":"peer", "name":"Тест",
+                "text":"", "timestamp":index,
+                "attachment":{"id":format!("file-{index}"),"name":"image.png","size":8,"sha256":"0".repeat(64)}
+            })).unwrap();
+            storage.append(&room, &message, index).unwrap();
+        }
+        let mut query = ArchiveQuery {
+            room,
+            query: "image".into(),
+            filter: Filter::Images,
+            page: 0,
+            revision: 0,
+        };
+        let newest = read_archive_page(&storage, &query).unwrap();
+        assert_eq!(newest.total, 43);
+        assert_eq!(newest.messages.len(), PAGE_SIZE);
+        assert_eq!(newest.messages[0].id, "message-42");
+        query.page = 2;
+        let oldest = read_archive_page(&storage, &query).unwrap();
+        assert_eq!(oldest.total, 43);
+        assert_eq!(
+            oldest
+                .messages
+                .iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            ["message-2", "message-1", "message-0"]
+        );
+    }
 
     #[test]
     fn gallery_filters_current_history_and_keeps_newest_first() {

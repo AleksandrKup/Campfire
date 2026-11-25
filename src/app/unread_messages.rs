@@ -18,14 +18,21 @@ impl Campfire {
     ) {
         let scope = channel.scope(room_id);
         let changed = if self.chat.history_room.as_deref() == Some(room_id) {
-            self.settings.read_markers.read_all(
-                &scope,
-                self.chat
-                    .messages
-                    .iter()
-                    .rev()
-                    .find(|message| message.channel == channel),
-            )
+            if let Some(index) = &self.chat.timeline.index {
+                self.settings.read_markers.read_through(
+                    &scope,
+                    index.rows(channel).last().map(|row| row.key.clone()),
+                )
+            } else {
+                self.settings.read_markers.read_all(
+                    &scope,
+                    self.chat
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|message| message.channel == channel),
+                )
+            }
         } else {
             self.settings.read_markers.read_unloaded(&scope)
         };

@@ -1,27 +1,43 @@
 use super::{Event, timestamp};
 use crate::{
     chat::MessageKey,
-    history::{HistoryRecord, HistoryStorage},
+    history::{HistoryStorage, timeline::Startup},
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, mpsc::Receiver},
 };
 use tokio::sync::{mpsc, watch};
 
-type HistorySnapshot = anyhow::Result<Vec<HistoryRecord>>;
+type HistorySnapshot = anyhow::Result<Startup>;
+pub(crate) const HISTORY_WRITE_PENDING: &str =
+    "Сообщение пока не сохранено. Campfire повторит запись.";
 
 #[derive(Clone, Default)]
-pub(super) struct InitialHistory(Arc<Mutex<Option<(String, HistorySnapshot)>>>);
+pub(super) struct InitialHistory(Arc<Mutex<RoomHistory>>);
+
+#[derive(Default)]
+struct RoomHistory {
+    startup: Option<(String, HistorySnapshot)>,
+    saved: HashMap<MessageKey, (Option<u64>, u64)>,
+}
 
 impl InitialHistory {
     pub(super) fn take(&self, room_id: &str) -> Option<HistorySnapshot> {
         let mut initial = self.0.lock().unwrap();
-        if initial.as_ref().is_some_and(|(room, _)| room == room_id) {
-            initial.take().map(|(_, snapshot)| snapshot)
+        if initial
+            .startup
+            .as_ref()
+            .is_some_and(|(room, _)| room == room_id)
+        {
+            initial.startup.take().map(|(_, snapshot)| snapshot)
         } else {
             None
         }
+    }
+
+    pub(super) fn take_location(&self, key: &MessageKey) -> Option<(Option<u64>, u64)> {
+        self.0.lock().unwrap().saved.remove(key)
     }
 }
 
@@ -37,15 +53,11 @@ pub(super) fn channel(
             Event::Ready { invite, .. } if room_id.is_none() => {
                 let id = invite.room_id();
                 if let Some(history) = &history {
-                    let snapshot = history.load(&id);
-                    if let Ok(records) = &snapshot {
-                        seen.extend(
-                            records
-                                .iter()
-                                .map(|record| MessageKey::from(&record.message)),
-                        );
+                    let snapshot = history.build_timeline(&id);
+                    if let Ok(startup) = &snapshot {
+                        seen.extend(startup.index.keys().cloned());
                     }
-                    *initial_history.0.lock().unwrap() = Some((id.clone(), snapshot));
+                    initial_history.0.lock().unwrap().startup = Some((id.clone(), snapshot));
                 }
                 room_id = Some(id);
             }
@@ -53,11 +65,19 @@ pub(super) fn channel(
                 if let (Some(history), Some(id)) = (&history, &room_id)
                     && !seen.contains(&MessageKey::from(&*message)) =>
             {
-                if let Err(error) = history.append(id, message, timestamp()) {
-                    eprintln!("history: {error:#}");
-                    return Some(Event::Status("Не удалось сохранить сообщение".into()));
+                let received_at = timestamp();
+                let offset = history.queue_message(id, message, received_at);
+                let key = MessageKey::from(&*message);
+                initial_history
+                    .0
+                    .lock()
+                    .unwrap()
+                    .saved
+                    .insert(key.clone(), (offset, received_at));
+                seen.insert(key);
+                if offset.is_none() {
+                    return Some(Event::Status(HISTORY_WRITE_PENDING.into()));
                 }
-                seen.insert(MessageKey::from(&*message));
             }
             _ => {}
         }
@@ -130,6 +150,15 @@ mod tests {
             assert_eq!(records.len(), 1);
             assert_eq!(records[0].message.id, message.id);
         }
-        assert!(initial_history.take(&room_id).unwrap().unwrap().is_empty());
+        assert!(
+            initial_history
+                .take(&room_id)
+                .unwrap()
+                .unwrap()
+                .index
+                .keys()
+                .next()
+                .is_none()
+        );
     }
 }

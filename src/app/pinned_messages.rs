@@ -36,6 +36,7 @@ impl Campfire {
 
     pub(super) fn show_pinned_messages(&mut self, context: &egui::Context) {
         if !self.chat.pinned_messages_open {
+            self.chat.timeline.pin_previews.clear();
             return;
         }
         let Some(room_id) = self.chat.history_room.clone() else {
@@ -73,6 +74,7 @@ impl Campfire {
                 .collect()
         };
         let mut close = false;
+        self.chat.timeline.pin_previews.clear();
         let mention_names = self.mention_names();
         let modal = crate::ui::dialog::modal(egui::Id::new("pinned_messages"))
             .frame(crate::ui::dialog::frame(20))
@@ -94,7 +96,18 @@ impl Campfire {
                         for pin in pins {
                             interface.push_id(&pin.key, |interface| {
                                 let message = pin.resolve(&self.chat.messages);
-                                let available = message.is_some();
+                                let available = self.chat.timeline.index.as_ref().map_or(
+                                    message.is_some(),
+                                    |index| index.row(&pin.key).is_some_and(|row| !row.deleted),
+                                );
+                                if available && interface.is_rect_visible(egui::Rect::from_min_size(
+                                    interface.next_widget_position(), egui::vec2(1.0, 30.0),
+                                )) {
+                                    self.chat.timeline.pin_previews.push(pin.key.clone());
+                                    if message.is_none() {
+                                        interface.ctx().request_repaint();
+                                    }
+                                }
                                 if let Some(message) = message {
                                     let timestamp = crate::ui::message_time::format_message_time(
                                         message.timestamp,
@@ -124,6 +137,8 @@ impl Campfire {
                                     if message.media.is_some() {
                                         interface.small("Медиавложение");
                                     }
+                                } else if available {
+                                    interface.weak("Сообщение в локальной истории");
                                 } else {
                                     interface.colored_label(
                                         theme::muted_text_color(),

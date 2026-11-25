@@ -30,6 +30,7 @@ mod discovery;
 #[cfg(test)]
 mod discovery_tests;
 mod event_bridge;
+pub(crate) use event_bridge::HISTORY_WRITE_PENDING;
 #[cfg(test)]
 mod fixture_activity;
 #[cfg(test)]
@@ -280,8 +281,15 @@ impl RoomHandle {
     pub(crate) fn take_initial_history(
         &self,
         room_id: &str,
-    ) -> Option<Result<Vec<crate::history::HistoryRecord>>> {
+    ) -> Option<Result<crate::history::timeline::Startup>> {
         self.initial_history.take(room_id)
+    }
+
+    pub(crate) fn take_history_location(
+        &self,
+        key: &crate::chat::MessageKey,
+    ) -> Option<(Option<u64>, u64)> {
+        self.initial_history.take_location(key)
     }
 
     pub(crate) fn publish_contact(&self, address: EndpointAddr) {

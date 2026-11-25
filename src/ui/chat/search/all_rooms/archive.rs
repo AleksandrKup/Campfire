@@ -1,10 +1,10 @@
 use super::super::Query;
-use crate::networking::room::ChatMessage;
+use crate::{chat::MessageKey, networking::room::ChatMessage};
 use std::{
-    cmp::{Ordering, Reverse},
-    collections::{BinaryHeap, HashMap, VecDeque},
+    cmp::Ordering,
+    collections::{HashMap, VecDeque},
     fs::{self, File},
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
     sync::atomic::{AtomicBool, Ordering as AtomicOrdering},
 };
@@ -55,6 +55,70 @@ pub(super) struct ArchivePage {
     pub(super) has_older: bool,
     pub(super) skipped_lines: u64,
     pub(super) unavailable_files: u64,
+}
+
+#[derive(Default)]
+pub(super) struct SearchMatches {
+    locations: Vec<(ArchiveKey, MessageKey)>,
+    skipped_lines: u64,
+    unavailable_files: u64,
+}
+
+impl SearchMatches {
+    pub(super) fn page(
+        &self,
+        directory: &Path,
+        names: &HashMap<String, String>,
+        before: Option<&ArchiveKey>,
+        cancelled: &AtomicBool,
+    ) -> Result<ArchivePage, String> {
+        let start = before.map_or(0, |key| {
+            self.locations
+                .partition_point(|(candidate, _)| candidate >= key)
+        });
+        let end = (start + PAGE_SIZE).min(self.locations.len());
+        let mut files = HashMap::new();
+        let mut hits = Vec::with_capacity(end - start);
+        for (key, identity) in &self.locations[start..end] {
+            if cancelled.load(AtomicOrdering::Relaxed) {
+                return Err("Поиск отменён".into());
+            }
+            let reader = match files.entry(key.room_id.as_str()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(open_room(directory, &key.room_id)?)
+                }
+            };
+            let changed = || "История изменилась. Обновите поиск".to_owned();
+            reader
+                .seek(SeekFrom::Start(key.offset))
+                .map_err(|_| changed())?;
+            let mut bytes = Vec::new();
+            let (_, oversized) =
+                read_record(reader, &mut bytes, cancelled).map_err(|_| changed())?;
+            let message = (!oversized)
+                .then(|| decode_message(&bytes))
+                .flatten()
+                .filter(|message| identity.matches(message) && message.timestamp == key.timestamp)
+                .ok_or_else(changed)?;
+            let room_name = names.get(&key.room_id).map_or_else(
+                || "Сохранённая комната".into(),
+                |name| name.chars().take(80).collect(),
+            );
+            hits.push(ArchiveHit {
+                key: key.clone(),
+                room_name,
+                message,
+            });
+        }
+        Ok(ArchivePage {
+            hits,
+            total: self.locations.len() as u64,
+            has_older: end < self.locations.len(),
+            skipped_lines: self.skipped_lines,
+            unavailable_files: self.unavailable_files,
+        })
+    }
 }
 
 fn valid_room_id(room_id: &str) -> bool {
@@ -122,25 +186,34 @@ fn decode_message(bytes: &[u8]) -> Option<ChatMessage> {
     Some(message)
 }
 
+#[cfg(test)]
 pub(super) fn scan(
     directory: &Path,
     names: &HashMap<String, String>,
     query: &Query,
     before: Option<&ArchiveKey>,
     cancelled: &AtomicBool,
+    only_room: Option<&str>,
 ) -> Result<ArchivePage, String> {
+    find_matches(directory, query, cancelled, only_room)?.page(directory, names, before, cancelled)
+}
+
+pub(super) fn find_matches(
+    directory: &Path,
+    query: &Query,
+    cancelled: &AtomicBool,
+    only_room: Option<&str>,
+) -> Result<SearchMatches, String> {
     let predicate = query.predicate(jiff::tz::TimeZone::system())?;
     let entries =
         fs::read_dir(directory).map_err(|_| "Не удалось прочитать папку истории".to_owned())?;
-    let mut newest_matches: BinaryHeap<Reverse<ArchiveHit>> = BinaryHeap::new();
-    let (mut total, mut eligible_matches, mut skipped_lines, mut unavailable_files) =
-        (0u64, 0u64, 0u64, 0u64);
+    let mut matches = SearchMatches::default();
     for entry in entries {
         if cancelled.load(AtomicOrdering::Relaxed) {
             return Err("Поиск отменён".into());
         }
         let Ok(entry) = entry else {
-            unavailable_files += 1;
+            matches.unavailable_files += 1;
             continue;
         };
         let path = entry.path();
@@ -149,6 +222,7 @@ pub(super) fn scan(
         };
         if path.extension().and_then(|extension| extension.to_str()) != Some("jsonl")
             || !valid_room_id(room_id)
+            || only_room.is_some_and(|selected| selected != room_id)
         {
             continue;
         }
@@ -157,7 +231,7 @@ pub(super) fn scan(
             continue;
         }
         let Ok(file) = File::open(&path) else {
-            unavailable_files += 1;
+            matches.unavailable_files += 1;
             continue;
         };
         let mut reader = BufReader::new(file);
@@ -170,7 +244,7 @@ pub(super) fn scan(
             let (consumed, oversized) = match read_record(&mut reader, &mut bytes, cancelled) {
                 Ok(record) => record,
                 Err(_) => {
-                    unavailable_files += 1;
+                    matches.unavailable_files += 1;
                     break;
                 }
             };
@@ -180,58 +254,41 @@ pub(super) fn scan(
             let record_offset = offset;
             offset = offset.saturating_add(consumed);
             if oversized {
-                skipped_lines += 1;
+                matches.skipped_lines += 1;
                 continue;
             }
             let Some(message) = decode_message(&bytes) else {
-                skipped_lines += 1;
+                matches.skipped_lines += 1;
                 continue;
             };
             if !predicate.matches(&message) {
                 continue;
             }
-            total = total.saturating_add(1);
             let key = ArchiveKey {
                 timestamp: message.timestamp,
                 room_id: room_id.to_owned(),
                 offset: record_offset,
             };
-            if before.is_some_and(|before| key >= *before) {
-                continue;
-            }
-            eligible_matches = eligible_matches.saturating_add(1);
-            if newest_matches.len() == PAGE_SIZE
-                && newest_matches
-                    .peek()
-                    .is_some_and(|oldest| key <= oldest.0.key)
-            {
-                continue;
-            }
-            let room_name = names.get(room_id).map_or_else(
-                || "Сохранённая комната".into(),
-                |name| name.chars().take(80).collect(),
-            );
-            if newest_matches.len() == PAGE_SIZE {
-                newest_matches.pop();
-            }
-            newest_matches.push(Reverse(ArchiveHit {
-                key,
-                room_name,
-                message,
-            }));
+            matches.locations.push((key, MessageKey::from(&message)));
         }
     }
-    Ok(ArchivePage {
-        hits: newest_matches
-            .into_sorted_vec()
-            .into_iter()
-            .map(|Reverse(hit)| hit)
-            .collect(),
-        total,
-        has_older: eligible_matches > PAGE_SIZE as u64,
-        skipped_lines,
-        unavailable_files,
-    })
+    matches
+        .locations
+        .sort_unstable_by(|(left, _), (right, _)| right.cmp(left));
+    Ok(matches)
+}
+
+fn open_room(directory: &Path, room_id: &str) -> Result<BufReader<File>, String> {
+    if !valid_room_id(room_id) {
+        return Err("История недоступна".into());
+    }
+    let path = directory.join(format!("{room_id}.jsonl"));
+    if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_file()) {
+        return Err("История недоступна".into());
+    }
+    File::open(path)
+        .map(BufReader::new)
+        .map_err(|_| "История недоступна".to_owned())
 }
 
 pub(super) fn context(
@@ -239,15 +296,7 @@ pub(super) fn context(
     hit: &ArchiveHit,
     cancelled: &AtomicBool,
 ) -> Result<Vec<ChatMessage>, String> {
-    if !valid_room_id(hit.room_id()) {
-        return Err("История недоступна".into());
-    }
-    let path = directory.join(format!("{}.jsonl", hit.room_id()));
-    if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_file()) {
-        return Err("История недоступна".into());
-    }
-    let file = File::open(path).map_err(|_| "История недоступна".to_owned())?;
-    let mut reader = BufReader::new(file);
+    let mut reader = open_room(directory, hit.room_id())?;
     let (mut bytes, mut preceding, mut result) = (Vec::new(), VecDeque::new(), Vec::new());
     let mut offset = 0u64;
     let mut found = false;
@@ -346,28 +395,45 @@ mod tests {
             author: "АЛИС".into(),
             ..Default::default()
         };
-        let first = scan(&directory, &names, &query, None, &cancelled).unwrap();
+        let matches = find_matches(&directory, &query, &cancelled, None).unwrap();
+        let first = matches.page(&directory, &names, None, &cancelled).unwrap();
         assert_eq!(first.total, 130);
         assert_eq!(first.hits.len(), 50);
         assert!(first.has_older);
         assert_eq!(first.skipped_lines, 2);
         assert_eq!(first.hits[0].message.id, "message-64");
-        let second = scan(
+        let scoped = scan(
             &directory,
             &names,
             &query,
-            Some(&first.hits.last().unwrap().key),
+            None,
             &cancelled,
+            Some(first.hits[0].room_id()),
         )
         .unwrap();
-        let third = scan(
-            &directory,
-            &names,
-            &query,
-            Some(&second.hits.last().unwrap().key),
-            &cancelled,
-        )
-        .unwrap();
+        assert_eq!(scoped.total, 65);
+        assert!(
+            scoped
+                .hits
+                .iter()
+                .all(|hit| hit.room_id() == first.hits[0].room_id())
+        );
+        let second = matches
+            .page(
+                &directory,
+                &names,
+                Some(&first.hits.last().unwrap().key),
+                &cancelled,
+            )
+            .unwrap();
+        let third = matches
+            .page(
+                &directory,
+                &names,
+                Some(&second.hits.last().unwrap().key),
+                &cancelled,
+            )
+            .unwrap();
         assert_eq!(third.hits.len(), 30);
         assert!(!third.has_older);
         let keys: std::collections::BTreeSet<_> = first
@@ -382,7 +448,7 @@ mod tests {
         assert_eq!(messages.len(), 7);
         assert_eq!(messages[3].id, second.hits[5].message.id);
         cancelled.store(true, AtomicOrdering::Relaxed);
-        assert!(scan(&directory, &names, &query, None, &cancelled).is_err());
+        assert!(scan(&directory, &names, &query, None, &cancelled, None).is_err());
         fs::remove_dir_all(directory).unwrap();
     }
 }

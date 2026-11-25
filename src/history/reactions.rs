@@ -7,7 +7,6 @@ use crate::platform_files::is_redirected;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{BufReader, Read, Seek, SeekFrom, Write},
     sync::atomic::AtomicBool,
@@ -50,10 +49,9 @@ impl HistoryStorage {
             metadata.is_dir() && !is_redirected(&metadata),
             "Папка истории реакций не должна быть ссылкой или точкой перенаправления"
         );
-        Ok(Some(Self {
-            directory,
-            generations: self.generations.clone(),
-        }))
+        let mut storage = Self::new(directory);
+        storage.generations = self.generations.clone();
+        Ok(Some(storage))
     }
 
     pub(crate) fn append_reaction(
@@ -107,10 +105,19 @@ impl HistoryStorage {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn load_reactions(
         &self,
         room_id: &str,
-        known: &HashSet<MessageKey>,
+        known: &std::collections::HashSet<MessageKey>,
+    ) -> Result<LoadedReactions> {
+        self.load_reactions_matching(room_id, |key| known.contains(key))
+    }
+
+    pub(crate) fn load_reactions_matching(
+        &self,
+        room_id: &str,
+        known: impl Fn(&MessageKey) -> bool,
     ) -> Result<LoadedReactions> {
         let mut loaded = LoadedReactions {
             book: ReactionBook::default(),
@@ -153,7 +160,7 @@ impl HistoryStorage {
                                     && record.actor.parse::<iroh::EndpointId>().is_ok()
                             });
                     if let Some(record) = record {
-                        if known.contains(&record.change.target) {
+                        if known(&record.change.target) {
                             loaded.book.set(&record.actor, &record.change)?;
                         }
                     } else {
@@ -206,6 +213,7 @@ impl HistoryStorage {
 mod tests {
     use super::*;
     use crate::chat::reactions::ReactionEmoji;
+    use std::collections::HashSet;
 
     fn identity(byte: u8) -> String {
         iroh::SecretKey::from_bytes(&[byte; 32])

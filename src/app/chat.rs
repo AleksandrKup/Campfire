@@ -11,6 +11,7 @@ use std::{
 };
 
 pub(super) struct ChatState {
+    pub(super) timeline: super::chat_timeline::ChatTimeline,
     pub(super) reactions: super::reactions::ReactionState,
     pub(super) channel: crate::chat::channels::TextChannel,
     pub(super) history_room: Option<String>,
@@ -59,8 +60,18 @@ impl ChatState {
 
     pub(super) fn discard_old_history(&mut self, cutoff: u64) {
         self.read_markers_need_reconcile = true;
+        if let Some(index) = &mut self.timeline.index {
+            index.prune(cutoff);
+            self.timeline.invalidate_layout();
+        }
         let received_at = &self.received_at;
+        let index = &self.timeline.index;
         self.messages.retain(|message| {
+            if let Some(index) = index {
+                return index
+                    .location(&crate::chat::MessageKey::from(message))
+                    .is_some();
+            }
             received_at
                 .get(&crate::chat::MessageKey::from(message))
                 .copied()
@@ -75,27 +86,44 @@ impl ChatState {
         self.received_at
             .retain(|key, _| retained_keys.contains(key));
         self.seen.retain(|key| retained_keys.contains(key));
-        self.reactions.book.retain_messages(&retained_keys);
+        if let Some(index) = &self.timeline.index {
+            self.reactions
+                .book
+                .retain_messages(&index.keys().cloned().collect());
+        } else {
+            self.reactions.book.retain_messages(&retained_keys);
+        }
         if self.reply_to.as_ref().is_some_and(|reference| {
-            !self
+            let (author, id) = reference.key();
+            !self.timeline.index.as_ref().is_some_and(|index| {
+                index
+                    .location(&crate::chat::MessageKey::from_parts(author, id))
+                    .is_some()
+            }) && !self
                 .messages
                 .iter()
                 .any(|message| reference.key() == (message.author.as_str(), message.id.as_str()))
         }) {
             self.reply_to = None;
         }
-        if self
-            .message_scroll_target
-            .as_ref()
-            .is_some_and(|key| !retained_keys.contains(key))
-        {
+        if self.message_scroll_target.as_ref().is_some_and(|key| {
+            !retained_keys.contains(key)
+                && !self
+                    .timeline
+                    .index
+                    .as_ref()
+                    .is_some_and(|index| index.location(key).is_some())
+        }) {
             self.message_scroll_target = None;
         }
-        if self
-            .message_highlight
-            .as_ref()
-            .is_some_and(|(key, _)| !retained_keys.contains(key))
-        {
+        if self.message_highlight.as_ref().is_some_and(|(key, _)| {
+            !retained_keys.contains(key)
+                && !self
+                    .timeline
+                    .index
+                    .as_ref()
+                    .is_some_and(|index| index.location(key).is_some())
+        }) {
             self.message_highlight = None;
         }
         self.history_search.reset_room();
@@ -103,6 +131,7 @@ impl ChatState {
     }
     pub(super) fn new(media_directory: std::path::PathBuf) -> Self {
         Self {
+            timeline: Default::default(),
             channel: Default::default(),
             reactions: Default::default(),
             history_room: None,
@@ -130,6 +159,7 @@ impl ChatState {
     }
 
     pub(super) fn clear_history(&mut self) {
+        self.timeline = Default::default();
         self.history_room = None;
         self.history_own_id.clear();
         self.read_suspended_until = None;
@@ -209,6 +239,13 @@ impl Campfire {
     pub(super) fn draw_chat(&mut self, interface: &mut egui::Ui) {
         self.chat.attachments.poll_previews(interface.ctx());
         self.chat.video_previews.poll(interface.ctx());
+        if let Err(error) = self
+            .chat
+            .timeline
+            .poll(&mut self.chat.messages, &mut self.chat.downloaded)
+        {
+            self.status = error.to_string();
+        }
         let talk = self.active_talk_shortcut();
         self.reveal_pending_message_channel();
         let channel = self.chat.channel;
@@ -345,15 +382,53 @@ impl Campfire {
             .and_then(|room_id| self.settings.read_markers.first(&channel.scope(room_id)))
             .cloned();
         let had_scroll_target = self.chat.message_scroll_target.is_some();
-        let scroll = egui::ScrollArea::vertical()
+        let viewport_height = interface.available_height();
+        self.chat.timeline.configure(
+            channel,
+            interface.available_width(),
+            self.settings.chat_density.message_gap(),
+        );
+        let target_row = self
+            .chat
+            .message_scroll_target
+            .as_ref()
+            .and_then(|target| self.chat.timeline.index.as_ref()?.location(target))
+            .filter(|(target_channel, _)| *target_channel == channel)
+            .map(|(_, row)| row);
+        let initial_scroll = self.chat.timeline.initial_scroll(channel, viewport_height);
+        let corrected_scroll = self
+            .chat
+            .timeline
+            .corrected_scroll
+            .take()
+            .filter(|(corrected_channel, _)| *corrected_channel == channel)
+            .map(|(_, offset)| offset);
+        let requested_scroll = target_row
+            .map(|row| (self.chat.timeline.offset(channel, row) - viewport_height * 0.4).max(0.0))
+            .or(corrected_scroll)
+            .or(initial_scroll);
+        let mut scroll_area = egui::ScrollArea::vertical()
             .id_salt(("room_messages", self.chat.history_room.as_deref(), channel))
             .min_scrolled_height(0.0)
             .stick_to_bottom(self.chat.message_scroll_target.is_none())
-            .auto_shrink([false, false])
-            .show(interface, |interface| {
+            .auto_shrink([false, false]);
+        if let Some(offset) = requested_scroll {
+            scroll_area = scroll_area.vertical_scroll_offset(offset);
+        }
+        let mut wanted = Vec::new();
+        let mut anchor_shift = 0.0;
+        let scroll = scroll_area.show_viewport(interface, |interface, viewport| {
                 let can_reply = self.room.id.is_some() && self.room.handle.is_some();
                 let room_creator = self.is_room_creator();
-                if !self.chat.messages.iter().any(|message| message.channel == channel) {
+                let range = self.chat.timeline.index.as_ref().map(|index| {
+                    let range = self.chat.timeline.visible(channel, viewport);
+                    wanted.extend(index.rows(channel)[range.clone()].iter().cloned());
+                    range
+                });
+                if self.chat.timeline.index.as_ref().map_or_else(
+                    || !self.chat.messages.iter().any(|message| message.channel == channel),
+                    |index| index.rows(channel).is_empty(),
+                ) {
                     interface.add_space(25.0);
                     interface.heading(format!("Добро пожаловать в #{}", channel.label().to_lowercase()));
                     interface.label(
@@ -370,7 +445,23 @@ impl Campfire {
                         ((message.author.as_str(), message.id.as_str()), message)
                     }));
                 }
-                for message in self.chat.messages.iter().filter(|message| message.channel == channel) {
+                let cached = self.chat.messages.iter().map(|message| (crate::chat::MessageKey::from(message), message)).collect::<HashMap<_, _>>();
+                let mut rows = Vec::new();
+                let anchor = self.chat.timeline.row_at(channel, viewport.min.y);
+                if let Some(range) = &range {
+                    interface.add_space(self.chat.timeline.offset(channel, range.start));
+                    rows.extend(wanted.iter().zip(range.clone()).map(|(row, ordinal)| (Some(ordinal), cached.get(&row.key).copied())));
+                } else {
+                    rows.extend(self.chat.messages.iter().filter(|message| message.channel == channel).map(|message| (None, Some(message))));
+                }
+                for (ordinal, message) in rows {
+                    let Some(message) = message else {
+                        if let Some(ordinal) = ordinal {
+                            interface.add_space(self.chat.timeline.offset(channel, ordinal + 1) - self.chat.timeline.offset(channel, ordinal));
+                        }
+                        continue;
+                    };
+                    let row_start = interface.next_widget_position().y;
                     if first_unread.as_ref().is_some_and(|key| key.matches(message)) {
                         interface.separator();
                         interface.colored_label(theme::danger_color(), "Новые сообщения");
@@ -404,6 +495,9 @@ impl Campfire {
                             }
                             if !message.is_deleted() && self.chat.history_room.as_ref().is_some_and(|room_id| self.settings.pinned_messages.contains(room_id, &crate::chat::MessageKey::from(message))) {
                                 interface.small(egui::RichText::new("Закреплено для вас").color(accent_color()));
+                            }
+                            if self.chat.history_room.as_ref().is_some_and(|room_id| self.history_storage.message_is_pending(room_id, &crate::chat::MessageKey::from(message))) {
+                                interface.small(egui::RichText::new("Ожидает сохранения").color(muted_text_color()));
                             }
                             let replied = crate::ui::chat::layout::show_message(
                                 interface,
@@ -542,15 +636,74 @@ impl Campfire {
                         });
                     }
                     if self.chat.message_scroll_target.as_ref().is_some_and(|key| key.matches(message)) {
+                        if let Some((key, shown_at)) = &mut self.chat.message_highlight
+                            && key.matches(message)
+                        {
+                            *shown_at = Instant::now();
+                        }
                         row.response.scroll_to_me(Some(egui::Align::Center));
                         let animation = interface.style().scroll_animation.duration.max.clamp(0.0, 1.0);
                         self.chat.read_suspended_until = Some(Instant::now() + Duration::from_secs_f32(animation + 0.1));
                         self.chat.message_scroll_target = None;
                     }
+                    if let Some(ordinal) = ordinal {
+                        let previous = self.chat.timeline.offset(channel, ordinal + 1) - self.chat.timeline.offset(channel, ordinal);
+                        self.chat.timeline.measure(channel, ordinal, interface.next_widget_position().y - row_start);
+                        if ordinal < anchor {
+                            anchor_shift += self.chat.timeline.offset(channel, ordinal + 1)
+                                - self.chat.timeline.offset(channel, ordinal) - previous;
+                        }
+                    }
+                }
+                if let (Some(range), Some(index)) = (range, &self.chat.timeline.index) {
+                    interface.add_space(self.chat.timeline.offset(channel, index.rows(channel).len()) - self.chat.timeline.offset(channel, range.end));
                 }
             });
         let at_bottom =
             scroll.state.offset.y + scroll.inner_rect.height() >= scroll.content_size.y - 2.0;
+        if !at_bottom && !had_scroll_target && anchor_shift.abs() > 0.5 {
+            self.chat.timeline.corrected_scroll =
+                Some((channel, (scroll.state.offset.y + anchor_shift).max(0.0)));
+            interface.ctx().request_repaint();
+        }
+        if self.chat.timeline.index.is_some()
+            && let Some(room_id) = &self.chat.history_room
+        {
+            if let Some(index) = &self.chat.timeline.index {
+                let visible_keys = wanted.iter().map(|row| &row.key).collect::<HashSet<_>>();
+                let references = self
+                    .chat
+                    .messages
+                    .iter()
+                    .filter(|message| {
+                        visible_keys.contains(&crate::chat::MessageKey::from(*message))
+                    })
+                    .filter_map(|message| message.reply_to.as_ref())
+                    .chain(self.chat.reply_to.iter())
+                    .map(|reference| {
+                        let (author, id) = reference.key();
+                        crate::chat::MessageKey::from_parts(author, id)
+                    });
+                let related: Vec<_> = self
+                    .message_change_target()
+                    .cloned()
+                    .into_iter()
+                    .chain(references)
+                    .chain(self.chat.timeline.pin_previews.iter().cloned())
+                    .filter_map(|key| index.row(&key).cloned())
+                    .take(128)
+                    .collect();
+                wanted.extend(related);
+            }
+            self.chat.timeline.request(
+                &self.history_storage,
+                room_id,
+                wanted,
+                &mut self.chat.messages,
+                &self.paths.files,
+                interface.ctx(),
+            );
+        }
         let scrolling = had_scroll_target
             || self
                 .chat
@@ -558,6 +711,14 @@ impl Campfire {
                 .is_some_and(|until| Instant::now() < until);
         if at_bottom
             && !scrolling
+            && self.chat.timeline.index.as_ref().is_none_or(|index| {
+                index.rows(channel).last().is_none_or(|row| {
+                    self.chat
+                        .messages
+                        .iter()
+                        .any(|message| row.key.matches(message))
+                })
+            })
             && scroll.inner_rect.height() > 24.0
             && self.can_read_chat(interface)
             && let Some(room_id) = self.chat.history_room.clone()

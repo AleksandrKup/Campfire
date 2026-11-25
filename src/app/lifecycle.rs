@@ -328,6 +328,11 @@ impl eframe::App for Campfire {
                 &mut self.chat.media_picker,
                 &self.paths.files,
                 &self.room.own_id,
+                self.chat
+                    .timeline
+                    .index
+                    .is_some()
+                    .then_some((&self.history_storage, room_id.as_str())),
             )
         {
             self.actions.push(Action::JumpToMessage {
@@ -353,6 +358,11 @@ impl eframe::App for Campfire {
                 .as_deref()
                 .map(|room_id| (room_id, self.room.name.as_str())),
             &self.chat.messages,
+            self.chat
+                .timeline
+                .index
+                .is_some()
+                .then_some(self.paths.chats.as_path()),
         ) {
             self.actions.push(Action::JumpToMessage {
                 room_id,
