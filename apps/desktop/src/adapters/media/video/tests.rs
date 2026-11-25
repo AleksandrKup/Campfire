@@ -5,8 +5,6 @@ use std::time::Instant;
 use super::*;
 
 mod p2p;
-#[cfg(windows)]
-pub(crate) use p2p::joined_video_room;
 #[test]
 fn video_packets_preserve_native_resolution_and_reject_bad_headers() {
     let packet = EncodedVideoPacket {

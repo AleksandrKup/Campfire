@@ -1,6 +1,7 @@
-use super::policy::RetentionPolicy;
+use super::policy::JsonRetentionSettings;
 use super::*;
 use crate::chat::ChatMessage;
+use campfire_application::history::RetentionSettings;
 use std::{
     fs::OpenOptions,
     io::Write,
@@ -291,7 +292,10 @@ fn a_background_job_updates_only_room_journals_and_never_removes_attachments() {
     let deadline = Instant::now() + Duration::from_secs(5);
     let summary = loop {
         match job.poll().unwrap() {
-            Some(CleanupEvent::Pruned { room_id, .. }) => assert_eq!(room_id, fixture.room),
+            Some(CleanupEvent::Pruned { room_id, cutoff }) => {
+                assert_eq!(room_id, fixture.room);
+                assert!(cutoff > 0);
+            }
             Some(CleanupEvent::Finished(summary)) => break summary,
             Some(CleanupEvent::Failed(error)) => panic!("{error}"),
             None => {
@@ -349,22 +353,18 @@ fn cancellation_after_the_final_tail_sync_preserves_the_original_journal() {
 fn corrupt_or_newer_policy_does_not_recover_a_destructive_backup_or_modify_configuration() {
     let fixture = Fixture::new();
     let settings = fixture.root.join("DataCampfire/Settings");
-    assert_eq!(
-        RetentionPolicy::load(&settings).unwrap().period,
-        RetentionPeriod::Forever
-    );
     let path = settings.join("history-retention.json");
-    fs::write(
-        settings.join("history-retention.backup.json"),
-        serde_json::to_vec(&RetentionPolicy::with_period(RetentionPeriod::SevenDays)).unwrap(),
-    )
-    .unwrap();
+    let policy = JsonRetentionSettings(settings.clone());
+    assert_eq!(policy.load_period().unwrap(), RetentionPeriod::Forever);
+    policy.save_period(RetentionPeriod::SevenDays).unwrap();
+    assert_eq!(policy.load_period().unwrap(), RetentionPeriod::SevenDays);
+    fs::rename(&path, settings.join("history-retention.backup.json")).unwrap();
     for bytes in [
         b"{".as_slice(),
         br#"{"schema_version":2,"period":"seven_days"}"#.as_slice(),
     ] {
         fs::write(&path, bytes).unwrap();
-        assert!(RetentionPolicy::load(&settings).is_err());
+        assert!(policy.load_period().is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
     assert_eq!(RetentionPeriod::SevenDays.cutoff(10), Some(0));

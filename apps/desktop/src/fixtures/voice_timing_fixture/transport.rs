@@ -1,8 +1,9 @@
 use super::{Trace, TraceRoute, active_trace};
 use iroh::{Endpoint, endpoint::Connection};
+#[cfg(windows)]
+use std::path::Path;
 use std::{
     io::{self, Write},
-    path::Path,
     sync::{
         Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -133,6 +134,7 @@ impl TransportTrace {
         self.dropped_samples.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(windows)]
     pub(super) fn finish(&self, path: &Path) -> io::Result<()> {
         let samples = self
             .samples

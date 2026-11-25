@@ -21,7 +21,16 @@ pub struct BuildPackage {
 
 /// Save the original report in the active portable profile.
 pub trait ReportExporter {
-    fn export(&self) -> impl Future<Output = Result<PathBuf, ExportError>> + Send + 'static;
+    fn export(
+        &self,
+        report: Report,
+    ) -> impl Future<Output = Result<PathBuf, ExportError>> + Send + 'static;
+}
+
+#[derive(Clone, Copy)]
+pub enum Report {
+    BuildInformation,
+    LicenseNotices,
 }
 
 #[derive(Clone, Debug)]
@@ -33,8 +42,8 @@ pub enum ExportError {
 impl fmt::Display for ExportError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Write(error) => write!(formatter, "Could not save build information: {error}"),
-            Self::WorkerStopped(error) => write!(formatter, "Build report task stopped: {error}"),
+            Self::Write(error) => write!(formatter, "Could not save report: {error}"),
+            Self::WorkerStopped(error) => write!(formatter, "Report task stopped: {error}"),
         }
     }
 }

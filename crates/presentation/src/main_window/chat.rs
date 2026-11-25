@@ -1,188 +1,450 @@
-//! Room timeline and composer.
+//! Toolbar, timeline, composer and participants of the active room.
 
-use super::{MainWindow, Message, channel_index, chat_actions, contacts, room_files};
-use crate::room_voice;
-use campfire_application::room::{RoomInfo, RoomWorkspace, TextChannel};
-use iced::{
-    Element, Length,
-    widget::{Id, button, column, container, row, scrollable, text, text_input},
+use super::{
+    MainWindow, Message, appearance, channel_index, chat_actions, contacts, navigation, room_files,
 };
+use appearance::{Icon, avatar, icon, icon_button};
+use campfire_application::{
+    chat::room_actions::PinScope,
+    room::{RoomInfo, RoomMessage, RoomWorkspace, VoiceChannel, VoiceRequest},
+};
+use iced::{
+    Alignment, Element, Length, Padding,
+    widget::{Id, button, column, container, row, rule, scrollable, text, text_input, tooltip},
+};
+
+const PARTICIPANTS_WIDTH: f32 = 204.0;
 
 pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
     state: &'a MainWindow<Workspace, Exporter>,
     room: &'a RoomInfo,
 ) -> Element<'a, Message> {
     let copy = state.copy;
-    let main_interactive = state.room_input_available();
-    let room_ready = main_interactive && state.transition.is_none();
+    let room_ready = state.room_input_available() && state.transition.is_none();
+    let mut center = column![
+        header(state, room, room_ready),
+        rule::horizontal(1).style(separator)
+    ];
+    if let Some(status) = &state.status {
+        center = center.push(notice(status, copy.dismiss_notice));
+    }
+    center = center.push(timeline(state, room_ready));
+    if let Some(error) = state.chat_actions.error() {
+        center = center.push(error_notice((copy.chat_actions.error)(error)));
+    }
+    if let Some(error) = state.reactions.error() {
+        center = center.push(error_notice((copy.reactions.error)(error)));
+    }
+    if let Some(error) = state.files.error() {
+        center = center.push(error_notice((copy.files.error)(error)));
+    }
+    let center = container(center.push(composer(state, room_ready)))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_| appearance::panel(appearance::CHAT));
+    let mut workspace = row![center].height(Length::Fill);
+    if state.participants_visible {
+        workspace = workspace
+            .push(rule::vertical(navigation::DIVIDER_WIDTH).style(separator))
+            .push(participants(state, room, room_ready));
+    }
+    workspace.into()
+}
+
+pub(super) fn notice<'a>(status: &'a str, close: &'static str) -> Element<'a, Message> {
+    container(
+        row![
+            text(status)
+                .size(15)
+                .width(Length::Fill)
+                .align_x(Alignment::End),
+            button(text(close).size(15))
+                .style(appearance::quiet)
+                .on_press(Message::DismissStatus),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([3, 10])
+    .style(|_| appearance::panel(appearance::NOTICE))
+    .into()
+}
+
+fn header<'a, Workspace: RoomWorkspace, Exporter>(
+    state: &'a MainWindow<Workspace, Exporter>,
+    room: &'a RoomInfo,
+    room_ready: bool,
+) -> Element<'a, Message> {
+    let copy = state.copy;
+    let channel = copy.channels[channel_index(state.drafts.channel())].to_lowercase();
+    let sidebars =
+        navigation::RAIL_WIDTH + navigation::SIDEBAR_WIDTH + 2.0 * navigation::DIVIDER_WIDTH;
+    let participants = if state.participants_visible {
+        PARTICIPANTS_WIDTH + navigation::DIVIDER_WIDTH
+    } else {
+        0.0
+    };
+    let compact = state.window_width - sidebars - participants < 660.0;
+    let voice_available = room_ready && !state.voice_pending;
+    let (voice_label, voice_action) = if state.voice.channel.is_some() {
+        (copy.voice.leave, VoiceRequest::Leave)
+    } else {
+        (copy.voice_join, VoiceRequest::Join(VoiceChannel::General))
+    };
+    let actions = row![
+        icon_button(
+            Icon::Search,
+            appearance::MUTED,
+            copy.history_search.room,
+            room_ready.then_some(Message::OpenHistory { all_rooms: false }),
+        ),
+        toolbar_button(
+            Icon::Pin,
+            copy.room_pins_short,
+            compact,
+            room_ready.then_some(Message::ChatActions(chat_actions::Message::LoadPins(
+                PinScope::Shared,
+            ))),
+        ),
+        toolbar_button(
+            Icon::Attachment,
+            copy.room_attachments_short,
+            compact,
+            room_ready.then_some(Message::Files(room_files::Message::List)),
+        ),
+        button(text(voice_label).size(15))
+            .padding([8, 10])
+            .style(if state.voice.channel.is_some() {
+                appearance::quiet
+            } else {
+                appearance::accent
+            })
+            .on_press_maybe(voice_available.then_some(Message::Voice(voice_action))),
+        icon_button(
+            Icon::Invite,
+            appearance::MUTED,
+            copy.copy_invite,
+            (room_ready && room.invitation.is_some()).then_some(Message::CopyInvitation),
+        ),
+        tooltip(
+            button(icon(
+                Icon::Friends,
+                22.0,
+                if state.participants_visible {
+                    appearance::ACCENT
+                } else {
+                    appearance::MUTED
+                },
+            ))
+            .padding(6)
+            .style(move |theme, status| {
+                let style = appearance::muted(theme, status);
+                if state.participants_visible && status == button::Status::Active {
+                    style.with_background(appearance::INPUT)
+                } else {
+                    style
+                }
+            })
+            .on_press(Message::ToggleParticipants),
+            text(copy.participants_toggle).size(13),
+            tooltip::Position::Bottom,
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    let toolbar = row![
+        icon(Icon::Chat, 21.0, appearance::MUTED),
+        column![
+            text(format!("# {channel}"))
+                .size(18)
+                .wrapping(iced::widget::text::Wrapping::None),
+            text(&room.title)
+                .size(12)
+                .color(appearance::MUTED)
+                .wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(2)
+        .width(Length::Fill)
+        .clip(true),
+        actions,
+    ]
+    .align_y(Alignment::Center)
+    .spacing(9);
+    container(toolbar)
+        .padding([9, 10])
+        .width(Length::Fill)
+        .style(|_| appearance::panel(appearance::SIDEBAR))
+        .into()
+}
+
+fn toolbar_button(
+    kind: Icon,
+    label: &'static str,
+    compact: bool,
+    action: Option<Message>,
+) -> Element<'static, Message> {
+    if compact {
+        icon_button(kind, appearance::MUTED, label, action)
+    } else {
+        button(text(label).size(15))
+            .padding([8, 6])
+            .style(appearance::quiet)
+            .on_press_maybe(action)
+            .into()
+    }
+}
+
+fn timeline<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+    room_ready: bool,
+) -> Element<'_, Message> {
     let selected = state.drafts.channel();
-    let channels = TextChannel::ALL
-        .into_iter()
-        .fold(row![].spacing(6), |row, channel| {
-            row.push(
-                button(copy.channels[channel_index(channel)])
-                    .style(if selected == channel {
-                        button::primary
-                    } else {
-                        button::secondary
-                    })
-                    .on_press_maybe(
-                        (main_interactive && !state.sending).then_some(Message::Channel(channel)),
-                    ),
-            )
-        });
-    let mut messages = column![].spacing(10).padding(8);
-    if !state.messages.iter().any(|message| {
-        message.channel == selected && (!message.text.is_empty() || !message.attachments.is_empty())
-    }) {
-        messages = messages.push(text(copy.no_messages));
-    }
-    for message in state.messages.iter().filter(|message| {
-        message.channel == selected && (!message.text.is_empty() || !message.attachments.is_empty())
-    }) {
-        let author = if message.own {
-            copy.you
-        } else {
-            &message.author
-        };
-        let mut entry = column![text(author).size(14)].spacing(3);
-        if let Some(target) = &message.reply_to {
-            let original = state
-                .messages
-                .iter()
-                .find(|original| target.matches(original));
-            entry = entry.push(chat_actions::reply_quote(original, copy.chat_actions));
-        }
-        if !message.text.is_empty() {
-            entry = entry.push(text(&message.text));
-        }
-        if !message.deleted {
-            entry = entry.push(
-                state
-                    .reactions
-                    .view(message, copy.reactions, room_ready)
-                    .map(Message::Reactions),
-            );
-            if !message.attachments.is_empty() {
-                entry = entry.push(
-                    state
-                        .files
-                        .attachments(message, copy.files, room_ready)
-                        .map(Message::Files),
-                );
-            }
-        }
-        entry = entry.push(
-            chat_actions::message_controls(
-                message,
-                &state.chat_actions,
-                copy.chat_actions,
-                main_interactive && state.transition.is_none() && !state.sending,
-            )
-            .map(Message::ChatActions),
+    let mut messages = state
+        .messages
+        .iter()
+        .filter(|message| {
+            message.channel == selected
+                && (!message.text.is_empty() || !message.attachments.is_empty() || message.deleted)
+        })
+        .peekable();
+    let mut entries = column![].spacing(22).padding([26, 20]).width(Length::Fill);
+    if messages.peek().is_none() {
+        entries = entries.push(
+            text(state.copy.no_messages)
+                .size(15)
+                .color(appearance::MUTED),
         );
-        messages = messages.push(entry);
     }
-    let can_send = state.can_send();
-    let scroll = scrollable(messages)
+    for message in messages {
+        entries = entries.push(timeline_entry(state, message, room_ready));
+    }
+    scrollable(entries)
         .id(Id::new("chat"))
         .anchor_bottom()
-        .height(Length::Fill);
-    let composer = row![
-        button(copy.files.attach).on_press_maybe(
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
+    state: &'a MainWindow<Workspace, Exporter>,
+    message: &'a RoomMessage,
+    room_ready: bool,
+) -> Element<'a, Message> {
+    let copy = state.copy;
+    let image = if message.own {
+        state.account_avatar.as_ref()
+    } else {
+        state.member_avatars.get(&message.author_id)
+    };
+    let time = i64::try_from(message.timestamp)
+        .ok()
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+        .map(|time| {
+            time.to_zoned(state.time_zone.clone())
+                .strftime("%H:%M")
+                .to_string()
+        });
+    let can_act = room_ready && !state.sending;
+    let mut title = row![text(&message.author).size(15),]
+        .align_y(Alignment::Center)
+        .spacing(8);
+    if let Some(time) = time {
+        title = title.push(text(time).size(12).color(appearance::MUTED));
+    }
+    if !message.deleted {
+        title = title.push(
+            chat_actions::inline_actions(message, &state.chat_actions, copy.chat_actions, can_act)
+                .map(Message::ChatActions),
+        );
+    }
+    let mut details = column![title.wrap()].spacing(4).width(Length::Fill);
+    if let Some(target) = &message.reply_to {
+        let original = state
+            .messages
+            .iter()
+            .find(|original| target.matches(original));
+        details = details.push(chat_actions::reply_quote(original, copy.chat_actions));
+    }
+    if message.deleted {
+        details = details.push(text(copy.message_deleted).size(15).color(appearance::MUTED));
+    } else {
+        if !message.text.is_empty() {
+            details = details.push(text(&message.text).size(15));
+        }
+        if !message.attachments.is_empty() {
+            details = details.push(
+                state
+                    .files
+                    .attachments(message, copy.files, room_ready)
+                    .map(Message::Files),
+            );
+        }
+        if let Some(reactions) = state.reactions.view(message, copy.reactions, room_ready) {
+            details = details.push(reactions.map(Message::Reactions));
+        }
+        if let Some(actions) =
+            chat_actions::message_controls(message, &state.chat_actions, copy.chat_actions, can_act)
+        {
+            details = details.push(
+                row![
+                    actions.map(Message::ChatActions),
+                    state
+                        .reactions
+                        .add_button(message, copy.reactions, room_ready)
+                        .map(Message::Reactions),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .wrap(),
+            );
+        }
+    }
+    // Repaint the whole row when TinySkia adds this message to the timeline.
+    container(
+        row![
+            avatar(&message.author_id, &message.author, image, 36.0),
+            details
+        ]
+        .spacing(12),
+    )
+    .width(Length::Fill)
+    .style(|_| appearance::panel(appearance::CHAT))
+    .into()
+}
+
+fn composer<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+    room_ready: bool,
+) -> Element<'_, Message> {
+    let copy = state.copy;
+    let can_send = state.can_send();
+    let channel = copy.channels[channel_index(state.drafts.channel())].to_lowercase();
+    let placeholder = (copy.composer_placeholder)(&channel);
+    let input = row![
+        icon_button(
+            Icon::Plus,
+            appearance::MUTED,
+            copy.files.attach,
             (room_ready && !state.files.is_sending())
                 .then_some(Message::Files(room_files::Message::Pick)),
         ),
-        text_input(copy.write_message, state.drafts.text())
-            .padding(11)
-            .on_input_maybe(
-                (main_interactive && !state.sending && state.transition.is_none())
-                    .then_some(Message::Draft)
-            )
+        text_input(&placeholder, state.drafts.text())
+            .padding([10, 1])
+            .size(15)
+            .width(Length::Fill)
+            .style(appearance::composer_input)
+            .on_input_maybe((room_ready && !state.sending).then_some(Message::Draft))
             .on_submit_maybe(can_send.then_some(Message::Send)),
-        button(copy.send)
-            .padding(10)
-            .on_press_maybe(can_send.then_some(Message::Send)),
-    ]
-    .spacing(8);
-    let header = row![
-        text(&room.title).size(26).width(Length::Fill),
-        button(copy.copy_invite).on_press_maybe(
-            (main_interactive && room.invitation.is_some()).then_some(Message::CopyInvitation)
-        ),
-        button(copy.leave).on_press_maybe(
-            (main_interactive && state.can_change_room()).then_some(Message::Leave)
+        icon_button(
+            Icon::Send,
+            if can_send {
+                appearance::TEXT
+            } else {
+                appearance::MUTED.scale_alpha(0.55)
+            },
+            copy.send,
+            can_send.then_some(Message::Send),
         ),
     ]
-    .spacing(10);
-    let room_tools = row![
-        chat_actions::pins_button(copy.chat_actions, room_ready).map(Message::ChatActions),
-        button(copy.history_search.room)
-            .on_press_maybe(room_ready.then_some(Message::OpenHistory { all_rooms: false })),
-        button(copy.files.room_files)
-            .on_press_maybe(room_ready.then_some(Message::Files(room_files::Message::List))),
-    ]
-    .spacing(8)
-    .wrap();
-    let member_list = state.members.iter().fold(
-        column![text((copy.members)(state.members.len())).size(17)].spacing(9),
-        |list, member| {
-            let mut item = column![text(&member.name)].spacing(3);
-            if member.can_add_friend {
-                let add = button(copy.contacts.add_friend).style(button::secondary);
-                item = item.push(if room_ready {
-                    add.on_press_with(|| {
-                        Message::Contacts(contacts::Message::Manage(
-                            contacts::ManagementRequest::Add {
-                                room_id: room.id.clone(),
-                                peer: member.id.clone(),
-                            },
-                        ))
-                    })
-                } else {
-                    add
-                });
-            }
-            list.push(item)
-        },
-    );
-    let mut chat = column![
-        header,
-        room_tools,
-        room_voice::controls(
-            state.voice,
-            main_interactive && state.transition.is_none() && !state.voice_pending,
-            copy.voice,
-        )
-        .map(Message::Voice),
-        channels,
-        row![
-            container(scroll)
-                .width(Length::Fill)
-                .style(container::bordered_box),
-            scrollable(member_list).width(170).height(Length::Fill),
-        ]
-        .spacing(12)
-        .height(Length::Fill),
-    ];
+    .spacing(7)
+    .align_y(Alignment::Center);
+    let mut content = column![rule::horizontal(1).style(separator)].spacing(9);
     if let Some(reply) = state
         .chat_actions
-        .reply_banner(copy.chat_actions, main_interactive && !state.sending)
+        .reply_banner(copy.chat_actions, room_ready && !state.sending)
     {
-        chat = chat.push(reply.map(Message::ChatActions));
+        content = content.push(reply.map(Message::ChatActions));
     }
-    if let Some(error) = state.chat_actions.error() {
-        chat = chat.push(text((copy.chat_actions.error)(error)));
+    content
+        .push(
+            container(input)
+                .width(Length::Fill)
+                .padding([5, 6])
+                .style(|_| appearance::rounded(appearance::INPUT, 14.0)),
+        )
+        .padding(Padding::from([0, 20]).bottom(18))
+        .into()
+}
+
+fn participants<'a, Workspace: RoomWorkspace, Exporter>(
+    state: &'a MainWindow<Workspace, Exporter>,
+    room: &'a RoomInfo,
+    room_ready: bool,
+) -> Element<'a, Message> {
+    let copy = state.copy;
+    let mut members = column![].spacing(12);
+    for member in &state.members {
+        let mut item = row![
+            avatar(
+                &member.id,
+                &member.name,
+                state.member_avatars.get(&member.id),
+                32.0
+            ),
+            column![
+                text(&member.name)
+                    .size(15)
+                    .wrapping(iced::widget::text::Wrapping::None),
+                text(copy.online).size(14).color(appearance::ONLINE),
+            ]
+            .spacing(3)
+            .width(Length::Fill)
+            .clip(true),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if member.can_add_friend {
+            let control = button(icon(Icon::Invite, 17.0, appearance::MUTED))
+                .style(appearance::muted)
+                .padding(4);
+            let control = if room_ready {
+                control.on_press_with(move || {
+                    Message::Contacts(contacts::Message::Manage(
+                        contacts::ManagementRequest::Add {
+                            room_id: room.id.clone(),
+                            peer: member.id.clone(),
+                        },
+                    ))
+                })
+            } else {
+                control
+            };
+            item = item.push(tooltip(
+                control,
+                text(copy.contacts.add_friend).size(13),
+                tooltip::Position::Bottom,
+            ));
+        }
+        members = members.push(item);
     }
-    if let Some(error) = state.reactions.error() {
-        chat = chat.push(text((copy.reactions.error)(error)));
+    container(
+        column![
+            text((copy.members)(state.members.len()))
+                .size(13)
+                .color(appearance::MUTED),
+            scrollable(members).height(Length::Fill),
+        ]
+        .spacing(19),
+    )
+    .padding([26, 12])
+    .width(PARTICIPANTS_WIDTH)
+    .height(Length::Fill)
+    .style(|_| appearance::panel(appearance::SIDEBAR))
+    .into()
+}
+
+fn separator(theme: &iced::Theme) -> rule::Style {
+    rule::Style {
+        color: appearance::BORDER,
+        ..rule::default(theme)
     }
-    if let Some(error) = state.files.error() {
-        chat = chat.push(text((copy.files.error)(error)));
-    }
-    chat.push(composer)
+}
+
+fn error_notice<'a>(message: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message> {
+    container(text(message).size(14).color(appearance::DANGER))
         .width(Length::Fill)
-        .padding(12)
-        .spacing(12)
+        .padding([5, 20])
         .into()
 }

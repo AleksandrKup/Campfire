@@ -87,17 +87,6 @@ impl ReactionBook {
         }
         Ok(removed)
     }
-
-    #[cfg(test)]
-    pub(crate) fn retain_messages(&mut self, retained: &HashSet<MessageKey>) {
-        self.messages.retain(|key, _| retained.contains(key));
-        self.active_count = self
-            .messages
-            .values()
-            .flat_map(HashMap::values)
-            .map(HashSet::len)
-            .sum();
-    }
 }
 
 #[cfg(test)]

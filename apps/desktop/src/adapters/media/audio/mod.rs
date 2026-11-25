@@ -28,8 +28,6 @@ pub(crate) mod workspace;
 pub(crate) use packet_sender::AudioPacketSender;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-pub(crate) use campfire_application::voice::settings::NoiseSuppression;
 pub(crate) use campfire_application::voice::settings::{
     CaptureEffects, InputProcessing, MAX_MICROPHONE_GAIN_PERCENT,
 };
@@ -38,7 +36,6 @@ use capture::MicrophonePacketizer;
 #[cfg(all(test, windows))]
 pub(crate) use capture::probe_tone_packets;
 use devices::PreparedOutput;
-#[cfg(test)]
 pub(crate) use devices::devices;
 use playback::Mixer;
 #[cfg(test)]
@@ -175,14 +172,6 @@ impl Audio {
         self.clear_voice_playback();
     }
 
-    #[cfg(all(test, windows))]
-    pub(crate) fn has_voice_playback(&self, peer: &str, session: u64, volume_percent: u16) -> bool {
-        self.mixer.lock().unwrap().get(peer).is_some_and(|channel| {
-            channel.session == Some(session)
-                && channel.voice_playback.is_some()
-                && (channel.gain - f32::from(volume_percent) / 100.0).abs() < 0.001
-        })
-    }
     #[allow(
         dead_code,
         reason = "Iced has not connected live audio device selection"

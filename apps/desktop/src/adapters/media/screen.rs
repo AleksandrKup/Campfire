@@ -15,13 +15,13 @@ mod bitrate;
     dead_code,
     reason = "Iced has not connected the capture catalog or preview dialog"
 )]
-mod catalog;
+pub(crate) mod catalog;
 mod process;
-#[cfg(test)]
-pub(crate) use catalog::DesktopCaptureCatalog;
 pub(crate) use process::CaptureServer;
 mod preview;
 mod quality;
+#[cfg(all(test, windows))]
+mod source_end_fixture;
 use bitrate::AdaptiveBitrate;
 pub(crate) use campfire_application::screen_share::ShareQuality;
 pub use preview::PreviewCapture;

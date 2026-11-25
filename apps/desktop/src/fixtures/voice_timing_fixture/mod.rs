@@ -1,9 +1,12 @@
-//! Opt-in metadata only tracing for the isolated GUI test, absent from production.
-use crate::{media::voice_codec::VoiceHeader, storage::DataPaths};
+//! Opt-in voice metadata for the isolated Windows playback probe.
+use crate::media::voice_codec::VoiceHeader;
+#[cfg(windows)]
+use crate::storage::DataPaths;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::{
     collections::HashMap,
     io::{self, Write},
-    path::PathBuf,
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -34,11 +37,13 @@ struct Event {
     route: Option<TraceRoute>,
 }
 
+#[cfg(windows)]
 pub(crate) struct Recording(PathBuf);
 
 #[derive(Clone, Copy)]
 pub(crate) struct TraceRoute(u64);
 
+#[cfg(windows)]
 pub(crate) fn start(paths: &DataPaths, started: Instant) -> io::Result<Option<Recording>> {
     if std::env::var("CAMPFIRE_TEST_VOICE_TIMING").as_deref() != Ok("1") {
         return Ok(None);
@@ -121,6 +126,7 @@ fn write_events(mut writer: impl Write, events: &[Event], dropped: u64) -> io::R
     Ok(())
 }
 
+#[cfg(windows)]
 impl Recording {
     pub(crate) fn finish(self) -> io::Result<()> {
         let trace = TRACE.get().expect("Recording initializes the trace");

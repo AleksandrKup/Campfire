@@ -1,4 +1,3 @@
-#[cfg(test)]
 use campfire_application::devices::GraphicsAdapter;
 pub(crate) use campfire_application::screen_share::EncoderMode;
 
@@ -22,7 +21,7 @@ pub(super) fn encoder_kind(mode: EncoderMode) -> moq_video::encode::Kind {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 pub(crate) fn adapters() -> anyhow::Result<Vec<GraphicsAdapter>> {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIFactory1,
@@ -50,7 +49,7 @@ pub(crate) fn adapters() -> anyhow::Result<Vec<GraphicsAdapter>> {
     anyhow::bail!("Слишком много графических адаптеров")
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn adapters() -> anyhow::Result<Vec<GraphicsAdapter>> {
     use std::fs;
     let entries = match fs::read_dir("/sys/class/drm") {

@@ -234,6 +234,7 @@ fn run_peer() -> Result<()> {
             .context("Missing last_invite")?,
     )?;
     let data_paths = crate::storage::initialize()?;
+    let recording = crate::voice_timing_fixture::start(&data_paths, Instant::now())?;
     let diagnostics = data_paths.settings.join("Diagnostics");
     std::fs::create_dir_all(&diagnostics)?;
     let result_path = diagnostics.join("voice-probe-result.json");
@@ -441,6 +442,13 @@ fn run_peer() -> Result<()> {
     crate::storage::save_json(&result_path, &result)?;
     let report_line = format!("VOICE_PROBE_RESULT {result}\n");
     eprint!("{report_line}");
+    if let Some(recording) = recording {
+        drop(output);
+        let shutdown = handle.stop_and_wait();
+        let export = recording.finish();
+        shutdown?;
+        export?;
+    }
     validation
 }
 

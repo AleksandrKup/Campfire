@@ -1,9 +1,14 @@
+#[cfg(test)]
 use super::{
     install::github_manifest,
     package::{EXECUTABLE_NAME, MANIFEST_NAME, UpdateRelease},
 };
-use anyhow::{Context, ensure};
+use anyhow::Context;
+#[cfg(test)]
+use anyhow::ensure;
+#[cfg(test)]
 use reqwest::Client;
+#[cfg(test)]
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -11,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+#[cfg(test)]
 const RELEASES: &str = "https://github.com/AleksandrKup/Campfire-Releases/releases";
 pub(super) const BUILTIN_SEQUENCE: u64 = 18;
 
@@ -21,12 +27,13 @@ pub(super) fn publisher() -> anyhow::Result<iroh::PublicKey> {
         .context("Некорректный встроенный ключ издателя")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GithubRelease {
-    pub(crate) release: UpdateRelease,
+#[cfg(test)]
+struct GithubRelease {
+    release: UpdateRelease,
     manifest: Vec<u8>,
 }
 
+#[cfg(test)]
 fn client() -> anyhow::Result<Client> {
     // Iroh already uses ring. reqwest's rustls-no-provider feature requires
     // an installed default even when the user checks before joining a room.
@@ -42,6 +49,7 @@ fn client() -> anyhow::Result<Client> {
         .build()?)
 }
 
+#[cfg(test)]
 async fn fetch(
     url: String,
     timeout: Duration,
@@ -73,12 +81,14 @@ async fn fetch(
     Ok(bytes)
 }
 
+#[cfg(test)]
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
 }
 
+#[cfg(test)]
 fn latest(data: &Path) -> anyhow::Result<GithubRelease> {
     let mut manifest = Vec::new();
     runtime()?.block_on(fetch(
@@ -91,19 +101,8 @@ fn latest(data: &Path) -> anyhow::Result<GithubRelease> {
     Ok(GithubRelease { release, manifest })
 }
 
-pub(crate) fn check_latest(data: &Path, automatic: bool) -> anyhow::Result<Option<GithubRelease>> {
-    let latest = latest(data)?;
-    if automatic && latest.release.sequence <= BUILTIN_SEQUENCE {
-        return Ok(None);
-    }
-    // A manually copied official EXE may have no saved sequence yet.
-    let current = latest
-        .release
-        .matches_installed(&std::env::current_exe()?)?;
-    Ok((!current).then_some(latest))
-}
-
-pub(crate) fn download(data: &Path, selected: &GithubRelease) -> anyhow::Result<PathBuf> {
+#[cfg(test)]
+fn download(data: &Path, selected: &GithubRelease) -> anyhow::Result<PathBuf> {
     let release = github_manifest(data, &selected.manifest)?;
     ensure!(release == selected.release, "Выбранный выпуск изменился");
     let directory = data.join("Updates").join("GitHub");

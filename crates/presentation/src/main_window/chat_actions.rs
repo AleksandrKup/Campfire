@@ -1,5 +1,6 @@
 //! Dialogs and composer state for actions on messages in the active room.
 
+use super::appearance::{self, Icon};
 use campfire_application::{
     chat::room_actions::{
         ChatAction, ChatActionError, ChatActionResult, MessageTarget, PinPreview, PinScope,
@@ -38,6 +39,7 @@ pub struct ChatActionsCopy {
 
 #[derive(Clone, Debug)]
 pub(super) enum Message {
+    ToggleMenu(MessageTarget),
     Reply {
         target: MessageTarget,
         author: String,
@@ -71,6 +73,7 @@ enum Dialog {
 #[derive(Default)]
 pub(super) struct State {
     reply: Option<(MessageTarget, String)>,
+    menu: Option<MessageTarget>,
     dialog: Option<Dialog>,
     pending: bool,
     error: Option<ChatActionError>,
@@ -135,7 +138,12 @@ impl State {
             return None;
         }
         self.error = None;
+        let previous_menu = self.menu.take();
         let action = match message {
+            Message::ToggleMenu(target) => {
+                self.menu = (previous_menu.as_ref() != Some(&target)).then_some(target);
+                return None;
+            }
             Message::Reply { target, author } => {
                 self.reply = Some((target, author));
                 return None;
@@ -237,6 +245,14 @@ impl State {
     pub(super) fn message_changed(&mut self, message: &RoomMessage) {
         if message.deleted
             && self
+                .menu
+                .as_ref()
+                .is_some_and(|target| target.matches(message))
+        {
+            self.menu = None;
+        }
+        if message.deleted
+            && self
                 .reply
                 .as_ref()
                 .is_some_and(|(target, _)| target.matches(message))
@@ -258,9 +274,14 @@ impl State {
         let (_, author) = self.reply.as_ref()?;
         Some(
             row![
-                text(copy.reply).size(14),
+                text(copy.reply).size(14).color(appearance::MUTED),
                 text(author).size(14).width(Length::Fill),
-                button(copy.cancel).on_press_maybe(enabled.then_some(Message::ClearReply)),
+                appearance::icon_button(
+                    Icon::Close,
+                    appearance::MUTED,
+                    copy.cancel,
+                    enabled.then_some(Message::ClearReply),
+                ),
             ]
             .spacing(8)
             .into(),
@@ -378,81 +399,107 @@ impl State {
     }
 }
 
-pub(super) fn message_controls<'a>(
+pub(super) fn inline_actions<'a>(
     message: &'a RoomMessage,
     state: &State,
     copy: ChatActionsCopy,
     enabled: bool,
 ) -> Element<'a, Message> {
-    let mut actions = row![].spacing(4);
-    if !message.deleted {
-        let reply = button(copy.reply).style(button::text);
-        let pin = button(copy.pin).style(button::text);
-        actions = actions.push(if enabled {
-            reply.on_press_with(move || Message::Reply {
-                target: message.into(),
-                author: message.author.clone(),
-            })
-        } else {
-            reply
+    let enabled = enabled && !state.pending;
+    let mut reply = button(text(copy.reply).size(14))
+        .style(appearance::muted)
+        .padding([1, 5]);
+    let mut more = button(appearance::icon(Icon::More, 16.0, appearance::MUTED))
+        .style(
+            if state
+                .menu
+                .as_ref()
+                .is_some_and(|target| target.matches(message))
+            {
+                appearance::selected
+            } else {
+                appearance::muted
+            },
+        )
+        .padding([1, 4]);
+    if enabled {
+        reply = reply.on_press_with(move || Message::Reply {
+            target: message.into(),
+            author: message.author.clone(),
         });
-        actions = actions.push(if enabled {
-            pin.on_press_with(move || Message::Pin {
-                scope: PinScope::Personal,
-                target: message.into(),
-                pinned: true,
-            })
-        } else {
-            pin
-        });
-        if state.can_manage_shared_pins {
-            let pinned = state
-                .shared_pins
-                .get(&message.author_id)
-                .is_some_and(|messages| messages.contains(&message.id));
-            let shared = button(if pinned {
-                copy.unpin_for_room
-            } else {
-                copy.pin_for_room
-            })
-            .style(button::text);
-            actions = actions.push(if enabled {
-                shared.on_press_with(move || Message::Pin {
-                    scope: PinScope::Shared,
-                    target: message.into(),
-                    pinned: !pinned,
-                })
-            } else {
-                shared
-            });
-        }
-        if message.editable {
-            let edit = button(copy.edit).style(button::text);
-            actions = actions.push(if enabled {
-                edit.on_press_with(move || Message::Edit {
-                    target: message.into(),
-                    text: message.text.clone(),
-                })
-            } else {
-                edit
-            });
-        }
-        if message.own {
-            let delete = button(copy.delete).style(button::text);
-            actions = actions.push(if enabled {
-                delete.on_press_with(move || Message::Delete(message.into()))
-            } else {
-                delete
-            });
-        }
+        more = more.on_press_with(move || Message::ToggleMenu(message.into()));
     }
-    actions.into()
+    row![reply, more].align_y(iced::Alignment::Center).into()
 }
 
-pub(super) fn pins_button(copy: ChatActionsCopy, enabled: bool) -> Element<'static, Message> {
-    button(copy.pinned)
-        .on_press_maybe(enabled.then_some(Message::LoadPins(PinScope::Shared)))
-        .into()
+pub(super) fn message_controls<'a>(
+    message: &'a RoomMessage,
+    state: &State,
+    copy: ChatActionsCopy,
+    enabled: bool,
+) -> Option<Element<'a, Message>> {
+    state
+        .menu
+        .as_ref()
+        .filter(|target| target.matches(message))?;
+    let enabled = enabled && !state.pending;
+    let pin = action_button(copy.pin);
+    let mut actions = row![if enabled {
+        pin.on_press_with(move || Message::Pin {
+            scope: PinScope::Personal,
+            target: message.into(),
+            pinned: true,
+        })
+    } else {
+        pin
+    }]
+    .spacing(4);
+    if state.can_manage_shared_pins {
+        let pinned = state
+            .shared_pins
+            .get(&message.author_id)
+            .is_some_and(|messages| messages.contains(&message.id));
+        let shared = action_button(if pinned {
+            copy.unpin_for_room
+        } else {
+            copy.pin_for_room
+        });
+        actions = actions.push(if enabled {
+            shared.on_press_with(move || Message::Pin {
+                scope: PinScope::Shared,
+                target: message.into(),
+                pinned: !pinned,
+            })
+        } else {
+            shared
+        });
+    }
+    if message.editable {
+        let edit = action_button(copy.edit);
+        actions = actions.push(if enabled {
+            edit.on_press_with(move || Message::Edit {
+                target: message.into(),
+                text: message.text.clone(),
+            })
+        } else {
+            edit
+        });
+    }
+    if message.own {
+        let delete = action_button(copy.delete).style(appearance::danger);
+        actions = actions.push(if enabled {
+            delete.on_press_with(move || Message::Delete(message.into()))
+        } else {
+            delete
+        });
+    }
+    Some(actions.wrap().into())
+}
+
+fn action_button<'a>(label: &'static str) -> button::Button<'a, Message> {
+    button(text(label).size(13))
+        .style(appearance::muted)
+        .padding([3, 6])
 }
 
 pub(super) fn reply_quote<'a, ParentMessage: 'a>(

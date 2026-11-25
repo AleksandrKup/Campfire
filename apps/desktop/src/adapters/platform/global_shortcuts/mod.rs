@@ -1,16 +1,19 @@
-use crate::talk_shortcut::TalkShortcut;
 pub(crate) use campfire_application::profile::preferences::ShortcutBinding as Binding;
 use campfire_application::profile::preferences::{
-    GlobalShortcuts as Preferences, ShortcutEntry as Entry,
+    GlobalShortcuts as Preferences, ShortcutEntry as Entry, TalkShortcut,
 };
-use eframe::egui;
+use std::sync::Arc;
 
 #[cfg(windows)]
 mod native;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
+#[allow(
+    dead_code,
+    reason = "native shortcut registration will be connected to Iced separately"
+)]
 mod native;
-pub(crate) use native::Registration;
+type Wakeup = Arc<dyn Fn() + Send + Sync>;
 #[cfg(test)]
 mod tests;
 
@@ -59,21 +62,6 @@ fn conflicts_with_talk(binding: Binding, talk: TalkShortcut) -> bool {
         && (!talk.alt || binding.alt)
         && (!talk.shift || binding.shift)
 }
-fn egui_key(binding: Binding) -> Option<egui::Key> {
-    let name = if (0x70..=0x87).contains(&binding.virtual_key) {
-        format!("F{}", binding.virtual_key - 0x6f)
-    } else {
-        char::from_u32(u32::from(binding.virtual_key))?.to_string()
-    };
-    egui::Key::from_name(&name)
-}
-fn matches_event(binding: Binding, event: &egui::Event) -> bool {
-    matches!(event, egui::Event::Key {key, physical_key, modifiers, ..}
-            if egui_key(binding) == Some(physical_key.unwrap_or(*key))
-                && modifiers.ctrl == binding.control && modifiers.alt == binding.alt
-                && modifiers.shift == binding.shift && !modifiers.mac_cmd)
-}
-
 fn all_entries(preferences: &Preferences) -> impl Iterator<Item = &Entry> {
     preferences
         .entries
@@ -113,58 +101,7 @@ fn validated(
     (active, errors)
 }
 
-pub(crate) fn show(
-    interface: &mut egui::Ui,
-    preferences: &mut Preferences,
-    errors: &[String],
-) -> bool {
-    let previous = preferences.clone();
-    crate::ui::settings::section(
-        interface,
-        "Глобальные сочетания",
-        |interface| {
-            #[cfg(windows)]
-            interface.label("Работают и в игре, и в трее. По умолчанию выключены. Windows резервирует включённые сочетания до выхода из Campfire. Push-to-Talk имеет приоритет.");
-            #[cfg(target_os = "linux")]
-            interface.label("В Wayland глобальные сочетания требуют разрешения в системном диалоге. Если портал недоступен, клавиши работают в окне Campfire. Push-to-Talk имеет приоритет.");
-            for (index, entry) in preferences
-                .entries
-                .iter_mut()
-                .chain(std::iter::once(&mut preferences.overlay))
-                .enumerate()
-            {
-                interface.push_id(index, |interface| {
-                    interface.checkbox(&mut entry.enabled, Action::ALL[index].label());
-                    interface.horizontal_wrapped(|interface| {
-                        interface.checkbox(&mut entry.binding.control, "Ctrl");
-                        interface.checkbox(&mut entry.binding.alt, "Alt");
-                        interface.checkbox(&mut entry.binding.shift, "Shift");
-                        egui::ComboBox::from_id_salt("key")
-                            .selected_text(key_label(entry.binding.virtual_key))
-                            .show_ui(interface, |interface| {
-                                for key in (0x70..=0x87)
-                                    .filter(|key| *key != 0x7b)
-                                    .chain(0x41..=0x5a)
-                                    .chain(0x30..=0x39)
-                                {
-                                    interface.selectable_value(
-                                        &mut entry.binding.virtual_key,
-                                        key,
-                                        key_label(key),
-                                    );
-                                }
-                            });
-                    });
-                });
-            }
-            interface.small("Для букв и цифр нужен Ctrl или Alt. F12 недоступна. Если сочетание занято другой программой, действие не регистрируется; изменение настройки или «Повторить» повторяет попытку.");
-            for error in errors {
-                interface.colored_label(crate::ui::theme::danger_color(), error);
-            }
-        },
-    );
-    previous != *preferences
-}
+#[cfg(target_os = "linux")]
 fn key_label(key: u16) -> String {
     if (0x70..=0x87).contains(&key) {
         format!("F{}", key - 0x6f)

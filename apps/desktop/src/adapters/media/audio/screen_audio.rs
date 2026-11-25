@@ -152,9 +152,4 @@ impl ScreenAudioBuffer {
             self.last_sample = frame;
         }
     }
-
-    #[cfg(all(test, windows))]
-    pub(super) fn played_through(&self) -> Option<u64> {
-        self.played_through
-    }
 }

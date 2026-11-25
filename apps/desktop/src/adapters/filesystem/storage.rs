@@ -1,6 +1,8 @@
-use std::{env, io};
 #[cfg(test)]
-use std::{fs, path::PathBuf};
+use std::fs;
+#[cfg(any(test, feature = "ui-fixture"))]
+use std::path::PathBuf;
+use std::{env, io};
 
 pub(crate) use campfire_infrastructure::storage::{
     DataPaths, LoadedJson, load_json_recover, save_json, write_atomically,
@@ -11,10 +13,10 @@ pub(crate) fn initialize() -> io::Result<DataPaths> {
     let directory = executable
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Не найдена папка приложения"))?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "ui-fixture"))]
     let directory =
         test_profile_directory(directory, env::var_os("CAMPFIRE_TEST_PROFILE").as_deref())?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "ui-fixture"))]
     let directory = directory.as_path();
     DataPaths::in_directory(directory)
 }
@@ -29,7 +31,7 @@ pub(crate) fn test_fixture_root() -> PathBuf {
     root
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "ui-fixture"))]
 fn test_profile_directory(
     directory: &std::path::Path,
     profile: Option<&std::ffi::OsStr>,

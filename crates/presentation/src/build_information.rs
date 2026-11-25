@@ -1,7 +1,7 @@
 //! Build information panel within the Iced desktop window.
 
 use campfire_application::build_information::{
-    BuildInformation, BuildPackage, ExportError, ReportExporter,
+    BuildInformation, BuildPackage, ExportError, Report, ReportExporter,
 };
 use iced::{
     Element, Length, Task,
@@ -92,7 +92,7 @@ impl Page {
             }
             Message::Export if !self.is_saving() => {
                 self.export = ExportState::Saving;
-                return Task::perform(exporter.export(), Message::Exported);
+                return Task::perform(exporter.export(Report::BuildInformation), Message::Exported);
             }
             Message::Exported(result) if self.is_saving() => {
                 self.export = match result {

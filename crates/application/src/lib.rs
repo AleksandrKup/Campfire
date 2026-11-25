@@ -7,6 +7,7 @@ pub mod chat;
 pub mod contacts;
 pub mod devices;
 pub mod history;
+pub mod license_notices;
 pub mod media_statistics;
 pub mod playback;
 pub mod profile;

@@ -5,9 +5,12 @@ param(
     [string]$TargetDirectory,
     [ValidateSet('debug', 'release')][string]$BuildProfile = 'debug',
     [string[]]$TestArguments = @(),
+    [switch]$IcedFixture,
     [switch]$NoWait
 )
 $ErrorActionPreference = 'Stop'
+if ($IcedFixture -and $TestArguments.Count) { throw 'The Iced fixture takes no libtest arguments' }
+$buildKind = if ($IcedFixture) { 'iced-fixture' } else { 'libtest' }
 $scriptProject = Split-Path -Parent $PSScriptRoot
 $projectRoot = if ($ProjectDirectory) { [IO.Path]::GetFullPath($ProjectDirectory) } else { $scriptProject }
 $commonGit = (git -C $projectRoot rev-parse --path-format=absolute --git-common-dir).Trim()
@@ -41,11 +44,13 @@ try {
     if (Test-Path -LiteralPath $stampPath) {
         try { $stamp = Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json } catch { $stamp = $null }
     }
-    if (-not $stamp -or $stamp.project -ne $projectRoot -or $stamp.head -ne $head -or $stamp.profile -ne $BuildProfile) {
+    if (-not $stamp -or $stamp.project -ne $projectRoot -or $stamp.head -ne $head -or
+        $stamp.profile -ne $BuildProfile -or $stamp.kind -ne $buildKind) {
         . (Join-Path $PSScriptRoot 'test-runner-build.ps1')
         Clear-CampfireTestPackage $buildTarget $BuildProfile
     }
-    $build = @('test', '--package', 'campfire', '--bin', 'campfire', '--locked', '--no-run', '--message-format=json', '--target-dir', $buildTarget)
+    $build = if ($IcedFixture) { @('build', '--features', 'ui-fixture') } else { @('test', '--no-run') }
+    $build += @('--package', 'campfire', '--bin', 'campfire', '--locked', '--message-format=json', '--target-dir', $buildTarget)
     if ($BuildProfile -eq 'release') { $build += '--release' }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $messages = @(cargo @build)
@@ -54,11 +59,13 @@ try {
     $artifacts = @(
         foreach ($line in $messages) {
             $artifact = $line | ConvertFrom-Json
-            if ($artifact.reason -eq 'compiler-artifact' -and $artifact.profile.test -and $artifact.target.name -eq 'campfire' -and $artifact.executable) { $artifact.executable }
+            if ($artifact.reason -ne 'compiler-artifact' -or $artifact.target.name -ne 'campfire' -or -not $artifact.executable) { continue }
+            if ($IcedFixture -and -not $artifact.profile.test -and $artifact.features -contains 'ui-fixture') { $artifact.executable }
+            if (-not $IcedFixture -and $artifact.profile.test) { $artifact.executable }
         }
     )
     if ($artifacts.Count -ne 1) { throw 'Expected exactly one compiled test executable' }
-    [IO.File]::WriteAllText($stampPath, (@{project=$projectRoot;head=$head;profile=$BuildProfile} | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($stampPath, (@{project=$projectRoot;head=$head;profile=$BuildProfile;kind=$buildKind} | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
     $dataDirectory = Join-Path $slotDirectory "DataCampfire\Profiles\$FixtureName\DataCampfire"
     $settings = Join-Path $dataDirectory 'Settings'
     $diagnostics = Join-Path $settings 'Diagnostics'
@@ -71,23 +78,26 @@ try {
     if ((Get-FileHash -LiteralPath $artifacts[0] -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash) { throw 'Copied test executable checksum mismatch' }
     $buildLock.Dispose()
     $buildLock = $null
-    $listing = Start-Process -FilePath $runner -ArgumentList @('--list') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput (Join-Path $diagnostics 'tests.log') -RedirectStandardError (Join-Path $diagnostics 'tests.stderr.log')
-    if ($listing.ExitCode) { throw 'Cannot list the tests in the copied runner' }
-    if ($TestArguments -contains '--exact') {
-        $names = @($TestArguments | Where-Object { -not $_.StartsWith('--') })
-        if ($names.Count -ne 1 -or -not ((Get-Content -LiteralPath (Join-Path $diagnostics 'tests.log')) -contains "$($names[0]): test")) {
-            throw 'The selected exact test is absent from the copied executable'
+    $parameters = @{FilePath=$runner;PassThru=$true;RedirectStandardOutput=(Join-Path $diagnostics 'stdout.log');RedirectStandardError=(Join-Path $diagnostics 'stderr.log')}
+    if (-not $IcedFixture) {
+        $listing = Start-Process -FilePath $runner -ArgumentList @('--list') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput (Join-Path $diagnostics 'tests.log') -RedirectStandardError (Join-Path $diagnostics 'tests.stderr.log')
+        if ($listing.ExitCode) { throw 'Cannot list the tests in the copied runner' }
+        if ($TestArguments -contains '--exact') {
+            $names = @($TestArguments | Where-Object { -not $_.StartsWith('--') })
+            if ($names.Count -ne 1 -or -not ((Get-Content -LiteralPath (Join-Path $diagnostics 'tests.log')) -contains "$($names[0]): test")) {
+                throw 'The selected exact test is absent from the copied executable'
+            }
         }
+        $parameters.WindowStyle = 'Hidden'
+        if ($TestArguments.Count) { $parameters.ArgumentList = $TestArguments }
     }
-    $parameters = @{FilePath=$runner;WindowStyle='Hidden';PassThru=$true;RedirectStandardOutput=(Join-Path $diagnostics 'stdout.log');RedirectStandardError=(Join-Path $diagnostics 'stderr.log')}
-    if ($TestArguments.Count) { $parameters.ArgumentList = $TestArguments }
     if (-not $NoWait) { $parameters.Wait = $true }
     $process = Start-Process @parameters
     if (-not $NoWait) {
         Get-Content -LiteralPath (Join-Path $diagnostics 'stdout.log') | Write-Output
         Get-Content -LiteralPath (Join-Path $diagnostics 'stderr.log') | Write-Output
         if ($process.ExitCode) { throw "Test slot $Slot failed; see its profile Diagnostics" }
-        if ((Get-Content -LiteralPath (Join-Path $diagnostics 'stdout.log') -Raw) -match 'test result: ok\. 0 passed; 0 failed;') { throw 'No test executed; this is not a successful verification' }
+        if (-not $IcedFixture -and (Get-Content -LiteralPath (Join-Path $diagnostics 'stdout.log') -Raw) -match 'test result: ok\. 0 passed; 0 failed;') { throw 'No test executed; this is not a successful verification' }
     }
     [pscustomobject]@{Slot=$Slot;ProcessId=$process.Id;Executable=$runner;DataDirectory=$dataDirectory;BuildProfile=$BuildProfile;BuildSeconds=[Math]::Round($timer.Elapsed.TotalSeconds, 2)}
 } finally {

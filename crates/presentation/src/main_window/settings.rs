@@ -1,8 +1,12 @@
 //! Navigation and effects for the profile and build information screens.
 
-use crate::{BuildInformationCopy, ProfileCopy, build_information, profile};
+use crate::{
+    BuildInformationCopy, LicenseNoticesCopy, ProfileCopy, build_information, license_notices,
+    profile,
+};
 use campfire_application::{
     build_information::{BuildInformation, ReportExporter},
+    license_notices::Catalog,
     profile::{Language, Preferences, SaveError, Workspace},
 };
 use iced::{
@@ -16,12 +20,14 @@ pub struct SettingsCopy {
     pub profile: &'static str,
     pub close: &'static str,
     pub build: BuildInformationCopy,
+    pub licenses: LicenseNoticesCopy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Screen {
     Profile,
     BuildInformation,
+    Licenses,
 }
 
 #[derive(Clone, Debug)]
@@ -30,12 +36,14 @@ pub(super) enum Message {
     Close,
     Profile(profile::FormMessage),
     BuildInformation(build_information::Message),
+    Licenses(license_notices::Message),
 }
 
 pub(super) struct Panels<Exporter> {
     screen: Option<Screen>,
     profile: profile::Form,
     build_information: build_information::Page,
+    licenses: license_notices::Page,
     exporter: Exporter,
     copy: SettingsCopy,
 }
@@ -45,6 +53,7 @@ impl<Exporter> Panels<Exporter> {
         preferences: Preferences,
         profile_copy: [ProfileCopy; 2],
         information: fn() -> &'static BuildInformation,
+        license_catalog: fn() -> &'static Catalog,
         exporter: Exporter,
         copy: SettingsCopy,
     ) -> Self {
@@ -52,6 +61,7 @@ impl<Exporter> Panels<Exporter> {
             screen: None,
             profile: profile::Form::new(preferences, profile_copy),
             build_information: build_information::Page::new(information, copy.build),
+            licenses: license_notices::Page::new(license_catalog, copy.licenses),
             exporter,
             copy,
         }
@@ -60,6 +70,7 @@ impl<Exporter> Panels<Exporter> {
     pub(super) fn set_copy(&mut self, copy: SettingsCopy) {
         self.copy = copy;
         self.build_information.set_copy(copy.build);
+        self.licenses.set_copy(copy.licenses);
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -67,7 +78,7 @@ impl<Exporter> Panels<Exporter> {
     }
 
     pub(super) fn is_writing(&self) -> bool {
-        self.profile.is_saving() || self.build_information.is_saving()
+        self.profile.is_saving() || self.build_information.is_saving() || self.licenses.is_saving()
     }
 
     pub(super) fn open_profile(&mut self) -> Task<Message> {
@@ -85,17 +96,8 @@ impl<Exporter> Panels<Exporter> {
             .then(|| result.map(|()| self.profile.saved_language()))
     }
 
-    pub(super) fn navigation(&self, enabled: bool) -> Element<'static, Message> {
-        column![
-            button(self.copy.profile)
-                .width(Length::Fill)
-                .on_press_maybe(enabled.then_some(Message::Open(Screen::Profile))),
-            button(self.copy.build.title)
-                .width(Length::Fill)
-                .on_press_maybe(enabled.then_some(Message::Open(Screen::BuildInformation))),
-        ]
-        .spacing(8)
-        .into()
+    pub(super) fn profile_name(&self) -> &str {
+        self.profile.saved_name()
     }
 
     pub(super) fn view(&self) -> Option<Element<'_, Message>> {
@@ -115,6 +117,7 @@ impl<Exporter> Panels<Exporter> {
             Screen::BuildInformation => {
                 self.build_information.view().map(Message::BuildInformation)
             }
+            Screen::Licenses => self.licenses.view().map(Message::Licenses),
         })
     }
 }
@@ -129,6 +132,9 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
             Message::Open(Screen::Profile) if !self.is_open() => return self.open_profile(),
             Message::Open(Screen::BuildInformation) if !self.is_open() => {
                 self.screen = Some(Screen::BuildInformation);
+            }
+            Message::Open(Screen::Licenses) if !self.is_open() => {
+                self.screen = Some(Screen::Licenses)
             }
             Message::Close => {
                 if self.screen.take() == Some(Screen::Profile) {
@@ -155,6 +161,20 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
                     .build_information
                     .update(&self.exporter, message)
                     .map(Message::BuildInformation);
+            }
+            Message::Licenses(license_notices::Message::Close)
+                if self.screen == Some(Screen::Licenses) =>
+            {
+                self.screen = None;
+            }
+            Message::Licenses(message)
+                if self.screen == Some(Screen::Licenses)
+                    || matches!(message, license_notices::Message::Saved(_)) =>
+            {
+                return self
+                    .licenses
+                    .update(message, &self.exporter)
+                    .map(Message::Licenses);
             }
             _ => {}
         }

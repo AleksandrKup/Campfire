@@ -52,6 +52,8 @@ pub struct RoomMessage {
     pub id: String,
     pub author: String,
     pub text: String,
+    /// The original message timestamp in Unix seconds.
+    pub timestamp: u64,
     pub channel: TextChannel,
     pub own: bool,
     pub deleted: bool,

@@ -8,7 +8,6 @@ use std::{
 pub(crate) struct PhysicalInterface {
     #[cfg(any(windows, target_os = "linux"))]
     pub(super) index: NonZeroU32,
-    pub(crate) name: String,
     pub(crate) ipv4: Ipv4Addr,
     pub(crate) ipv6: Option<Ipv6Addr>,
 }
@@ -34,12 +33,6 @@ pub(crate) fn active() -> Result<Option<&'static PhysicalInterface>, &'static st
         .map(|interface| interface.as_ref().map_err(String::as_str))
         .transpose()
 }
-
-pub(crate) fn enabled() -> bool {
-    PHYSICAL_INTERFACE.get().is_some()
-}
-
-pub(crate) const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct AdapterChoice {
@@ -203,7 +196,6 @@ mod windows_adapters {
         }
         Ok(PhysicalInterface {
             index: adapter.index,
-            name: adapter.choice.name,
             ipv4: ipv4.ok_or_else(unavailable)?,
             ipv6,
         })

@@ -10,8 +10,7 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 type HistorySnapshot = anyhow::Result<Startup>;
-pub(crate) const HISTORY_WRITE_PENDING: &str =
-    "Сообщение пока не сохранено. Campfire повторит запись.";
+const HISTORY_WRITE_PENDING: &str = "Сообщение пока не сохранено. Campfire повторит запись.";
 
 #[derive(Clone, Default)]
 pub(super) struct InitialHistory(Arc<Mutex<RoomHistory>>);

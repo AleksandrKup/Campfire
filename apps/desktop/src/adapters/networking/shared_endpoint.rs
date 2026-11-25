@@ -74,19 +74,6 @@ impl SharedEndpoint {
         )
     }
 
-    pub(crate) fn network_status(&self) -> (Option<SocketAddrV4>, Option<room::PortMappingStatus>) {
-        let binding = self.binding.borrow();
-        let Some(binding) = binding.as_ref() else {
-            return (None, None);
-        };
-        let status = binding.mapping.borrow().clone();
-        let local = match &status {
-            Some(room::PortMappingStatus::Active { local, .. }) => Some(*local),
-            _ => local_ipv4(&binding.endpoint),
-        };
-        (local, status)
-    }
-
     pub(super) async fn open_room(
         &mut self,
         shutdown: &mut watch::Receiver<bool>,

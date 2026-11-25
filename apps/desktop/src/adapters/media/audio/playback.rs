@@ -289,17 +289,6 @@ impl Audio {
             channels.remove(&format!("screen:{peer}"));
         }
     }
-    #[cfg(all(test, windows))]
-    pub(crate) fn screen_audio_playhead(&self, peer: &str) -> Option<u64> {
-        self.mixer
-            .lock()
-            .ok()?
-            .get(&format!("screen:{peer}"))?
-            .screen_playback
-            .as_ref()?
-            .buffer
-            .played_through()
-    }
     pub fn stream_volume(&self, peer: &str, volume: f32) {
         if let Ok(mut channels) = self.mixer.lock()
             && let Some(channel) = channels.get_mut(&format!("screen:{peer}"))

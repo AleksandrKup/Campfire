@@ -83,7 +83,7 @@ impl UpdateTrust {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(super) fn github_manifest(data: &Path, bytes: &[u8]) -> anyhow::Result<UpdateRelease> {
     let trust = UpdateTrust::read(&data.join(UPDATE_DIRECTORY))?;
     ensure!(
@@ -96,7 +96,7 @@ pub(super) fn github_manifest(data: &Path, bytes: &[u8]) -> anyhow::Result<Updat
 }
 
 #[cfg(test)]
-pub fn publisher_is_pinned(data: &Path) -> bool {
+fn publisher_is_pinned(data: &Path) -> bool {
     data.join(UPDATE_DIRECTORY).join(TRUST_STATE_NAME).exists()
 }
 
@@ -123,32 +123,6 @@ pub fn checked_release(data: &Path, manifest: &Path) -> anyhow::Result<UpdateRel
     let release = UpdateTrust::read(&data.join(UPDATE_DIRECTORY))?.verify(manifest)?;
     release.verify_executable(&manifest.with_file_name(EXECUTABLE_NAME), &mut io::sink())?;
     Ok(release)
-}
-
-#[cfg(test)]
-pub fn launch_installer(
-    data: &Path,
-    manifest: &Path,
-    release: &UpdateRelease,
-) -> anyhow::Result<()> {
-    ensure!(!cfg!(test), "Установка недоступна в тестовом окне");
-    let running = std::env::current_exe()?;
-    let installed_name = running
-        .file_name()
-        .context("Не удалось определить имя Campfire")?;
-    let manifest = manifest.canonicalize()?;
-    let installer = data.join(UPDATE_DIRECTORY).join(INSTALLER_NAME);
-    fs::copy(&running, &installer).context("Не удалось подготовить программу обновления")?;
-    Command::new(installer)
-        .arg("--apply-portable-update")
-        .arg(installed_name)
-        .arg(manifest)
-        .arg(release.approval()?)
-        .arg(std::process::id().to_string())
-        .current_dir(running.parent().context("Не найдена папка Campfire")?)
-        .spawn()
-        .context("Не удалось запустить программу обновления")?;
-    Ok(())
 }
 
 #[cfg(not(test))]

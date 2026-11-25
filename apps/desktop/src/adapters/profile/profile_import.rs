@@ -38,27 +38,14 @@ impl Drop for Payload<'_> {
 pub(crate) struct PreparedProfile {
     payload: Zeroizing<String>,
     pub(crate) name: String,
-    pub(crate) room_identity: String,
-    pub(crate) contacts_identity: String,
 }
 
 impl PreparedProfile {
     fn validate(payload: Zeroizing<String>) -> Result<Self> {
         let decoded = decode(&payload)?;
         let name = crate::profile_settings::validate_import(decoded.settings.get())?;
-        let room_identity = iroh::SecretKey::from_bytes(&decoded.room_key)
-            .public()
-            .to_string();
-        let contacts_identity = iroh::SecretKey::from_bytes(&decoded.contacts_key)
-            .public()
-            .to_string();
         drop(decoded);
-        Ok(Self {
-            payload,
-            name,
-            room_identity,
-            contacts_identity,
-        })
+        Ok(Self { payload, name })
     }
 }
 
@@ -305,52 +292,6 @@ mod tests {
             imported_contacts
         );
         fs::remove_dir_all(directory)?;
-        Ok(())
-    }
-
-    #[test]
-    #[ignore = "Explicit synthetic profile import GUI fixture; no real keys, chats or microphone"]
-    fn profile_import_ui_fixture() -> Result<()> {
-        crate::validate_ui_fixture_directory()?;
-        let paths = crate::storage::initialize()?;
-        fs::write(paths.settings.join("identity.key"), [51; 32])?;
-        fs::write(paths.settings.join("contacts.key"), [53; 32])?;
-        let backup = crate::profile_backup::export(
-            &paths,
-            r#"{"name":"Восстановленный тестовый профиль","close_to_tray":false,"voice_volumes":{"synthetic-friend":175}}"#,
-            SecretString::from("synthetic-import-password".to_owned()),
-        )?;
-        ensure!(backup.is_file(), "Fixture backup missing");
-        fs::write(paths.settings.join("identity.key"), [61; 32])?;
-        fs::write(paths.settings.join("contacts.key"), [63; 32])?;
-        fs::write(
-            paths.settings.join("settings.json"),
-            br#"{"name":"Import fixture","close_to_tray":false}"#,
-        )?;
-        crate::run_interface(paths.clone())?;
-        ensure!(
-            paths.settings.join(SCHEDULED_PROFILE).is_file(),
-            "Confirm import before closing this fixture"
-        );
-        ensure!(
-            fs::read(paths.settings.join("identity.key"))? == [61; 32],
-            "Identity changed before restart"
-        );
-        let _lock = paths.lock_instance()?;
-        ensure!(
-            apply_pending(&paths.settings)? == ImportOutcome::Restored,
-            "Import was not applied"
-        );
-        let restored = fs::read_to_string(paths.settings.join("settings.json"))?;
-        ensure!(
-            crate::profile_settings::validate_import(&restored)?
-                == "Восстановленный тестовый профиль",
-            "Wrong restored profile"
-        );
-        ensure!(
-            fs::read(paths.settings.join("identity.key"))? == [51; 32],
-            "Wrong restored identity"
-        );
         Ok(())
     }
 

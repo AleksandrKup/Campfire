@@ -1,4 +1,4 @@
-use super::{ACTION_COUNT, Action, Binding, TalkShortcut};
+use super::{ACTION_COUNT, Action, Binding, TalkShortcut, Wakeup};
 use anyhow::{Context, Result};
 use ashpd::desktop::{
     CreateSessionOptions,
@@ -6,7 +6,6 @@ use ashpd::desktop::{
         BindShortcutsOptions, GlobalShortcuts, NewShortcut, Shortcut, ShortcutsChanged,
     },
 };
-use eframe::egui;
 use futures_util::StreamExt;
 use std::{sync::mpsc, time::Duration};
 use tokio::sync::oneshot;
@@ -37,7 +36,7 @@ impl Registration {
     pub(super) fn start(
         active: [Option<Binding>; ACTION_COUNT],
         talk: Option<TalkShortcut>,
-        context: egui::Context,
+        wakeup: Wakeup,
     ) -> Result<Option<Self>> {
         let mut shortcuts: Vec<_> = active
             .into_iter()
@@ -68,7 +67,7 @@ impl Registration {
             .spawn(move || {
                 let emit = |event| {
                     if sender.send(event).is_ok() {
-                        context.request_repaint();
+                        wakeup();
                     }
                 };
                 if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()

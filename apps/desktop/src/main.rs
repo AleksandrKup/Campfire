@@ -1,15 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-// Preserve fully qualified fixture names while relocating legacy modules.
-#[cfg(test)]
-#[path = "legacy_ui/app/mod.rs"]
-mod app;
-#[cfg(test)]
-#[path = "legacy_ui/application_shortcuts.rs"]
-mod application_shortcuts;
-#[cfg(test)]
-#[path = "fixtures/attachment_fixture.rs"]
-mod attachment_fixture;
 mod bootstrap;
 #[path = "support/build_info.rs"]
 mod build_info;
@@ -35,14 +25,8 @@ mod desktop_integration;
 #[path = "adapters/platform/desktop_integration/linux.rs"]
 mod desktop_integration;
 #[cfg(test)]
-#[path = "legacy_ui/desktop_notifications.rs"]
-mod desktop_notifications;
-#[cfg(test)]
 #[path = "support/diagnostics.rs"]
 mod diagnostics;
-#[cfg(test)]
-#[path = "legacy_ui/file_drop.rs"]
-mod file_drop;
 #[path = "features/friend_requests.rs"]
 mod friend_requests;
 #[cfg_attr(
@@ -68,7 +52,7 @@ mod load_profile;
 mod localization;
 #[path = "adapters/media/mod.rs"]
 mod media;
-#[path = "legacy_ui/missed_calls.rs"]
+#[path = "features/missed_calls.rs"]
 mod missed_calls;
 #[cfg(test)]
 #[path = "adapters/network_resume.rs"]
@@ -141,15 +125,8 @@ mod storage;
 #[cfg(test)]
 #[path = "adapters/filesystem/storage_usage/mod.rs"]
 mod storage_usage;
-#[cfg(test)]
-#[path = "legacy_ui/talk_shortcut.rs"]
-mod talk_shortcut;
-#[cfg(test)]
 #[path = "adapters/third_party_notices/mod.rs"]
 mod third_party_notices;
-#[cfg(test)]
-#[path = "legacy_ui/ui/mod.rs"]
-mod ui;
 #[cfg(all(test, windows))]
 #[path = "fixtures/voice_probe/mod.rs"]
 mod voice_probe;
@@ -163,37 +140,21 @@ use campfire_domain::{calls as call_states, voice_channels};
 #[path = "../../../crates/domain/src/calls/tests.rs"]
 mod call_states_tests;
 
-#[cfg(test)]
-use bootstrap::{configure_test_event_loop, run_interface};
-
 fn main() {
     bootstrap::run();
 }
 
-#[cfg(test)]
-#[test]
-#[ignore = "Explicit isolated GUI fixture; opens a native test window"]
-fn isolated_portable_ui_fixture() -> anyhow::Result<()> {
-    validate_ui_fixture_directory()?;
-    let paths = storage::initialize()?;
-    let timing_origin = std::time::Instant::now();
-    let voice_timing = voice_timing_fixture::start(&paths, timing_origin)?;
-    let render_timing = media::video_gl::timing_fixture::start(&paths, timing_origin)?;
-    let reconnect_trace = networking::reconnect_fixture::start(&paths, timing_origin)?;
-    let result = run_interface(paths);
-    let voice_export = voice_timing.map_or(Ok(()), voice_timing_fixture::Recording::finish);
-    let render_export =
-        render_timing.map_or(Ok(()), media::video_gl::timing_fixture::Recording::finish);
-    let reconnect_export =
-        reconnect_trace.map_or(Ok(()), networking::reconnect_fixture::Recording::finish);
-    voice_export?;
-    render_export?;
-    reconnect_export?;
-    result
-}
-#[cfg(test)]
+#[cfg(any(test, feature = "ui-fixture"))]
 fn validate_ui_fixture_directory() -> anyhow::Result<()> {
     let executable = std::env::current_exe()?;
+    #[cfg(windows)]
+    anyhow::ensure!(
+        executable
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|name| name.eq_ignore_ascii_case("Campfire-test.exe")),
+        "Native fixtures must use the permanent Campfire-test.exe filename"
+    );
     let directory = executable
         .parent()
         .ok_or_else(|| anyhow::anyhow!("No test executable directory"))?

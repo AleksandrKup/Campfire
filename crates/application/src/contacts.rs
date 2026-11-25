@@ -1,7 +1,7 @@
 //! Commands and events for the desktop contact list and private conversations.
 
 pub use crate::chat::direct_messages::ContactId;
-use crate::session::QueueUnavailable;
+use crate::{profile::Avatar, session::QueueUnavailable};
 pub use campfire_domain::chat::direct_messages::{Delivery, Entry, MAX_TEXT_BYTES, Message};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,6 +15,7 @@ pub struct Friend {
 pub struct RoomParticipant {
     pub id: String,
     pub name: String,
+    pub avatar: Option<Avatar>,
     pub can_add_friend: bool,
 }
 

@@ -76,10 +76,6 @@ struct State {
 #[derive(Default, Clone)]
 pub(crate) struct Control(Arc<Mutex<State>>);
 impl Control {
-    #[cfg(all(test, windows))]
-    pub(crate) fn interrupt_fixture(&self) {
-        self.retire();
-    }
     pub(super) fn retire(&self) {
         let worker = self.0.lock().unwrap().worker.take();
         drop(worker);

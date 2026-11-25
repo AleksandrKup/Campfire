@@ -304,7 +304,7 @@ fn receive_video(
     Ok(received)
 }
 
-pub(crate) fn joined_video_room(
+fn joined_video_room(
     host_settings: std::path::PathBuf,
     viewer_settings: std::path::PathBuf,
 ) -> Result<(RoomHandle, RoomHandle)> {

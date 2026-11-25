@@ -106,18 +106,12 @@ impl ScreenDelivery {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "the Iced stream viewer is pending")
-    )]
+    #[allow(dead_code, reason = "the Iced stream viewer is pending")]
     pub(crate) fn watch(&self, peer: &str, input: Weak<PlayerInput>) {
         self.inputs.lock().unwrap().insert(peer.to_owned(), input);
     }
 
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "the Iced stream viewer is pending")
-    )]
+    #[allow(dead_code, reason = "the Iced stream viewer is pending")]
     pub(crate) fn unwatch(&self, peer: &str) {
         self.inputs.lock().unwrap().remove(peer);
         self.audio_inputs.lock().unwrap().remove(peer);
@@ -134,10 +128,7 @@ impl ScreenDelivery {
                 .is_some_and(|input| input.strong_count() > 0)
     }
 
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "the Iced stream viewer is pending")
-    )]
+    #[allow(dead_code, reason = "the Iced stream viewer is pending")]
     pub(crate) fn watch_audio(&self, peer: &str, input: Weak<ScreenAudioInput>) {
         self.audio_inputs
             .lock()

@@ -1,6 +1,6 @@
-use super::{ACTION_COUNT, Action, Binding, Preferences, key_label, matches_event, validated};
-use crate::talk_shortcut::TalkShortcut;
-use eframe::egui;
+use super::{
+    ACTION_COUNT, Action, Binding, Preferences, TalkShortcut, Wakeup, key_label, validated,
+};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
@@ -13,10 +13,9 @@ mod x11_talk;
 pub(crate) struct Registration {
     manager: Option<GlobalHotKeyManager>,
     native: [Option<HotKey>; ACTION_COUNT],
-    active: [Option<Binding>; ACTION_COUNT],
     pressed: Cell<[bool; ACTION_COUNT]>,
     previous: Option<(Preferences, Option<TalkShortcut>)>,
-    context: egui::Context,
+    wakeup: Wakeup,
     portal: Option<portal::Registration>,
     portal_bound: [bool; portal::SLOT_COUNT],
     portal_down: [bool; portal::SLOT_COUNT],
@@ -25,13 +24,13 @@ pub(crate) struct Registration {
 }
 
 impl Registration {
-    pub fn new(window: &impl HasWindowHandle, context: &egui::Context) -> anyhow::Result<Self> {
+    pub fn new(window: &impl HasWindowHandle, wakeup: Wakeup) -> anyhow::Result<Self> {
         let manager = if matches!(
             window.window_handle()?.as_raw(),
             RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)
         ) {
             let manager = GlobalHotKeyManager::new()?;
-            let context = context.clone();
+            let wakeup = wakeup.clone();
             GlobalHotKeyEvent::set_event_handler(Some(move |event| {
                 let _ = HOTKEYS
                     .get_or_init(|| {
@@ -40,7 +39,7 @@ impl Registration {
                     })
                     .0
                     .send(event);
-                context.request_repaint();
+                wakeup();
             }));
             Some(manager)
         } else {
@@ -49,10 +48,9 @@ impl Registration {
         Ok(Self {
             manager,
             native: [None; ACTION_COUNT],
-            active: [None; ACTION_COUNT],
             pressed: Cell::default(),
             previous: None,
-            context: context.clone(),
+            wakeup,
             portal: None,
             portal_bound: [false; portal::SLOT_COUNT],
             portal_down: [false; portal::SLOT_COUNT],
@@ -113,12 +111,11 @@ impl Registration {
                 }
             }
         } else {
-            match portal::Registration::start(active, talk, self.context.clone()) {
+            match portal::Registration::start(active, talk, self.wakeup.clone()) {
                 Ok(portal) => self.portal = portal,
                 Err(error) => errors.push(format!("Не удалось открыть портал сочетаний: {error}")),
             }
         }
-        self.active = active;
         self.errors = errors;
         self.previous = Some((preferences.clone(), talk));
     }
@@ -134,7 +131,7 @@ impl Registration {
                 || (self.portal_bound[portal::TALK] && self.portal_down[portal::TALK]))
     }
 
-    pub fn actions(&mut self, context: &egui::Context) -> Vec<Action> {
+    pub fn actions(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
         if let Some(portal) = &self.portal {
             for event in portal.events.try_iter() {
@@ -155,34 +152,12 @@ impl Registration {
                     portal::Event::Unavailable => {
                         self.portal_bound.fill(false);
                         self.portal_down.fill(false);
-                        self.errors.push("Портал глобальных сочетаний недоступен. Клавиши работают в окне Campfire.".into());
+                        self.errors
+                            .push("Портал глобальных сочетаний недоступен.".into());
                     }
                 }
             }
         }
-        context.input_mut(|input| {
-            input.events.retain(|event| {
-                let Some(index) = self.active.iter().position(|binding| {
-                    binding.is_some_and(|binding| matches_event(binding, event))
-                }) else {
-                    return true;
-                };
-                if self.manager.is_none()
-                    && !self.portal_bound[index]
-                    && matches!(
-                        event,
-                        egui::Event::Key {
-                            pressed: true,
-                            repeat: false,
-                            ..
-                        }
-                    )
-                {
-                    actions.push(Action::ALL[index]);
-                }
-                false
-            });
-        });
         if let Some((_, events)) = HOTKEYS.get() {
             let mut pressed = self.pressed.get();
             for event in events.lock().unwrap().try_iter() {

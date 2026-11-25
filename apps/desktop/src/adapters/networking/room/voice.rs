@@ -106,11 +106,6 @@ impl VoiceSender {
     }
 
     #[cfg(test)]
-    pub(crate) fn apply_presence(&self, presence: &mut super::Presence) {
-        presence.set_voice_route(self.route.current());
-    }
-
-    #[cfg(test)]
     pub fn blocking_send(&self, packet: Bytes) -> Result<(), mpsc::error::SendError<Bytes>> {
         let route = self.route.current();
         if route.channel.is_none() {

@@ -93,6 +93,15 @@ impl ProfileAvatar {
         &self.png
     }
 
+    pub(crate) fn display_avatar(&self) -> Option<campfire_application::profile::Avatar> {
+        let pixels = decode_png(&self.png)?;
+        Some(campfire_application::profile::Avatar {
+            width: pixels.width(),
+            height: pixels.height(),
+            rgba: pixels.into_raw().into(),
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn rgba(&self) -> Option<RgbaImage> {
         decode_png(&self.png)

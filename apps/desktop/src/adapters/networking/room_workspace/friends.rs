@@ -117,6 +117,11 @@ impl Controller {
                             self.can_request_friend(session, &id, address.id).is_ok()
                         });
                     RoomParticipant {
+                        avatar: if id == session.own_id {
+                            self.local_avatar.clone()
+                        } else {
+                            session.avatars.get(member.address.id).cloned()
+                        },
                         id,
                         name: member.name.clone(),
                         can_add_friend,
@@ -142,8 +147,24 @@ impl Controller {
             .iter()
             .map(|member| &member.name)
             .eq(members.iter().map(|member| &member.name));
+        let member_avatar = |member: &Member| (member.address.id, member.presence.avatar_digest);
+        let avatars_changed = !session
+            .members
+            .iter()
+            .map(member_avatar)
+            .eq(members.iter().map(member_avatar));
+        if avatars_changed {
+            let own = session.own_id.parse::<EndpointId>().ok();
+            session.avatars.update(
+                members
+                    .iter()
+                    .filter(|member| Some(member.address.id) != own)
+                    .filter_map(|member| Some((member.address.id, member.presence.avatar_digest?))),
+                Instant::now(),
+            );
+        }
         session.members = members;
-        if !routes_changed && !names_changed {
+        if !routes_changed && !names_changed && !avatars_changed {
             return;
         }
         if routes_changed {

@@ -216,24 +216,16 @@ impl Settings {
         needs_name || imported_avatar
     }
 
-    pub(crate) fn screen_bitrate_limit(&self) -> Option<u32> {
+    fn screen_bitrate_limit(&self) -> Option<u32> {
         (self.screen_automatic_bitrate == Some(false)).then_some(self.screen_megabits_per_second)
     }
 
-    pub(crate) fn screen_floor_range(&self) -> std::ops::RangeInclusive<u32> {
-        0..=self.screen_bitrate_limit().unwrap_or(100)
-    }
-
-    pub(crate) fn screen_ceiling_range(&self) -> std::ops::RangeInclusive<u32> {
-        self.screen_minimum_mbps.max(5)..=100
-    }
-
-    pub(crate) fn normalize_screen_bitrate(&mut self) {
+    fn normalize_screen_bitrate(&mut self) {
         self.screen_megabits_per_second = self.screen_megabits_per_second.clamp(5, 100);
         // Preserve an existing profile's explicitly chosen manual ceiling below 40.
         self.screen_minimum_mbps = self
             .screen_minimum_mbps
-            .min(*self.screen_floor_range().end());
+            .min(self.screen_bitrate_limit().unwrap_or(100));
     }
 
     pub(crate) fn contact_profile(&self) -> Profile {
@@ -330,6 +322,7 @@ pub(crate) fn load(directory: &Path) -> anyhow::Result<crate::storage::LoadedJso
     if published_schema != Some(u64::from(SETTINGS_SCHEMA_VERSION)) || loaded.notice.is_some() {
         save(directory, &loaded.value)?;
     }
+    loaded.value.normalize_screen_bitrate();
     Ok(loaded)
 }
 
@@ -400,6 +393,28 @@ mod tests {
     use super::*;
     use crate::storage;
     use campfire_application::profile::{Language, Preferences, Store};
+
+    #[test]
+    fn screen_bitrate_floor_preserves_legacy_manual_caps() -> anyhow::Result<()> {
+        for (profile, floor, ceiling) in [
+            (serde_json::json!({}), 40, None),
+            (serde_json::json!({"screen_mbps": 12}), 40, None),
+            (
+                serde_json::json!({"screen_automatic_bitrate": false, "screen_mbps": 12}),
+                12,
+                Some(12),
+            ),
+            (serde_json::json!({"screen_minimum_mbps": 0}), 0, None),
+            (serde_json::json!({"screen_minimum_mbps": 300}), 100, None),
+        ] {
+            let mut settings: Settings = serde_json::from_value(profile)?;
+            settings.normalize_screen_bitrate();
+            let restored: Settings = serde_json::from_value(serde_json::to_value(settings)?)?;
+            assert_eq!(restored.screen_minimum_mbps, floor);
+            assert_eq!(restored.screen_bitrate_limit(), ceiling);
+        }
+        Ok(())
+    }
 
     #[test]
     fn iced_profile_save_preserves_other_preferences() -> anyhow::Result<()> {

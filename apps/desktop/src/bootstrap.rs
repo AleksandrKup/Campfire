@@ -1,5 +1,3 @@
-#[cfg(test)]
-use crate::{app, ui};
 use crate::{
     build_info, desktop_integration, media, portable_update, profile_import, profile_keys,
     profile_settings, storage,
@@ -40,11 +38,24 @@ pub(crate) fn run() {
 }
 
 fn launch() -> anyhow::Result<()> {
-    if portable_update::run_command()? {
+    #[cfg(feature = "ui-fixture")]
+    {
+        crate::validate_ui_fixture_directory()?;
+        anyhow::ensure!(
+            std::env::var_os("CAMPFIRE_TEST_PROFILE").is_some(),
+            "Тестовому окну нужен отдельный профиль CAMPFIRE_TEST_PROFILE"
+        );
+    }
+    if !cfg!(feature = "ui-fixture") && portable_update::run_command()? {
         return Ok(());
     }
-    let Some(_session_instance) = desktop_integration::InstanceGuard::acquire()? else {
-        return Ok(());
+    let _session_instance = if cfg!(feature = "ui-fixture") {
+        None
+    } else {
+        let Some(instance) = desktop_integration::InstanceGuard::acquire()? else {
+            return Ok(());
+        };
+        Some(instance)
     };
     let paths = storage::initialize()?;
     match std::env::args_os()
@@ -54,88 +65,6 @@ fn launch() -> anyhow::Result<()> {
     {
         Some("--iced-profile") => run_iced_profile(paths),
         _ => run_iced_main(paths),
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn run_interface(paths: storage::DataPaths) -> anyhow::Result<()> {
-    let _instance_lock = paths.lock_instance()?;
-    let loaded_settings = load_profile(&paths.settings)?;
-    let window_preferences = ui::window_preferences::WindowPreferences::load(&paths.settings)?;
-    let options = eframe::NativeOptions {
-        persist_window: false,
-        persistence_path: Some(paths.settings.join("interface.ron")),
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Campfire")
-            .with_drag_and_drop(true)
-            .with_maximized(window_preferences.is_maximized())
-            .with_icon(std::sync::Arc::new(eframe::egui::IconData {
-                rgba: include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../assets/Campfire.rgba"
-                ))
-                .to_vec(),
-                width: 64,
-                height: 64,
-            }))
-            .with_inner_size([1380.0, 900.0])
-            .with_min_inner_size([1000.0, 650.0]),
-        ..Default::default()
-    };
-    let options = eframe::NativeOptions {
-        event_loop_builder: Some(Box::new(configure_test_event_loop)),
-        ..options
-    };
-    eframe::run_native(
-        "Campfire",
-        options,
-        Box::new(move |creation_context| {
-            let services = desktop_services(&paths, creation_context);
-            Ok(Box::new(app::Campfire::with_services(
-                creation_context,
-                paths,
-                loaded_settings,
-                window_preferences,
-                services,
-            )))
-        }),
-    )
-    .map_err(|error| anyhow::anyhow!("Не удалось открыть окно: {error}"))
-}
-
-#[cfg(test)]
-pub(crate) fn desktop_services(
-    paths: &storage::DataPaths,
-    creation: &eframe::CreationContext<'_>,
-) -> app::Services {
-    app::Services {
-        video_presentation: crate::media::video_gl::VideoPresentation::new(creation),
-        encoders: Default::default(),
-        decoders: Default::default(),
-        device_catalog: crate::media::device_catalog::DesktopDeviceCatalog,
-        capture_catalog: crate::media::screen::DesktopCaptureCatalog,
-        history: crate::history::start(paths.chats.clone()),
-        retention_settings: Box::new(crate::history::retention::JsonRetentionSettings(
-            paths.settings.clone(),
-        )),
-        start_contacts: crate::networking::desktop::start_contacts,
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn configure_test_event_loop(
-    builder: &mut winit::event_loop::EventLoopBuilder<eframe::UserEvent>,
-) {
-    #[cfg(windows)]
-    {
-        use winit::platform::windows::EventLoopBuilderExtWindows;
-        builder.with_any_thread(true);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use winit::platform::{wayland::EventLoopBuilderExtWayland, x11::EventLoopBuilderExtX11};
-        EventLoopBuilderExtX11::with_any_thread(builder, true);
-        EventLoopBuilderExtWayland::with_any_thread(builder, true);
     }
 }
 
@@ -213,20 +142,31 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         })
         .collect();
     let history = crate::history::start(paths.chats.clone());
+    let local_avatar = loaded
+        .value
+        .avatar
+        .as_ref()
+        .and_then(|avatar| avatar.display_avatar());
     let setup = MainWindowSetup {
         saved,
         notice: loaded.notice,
         preferences: editor_preferences(&loaded.value),
+        local_avatar: local_avatar.clone(),
         profile_copy: profile_copy(),
         copy_for_language: main_window_copy,
         build_information: build_info::information,
+        license_catalog: crate::third_party_notices::catalog,
         history_search: Box::new(crate::history::iced_search::DesktopHistorySearch::new(
             history.clone(),
         )),
     };
     let report_exporter = build_info::ReportExport::new(paths.settings.clone());
-    let workspace =
-        crate::networking::room_workspace::DesktopRoomWorkspace::new(paths, loaded.value, history)?;
+    let workspace = crate::networking::room_workspace::DesktopRoomWorkspace::new(
+        paths,
+        loaded.value,
+        history,
+        local_avatar,
+    )?;
     campfire_presentation::run_main_window(
         workspace,
         report_exporter,
@@ -265,16 +205,25 @@ fn main_window_copy(language: Language) -> campfire_presentation::MainWindowCopy
         leave: tr!(leave_room),
         cancel: tr!(cancel),
         copy_invite: tr!(copy_invite),
+        invite_copied: tr!(invite_copied),
+        room_menu: tr!(iced_room_menu),
+        channel_list: tr!(channels),
+        settings_menu: tr!(settings),
         choose_room: tr!(create_a_room_or_join_with_an_invite),
         opening: tr!(connecting_to_room),
         members: |count| tr!(members, count),
         no_messages: tr!(no_messages_yet),
-        write_message: tr!(message),
         send: tr!(send),
-        you: tr!(you_2),
+        composer_placeholder: |channel| tr!(iced_channel_message, channel),
+        participants_toggle: tr!(iced_room_participants),
+        online: tr!(online),
+        voice_join: tr!(iced_join_voice),
+        dismiss_notice: tr!(close),
+        room_attachments_short: tr!(attachments),
+        room_pins_short: tr!(pins),
+        message_deleted: tr!(message_deleted_2),
         channels: [tr!(general), tr!(games), tr!(media)],
         voice: VoiceCopy {
-            voice: tr!(voice),
             channels: [tr!(general), tr!(games), tr!(chill)],
             leave: tr!(leave_call),
             microphone: tr!(microphone),
@@ -283,6 +232,23 @@ fn main_window_copy(language: Language) -> campfire_presentation::MainWindowCopy
         settings: SettingsCopy {
             profile: tr!(profile),
             close: tr!(close),
+            licenses: campfire_presentation::LicenseNoticesCopy {
+                title: tr!(library_and_font_licenses),
+                search: tr!(iced_license_search),
+                empty: tr!(no_results_found),
+                choose_package: tr!(iced_license_choose_package),
+                authors: tr!(iced_license_authors),
+                packaged: tr!(iced_license_packaged),
+                upstream: tr!(iced_license_upstream),
+                reference: tr!(iced_license_reference),
+                copy: tr!(copy),
+                previous: tr!(previous),
+                next: tr!(next),
+                save: tr!(iced_license_export),
+                saved: tr!(license_catalog_saved),
+                save_failed: tr!(iced_license_export_failed),
+                close: tr!(close),
+            },
             build: BuildInformationCopy {
                 title: tr!(build_information),
                 commit: |revision| tr!(commit, revision),

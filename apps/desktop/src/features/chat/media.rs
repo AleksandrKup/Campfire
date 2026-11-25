@@ -4,11 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
-use std::{
-    fs::File,
-    io::{Cursor, Read},
-    path::Path,
-};
+use std::io::Cursor;
 
 const MAX_IMAGE_BYTES: usize = 96 * 1024;
 const MAX_ENCODED_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
@@ -83,24 +79,10 @@ impl ChatMedia {
         decode_png(bytes)?;
         Some(media)
     }
-
-    #[cfg(test)]
-    pub(crate) fn kind(&self) -> MediaKind {
-        self.kind
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rgba(&self) -> Option<RgbaImage> {
-        if !self.has_valid_metadata() {
-            return None;
-        }
-        let bytes = STANDARD.decode(&self.png).ok()?;
-        decode_png(&bytes)
-    }
 }
 
 #[cfg(test)]
-pub(crate) fn decode_png(bytes: &[u8]) -> Option<RgbaImage> {
+fn decode_png(bytes: &[u8]) -> Option<RgbaImage> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
     let mut limits = Limits::default();
     limits.max_image_width = Some(512);
@@ -108,15 +90,4 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Option<RgbaImage> {
     limits.max_alloc = Some(4 * 1024 * 1024);
     reader.limits(limits);
     Some(reader.decode().ok()?.into_rgba8())
-}
-
-#[cfg(test)]
-pub(crate) fn read_png(path: &Path) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)
-        .ok()?
-        .take((MAX_IMAGE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() <= MAX_IMAGE_BYTES).then_some(bytes)
 }

@@ -56,8 +56,8 @@ fn native_registration_rejects_conflicts_routes_current_bindings_and_releases_on
         }
         .unwrap(),
     );
-    let context = eframe::egui::Context::default();
-    let mut owner = Registration::for_window(window.0, &context).unwrap();
+    let wakeup: Wakeup = std::sync::Arc::new(|| {});
+    let mut owner = Registration::for_window(window.0, wakeup.clone()).unwrap();
     let mut preferences = Preferences::default();
     preferences.entries[0].enabled = true;
     preferences.entries[0].binding.control = true;
@@ -85,8 +85,8 @@ fn native_registration_rejects_conflicts_routes_current_bindings_and_releases_on
             reference,
         );
     }
-    assert!(matches!(owner.actions(&context).as_slice(), [Action::Mute]));
-    let mut contender = Registration::for_window(second.0, &context).unwrap();
+    assert!(matches!(owner.actions().as_slice(), [Action::Mute]));
+    let mut contender = Registration::for_window(second.0, wakeup).unwrap();
     contender.configure(&preferences, None);
     assert_eq!(contender.errors.len(), 1);
     assert!(contender.state.active.get()[0].is_none());
@@ -101,7 +101,7 @@ fn native_registration_rejects_conflicts_routes_current_bindings_and_releases_on
             reference,
         );
     }
-    assert!(owner.actions(&context).is_empty());
+    assert!(owner.actions().is_empty());
     drop(owner);
     contender.retry();
     contender.configure(&preferences, None);

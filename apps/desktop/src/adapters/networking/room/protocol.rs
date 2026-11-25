@@ -174,21 +174,6 @@ impl From<campfire_application::media_statistics::VideoDropCounts> for ViewerStr
     }
 }
 
-#[cfg(test)]
-impl ViewerStreamDrops {
-    pub(crate) fn since(self, previous: Self) -> Self {
-        Self {
-            queue_full: self.queue_full.saturating_sub(previous.queue_full),
-            late: self.late.saturating_sub(previous.late),
-            waiting_keyframe: self
-                .waiting_keyframe
-                .saturating_sub(previous.waiting_keyframe),
-            decode_errors: self.decode_errors.saturating_sub(previous.decode_errors),
-            before_present: self.before_present.saturating_sub(previous.before_present),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Presence {
@@ -226,10 +211,6 @@ pub struct Presence {
 }
 
 impl Presence {
-    #[cfg(test)]
-    pub(crate) fn is_in_voice_channel(&self, channel: crate::voice_channels::VoiceChannel) -> bool {
-        self.voice && self.voice_channel == Some(channel)
-    }
     pub(super) fn voice_route(&self) -> super::voice::VoiceRoute {
         if self.voice && self.voice_channel.is_some() && self.voice_epoch != 0 {
             super::voice::VoiceRoute {

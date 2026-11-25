@@ -2,10 +2,12 @@
 
 mod build_information;
 pub mod calls;
+mod license_notices;
 mod profile;
 mod window_activation;
 
 pub use build_information::BuildInformationCopy;
+pub use license_notices::LicenseNoticesCopy;
 pub use profile::{ProfileCopy, run_profile_editor};
 pub use window_activation::{WindowActivation, WindowActivationEvent};
 

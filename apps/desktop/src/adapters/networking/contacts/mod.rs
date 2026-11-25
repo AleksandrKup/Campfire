@@ -88,23 +88,22 @@ impl ContactEndpoint {
 
 pub(crate) use direct_messages::DirectEvent;
 
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "the contact actor retains the legacy call, avatar, and presence command interface while Iced uses a subset"
-    )
-)]
 pub enum Command {
+    #[allow(
+        dead_code,
+        reason = "the native resume monitor is exercised by standalone networking fixtures"
+    )]
     NetworkChanged,
     Friends(Vec<Friend>),
     Profile(Profile),
+    #[allow(dead_code, reason = "contact call signaling remains available to Iced")]
     Call {
         channel: crate::voice_channels::VoiceChannel,
         friend: String,
         invite: Box<crate::networking::room::Invite>,
         call_id: Option<String>,
     },
+    #[allow(dead_code, reason = "contact call signaling remains available to Iced")]
     Answer {
         friend: String,
         accepted: bool,
@@ -115,30 +114,24 @@ pub enum Command {
         contact: EndpointId,
         message: crate::chat::direct_messages::Message,
     },
+    #[allow(
+        dead_code,
+        reason = "the contact avatar request remains available to Iced"
+    )]
     FetchAvatar {
         id: String,
         digest: AvatarDigest,
     },
 }
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "contact probes retain the peer advertisement alongside online status"
-    )
-)]
 pub struct AdvertisedContact {
     pub name: String,
     pub address: EndpointAddr,
+    #[allow(
+        dead_code,
+        reason = "the peer advertises a digest for contact avatar requests"
+    )]
     pub avatar_digest: Option<AvatarDigest>,
 }
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "authenticated contact events remain available while Iced handles status and private text"
-    )
-)]
 pub enum Event {
     Ready(EndpointAddr),
     Online {
@@ -147,10 +140,18 @@ pub enum Event {
         advertised: Option<AdvertisedContact>,
         presence: ProfilePresence,
     },
+    #[allow(
+        dead_code,
+        reason = "the contact avatar request returns a validated image"
+    )]
     Avatar {
         id: String,
         avatar: ProfileAvatar,
     },
+    #[allow(
+        dead_code,
+        reason = "incoming direct calls require the authenticated caller and invitation"
+    )]
     Call {
         channel: crate::voice_channels::VoiceChannel,
         id: String,
@@ -158,16 +159,28 @@ pub enum Event {
         invite: crate::networking::room::Invite,
         call_id: Option<String>,
     },
+    #[allow(
+        dead_code,
+        reason = "call answers retain the authenticated sender and signaling data"
+    )]
     Answer {
         id: String,
         accepted: bool,
         signal: Option<CallSignal>,
     },
+    #[allow(
+        dead_code,
+        reason = "delivery updates correlate with the outgoing call and carry the peer's signaling capability"
+    )]
     CallDelivered {
         id: String,
         call_id: String,
         structured: bool,
     },
+    #[allow(
+        dead_code,
+        reason = "call failures retain the recipient and call identity"
+    )]
     CallFailed {
         id: String,
         call_id: String,

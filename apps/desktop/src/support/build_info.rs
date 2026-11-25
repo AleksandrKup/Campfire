@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use campfire_application::build_information::{
-    BuildInformation, BuildPackage, ExportError, ReportExporter,
+    BuildInformation, BuildPackage, ExportError, Report, ReportExporter,
 };
 use serde::Deserialize;
 use std::{
@@ -65,10 +65,13 @@ impl ReportExport {
 }
 
 impl ReportExporter for ReportExport {
-    fn export(&self) -> impl Future<Output = Result<PathBuf, ExportError>> + Send + 'static {
+    fn export(
+        &self,
+        report: Report,
+    ) -> impl Future<Output = Result<PathBuf, ExportError>> + Send + 'static {
         let settings = self.settings.clone();
         async move {
-            tokio::task::spawn_blocking(move || save(&settings))
+            tokio::task::spawn_blocking(move || save(&settings, report))
                 .await
                 .map_err(|error| ExportError::WorkerStopped(Arc::new(error)))
                 .and_then(|result| {
@@ -76,28 +79,29 @@ impl ReportExporter for ReportExport {
                         ExportError::Write(Arc::from(error.into_boxed_dyn_error()))
                     })
                 })
-                .inspect_err(|error| eprintln!("build information: {error}"))
+                .inspect_err(|error| eprintln!("report export: {error}"))
         }
     }
 }
 
-pub fn save(settings: &Path) -> Result<PathBuf> {
+pub(crate) fn save(settings: &Path, report: Report) -> Result<PathBuf> {
+    let (name, data) = match report {
+        Report::BuildInformation => ("campfire-build", MANIFEST),
+        Report::LicenseNotices => ("campfire-licenses", crate::third_party_notices::EMBEDDED),
+    };
     let directory = settings.join("Diagnostics");
     fs::create_dir_all(&directory).context("Не удалось создать папку диагностики")?;
-    let path = directory.join(format!(
-        "campfire-build-{}.json",
-        crate::identifiers::random_id()
-    ));
+    let path = directory.join(format!("{name}-{}.json", crate::identifiers::random_id()));
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)?;
     let result = file
-        .write_all(MANIFEST.as_bytes())
+        .write_all(data.as_bytes())
         .and_then(|()| file.sync_all());
     drop(file);
     if let Err(error) = result {
-        fs::remove_file(&path).context("Не удалось убрать незавершённый отчёт о сборке")?;
+        fs::remove_file(&path).context("Не удалось убрать незавершённый отчёт")?;
         return Err(error.into());
     }
     Ok(path)
@@ -145,8 +149,8 @@ mod tests {
         let root = crate::storage::test_fixture_root()
             .join(format!("build-info-{}", crate::identifiers::random_id()));
         let settings = root.join("DataCampfire/Settings");
-        let first = save(&settings).unwrap();
-        let second = save(&settings).unwrap();
+        let first = save(&settings, Report::BuildInformation).unwrap();
+        let second = save(&settings, Report::BuildInformation).unwrap();
         assert_ne!(first, second);
         assert!(first.starts_with(settings.join("Diagnostics")));
         assert_eq!(fs::read_to_string(first).unwrap(), MANIFEST);

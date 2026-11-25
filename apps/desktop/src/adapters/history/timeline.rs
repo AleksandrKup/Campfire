@@ -85,14 +85,6 @@ impl Index {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn prune(&mut self, cutoff: u64) {
-        for rows in &mut self.channels {
-            rows.retain(|row| row.received_at >= cutoff);
-        }
-        self.rebuild_positions();
-    }
-
     fn rebuild_positions(&mut self) {
         self.positions.clear();
         for channel in TextChannel::ALL {

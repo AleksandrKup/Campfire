@@ -91,15 +91,6 @@ impl ReadMarkers {
         )
     }
 
-    pub(crate) fn reconcile_rows(
-        &mut self,
-        room: &str,
-        rows: &[crate::history::timeline::Row],
-        own_id: &str,
-    ) -> bool {
-        self.reconcile_keys(room, rows.iter().map(|row| (&row.key, row.deleted)), own_id)
-    }
-
     fn reconcile_keys<'key>(
         &mut self,
         room: &str,

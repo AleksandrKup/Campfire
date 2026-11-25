@@ -59,32 +59,3 @@ fn talk_modifiers_reserve_overlapping_chords_and_invalid_keys_never_register() {
         assert!(validated(&preferences, None).0[0].is_none());
     }
 }
-
-#[test]
-fn native_chords_use_physical_keys_and_only_consume_the_matching_modifiers() {
-    let binding = Binding {
-        virtual_key: 0x4d,
-        control: true,
-        shift: true,
-        alt: false,
-    };
-    let mut event = egui::Event::Key {
-        key: egui::Key::F,
-        physical_key: Some(egui::Key::M),
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
-    };
-    assert!(matches_event(binding, &event));
-    if let egui::Event::Key { modifiers, .. } = &mut event {
-        modifiers.alt = true;
-    }
-    assert!(!matches_event(binding, &event));
-    assert_eq!(
-        egui_key(Binding {
-            virtual_key: 0x30,
-            ..Default::default()
-        }),
-        Some(egui::Key::Num0)
-    );
-}

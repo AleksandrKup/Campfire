@@ -1,4 +1,4 @@
-use crate::talk_shortcut::TalkShortcut;
+use super::TalkShortcut;
 use anyhow::{Context, Result};
 use x11rb::{
     connection::Connection, protocol::xproto::ConnectionExt, rust_connection::RustConnection,

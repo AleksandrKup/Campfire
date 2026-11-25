@@ -55,12 +55,7 @@ pub(super) fn detect(selected: Option<&AdapterChoice>) -> Result<PhysicalInterfa
         .iter()
         .map(|network| network.addr())
         .find(|address| !(address.is_unspecified() || address.is_unicast_link_local()));
-    Ok(PhysicalInterface {
-        index,
-        name: interface.name,
-        ipv4,
-        ipv6,
-    })
+    Ok(PhysicalInterface { index, ipv4, ipv6 })
 }
 
 fn usable_ipv4(address: Ipv4Addr) -> bool {

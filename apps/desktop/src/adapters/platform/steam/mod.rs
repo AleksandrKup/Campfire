@@ -14,14 +14,9 @@ pub(crate) struct SteamProfile {
     pub(crate) avatar: Option<ProfileAvatar>,
 }
 
-#[cfg(test)]
-pub(crate) fn nickname() -> Option<String> {
-    local_profile(false).map(|profile| profile.nickname)
-}
-
 pub(crate) fn local_profile(include_avatar: bool) -> Option<SteamProfile> {
     // Isolated UI fixtures must never import the operator's real Steam profile.
-    if cfg!(test) {
+    if cfg!(any(test, feature = "ui-fixture")) {
         return None;
     }
     #[cfg(windows)]

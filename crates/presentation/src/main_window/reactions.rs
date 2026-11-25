@@ -1,5 +1,6 @@
 //! Reaction picker and counters for a message in the active room.
 
+use super::appearance::{self, Icon};
 use campfire_application::{
     chat::{
         room_actions::MessageTarget,
@@ -9,7 +10,7 @@ use campfire_application::{
 };
 use iced::{
     Element,
-    widget::{button, column, row, text},
+    widget::{button, column, row, text, tooltip},
 };
 
 #[derive(Clone, Copy)]
@@ -79,11 +80,18 @@ impl Controls {
         message: &'a RoomMessage,
         copy: ReactionCopy,
         enabled: bool,
-    ) -> Element<'a, Message> {
+    ) -> Option<Element<'a, Message>> {
         if message.deleted {
-            return row![].into();
+            return None;
         }
         let enabled = enabled && !self.is_busy() && !self.unavailable;
+        let picker_open = self
+            .picker
+            .as_ref()
+            .is_some_and(|target| target.matches(message));
+        if message.reactions.is_empty() && !picker_open {
+            return None;
+        }
         let mut counters = row![].spacing(6);
         for reaction in &message.reactions {
             let emoji = reaction.emoji;
@@ -95,16 +103,7 @@ impl Controls {
                 enabled,
             ));
         }
-        let mut picker_button = button(copy.add).style(button::secondary).padding([3, 7]);
-        if enabled {
-            picker_button = picker_button.on_press_with(move || Message::Open(message.into()));
-        }
-        let counters = counters.push(picker_button).wrap();
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|target| target.matches(message))
-        {
+        if picker_open {
             let mut picker = row![].spacing(6);
             for (emoji, label) in ReactionEmoji::ALL.into_iter().zip(copy.labels) {
                 let own = message
@@ -113,10 +112,29 @@ impl Controls {
                     .any(|reaction| reaction.emoji == emoji && reaction.own);
                 picker = picker.push(reaction_button(message, emoji, own, label, enabled));
             }
-            column![counters, picker.wrap()].spacing(4).into()
+            let mut content = column![].spacing(4);
+            if !message.reactions.is_empty() {
+                content = content.push(counters.wrap());
+            }
+            Some(content.push(picker.wrap()).into())
         } else {
-            counters.into()
+            Some(counters.wrap().into())
         }
+    }
+
+    pub(super) fn add_button<'a>(
+        &self,
+        message: &'a RoomMessage,
+        copy: ReactionCopy,
+        enabled: bool,
+    ) -> Element<'a, Message> {
+        let mut control = button(appearance::icon(Icon::Emoji, 18.0, appearance::MUTED))
+            .style(appearance::muted)
+            .padding([3, 6]);
+        if enabled && !self.is_busy() && !self.unavailable {
+            control = control.on_press_with(move || Message::Open(message.into()));
+        }
+        tooltip(control, text(copy.add).size(13), tooltip::Position::Top).into()
     }
 }
 
@@ -127,11 +145,11 @@ fn reaction_button<'a>(
     label: impl iced::widget::text::IntoFragment<'a>,
     enabled: bool,
 ) -> Element<'a, Message> {
-    let mut control = button(text(label))
+    let mut control = button(text(label).size(13))
         .style(if own {
-            button::primary
+            appearance::selected
         } else {
-            button::secondary
+            appearance::muted
         })
         .padding([3, 7]);
     if enabled {

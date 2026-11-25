@@ -17,10 +17,6 @@ pub use codec::{DecodedVideoFrame, VideoDecoder, VideoEncoder};
 #[cfg(test)]
 pub use player::Player;
 pub(crate) use player::PlayerInput;
-#[cfg(test)]
-pub(crate) use player::PlayerWorkers;
-#[cfg(all(test, windows))]
-pub(crate) use tests::joined_video_room;
 pub const MAX_VIDEO_PACKET_BYTES: usize = 16 * 1024 * 1024;
 const VIDEO_HEADER_BYTES: usize = 45;
 const KEYFRAME_OFFSET: usize = 36;

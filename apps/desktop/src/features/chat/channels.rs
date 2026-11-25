@@ -1,15 +1,4 @@
-#[cfg(test)]
-use crate::localization::tr;
 pub(crate) use campfire_domain::chat::channels::TextChannel;
-
-#[cfg(test)]
-pub(crate) fn label(channel: TextChannel) -> &'static str {
-    match channel {
-        TextChannel::General => tr!(general),
-        TextChannel::Games => tr!(games),
-        TextChannel::Media => tr!(media),
-    }
-}
 
 #[cfg(test)]
 mod tests {

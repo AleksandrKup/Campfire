@@ -22,7 +22,7 @@ use campfire_application::{
     chat::room_files::{FileError, FileRequest},
     chat::room_reactions::{ReactionError, ReactionRequest, ReactionSummary},
     contacts as contact_workspace,
-    profile::{Preferences, SaveError, Workspace as ProfileWorkspace},
+    profile::{Avatar, Preferences, SaveError, Workspace as ProfileWorkspace},
     room::{
         RoomError, RoomEvent, RoomInfo, RoomMessage, RoomRequest, RoomWorkspace, TextChannel,
         VoiceChannel, VoiceRequest, VoiceState,
@@ -30,6 +30,7 @@ use campfire_application::{
     session::{EventSource, QueueUnavailable},
 };
 
+mod avatars;
 mod chat_actions;
 mod contacts;
 mod files;
@@ -81,6 +82,7 @@ impl DesktopRoomWorkspace {
         paths: DataPaths,
         settings: Settings,
         history: HistoryService,
+        local_avatar: Option<Avatar>,
     ) -> std::io::Result<Self> {
         let (commands, requests) = mpsc::sync_channel(16);
         let (sender, events) = mpsc::sync_channel(64);
@@ -104,6 +106,7 @@ impl DesktopRoomWorkspace {
                     contact_output,
                     paths,
                     settings,
+                    local_avatar,
                     contacts,
                     contact_address: None,
                     contact_profile_pending: false,
@@ -245,6 +248,7 @@ struct Controller {
     contact_output: Output<contact_workspace::Event>,
     paths: DataPaths,
     settings: Settings,
+    local_avatar: Option<Avatar>,
     contacts: ContactsConnection,
     contact_address: Option<iroh::EndpointAddr>,
     contact_profile_pending: bool,
@@ -262,6 +266,8 @@ struct Session {
     opening_status: Option<String>,
     own_id: String,
     members: Vec<super::room::Member>,
+    avatars: avatars::RemoteAvatars,
+    publish_avatar: bool,
     friend_deliveries: std::collections::HashMap<String, std::time::Instant>,
     index: Index,
     publish_invitation: bool,
@@ -387,6 +393,8 @@ impl Controller {
             opening_status: None,
             own_id: String::new(),
             members: Vec::new(),
+            avatars: avatars::RemoteAvatars::default(),
+            publish_avatar: self.settings.avatar.is_some(),
             friend_deliveries: Default::default(),
             index: Default::default(),
             publish_invitation: false,
@@ -609,6 +617,7 @@ impl Controller {
         self.poll_friend_requests();
         if let Some(session) = &mut self.room {
             session.flush_admissions();
+            session.flush_avatars(&self.settings);
             if let Some(error) = session.voice.poll(&self.settings) {
                 self.output.send(RoomEvent::Status(error));
             }
@@ -749,6 +758,11 @@ impl Controller {
                 self.output.send(RoomEvent::ChatAction(result));
             }
             Event::Members(members) => self.update_friend_members(members),
+            Event::Avatar { peer, avatar } => {
+                if session.avatars.receive(&peer, avatar) {
+                    self.send_room_participants();
+                }
+            }
             Event::FriendRequest { peer, profile } => self.receive_friend_request(peer, profile),
             Event::FriendAccepted {
                 peer,
@@ -920,6 +934,7 @@ fn message_view(message: ChatMessage, own_id: &str, reactions: ReactionSummary) 
         id: message.id,
         author: message.name,
         text,
+        timestamp: message.timestamp,
         channel: message.channel,
     }
 }

@@ -38,8 +38,6 @@ mod discovery;
 mod discovery_tests;
 mod event_bridge;
 #[cfg(test)]
-pub(crate) use event_bridge::HISTORY_WRITE_PENDING;
-#[cfg(test)]
 mod fixture_activity;
 #[cfg(test)]
 mod invitation_tests;
@@ -63,7 +61,7 @@ pub use invitations::InvitationLifetime;
 use protocol::RoomMessage;
 pub use protocol::{Invite, Member, Presence, default_room_name};
 #[cfg(test)]
-pub(crate) use protocol::{StreamPressure, ViewerStreamDrops, ViewerStreamSample, VoiceLinkSample};
+pub(crate) use protocol::{ViewerStreamDrops, ViewerStreamSample, VoiceLinkSample};
 pub(crate) const MAX_VIEWER_STREAM_SAMPLES: usize = 512;
 pub(crate) use voice::VoiceSubscription;
 pub use voice::{VoiceEvents, VoiceSender};
@@ -207,7 +205,9 @@ pub enum Event {
         member: Member,
     },
     AdmissionFinished(String),
+    #[allow(dead_code, reason = "the Iced network status panel is pending")]
     LocalUdpAddress(std::net::SocketAddrV4),
+    #[allow(dead_code, reason = "the Iced network status panel is pending")]
     RouterMapping(PortMappingStatus),
     Ready {
         invite: Invite,
@@ -251,6 +251,10 @@ pub enum Event {
     },
     Ring {
         channel: crate::voice_channels::VoiceChannel,
+        #[allow(
+            dead_code,
+            reason = "the call invitation retains the authenticated caller"
+        )]
         peer: String,
         name: String,
         call_id: Option<String>,
@@ -277,10 +281,7 @@ pub enum Event {
     },
 }
 #[derive(Clone)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the Iced network status panel is pending")
-)]
+#[allow(dead_code, reason = "the Iced network status panel is pending")]
 pub(crate) enum PortMappingStatus {
     Pending,
     Active {

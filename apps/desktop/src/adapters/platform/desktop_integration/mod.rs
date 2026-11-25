@@ -1,20 +1,4 @@
-#[cfg(test)]
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::PathBuf;
-#[cfg(test)]
-use std::sync::mpsc;
-#[cfg(test)]
-use windows::Win32::{
-    Foundation::{HWND, LRESULT},
-    UI::{
-        Shell::{
-            DefSubclassProc, ExtractIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_REALTIME, NIF_TIP,
-            NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK,
-            NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
-        },
-        WindowsAndMessaging::*,
-    },
-};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM},
@@ -27,19 +11,11 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-#[cfg(test)]
-const SUBCLASS_ID: usize = 0x43414D50;
 const INSTANCE_NAME: PCWSTR = w!("Local\\Campfire.Desktop.Instance.v1");
 mod activation;
-#[cfg(test)]
-mod notification_tests;
-#[cfg(test)]
-mod tray_menu;
 pub(crate) use activation::NativeActivation;
-#[cfg(test)]
-const TRAY_MESSAGE: u32 = WM_APP + 71;
 const STARTUP_LINK: &str = "Campfire.lnk";
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "ui-fixture")))]
 const STARTUP_APPROVAL: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
 
@@ -87,7 +63,7 @@ fn activation_message() -> u32 {
 }
 
 fn window_activation_message() -> u32 {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "ui-fixture"))]
     {
         // Test windows must not react to the production activation broadcast.
         let name = wide(std::ffi::OsStr::new(&format!(
@@ -96,222 +72,25 @@ fn window_activation_message() -> u32 {
         )));
         unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) }
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "ui-fixture")))]
     {
         activation_message()
     }
 }
 
-#[cfg(test)]
-#[derive(Clone, Copy)]
-pub enum DesktopAction {
-    Show,
-    Exit,
-    ToggleStartup,
-}
-#[cfg(test)]
-struct CallbackState {
-    sender: mpsc::Sender<DesktopAction>,
-    context: eframe::egui::Context,
-    taskbar_created: u32,
-    activation: u32,
-    icon_data: NOTIFYICONDATAW,
-}
-#[cfg(test)]
-impl CallbackState {
-    fn send(&self, action: DesktopAction) {
-        let _ = self.sender.send(action);
-        self.context.request_repaint();
-    }
-}
-/// The callback and its state live on the GUI thread. Drop removes the subclass
-/// before releasing the boxed state, so Windows never retains a dangling pointer.
-#[cfg(test)]
-pub struct DesktopIntegration {
-    window: HWND,
-    state: Box<CallbackState>,
-    receiver: mpsc::Receiver<DesktopAction>,
-}
-#[cfg(test)]
-impl DesktopIntegration {
-    pub fn new(
-        window: &impl HasWindowHandle,
-        context: &eframe::egui::Context,
-    ) -> anyhow::Result<Self> {
-        let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
-            anyhow::bail!("Не найдено окно Windows");
-        };
-        let window = HWND(handle.hwnd.get() as *mut _);
-        let executable = std::env::current_exe()?;
-        let executable_wide = wide(executable.as_os_str());
-        let icon = unsafe { ExtractIconW(None, PCWSTR(executable_wide.as_ptr()), 0) };
-        anyhow::ensure!(
-            !icon.is_invalid() && icon.0 as usize != 1,
-            "Не удалось загрузить значок Campfire"
-        );
-        let mut icon_data = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: window,
-            uID: 1,
-            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
-            uCallbackMessage: TRAY_MESSAGE,
-            hIcon: icon,
-            ..Default::default()
-        };
-        for (destination, source) in icon_data
-            .szTip
-            .iter_mut()
-            .zip("Campfire · проверка".encode_utf16())
-        {
-            *destination = source;
-        }
-        let (sender, receiver) = mpsc::channel();
-        let state = Box::new(CallbackState {
-            sender,
-            context: context.clone(),
-            taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
-            activation: window_activation_message(),
-            icon_data,
-        });
-        let pointer = (&*state as *const CallbackState) as usize;
-        if !unsafe { SetWindowSubclass(window, Some(window_callback), SUBCLASS_ID, pointer) }
-            .as_bool()
-        {
-            unsafe {
-                let _ = DestroyIcon(icon);
-            }
-            anyhow::bail!("Не удалось подключить меню трея");
-        }
-        let integration = Self {
-            window,
-            state,
-            receiver,
-        };
-        anyhow::ensure!(
-            unsafe { Shell_NotifyIconW(NIM_ADD, &integration.state.icon_data) }.as_bool(),
-            "Не удалось добавить значок в трей"
-        );
-        Ok(integration)
-    }
-    pub fn actions(&self) -> Vec<DesktopAction> {
-        self.receiver.try_iter().collect()
-    }
-
-    pub(crate) fn can_minimize(&self) -> bool {
-        true
-    }
-
-    pub(crate) fn show_fixture_menu(&self) {
-        unsafe {
-            show_menu(self.window, &self.state);
-        }
-    }
-
-    pub(crate) fn is_focused(&self) -> bool {
-        unsafe { GetForegroundWindow() == self.window }
-    }
-
-    pub(crate) fn notify(&self, body: &str) -> bool {
-        let mut data = self.state.icon_data;
-        data.uFlags = NIF_INFO | NIF_REALTIME;
-        data.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-        notification_text(&mut data.szInfoTitle, "Campfire");
-        notification_text(&mut data.szInfo, body);
-        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool()
-    }
-
-    pub(crate) fn dismiss_notification(&self) {
-        let mut data = self.state.icon_data;
-        data.uFlags = NIF_INFO;
-        data.szInfo.fill(0);
-        unsafe {
-            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
-        }
-    }
-}
-
-#[cfg(test)]
-fn notification_text(destination: &mut [u16], text: &str) {
-    destination.fill(0);
-    let mut used = 0;
-    for character in text.chars().filter(|character| !character.is_control()) {
-        let mut units = [0; 2];
-        let encoded = character.encode_utf16(&mut units);
-        if used + encoded.len() >= destination.len() {
-            break;
-        }
-        destination[used..used + encoded.len()].copy_from_slice(encoded);
-        used += encoded.len();
-    }
-}
-#[cfg(test)]
-impl Drop for DesktopIntegration {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = RemoveWindowSubclass(self.window, Some(window_callback), SUBCLASS_ID);
-            let _ = Shell_NotifyIconW(NIM_DELETE, &self.state.icon_data);
-            let _ = DestroyIcon(self.state.icon_data.hIcon);
-        }
-    }
-}
-#[cfg(test)]
-unsafe extern "system" fn window_callback(
-    window: HWND,
-    message: u32,
-    word: WPARAM,
-    parameter: LPARAM,
-    _subclass: usize,
-    reference: usize,
-) -> LRESULT {
-    // The owning DesktopIntegration keeps this allocation alive until removal.
-    let state = unsafe { &*(reference as *const CallbackState) };
-    if let Some(result) = unsafe { tray_menu::handle_message(message, parameter, &state.context) } {
-        return result;
-    }
-    if message == state.activation {
-        state.send(DesktopAction::Show);
-        return LRESULT(0);
-    }
-    if message == state.taskbar_created {
-        unsafe {
-            let _ = Shell_NotifyIconW(NIM_ADD, &state.icon_data);
-        }
-    }
-    if message == TRAY_MESSAGE {
-        match parameter.0 as u32 {
-            WM_LBUTTONUP | NIN_BALLOONUSERCLICK => state.send(DesktopAction::Show),
-            WM_RBUTTONUP | WM_CONTEXTMENU => unsafe {
-                show_menu(window, state);
-            },
-            _ => {}
-        }
-        return LRESULT(0);
-    }
-    unsafe { DefSubclassProc(window, message, word, parameter) }
-}
-#[cfg(test)]
-unsafe fn show_menu(window: HWND, state: &CallbackState) {
-    if let Some(action) = unsafe { tray_menu::show(window, &state.context) } {
-        state.send(action);
-    }
-}
-
-#[cfg(test)]
+#[cfg(any(test, feature = "ui-fixture"))]
 fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     value.encode_wide().chain(Some(0)).collect()
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "ui-fixture"))]
 fn startup_link() -> anyhow::Result<PathBuf> {
-    let executable = std::env::current_exe()?;
-    let directory = executable
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("Нет папки тестовой сборки"))?;
-    Ok(directory
-        .join("DataCampfire/Settings/TestStartup")
+    Ok(crate::storage::initialize()?
+        .settings
+        .join("TestStartup")
         .join(STARTUP_LINK))
 }
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "ui-fixture")))]
 fn startup_link() -> anyhow::Result<PathBuf> {
     let roaming = std::env::var_os("APPDATA")
         .ok_or_else(|| anyhow::anyhow!("Не найдена системная папка автозагрузки"))?;
@@ -319,11 +98,12 @@ fn startup_link() -> anyhow::Result<PathBuf> {
         .join(r"Microsoft\Windows\Start Menu\Programs\Startup")
         .join(STARTUP_LINK))
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "ui-fixture"))]
+#[expect(dead_code, reason = "the Iced desktop has no startup controls yet")]
 pub fn startup_enabled() -> bool {
     startup_link().is_ok_and(|path| path.is_file())
 }
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "ui-fixture")))]
 #[expect(dead_code, reason = "the Iced desktop has no startup controls yet")]
 pub fn startup_enabled() -> bool {
     if !startup_link().is_ok_and(|path| path.is_file()) {
@@ -337,10 +117,7 @@ pub fn startup_enabled() -> bool {
         Err(_) => true,
     }
 }
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Iced desktop has no startup controls yet")
-)]
+#[expect(dead_code, reason = "the Iced desktop has no startup controls yet")]
 pub fn set_startup(enabled: bool) -> anyhow::Result<()> {
     let link = startup_link()?;
     if enabled {
@@ -352,12 +129,10 @@ pub fn set_startup(enabled: bool) -> anyhow::Result<()> {
         let mut shortcut = mslnk::ShellLink::new(&executable)?;
         shortcut.set_name(Some("Campfire".into()));
         shortcut.set_icon_location(Some(executable.to_string_lossy().into_owned()));
-        #[cfg(test)]
-        shortcut.set_arguments(Some(
-            "--exact isolated_portable_ui_fixture --ignored --nocapture".into(),
-        ));
+        #[cfg(feature = "ui-fixture")]
+        shortcut.set_arguments(Some("--ui-fixture".into()));
         shortcut.create_lnk(&link)?;
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "ui-fixture")))]
         windows_registry::CURRENT_USER
             .create(STARTUP_APPROVAL)?
             .set_bytes(
@@ -378,21 +153,6 @@ pub fn set_startup(enabled: bool) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn notification_buffers_are_terminated_without_split_surrogates_or_control_characters() {
-        let mut buffer = [0xffff; 6];
-        notification_text(&mut buffer, "a🔥🔥🔥");
-        assert_eq!(String::from_utf16(&buffer[..5]).unwrap(), "a🔥🔥");
-        assert_eq!(buffer[5], 0);
-        let mut small = [0xffff; 2];
-        notification_text(&mut small, "🔥");
-        assert_eq!(small, [0, 0]);
-        notification_text(&mut buffer, "\nа\0б\r");
-        assert_eq!(String::from_utf16(&buffer[..2]).unwrap(), "аб");
-        assert!(buffer[2..].iter().all(|unit| *unit == 0));
-        notification_text(&mut [], "test");
-    }
-
     #[test]
     fn session_lock_rejects_a_second_copy_until_first_exits() {
         let name = wide(std::ffi::OsStr::new(&format!(

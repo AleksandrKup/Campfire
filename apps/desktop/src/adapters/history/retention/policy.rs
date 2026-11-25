@@ -9,9 +9,9 @@ use std::{
 };
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) struct RetentionPolicy {
+struct RetentionPolicy {
     schema_version: u32,
-    pub(crate) period: RetentionPeriod,
+    period: RetentionPeriod,
 }
 impl Default for RetentionPolicy {
     fn default() -> Self {
@@ -22,14 +22,14 @@ impl Default for RetentionPolicy {
     }
 }
 impl RetentionPolicy {
-    pub(crate) fn with_period(period: RetentionPeriod) -> Self {
+    fn with_period(period: RetentionPeriod) -> Self {
         Self {
             period,
             ..Self::default()
         }
     }
 
-    pub(crate) fn load(settings: &Path) -> Result<Self> {
+    fn load(settings: &Path) -> Result<Self> {
         let path = settings.join("history-retention.json");
         crate::history::ensure_regular_or_missing(&path)?;
         let file = match File::open(path) {
@@ -53,7 +53,7 @@ impl RetentionPolicy {
         Ok(policy)
     }
 
-    pub(crate) fn save(&self, settings: &Path) -> Result<()> {
+    fn save(&self, settings: &Path) -> Result<()> {
         crate::storage::write_atomically(
             &settings.join("history-retention.json"),
             &serde_json::to_vec_pretty(self)?,
@@ -61,7 +61,7 @@ impl RetentionPolicy {
     }
 }
 
-pub(crate) struct JsonRetentionSettings(pub PathBuf);
+pub(super) struct JsonRetentionSettings(pub(super) PathBuf);
 
 impl RetentionSettings for JsonRetentionSettings {
     fn load_period(&self) -> Result<RetentionPeriod, HistoryError> {

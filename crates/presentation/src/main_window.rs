@@ -4,7 +4,8 @@ use campfire_application::{
     chat::history_search::{HistorySearch, Scope, SearchRoom},
     chat::room_files::Destination as FileDestination,
     contacts::{RoomParticipant, Workspace as ContactWorkspace},
-    profile::{Language, Preferences, Workspace as ProfileWorkspace},
+    license_notices::Catalog as LicenseCatalog,
+    profile::{Avatar, Language, Preferences, Workspace as ProfileWorkspace},
     room::{
         RoomError, RoomEvent, RoomInfo, RoomMessage, RoomRequest, RoomWorkspace, TextChannel,
         VoiceRequest, VoiceState,
@@ -12,20 +13,22 @@ use campfire_application::{
     session::QueueUnavailable,
 };
 use iced::{
-    Color, Element, Length, Subscription, Task, Theme, clipboard, time,
-    widget::{Id, button, column, container, opaque, row, scrollable, stack, text},
+    Color, Element, Length, Subscription, Task, clipboard, time,
+    widget::{Id, button, column, container, image, opaque, row, stack, text},
     window,
 };
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
+mod appearance;
 mod chat;
 mod chat_actions;
 mod contacts;
 mod history_search;
+mod navigation;
 mod reactions;
 mod room_drafts;
 mod room_entry;
@@ -41,6 +44,7 @@ pub use settings::SettingsCopy;
 
 const MAX_VISIBLE_MESSAGES: usize = 240;
 const MAX_EVENTS_PER_TICK: usize = 24;
+const DEFAULT_WINDOW_WIDTH: f32 = 1380.0;
 
 pub struct SavedRoom {
     pub id: String,
@@ -54,13 +58,23 @@ pub struct MainWindowCopy {
     pub leave: &'static str,
     pub cancel: &'static str,
     pub copy_invite: &'static str,
+    pub invite_copied: &'static str,
+    pub room_menu: &'static str,
+    pub channel_list: &'static str,
+    pub settings_menu: &'static str,
     pub choose_room: &'static str,
     pub opening: &'static str,
     pub members: fn(usize) -> String,
     pub no_messages: &'static str,
-    pub write_message: &'static str,
     pub send: &'static str,
-    pub you: &'static str,
+    pub composer_placeholder: fn(&str) -> String,
+    pub participants_toggle: &'static str,
+    pub online: &'static str,
+    pub voice_join: &'static str,
+    pub dismiss_notice: &'static str,
+    pub room_attachments_short: &'static str,
+    pub room_pins_short: &'static str,
+    pub message_deleted: &'static str,
     pub channels: [&'static str; 3],
     pub voice: VoiceCopy,
     pub settings: SettingsCopy,
@@ -76,9 +90,11 @@ pub struct MainWindowSetup {
     pub saved: Vec<SavedRoom>,
     pub notice: Option<String>,
     pub preferences: Preferences,
+    pub local_avatar: Option<Avatar>,
     pub profile_copy: [ProfileCopy; 2],
     pub copy_for_language: fn(Language) -> MainWindowCopy,
     pub build_information: fn() -> &'static BuildInformation,
+    pub license_catalog: fn() -> &'static LicenseCatalog,
     pub history_search: Box<dyn HistorySearch>,
 }
 
@@ -89,7 +105,8 @@ pub fn run_main_window(
     activation: WindowActivation,
     icon: &[u8; 64 * 64 * 4],
 ) -> iced::Result {
-    let icon = window::icon::from_rgba(icon.to_vec(), 64, 64).ok();
+    let window_icon = window::icon::from_rgba(icon.to_vec(), 64, 64).ok();
+    let time_zone = jiff::tz::TimeZone::system();
     // Application::run initializes this single native window once.
     let initial = RefCell::new(Some((workspace, report_exporter, setup)));
     iced::application(
@@ -107,6 +124,9 @@ pub fn run_main_window(
                 room: None,
                 messages: VecDeque::new(),
                 members: Vec::new(),
+                member_avatars: HashMap::new(),
+                account_avatar: setup.local_avatar.map(avatar_image),
+                time_zone: time_zone.clone(),
                 saved: setup.saved,
                 drafts: room_drafts::Drafts::default(),
                 chat_actions: chat_actions::State::default(),
@@ -120,12 +140,16 @@ pub fn run_main_window(
                 sending: false,
                 voice: VoiceState::default(),
                 voice_pending: false,
+                menu: None,
+                participants_visible: true,
+                window_width: DEFAULT_WINDOW_WIDTH,
                 window: None,
                 close_request: None,
                 settings: settings::Panels::new(
                     setup.preferences,
                     setup.profile_copy,
                     setup.build_information,
+                    setup.license_catalog,
                     report_exporter,
                     copy.settings,
                 ),
@@ -136,13 +160,13 @@ pub fn run_main_window(
     )
     .title("Campfire")
     .window(window::Settings {
-        size: iced::Size::new(1380.0, 900.0),
+        size: iced::Size::new(DEFAULT_WINDOW_WIDTH, 900.0),
         min_size: Some(iced::Size::new(1000.0, 650.0)),
-        icon,
+        icon: window_icon,
         exit_on_close_request: false,
         ..window::Settings::default()
     })
-    .theme(Theme::Dark)
+    .theme(appearance::theme())
     .subscription(subscriptions)
     .run()
 }
@@ -155,6 +179,9 @@ struct MainWindow<Workspace, Exporter> {
     room: Option<RoomInfo>,
     messages: VecDeque<RoomMessage>,
     members: Vec<RoomParticipant>,
+    member_avatars: HashMap<String, image::Handle>,
+    account_avatar: Option<image::Handle>,
+    time_zone: jiff::tz::TimeZone,
     saved: Vec<SavedRoom>,
     drafts: room_drafts::Drafts,
     chat_actions: chat_actions::State,
@@ -168,6 +195,9 @@ struct MainWindow<Workspace, Exporter> {
     sending: bool,
     voice: VoiceState,
     voice_pending: bool,
+    menu: Option<navigation::Menu>,
+    participants_visible: bool,
+    window_width: f32,
     window: Option<window::Id>,
     close_request: Option<window::Id>,
     settings: settings::Panels<Exporter>,
@@ -284,6 +314,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     channel: self.drafts.channel(),
                 }));
                 self.members.clear();
+                self.member_avatars.clear();
                 self.voice = VoiceState::default();
                 self.voice_pending = false;
                 self.room_entry.dismiss();
@@ -296,7 +327,27 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     room.invitation = Some(invitation);
                 }
             }
-            RoomEvent::Members(members) => self.members = members,
+            RoomEvent::Members(mut members) => {
+                let mut previous = std::mem::take(&mut self.member_avatars);
+                let mut images = HashMap::with_capacity(previous.len());
+                for member in &mut members {
+                    if let Some(avatar) = member.avatar.take() {
+                        let image = previous
+                            .remove(&member.id)
+                            .filter(|image| same_avatar(image, &avatar))
+                            .or_else(|| {
+                                self.account_avatar
+                                    .as_ref()
+                                    .filter(|image| same_avatar(image, &avatar))
+                                    .cloned()
+                            })
+                            .unwrap_or_else(|| avatar_image(avatar));
+                        images.insert(member.id.clone(), image);
+                    }
+                }
+                self.member_avatars = images;
+                self.members = members;
+            }
             RoomEvent::Message(message) => {
                 self.chat_actions.message_changed(&message);
                 if let Some(previous) = self.messages.iter_mut().find(|previous| {
@@ -310,7 +361,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     self.messages.push_back(message);
                 }
             }
-            RoomEvent::Status(status) => self.status = Some(status),
+            RoomEvent::Status(status) => self.status = (!status.is_empty()).then_some(status),
             RoomEvent::OpenFailed(error) => {
                 self.transition = None;
                 self.show_open_error(error);
@@ -368,6 +419,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     fn clear_room(&mut self) {
         self.room = None;
         self.members.clear();
+        self.member_avatars.clear();
         self.messages.clear();
         self.chat_actions = chat_actions::State::default();
         self.reactions = reactions::Controls::default();
@@ -386,6 +438,18 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     }
 }
 
+fn avatar_image(avatar: Avatar) -> image::Handle {
+    image::Handle::from_rgba(
+        avatar.width,
+        avatar.height,
+        bytes::Bytes::from_owner(avatar.rgba),
+    )
+}
+
+fn same_avatar(image: &image::Handle, avatar: &Avatar) -> bool {
+    matches!(image, image::Handle::Rgba { pixels, .. } if pixels.as_ptr() == avatar.rgba.as_ptr())
+}
+
 #[derive(Clone, Debug)]
 enum Message {
     RoomEntry(room_entry::Message),
@@ -402,10 +466,24 @@ enum Message {
     Draft(String),
     Send,
     CopyInvitation,
+    ToggleMenu(navigation::Menu),
+    DismissMenu,
+    ToggleParticipants,
+    DismissStatus,
     Voice(VoiceRequest),
     Tick,
+    WindowResized(iced::Size),
     CloseRequested(window::Id),
     Activation(WindowActivationEvent),
+}
+
+impl Message {
+    fn dismisses_menu(&self) -> bool {
+        !matches!(
+            self,
+            Self::ToggleMenu(_) | Self::Tick | Self::WindowResized(_) | Self::Activation(_)
+        )
+    }
 }
 
 fn channel_index(channel: TextChannel) -> usize {
@@ -431,6 +509,7 @@ fn subscriptions<Workspace, Exporter>(
     };
     Subscription::batch([
         state.activation.subscription().map(Message::Activation),
+        window::resize_events().map(|(_, size)| Message::WindowResized(size)),
         window::close_requests().map(Message::CloseRequested),
         room_files::dropped_files().map(Message::Files),
         time::every(interval).map(|_| Message::Tick),
@@ -446,6 +525,8 @@ fn subscriptions<Workspace, Exporter>(
             chat_actions::shortcuts().map(Message::ChatActions)
         } else if state.files.dialog_open() {
             room_files::shortcuts().map(Message::Files)
+        } else if state.menu.is_some() {
+            navigation::shortcuts()
         } else {
             Subscription::none()
         },
@@ -459,6 +540,9 @@ fn update<
     state: &mut MainWindow<Workspace, Exporter>,
     message: Message,
 ) -> Task<Message> {
+    if message.dismisses_menu() {
+        state.menu = None;
+    }
     match message {
         Message::RoomEntry(message)
             if state.panels_are_closed()
@@ -620,9 +704,18 @@ fn update<
                 .as_ref()
                 .and_then(|room| room.invitation.as_ref())
             {
+                state.status = Some(state.copy.invite_copied.into());
                 return clipboard::write(invitation.clone());
             }
         }
+        Message::ToggleMenu(menu) if state.room_input_available() => {
+            state.menu = (state.menu != Some(menu)).then_some(menu);
+        }
+        Message::DismissMenu => state.menu = None,
+        Message::ToggleParticipants if state.room_input_available() => {
+            state.participants_visible = !state.participants_visible;
+        }
+        Message::DismissStatus if state.room_input_available() => state.status = None,
         Message::Tick => {
             let _ = state.drafts.flush(&mut state.workspace, false);
             state.history_search.poll();
@@ -658,6 +751,7 @@ fn update<
                 state.chat_actions.refresh_shared_pins(&mut state.workspace);
             }
         }
+        Message::WindowResized(size) => state.window_width = size.width,
         Message::CloseRequested(id) => state.close_request = Some(id),
         Message::Activation(WindowActivationEvent::Opened(id)) => {
             state.window = Some(id);
@@ -686,67 +780,31 @@ fn view<Workspace: RoomWorkspace, Exporter>(
     if let Some(panel) = state.history_search.view(copy.history_search) {
         return panel.map(Message::HistorySearch);
     }
-    let available = state.can_change_room() && state.room_input_available();
-    let saved =
-        state
-            .saved
-            .iter()
-            .enumerate()
-            .fold(column![].spacing(4), |sidebar, (index, room)| {
-                sidebar.push(
-                    button(text(&room.title))
-                        .width(Length::Fill)
-                        .on_press_maybe(available.then_some(Message::OpenSaved(index))),
-                )
-            });
-    let incoming_requests = state.contacts.incoming_request_count();
-    let friends = if incoming_requests == 0 {
-        text(copy.contacts.friends)
-    } else {
-        text(format!("{} · {incoming_requests}", copy.contacts.friends))
-    };
-    let sidebar = column![
-        text(copy.rooms).size(23),
-        button(copy.room_entry.add_room)
-            .width(Length::Fill)
-            .on_press_maybe(available.then_some(Message::RoomEntry(room_entry::Message::Open))),
-        scrollable(saved).height(Length::Fill),
-        button(friends)
-            .width(Length::Fill)
-            .on_press_maybe(available.then_some(Message::Contacts(contacts::Message::Open))),
-        button(copy.history_search.all_rooms)
-            .width(Length::Fill)
-            .on_press_maybe(available.then_some(Message::OpenHistory { all_rooms: true })),
-        state.settings.navigation(available).map(Message::Settings),
-    ]
-    .width(268)
-    .padding(16)
-    .spacing(12);
     let content = match (&state.room, state.transition) {
-        (_, Some(RoomTransition::Opening)) if !state.room_entry.is_open() => container(
+        (_, Some(RoomTransition::Opening)) if !state.room_entry.is_open() => empty_workspace(
+            state,
             column![
-                text(copy.opening).size(24),
-                button(copy.cancel).on_press(Message::Leave),
+                text(copy.opening).size(19),
+                button(copy.cancel)
+                    .style(appearance::quiet)
+                    .on_press(Message::Leave),
             ]
-            .spacing(12),
-        )
-        .center(Length::Fill)
-        .into(),
-        (Some(room), _) => chat::view(state, room),
-        (None, _) => container(text(copy.choose_room).size(24))
-            .center(Length::Fill)
+            .align_x(iced::Alignment::Center)
+            .spacing(12)
             .into(),
+        ),
+        (Some(room), _) => chat::view(state, room),
+        (None, _) => empty_workspace(state, text(copy.choose_room).size(19).into()),
     };
-    let mut main = column![
-        row![container(sidebar).style(container::bordered_box), content]
-            .height(Length::Fill)
-            .spacing(16)
+    let main = row![
+        navigation::room_rail(state),
+        navigation::separator(),
+        navigation::sidebar(state),
+        navigation::separator(),
+        content,
     ]
-    .spacing(8)
-    .padding(12);
-    if let Some(status) = &state.status {
-        main = main.push(text(status));
-    }
+    .width(Length::Fill)
+    .height(Length::Fill);
     let mut layers = stack![main].width(Length::Fill).height(Length::Fill);
     let dialog = if state.room_entry.is_open() {
         let opening = (state.transition == Some(RoomTransition::Opening))
@@ -779,4 +837,19 @@ fn view<Workspace: RoomWorkspace, Exporter>(
             })));
     }
     layers.into()
+}
+
+fn empty_workspace<'a, Workspace, Exporter>(
+    state: &'a MainWindow<Workspace, Exporter>,
+    content: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let mut body = column![].width(Length::Fill).height(Length::Fill);
+    if let Some(status) = &state.status {
+        body = body.push(chat::notice(status, state.copy.dismiss_notice));
+    }
+    container(body.push(container(content).center(Length::Fill).padding(20)))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_| appearance::panel(appearance::CHAT))
+        .into()
 }

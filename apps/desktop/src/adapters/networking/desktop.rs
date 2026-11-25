@@ -7,9 +7,8 @@ use campfire_application::{
 };
 use std::{
     collections::{BTreeSet, VecDeque},
-    net::SocketAddrV4,
     path::PathBuf,
-    sync::{Arc, Weak},
+    sync::Arc,
 };
 use tokio::sync::mpsc::{Sender, error::TrySendError};
 
@@ -70,15 +69,6 @@ impl ContactsConnection {
         self
     }
 
-    pub(crate) fn network_status(
-        &self,
-    ) -> Option<(Option<SocketAddrV4>, Option<room::PortMappingStatus>)> {
-        self.0
-            .shared_endpoint
-            .as_ref()
-            .map(|endpoint| endpoint.network_status())
-    }
-
     pub(crate) fn stop_and_wait(&self) -> anyhow::Result<()> {
         self.0.stop_and_wait()
     }
@@ -98,11 +88,6 @@ impl ContactsConnection {
             .clone()
             .expect("Desktop contacts own the shared UDP endpoint");
         room::start_shared(settings, name, invite, mode, members, endpoint, history).into()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fixture_endpoint(&self) -> super::shared_endpoint::SharedEndpoint {
-        self.0.shared_endpoint.clone().unwrap()
     }
 }
 
@@ -194,44 +179,8 @@ impl RoomConnection {
         &self.runtime.audio_events
     }
 
-    pub(crate) fn stream_pressure(
-        &self,
-    ) -> campfire_application::media_statistics::SendPressureSample {
-        self.runtime.video_send_pressure.sample()
-    }
-
-    pub(crate) fn register_video(&self, peer: &str, input: Weak<crate::media::video::PlayerInput>) {
-        self.runtime.screen_delivery.watch(peer, input);
-    }
-
-    pub(crate) fn register_screen_audio(
-        &self,
-        peer: &str,
-        input: Weak<crate::media::audio::ScreenAudioInput>,
-    ) {
-        self.runtime.screen_delivery.watch_audio(peer, input);
-    }
-
-    pub(crate) fn unregister_stream(&self, peer: &str) {
-        self.runtime.screen_delivery.unwatch(peer);
-    }
-
-    pub(crate) fn attachment_uploads(&self, id: &str) -> Vec<super::files::uploads::Upload> {
-        self.runtime.uploads.for_attachment(id)
-    }
-
     pub(crate) fn revoke_uploads(&self, message: &str) {
         self.runtime.uploads.revoke_message(message);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn stop_and_wait(&self) -> anyhow::Result<()> {
-        self.runtime.stop_and_wait()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fixture_runtime(&self) -> &room::RoomHandle {
-        &self.runtime
     }
 }
 

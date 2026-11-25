@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)][ValidateSet(1, 2)][int]$Slot,
-    [Parameter(Mandatory)][ValidatePattern('^CF (AV|GUI) ')][string]$WindowTitle,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$WindowTitle,
     [ValidateRange(5, 300)][int]$Seconds = 40
 )
 

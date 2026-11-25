@@ -1,7 +1,25 @@
 use crate::session::QueueUnavailable;
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, sync::Arc};
 
 pub mod preferences;
+
+/// Validated, tightly packed RGBA pixels ready for display.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Avatar {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
+}
+
+impl fmt::Debug for Avatar {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Avatar")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Preferences owned by the profile editor. The storage adapter merges these
 /// fields into the current profile rather than replacing the persistent model.

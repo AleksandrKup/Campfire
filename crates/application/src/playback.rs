@@ -12,15 +12,6 @@ pub trait FrameSource {
     fn take_error(&self) -> Option<Self::Error>;
 }
 
-/// A retained frame for presentation. The adapter chooses its drawing target
-/// and keeps native picture ownership out of the caller's view state.
-pub trait FramePresentation {
-    type Target<'surface>;
-
-    fn frame_id(&self) -> u64;
-    fn present(&self, target: Self::Target<'_>);
-}
-
 /// Creates decoders and manages their reusable worker resources.
 pub trait DecoderFactory {
     type Decoder: FrameSource;

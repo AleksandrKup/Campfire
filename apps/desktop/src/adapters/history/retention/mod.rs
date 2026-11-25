@@ -1,8 +1,6 @@
 #[cfg(test)]
 mod policy;
 pub(crate) use campfire_domain::chat::retention::RetentionPeriod;
-#[cfg(test)]
-pub(crate) use policy::JsonRetentionSettings;
 
 use super::{HistoryRecord, HistoryStorage, is_room_id};
 use anyhow::Result;

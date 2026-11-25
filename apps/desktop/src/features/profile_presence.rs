@@ -1,4 +1,3 @@
-use crate::localization::tr;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,22 +12,6 @@ pub(crate) enum PresenceMode {
 }
 
 impl PresenceMode {
-    pub(crate) const ALL: [Self; 4] = [
-        Self::Online,
-        Self::Away,
-        Self::DoNotDisturb,
-        Self::Invisible,
-    ];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Online => tr!(online),
-            Self::Away => tr!(away),
-            Self::DoNotDisturb => tr!(do_not_disturb),
-            Self::Invisible => tr!(invisible),
-        }
-    }
-
     pub(crate) fn allows_ringtone(self) -> bool {
         self != Self::DoNotDisturb
     }
@@ -91,6 +74,7 @@ impl ProfilePresence {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::localization::tr;
     #[test]
     fn invisible_does_not_publish_custom_status_in_a_shared_room_and_dnd_silences_ringing() {
         let presence = ProfilePresence {

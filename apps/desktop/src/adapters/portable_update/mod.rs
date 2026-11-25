@@ -3,12 +3,10 @@ mod github;
 mod install;
 mod package;
 
-#[cfg(windows)]
-pub(crate) use github::{check_latest, download};
 #[cfg(not(test))]
 pub use install::remove_installer;
 #[cfg(test)]
-pub use install::{checked_release, launch_installer, pin_publisher, publisher_is_pinned};
+use install::{checked_release, pin_publisher};
 
 #[cfg(test)]
 mod tests;

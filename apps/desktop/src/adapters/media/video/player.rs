@@ -55,19 +55,6 @@ pub(crate) struct PlayerInput {
 }
 
 impl PlayerInput {
-    #[cfg(all(test, windows))]
-    pub(crate) fn without_decoder_for_fixture() -> Arc<Self> {
-        Arc::new(Self {
-            queue: Arc::default(),
-            stats: Arc::default(),
-        })
-    }
-
-    #[cfg(all(test, windows))]
-    pub(crate) fn receive_for_fixture(&self, timeout: Duration) -> Option<Bytes> {
-        self.queue.recv(Some(timeout)).ok().map(|frame| frame.bytes)
-    }
-
     pub(crate) fn submit(&self, bytes: Bytes) -> bool {
         self.stats.record_packet(bytes.len());
         let arrival = Instant::now();
@@ -226,10 +213,6 @@ impl Player {
             task: Some(task),
         }
     }
-    #[cfg(all(test, windows))]
-    pub(crate) fn interrupt_decoder_fixture(&self) {
-        self.process.interrupt_fixture();
-    }
     pub(crate) fn input(&self) -> std::sync::Weak<PlayerInput> {
         Arc::downgrade(self.input.as_ref().unwrap())
     }
@@ -237,22 +220,6 @@ impl Player {
     pub fn submit(&self, bytes: Bytes) {
         self.input.as_ref().unwrap().submit(bytes);
     }
-    #[cfg(all(test, windows))]
-    pub(crate) fn queue_fixture_frame(&self, frame: Arc<DecodedVideoFrame>) {
-        self.playout
-            .lock()
-            .unwrap()
-            .push(frame.session, frame.timestamp_us, Instant::now(), frame);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn seed_grid_fixture_statistics(&self) {
-        self.stats.record_frame(3840, 2160);
-        self.stats.frames.store(120, Ordering::Relaxed);
-        self.stats.presentation_skipped.store(8, Ordering::Relaxed);
-        self.stats.decode_errors.store(2, Ordering::Relaxed);
-    }
-
     #[cfg(test)]
     pub fn take_latest(&self) -> Option<Arc<DecodedVideoFrame>> {
         self.take_due(Instant::now()).0

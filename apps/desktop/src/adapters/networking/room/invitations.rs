@@ -1,6 +1,4 @@
 use super::{Invite, timestamp};
-#[cfg(test)]
-use crate::localization::tr;
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use iroh::{EndpointAddr, SecretKey, Signature};
@@ -21,14 +19,6 @@ pub enum InvitationLifetime {
 impl InvitationLifetime {
     #[cfg(test)]
     pub const ALL: [Self; 3] = [Self::OneHour, Self::OneDay, Self::SevenDays];
-    #[cfg(test)]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::OneHour => tr!(message_1_hour),
-            Self::OneDay => tr!(message_1_day),
-            Self::SevenDays => tr!(message_7_days),
-        }
-    }
     fn seconds(self) -> u64 {
         match self {
             Self::OneHour => 3600,

@@ -18,7 +18,6 @@ apps/
         portable_update/  проверка и применение переносимых обновлений
         profile/          JSON-схема профиля, ключи, резервное копирование и импорт
       features/           модели desktop-сценариев и форматы, ещё связанные с адаптерами
-      legacy_ui/          прежние представления для нативных тестовых фикстур
       fixtures/           отдельные desktop-сценарии для постоянного тестового EXE
       support/            диагностика, локализация, время и сведения о сборке
 crates/
@@ -28,15 +27,19 @@ crates/
                           файловые адаптеры ОС и нативные события возобновления
   presentation/           окна Iced, состояние сетки звонка
     src/main_window.rs    навигация и маршрутизация сообщений главного окна
+    src/main_window/appearance.rs  палитра, стили и изображения главного окна
+    src/main_window/appearance/icons.rs  контурные иконки Campfire
+    src/main_window/navigation.rs  панель комнат, список каналов и управление голосом
     src/main_window/room_entry.rs  диалог создания и входа в комнату
     src/main_window/settings.rs  навигация и эффекты экранов профиля и сборки
-    src/main_window/chat.rs  лента и ввод чата
+    src/main_window/chat.rs  шапка канала, лента, ввод и панель участников
     src/main_window/chat_actions.rs  ответы, правки, удаление и закрепления
     src/main_window/reactions.rs  реакции в ленте сообщений
     src/main_window/room_files.rs  подтверждение отправки, каталог и операции над вложениями
     src/main_window/room_drafts.rs  черновик и выбранный канал текущей комнаты
     src/main_window/contacts.rs  список друзей, заявки, блокировки и личная переписка
     src/main_window/history_search.rs  поиск в архиве, фильтры и контекст
+    src/license_notices.rs  поиск, просмотр и экспорт каталога лицензий
     src/profile.rs        общая форма имени и языка и автономный редактор
     src/build_information.rs  сведения о сборке, страницы зависимостей и экспорт
 assets/                   встроенные ресурсы, локализация, лицензии
@@ -53,13 +56,12 @@ Cargo по умолчанию выбирает пакет `campfire`. Прило
 
 Новый вертикальный срез добавляет правила в Domain, сценарий и порт в
 Application, реализацию порта в Infrastructure и виджеты и состояния в
-Presentation. `apps/desktop/src/bootstrap.rs` связывает эти части. Устаревшие
-модули окна отделяются от Iroh, платформенных окон и файлового I/O по мере
-переноса сценариев. Группы внутри `apps/desktop` помогают найти код, а
+Presentation. `apps/desktop/src/bootstrap.rs` связывает эти части.
+Группы внутри `apps/desktop` помогают найти код, а
 направление зависимостей между библиотеками проверяет Cargo.
 
 Команды Iced для чата и голосовых каналов входят через `application::room`.
-`crates/presentation/src/room_voice.rs` отображает управление голосом,
+`crates/presentation/src/main_window/navigation.rs` отображает управление голосом,
 `adapters/networking/room_workspace.rs` обрабатывает команды в фоне, а
 `adapters/media/audio/workspace.rs` владеет захватом и воспроизведением.
 Адаптер `support/build_info.rs` читает встроенный манифест и выполняет экспорт.

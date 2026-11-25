@@ -2,12 +2,7 @@ use anyhow::{Context, Result, ensure};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    thread::JoinHandle,
+    sync::atomic::{AtomicBool, Ordering},
 };
 #[cfg(windows)]
 use std::{
@@ -288,78 +283,6 @@ fn remove_verified_copy(root: &Path, copy: &LocalCopy, id: &str, _name: &str) ->
     drop(file);
     drop(transfer_lock);
     Ok(())
-}
-
-pub(crate) enum Event {
-    Scanned(Box<Usage>),
-    Removed {
-        attachment_id: String,
-        path: PathBuf,
-        bytes: u64,
-    },
-    Failed(String),
-}
-enum Operation {
-    Scan,
-    Remove(LocalCopy),
-}
-pub(crate) struct Job {
-    cancelled: Arc<AtomicBool>,
-    events: mpsc::Receiver<Event>,
-    worker: Option<JoinHandle<()>>,
-}
-impl Job {
-    pub fn scan(root: PathBuf) -> Result<Self> {
-        Self::start(root, Operation::Scan)
-    }
-    pub fn remove(root: PathBuf, copy: LocalCopy) -> Result<Self> {
-        Self::start(root, Operation::Remove(copy))
-    }
-    fn start(root: PathBuf, operation: Operation) -> Result<Self> {
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let stopping = cancelled.clone();
-        let (sender, events) = mpsc::channel();
-        let worker = std::thread::Builder::new()
-            .name("campfire-storage".into())
-            .spawn(move || {
-                let result = match operation {
-                    Operation::Scan => {
-                        scan(&root, &stopping).map(|usage| Event::Scanned(Box::new(usage)))
-                    }
-                    Operation::Remove(copy) => remove_copy(&root, &copy).map(|()| Event::Removed {
-                        path: root.join(&copy.relative),
-                        attachment_id: copy.attachment_id,
-                        bytes: copy.identity.size,
-                    }),
-                };
-                let _ = sender.send(
-                    result
-                        .unwrap_or_else(|error| Event::Failed(format!("Папка данных: {error:#}"))),
-                );
-            })?;
-        Ok(Self {
-            cancelled,
-            events,
-            worker: Some(worker),
-        })
-    }
-    pub fn poll(&self) -> Option<Event> {
-        match self.events.try_recv() {
-            Ok(event) => Some(event),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Some(Event::Failed("Работа с папкой данных прервана".into()))
-            }
-        }
-    }
-}
-impl Drop for Job {
-    fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Relaxed);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
 }
 
 #[cfg(test)]
