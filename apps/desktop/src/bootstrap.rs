@@ -145,6 +145,7 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         ))),
     );
     let setup = MainWindowSetup {
+        tray: std::sync::Arc::new(desktop_integration::DesktopTray::new()),
         overlay: loaded.value.game_overlay.clone(),
         global_shortcuts: loaded.value.global_shortcuts.clone(),
         show_call_chat: loaded.value.show_call_chat,

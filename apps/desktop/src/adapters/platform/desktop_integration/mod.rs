@@ -13,7 +13,9 @@ use windows::{
 
 const INSTANCE_NAME: PCWSTR = w!("Local\\Campfire.Desktop.Instance.v1");
 mod activation;
+mod tray;
 pub(crate) use activation::NativeActivation;
+pub(crate) use tray::DesktopTray;
 const STARTUP_LINK: &str = "Campfire.lnk";
 #[cfg(not(any(test, feature = "ui-fixture")))]
 const STARTUP_APPROVAL: &str =
@@ -99,12 +101,10 @@ fn startup_link() -> anyhow::Result<PathBuf> {
         .join(STARTUP_LINK))
 }
 #[cfg(any(test, feature = "ui-fixture"))]
-#[expect(dead_code, reason = "the Iced desktop has no startup controls yet")]
 pub fn startup_enabled() -> bool {
     startup_link().is_ok_and(|path| path.is_file())
 }
 #[cfg(not(any(test, feature = "ui-fixture")))]
-#[expect(dead_code, reason = "the Iced desktop has no startup controls yet")]
 pub fn startup_enabled() -> bool {
     if !startup_link().is_ok_and(|path| path.is_file()) {
         return false;
@@ -117,7 +117,6 @@ pub fn startup_enabled() -> bool {
         Err(_) => true,
     }
 }
-#[expect(dead_code, reason = "the Iced desktop has no startup controls yet")]
 pub fn set_startup(enabled: bool) -> anyhow::Result<()> {
     let link = startup_link()?;
     if enabled {

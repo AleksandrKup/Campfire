@@ -244,6 +244,7 @@ pub struct InterfacePreferences {
     pub appearance: Appearance,
     pub scale: InterfaceScale,
     pub chat_density: ChatDensity,
+    pub close_to_tray: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

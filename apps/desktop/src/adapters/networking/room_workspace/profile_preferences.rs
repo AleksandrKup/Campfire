@@ -112,6 +112,7 @@ pub(crate) fn interface_preferences(settings: &Settings) -> InterfacePreferences
         appearance: settings.appearance,
         scale: settings.interface_scale,
         chat_density: settings.chat_density,
+        close_to_tray: settings.close_to_tray,
     }
 }
 
@@ -126,6 +127,7 @@ fn assign_interface(settings: &mut Settings, preferences: InterfacePreferences) 
     settings.appearance = preferences.appearance;
     settings.interface_scale = preferences.scale;
     settings.chat_density = preferences.chat_density;
+    settings.close_to_tray = preferences.close_to_tray;
 }
 
 impl Controller {

@@ -343,6 +343,7 @@
     "in_this_room": "In this room",
     "in_voice_chat": "In voice chat",
     "incoming": "Incoming",
+    "iced_startup_change_failed": "Could not change startup settings.",
     "iced_avatar_invalid_image": "Could not read the image. Choose a PNG or JPEG up to 16 MB.",
     "iced_overlay_position_hint": "Drag the overlay by its header. Use Done to close the position preview.",
     "iced_global_shortcuts": "Global shortcuts",

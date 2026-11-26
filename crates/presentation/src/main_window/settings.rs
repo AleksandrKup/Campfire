@@ -221,6 +221,10 @@ impl<Exporter> Panels<Exporter> {
         self.voice.set_in_voice(in_voice);
     }
 
+    pub(super) fn cancel_microphone_check(&mut self) {
+        self.voice.cancel_monitor();
+    }
+
     pub(super) fn needs_poll(&self) -> bool {
         self.is_saving_profile()
             || self.voice.needs_poll(self.screen == Some(Screen::Voice))
@@ -325,6 +329,7 @@ impl<Exporter> Panels<Exporter> {
         account_avatar: Option<&image::Handle>,
         overlay: &'a super::game_overlay::Panel,
         overlay_copy: super::OverlayCopy,
+        tray_available: bool,
     ) -> Option<Element<'a, Message>> {
         let screen = self.screen?;
         let copy = self.copy;
@@ -364,7 +369,9 @@ impl<Exporter> Panels<Exporter> {
             .into(),
             Screen::Interface => scrollable(
                 column![
-                    self.interface.view(copy.interface).map(Message::Interface),
+                    self.interface
+                        .view(copy.interface, tray_available)
+                        .map(Message::Interface),
                     rule::horizontal(1),
                     overlay.settings(overlay_copy),
                 ]

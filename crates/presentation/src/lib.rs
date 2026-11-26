@@ -5,11 +5,13 @@ pub mod calls;
 mod license_notices;
 pub mod live_video;
 mod profile;
+mod system_tray;
 mod window_activation;
 
 pub use build_information::BuildInformationCopy;
 pub use license_notices::LicenseNoticesCopy;
 pub use profile::{ProfileCopy, run_profile_editor};
+pub use system_tray::{StartupChange, TrayEvent, TrayEvents, TrayPlatform};
 pub use window_activation::{WindowActivation, WindowActivationEvent};
 
 mod main_window;

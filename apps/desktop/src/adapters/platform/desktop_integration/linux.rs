@@ -119,7 +119,6 @@ fn startup_file() -> Result<PathBuf> {
     Ok(config.join("autostart/campfire.desktop"))
 }
 
-#[expect(dead_code, reason = "the Iced desktop has no startup controls yet")]
 pub fn startup_enabled() -> bool {
     startup_file().is_ok_and(|file| file.is_file())
 }
@@ -131,7 +130,6 @@ pub(crate) fn package_launcher() -> Option<&'static std::path::Path> {
     .then_some(launcher)
 }
 
-#[expect(dead_code, reason = "the Iced desktop has no startup controls yet")]
 pub fn set_startup(enabled: bool) -> Result<()> {
     let entry = startup_file()?;
     if enabled {
@@ -174,3 +172,7 @@ pub fn set_startup(enabled: bool) -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "tray.rs"]
+mod tray;
+pub(crate) use tray::DesktopTray;

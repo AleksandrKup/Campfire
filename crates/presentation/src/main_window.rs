@@ -1,3 +1,4 @@
+use crate::system_tray::{SystemTray, TrayEvent, TrayPlatform, Visibility};
 use crate::{VoiceCopy, WindowActivation, WindowActivationEvent};
 use campfire_application::profile::preferences::ShortcutAction;
 use campfire_application::{
@@ -84,6 +85,7 @@ pub struct SavedRoom {
 
 #[derive(Clone, Copy)]
 pub struct MainWindowCopy {
+    pub startup_change_failed: &'static str,
     pub overlay: OverlayCopy,
     pub screen_share: ScreenShareCopy,
     pub rooms: &'static str,
@@ -121,6 +123,7 @@ pub struct MainWindowCopy {
 }
 
 pub struct MainWindowSetup {
+    pub tray: Arc<dyn TrayPlatform>,
     pub overlay: campfire_application::profile::preferences::OverlayPreferences,
     pub global_shortcuts: campfire_application::profile::preferences::GlobalShortcuts,
     pub show_call_chat: bool,
@@ -193,6 +196,9 @@ pub fn run_main_window<
                 copy,
                 copy_for_language: setup.copy_for_language,
                 activation: activation.clone(),
+                tray: SystemTray(setup.tray),
+                tray_visibility: Visibility::default(),
+                startup_changing: false,
                 room: None,
                 messages: VecDeque::new(),
                 members: Vec::new(),
@@ -226,10 +232,7 @@ pub fn run_main_window<
                 close_request: None,
                 settings: settings::Panels::new(setup.settings, report_exporter, copy.settings),
             };
-            (
-                state,
-                opened.map(|_| Message::Overlay(game_overlay::Action::MainOpened)),
-            )
+            (state, opened.map(Message::MainOpened))
         },
         update,
         window_view,
@@ -303,6 +306,9 @@ struct MainWindow<Workspace, Exporter> {
     notification_policy: notifications::Policy,
     notification_publisher: Arc<dyn notifications::Publisher>,
     window: Option<window::Id>,
+    tray: SystemTray,
+    tray_visibility: Visibility,
+    startup_changing: bool,
     main_fullscreen: bool,
     close_request: Option<window::Id>,
     settings: settings::Panels<Exporter>,
@@ -318,6 +324,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     fn close_when_idle(&mut self) -> Task<Message> {
         if !self.settings.is_writing()
             && !self.overlay.needs_poll()
+            && !self.startup_changing
             && !self.sending
             && !self.chat_actions.is_busy()
             && !self.reactions.is_busy()
@@ -330,6 +337,25 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             return iced::exit();
         }
         Task::none()
+    }
+
+    fn restore_main(&mut self) -> Task<Message> {
+        let Some(id) = self.window else {
+            return Task::none();
+        };
+        let show = if self.tray_visibility.restored() {
+            window::set_mode(
+                id,
+                if self.main_fullscreen {
+                    window::Mode::Fullscreen
+                } else {
+                    window::Mode::Windowed
+                },
+            )
+        } else {
+            Task::none()
+        };
+        show.chain(WindowActivation::restore(id))
     }
 
     fn can_change_room(&self) -> bool {
@@ -787,6 +813,10 @@ enum Message {
     WindowFocused(window::Id, bool),
     CloseRequested(window::Id),
     Activation(WindowActivationEvent),
+    MainOpened(window::Id),
+    Tray(TrayEvent),
+    TrayCanHide(bool),
+    StartupChanged(Result<(), ()>),
 }
 
 impl Message {
@@ -802,6 +832,10 @@ impl Message {
                 | Self::WindowResized(..)
                 | Self::WindowFocused(..)
                 | Self::Activation(_)
+                | Self::MainOpened(_)
+                | Self::Tray(_)
+                | Self::TrayCanHide(_)
+                | Self::StartupChanged(_)
         )
     }
 }
@@ -852,6 +886,7 @@ fn subscriptions<Workspace, Exporter>(
         })),
         settings::zoom_shortcuts().map(Message::Settings),
         state.activation.subscription().map(Message::Activation),
+        state.tray.subscription().map(Message::Tray),
         iced::event::listen_with(|event, _, id| match event {
             iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocused(id, true)),
             iced::Event::Window(window::Event::Unfocused) => {
@@ -923,6 +958,38 @@ fn update<
         state.menu = None;
     }
     match message {
+        Message::MainOpened(id) if state.window == Some(id) => {
+            let attach = state.tray.attach(id).map(Message::TrayCanHide);
+            let overlay = update_overlay(state, Some(game_overlay::Action::MainOpened));
+            return Task::batch([attach, overlay]);
+        }
+        Message::TrayCanHide(can_hide) => state.tray_visibility.set_can_hide(can_hide),
+        Message::Tray(TrayEvent::Availability(available)) => {
+            if state.tray_visibility.set_available(available) && state.close_request.is_none() {
+                return state.restore_main();
+            }
+        }
+        Message::Tray(TrayEvent::Show) | Message::Activation(WindowActivationEvent::Requested)
+            if state.close_request.is_none() =>
+        {
+            return state.restore_main();
+        }
+        Message::Tray(TrayEvent::Exit) => {
+            state.settings.cancel_microphone_check();
+            state.close_request = state.window;
+        }
+        Message::Tray(TrayEvent::ToggleStartup)
+            if !state.startup_changing && state.close_request.is_none() =>
+        {
+            state.startup_changing = true;
+            return state.tray.toggle_startup().map(Message::StartupChanged);
+        }
+        Message::StartupChanged(result) => {
+            state.startup_changing = false;
+            if result.is_err() {
+                state.status = Some(Status::Text(state.copy.startup_change_failed.into()));
+            }
+        }
         Message::Overlay(game_overlay::Action::ShortcutEvents(generation, actions, status)) => {
             if state.overlay.accept_shortcut_events(generation, status) {
                 return Task::batch(
@@ -1333,6 +1400,9 @@ fn update<
         {
             state.focused = focused;
             if focused {
+                if state.window == Some(id) {
+                    state.tray_visibility.restored();
+                }
                 let delivery = state.notification_policy.dismiss();
                 return Task::batch([
                     state.deliver_notification(delivery),
@@ -1349,14 +1419,21 @@ fn update<
         Message::CloseRequested(id) if state.call_window.id == Some(id) => {
             return Task::done(Message::Call(state.call_window.close_request()));
         }
-        Message::CloseRequested(id) if state.window == Some(id) => state.close_request = Some(id),
+        Message::CloseRequested(id) if state.window == Some(id) => {
+            state.settings.cancel_microphone_check();
+            if state.close_request.is_none()
+                && state
+                    .tray_visibility
+                    .hide_on_close(state.settings.interface_preferences().close_to_tray)
+            {
+                state.focused = false;
+                let _ = state.drafts.flush(&mut state.workspace, true);
+                return window::set_mode(id, window::Mode::Hidden);
+            }
+            state.close_request = Some(id);
+        }
         Message::Activation(WindowActivationEvent::Opened(id)) if state.window == Some(id) => {
             return state.activation.attach(id);
-        }
-        Message::Activation(WindowActivationEvent::Requested) => {
-            if let Some(id) = state.window {
-                return WindowActivation::restore(id);
-            }
         }
         _ => {}
     }
@@ -1382,20 +1459,16 @@ fn apply_shortcut<Workspace: RoomWorkspace + ProfileWorkspace, Exporter>(
         ShortcutAction::Overlay => update_overlay(state, Some(game_overlay::Action::Toggle)),
         ShortcutAction::Chat => {
             let toggle = update_overlay(state, Some(game_overlay::Action::ToggleChat));
-            Task::batch([
-                toggle,
-                state
-                    .window
-                    .map_or_else(Task::none, WindowActivation::restore),
-            ])
+            Task::batch([toggle, state.restore_main()])
         }
         ShortcutAction::Fullscreen => {
             if let Some(call) = state.call_window.id {
                 return restore_shortcut_window(call).chain(state.call_window.fullscreen(false));
             }
             if let Some(main) = state.window {
+                let restore = state.restore_main();
                 state.main_fullscreen = !state.main_fullscreen;
-                return restore_shortcut_window(main).chain(window::set_mode(
+                return restore.chain(window::set_mode(
                     main,
                     if state.main_fullscreen {
                         window::Mode::Fullscreen
@@ -1525,11 +1598,12 @@ fn view<Workspace: RoomWorkspace, Exporter>(
         .flatten()
     {
         Some(panel)
-    } else if let Some(panel) =
-        state
-            .settings
-            .view(state.account_avatar.as_ref(), &state.overlay, copy.overlay)
-    {
+    } else if let Some(panel) = state.settings.view(
+        state.account_avatar.as_ref(),
+        &state.overlay,
+        copy.overlay,
+        state.tray_visibility.available(),
+    ) {
         Some(panel.map(Message::Settings))
     } else if state.room_entry.is_open() {
         let opening = (state.transition == Some(RoomTransition::Opening))

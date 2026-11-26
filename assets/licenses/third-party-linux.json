@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "target": "x86_64-unknown-linux-gnu",
-  "cargo_lock_sha256": "2aefcc4f28f14226a0491df7d4a8ac3f36ba05f89bbe1a0a4f227d896e0e8685",
+  "cargo_lock_sha256": "2fdb1eeec4c76791370bc9a94d825e240940097821cb495594e4d30a7ca73a17",
   "scope": "Resolved Linux default-feature dependencies including build and dev tools; packaged notices for registry packages and local networking patches",
   "packages": [
     {
@@ -1925,6 +1925,28 @@
         {
           "path": "LICENSE-THIRD-PARTY",
           "sha256": "b16db96b93b1d7cf7bea533f572091ec6bca3234fbe0a83038be772ff391a44c",
+          "kind": "packaged"
+        }
+      ],
+      "reference_license_ids": [
+        "MIT",
+        "Apache-2.0"
+      ]
+    },
+    {
+      "name": "crossbeam-queue",
+      "version": "0.3.14",
+      "license_expression": "MIT OR Apache-2.0",
+      "declared_authors": [],
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "kind": "packaged"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab",
           "kind": "packaged"
         }
       ],
@@ -5655,6 +5677,22 @@
         "MIT",
         "Apache-2.0"
       ]
+    },
+    {
+      "name": "ksni",
+      "version": "0.3.7",
+      "license_expression": "Unlicense",
+      "declared_authors": [
+        "iovxw <iovxw@outlook.com>"
+      ],
+      "notices": [
+        {
+          "path": "UNLICENSE",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+          "kind": "packaged"
+        }
+      ],
+      "reference_license_ids": []
     },
     {
       "name": "kurbo",

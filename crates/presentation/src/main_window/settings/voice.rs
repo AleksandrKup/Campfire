@@ -134,8 +134,8 @@ impl Panel {
 
     pub(super) fn set_in_voice(&mut self, in_voice: bool) {
         self.in_voice = in_voice;
-        if in_voice && self.monitor.take().is_some() {
-            self.monitor_state = None;
+        if in_voice && self.monitor.is_some() {
+            self.cancel_monitor();
         }
     }
 
@@ -147,9 +147,13 @@ impl Panel {
         (self.in_voice && visible) || self.scanning || self.is_saving() || self.monitor.is_some()
     }
 
-    pub(super) fn close(&mut self) {
+    pub(super) fn cancel_monitor(&mut self) {
         self.monitor = None;
         self.monitor_state = None;
+    }
+
+    pub(super) fn close(&mut self) {
+        self.cancel_monitor();
         if self.save_status != SaveStatus::Saving {
             self.draft.clone_from(&self.saved);
             self.save_status = SaveStatus::Editing;

@@ -7,7 +7,7 @@ use campfire_application::profile::preferences::{
 use iced::{
     Element, Length, Subscription, Theme, event,
     keyboard::{Event, Key},
-    widget::{button, column, row, text},
+    widget::{button, checkbox, column, row, text},
 };
 
 /// Localized labels for the theme, scale and density settings.
@@ -22,6 +22,8 @@ pub struct InterfaceCopy {
     pub scale_hint: &'static str,
     pub density: &'static str,
     pub densities: [&'static str; 2],
+    pub close_to_tray: &'static str,
+    pub close_to_tray_hint: &'static str,
     pub density_hint: &'static str,
     pub save_failed: &'static str,
 }
@@ -32,6 +34,7 @@ pub(in crate::main_window) enum Message {
     Accent(AccentChoice),
     Scale(InterfaceScale),
     Density(ChatDensity),
+    CloseToTray(bool),
     ZoomIn,
     ZoomOut,
     ResetZoom,
@@ -83,6 +86,7 @@ impl Editor {
             Message::Accent(accent) => preferences.appearance.accent = accent,
             Message::Scale(scale) => preferences.scale = scale,
             Message::Density(density) => preferences.chat_density = density,
+            Message::CloseToTray(enabled) => preferences.close_to_tray = enabled,
             Message::ZoomIn => preferences.scale = preferences.scale.increased(),
             Message::ZoomOut => preferences.scale = preferences.scale.decreased(),
             Message::ResetZoom => preferences.scale = InterfaceScale::default(),
@@ -110,7 +114,7 @@ impl Editor {
         self.save_failed = !success;
     }
 
-    pub(super) fn view(&self, copy: InterfaceCopy) -> Element<'_, Message> {
+    pub(super) fn view(&self, copy: InterfaceCopy, tray_available: bool) -> Element<'_, Message> {
         let preferences = self.preferences();
         let editable = !self.is_saving();
         let themes = options(
@@ -145,6 +149,13 @@ impl Editor {
             column![text(copy.accent), accents].spacing(5),
             column![text(copy.scale), scales, hint(copy.scale_hint)].spacing(5),
             column![text(copy.density), density, hint(copy.density_hint)].spacing(5),
+            column![
+                checkbox(preferences.close_to_tray)
+                    .label(copy.close_to_tray)
+                    .on_toggle_maybe((editable && tray_available).then_some(Message::CloseToTray)),
+                hint(copy.close_to_tray_hint),
+            ]
+            .spacing(5),
         ]
         .spacing(16)
         .width(Length::Fill);

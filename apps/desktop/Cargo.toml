@@ -44,6 +44,7 @@ windows-registry = "0.6.1"
 ashpd = { version = "0.13.13", default-features = false, features = ["tokio", "global_shortcuts"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 global-hotkey = "0.10"
+ksni = "=0.3.7"
 rustix = { version = "1.1", features = ["event", "fs", "process", "time"] }
 moq-video = { version = "=0.1.23", default-features = false, features = ["pipewire", "vaapi"] }
 x11rb = "0.14"
