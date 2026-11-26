@@ -172,6 +172,8 @@ pub(super) struct Admission {
     directory: PathBuf,
     approved: Mutex<BTreeMap<PublicKey, ApprovalAuthority>>,
     own_permit: Mutex<Option<Permit>>,
+    #[cfg(feature = "test-support")]
+    pub(super) retry_once: Mutex<BTreeMap<PublicKey, std::sync::mpsc::Sender<()>>>,
 }
 
 impl Admission {
@@ -228,6 +230,8 @@ impl Admission {
             directory,
             approved: Mutex::new(approved),
             own_permit: Mutex::new(own_permit),
+            #[cfg(feature = "test-support")]
+            retry_once: Mutex::default(),
         };
         if let Some(certificate) = admission.own_permit().and_then(|permit| permit.delegation) {
             admission.delegations.apply_many(vec![*certificate])?;
@@ -432,6 +436,11 @@ impl Admission {
         );
         self.ensure_access(member.address.id)?;
         self.invite.ensure_private_call_member(member.address.id)?;
+        #[cfg(feature = "test-support")]
+        if let Some(observed) = self.retry_once.lock().unwrap().remove(&member.address.id) {
+            let _ = observed.send(());
+            return Err(AdmissionFailure::AwaitingApproval.into());
+        }
         if self.invite.private_call_members.is_some() {
             invitation.ensure_unexpired_at(clock())?;
         }
@@ -487,7 +496,12 @@ impl Admission {
                 let _ = internal
                     .send(InternalRoomEvent::AdmissionFinished(id))
                     .await;
-                ensure!(matches!(allowed, Ok(Ok(true))), AdmissionFailure::Rejected);
+                // A timeout or a dropped decision leaves admission open for a retry.
+                match allowed {
+                    Ok(Ok(true)) => {}
+                    Ok(Ok(false)) => return Err(AdmissionFailure::Rejected.into()),
+                    _ => return Err(AdmissionFailure::AwaitingApproval.into()),
+                }
                 invitation.ensure_unexpired_at(clock())?;
             }
             ensure!(

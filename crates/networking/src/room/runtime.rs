@@ -1001,6 +1001,11 @@ pub(super) async fn run_room_service(
                     let _ = completed.send(());
                 }
                 #[cfg(feature = "test-support")]
+                Some(Command::RetryFixtureAdmissionOnce { peer, armed, observed }) => {
+                    admission.retry_once.lock().unwrap().insert(peer, observed);
+                    let _ = armed.send(());
+                }
+                #[cfg(feature = "test-support")]
                 Some(Command::InspectFixtureConnections(reply)) => {
                     let _ = reply.send(super::fixture_activity::FixtureSnapshot {
                         runtime_id: tokio::runtime::Handle::current().id(),
@@ -1106,12 +1111,17 @@ pub(super) async fn run_room_service(
                         let _ = events.send(Event::InvitationUpdated(invite.clone())).await;
                     }
                 }
-                InternalRoomEvent::AdmissionRejected(id) => { rejected.insert(id); }
+                InternalRoomEvent::AdmissionRejected(id) => {
+                    if !peers.contains_key(&id) {
+                        rejected.insert(id);
+                    }
+                }
                 InternalRoomEvent::AdmissionRequested { id, member, decision } => {
                     let key = member.address.id.to_string();
-                    if !admission.can_approve() || pending_admissions.len() >= 32 || pending_admissions.values().any(|(existing, _)| existing == &key) {
-                        let _ = decision.send(false);
-                    } else {
+                    if admission.can_approve()
+                        && pending_admissions.len() < 32
+                        && !pending_admissions.values().any(|(existing, _)| existing == &key)
+                    {
                         pending_admissions.insert(id.clone(), (key, decision));
                         let _ = events.send(Event::AdmissionRequested { id, member }).await;
                     }
@@ -1285,6 +1295,7 @@ pub(super) async fn run_room_service(
                         );
                         voice_trace_routes.insert(connection.stable_id(), (route, sampler));
                     }
+                    rejected.remove(&id);
                     peers.insert(id, (member, connection, sender));
                     DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission, recovering_creator }
                         .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);

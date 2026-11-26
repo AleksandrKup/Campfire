@@ -263,6 +263,8 @@ pub(super) enum RoomMessage {
     AccessRevoked(super::AccessDecision),
     AdmissionRejected {
         expired_invitation: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retryable: bool,
     },
     InvitationUpdated(Invite),
     SecureHello {

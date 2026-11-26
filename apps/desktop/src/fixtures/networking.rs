@@ -866,6 +866,11 @@ mod room {
             campfire_networking::fixture_cases::room::discovery_tests::lower_key_guest_can_dial_the_other_guest_while_both_see_the_creator()
         }
         #[test]
+        fn three_clients_recover_after_a_temporary_admission_refusal_without_restart() {
+            install_fixture_host();
+            campfire_networking::fixture_cases::room::discovery_tests::three_clients_recover_after_a_temporary_admission_refusal_without_restart()
+        }
+        #[test]
         fn surviving_mesh_recovers_one_dropped_edge_without_restarting_members() {
             install_fixture_host();
             campfire_networking::fixture_cases::room::discovery_tests::surviving_mesh_recovers_one_dropped_edge_without_restarting_members()

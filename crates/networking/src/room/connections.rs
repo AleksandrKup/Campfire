@@ -238,7 +238,13 @@ async fn establish_handshake(
                 }
                 bail!(AdmissionFailure::StaleAccessDecision);
             }
-            RoomMessage::AdmissionRejected { expired_invitation } => {
+            RoomMessage::AdmissionRejected {
+                expired_invitation,
+                retryable,
+            } => {
+                if retryable && !expired_invitation {
+                    bail!(AdmissionFailure::AwaitingApproval);
+                }
                 let _ = internal
                     .send(InternalRoomEvent::AdmissionRejected(
                         connection.remote_id().to_string(),
@@ -331,6 +337,8 @@ async fn establish_handshake(
             Ok(granted) => granted,
             Err(error) => {
                 if !outgoing {
+                    let retryable = error.downcast_ref::<AdmissionFailure>()
+                        == Some(&AdmissionFailure::AwaitingApproval);
                     let _ = write_wire(
                         &mut send_stream,
                         &if error.downcast_ref::<AdmissionFailure>()
@@ -342,9 +350,10 @@ async fn establish_handshake(
                                     .decision(member.address.id)
                                     .context(AdmissionFailure::InvalidPolicy)?,
                             )
-                        } else if let Some(certificate) = permit
-                            .as_ref()
-                            .and_then(|permit| permit.delegation.as_ref())
+                        } else if !retryable
+                            && let Some(certificate) = permit
+                                .as_ref()
+                                .and_then(|permit| permit.delegation.as_ref())
                             && let Some(current) =
                                 admission.delegations.decision(certificate.member)
                         {
@@ -353,6 +362,7 @@ async fn establish_handshake(
                             RoomMessage::AdmissionRejected {
                                 expired_invitation: error.downcast_ref::<AdmissionFailure>()
                                     == Some(&AdmissionFailure::InvitationExpired),
+                                retryable,
                             }
                         },
                     )
