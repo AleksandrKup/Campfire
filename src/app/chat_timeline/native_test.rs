@@ -5,7 +5,6 @@ use crate::{
     ui::window_preferences::WindowPreferences,
 };
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -26,7 +25,7 @@ impl Fixture {
     fn advance(&mut self) -> Result<bool> {
         ensure!(
             self.started.elapsed() < Duration::from_secs(20),
-            "The virtual chat did not finish the jump and load the embedded thumbnail"
+            "The virtual chat did not finish the jump"
         );
         if !self.jumping {
             ensure!(
@@ -65,12 +64,7 @@ impl Fixture {
                 .any(|message| message.id == "239"),
             "Messages from the previous viewport were kept in memory"
         );
-        if !self.app.chat.attachments.has_preview_texture(OLD_IMAGE_ID) {
-            return Ok(false);
-        }
-        println!(
-            "Virtual chat jumped to an old message and loaded its embedded thumbnail without a local copy"
-        );
+        println!("Virtual chat jumped to an uncached message with an image attachment");
         Ok(true)
     }
 }
@@ -106,12 +100,6 @@ fn virtual_chat_jumps_to_an_uncached_message_in_the_native_window() -> Result<()
     let room = iroh::SecretKey::generate().public().to_string();
     let storage = HistoryStorage::new(paths.chats.clone());
     let author = iroh::SecretKey::generate().public().to_string();
-    let thumbnail = crate::media::image_preview::encode_thumbnail(image::RgbaImage::from_pixel(
-        160,
-        90,
-        image::Rgba([255, 160, 80, 255]),
-    ))
-    .context("Could not generate the fixture thumbnail")?;
     for number in 0..240 {
         let mut message: ChatMessage = serde_json::from_value(serde_json::json!({
             "author":author, "name":"Тест", "id":number.to_string(),
@@ -132,9 +120,6 @@ fn virtual_chat_jumps_to_an_uncached_message_in_the_native_window() -> Result<()
                 "Expected the attachment to have no local copy"
             );
             message.attachments.push(attachment);
-            message
-                .image_previews
-                .insert(OLD_IMAGE_ID.to_owned(), STANDARD.encode(&thumbnail));
         }
         storage.append(&room, &message, number)?;
     }

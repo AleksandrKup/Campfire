@@ -25,6 +25,7 @@ pub(super) struct ChatState {
     pub(super) downloaded: HashMap<String, std::path::PathBuf>,
     pub(super) downloads:
         HashMap<String, Arc<crate::networking::files::progress::TransferProgress>>,
+    pub(super) automatic_images: super::automatic_images::AutomaticImages,
     pub(super) file_verifications: HashMap<String, crate::ui::file_transfer::VerificationStatus>,
     pub(super) draft: String,
     pub(super) mention_query: String,
@@ -144,6 +145,7 @@ impl ChatState {
             received_at: HashMap::new(),
             downloaded: HashMap::new(),
             downloads: HashMap::new(),
+            automatic_images: Default::default(),
             file_verifications: HashMap::new(),
             draft: String::new(),
             mention_query: String::new(),
@@ -171,6 +173,7 @@ impl ChatState {
         self.received_at.clear();
         self.downloaded.clear();
         self.downloads.clear();
+        self.automatic_images = Default::default();
         self.file_verifications.clear();
     }
 
@@ -238,7 +241,7 @@ impl Campfire {
     }
 
     pub(super) fn draw_chat(&mut self, interface: &mut egui::Ui) {
-        self.chat.attachments.poll_previews(interface.ctx());
+        self.chat.attachments.poll_inline_images(interface.ctx());
         self.chat.video_previews.poll(interface.ctx());
         if let Err(error) = self
             .chat
@@ -279,7 +282,7 @@ impl Campfire {
                                         Icon::Plus,
                                         false,
                                         false,
-                                        tr!(attach_a_file),
+                                        tr!(attach_or_drag_a_file),
                                     )
                                     .clicked()
                                 })
@@ -517,9 +520,11 @@ impl Campfire {
                                             .corner_radius(10)
                                             .inner_margin(12)
                                             .show(interface, |interface| {
-                                                self.chat.attachments.show_preview(interface, &self.paths.files, file, message, &self.room.own_id);
-                                                interface
-                                                    .label(RichText::new(&file.name).color(accent_color()));
+                                                let outgoing = message.author == self.room.own_id;
+                                                self.chat.attachments.show_inline_image(interface, &self.paths.files, file, outgoing);
+                                                if !self.chat.attachments.show_image_link(interface, &self.paths.files, file, outgoing, &file.name) {
+                                                    interface.label(RichText::new(&file.name).color(accent_color()));
+                                                }
                                                 let size = if file.size < 1024 {
                                                     tr!(b, file.size)
                                                 } else if file.size < 1_048_576 {

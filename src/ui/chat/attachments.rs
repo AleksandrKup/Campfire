@@ -1,7 +1,4 @@
-use super::{
-    media::ChatMediaPicker,
-    preview_cache::{self, TextureCache},
-};
+use super::{media::ChatMediaPicker, preview_cache::TextureCache};
 use crate::localization::tr;
 use crate::{
     networking::{files, room::ChatMessage},
@@ -48,18 +45,30 @@ fn is_image(attachment: &files::Attachment) -> bool {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct PreviewKey {
+struct ImageSource {
     attachment: files::Attachment,
     outgoing: bool,
-    embedded: Option<String>,
 }
+
+impl ImageSource {
+    fn local_copy(&self, root: &Path) -> Option<std::path::PathBuf> {
+        if self.outgoing {
+            files::existing_outgoing(root, &self.attachment)
+        } else {
+            files::existing_download(root, &self.attachment)
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct RoomAttachments {
     open: bool,
     query: String,
     filter: Filter,
     page: usize,
-    previews: TextureCache<PreviewKey>,
+    image_viewer: Option<ImageSource>,
+    inline_images: TextureCache<ImageSource, 12>,
+    opened_image: TextureCache<ImageSource, 1>,
     matches: Vec<usize>,
     cached_query: String,
     cached_filter: Filter,
@@ -84,65 +93,150 @@ struct ArchivePage {
     messages: Arc<[ChatMessage]>,
 }
 impl RoomAttachments {
-    pub(crate) fn poll_previews(&mut self, context: &egui::Context) {
-        self.previews.poll(context);
+    pub(crate) fn poll_inline_images(&mut self, context: &egui::Context) {
+        self.inline_images.poll(context);
     }
 
-    pub(crate) fn show_preview(
+    pub(crate) fn show_inline_image(
         &mut self,
         interface: &mut egui::Ui,
         root: &Path,
         attachment: &files::Attachment,
-        message: &ChatMessage,
-        own_id: &str,
+        outgoing: bool,
     ) {
-        if !is_image(attachment) {
-            return;
-        }
-        let embedded = message.image_previews.get(&attachment.id);
-        let outgoing = message.author == own_id;
-        if let Some(cached) = self.previews.get_matching(|key| {
-            &key.attachment == attachment
-                && key.outgoing == outgoing
-                && key.embedded.as_ref() == embedded
-        }) {
-            if let Some(texture) = cached {
-                preview_cache::show_image(interface, texture);
-            }
-            return;
-        }
-        let next_row =
+        let row =
             egui::Rect::from_min_size(interface.next_widget_position(), egui::vec2(1.0, 24.0));
-        if !interface.is_rect_visible(next_row) {
+        if !is_image(attachment) || !interface.is_rect_visible(row) {
             return;
         }
-        let key = PreviewKey {
+        let source = ImageSource {
             attachment: attachment.clone(),
             outgoing,
-            embedded: embedded.cloned(),
         };
-        let source = key.clone();
-        let directory = root.to_path_buf();
-        self.previews.request(interface.ctx(), key, move || {
-            let attachment = &source.attachment;
-            let local_copy = if outgoing {
-                files::existing_outgoing(&directory, attachment)
-            } else {
-                files::existing_download(&directory, attachment)
-            };
-            local_copy
-                .and_then(|path| {
-                    crate::media::image_preview::load(&path, attachment.size, &attachment.sha256)
-                })
-                .or_else(|| {
-                    source
-                        .embedded
-                        .as_deref()
-                        .and_then(crate::chat::image_previews::decode)
-                })
-        });
-        if embedded.is_some() {
-            interface.spinner();
+        match self.inline_images.get(&source) {
+            Some(Some(texture)) => {
+                let width = interface.available_width().clamp(1.0, 360.0);
+                let image = interface
+                    .add(
+                        egui::Image::new(texture)
+                            .fit_to_original_size(1.0)
+                            .max_size(egui::vec2(width, 260.0))
+                            .maintain_aspect_ratio(true)
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_text(tr!(open_image))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                image.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        image.enabled(),
+                        tr!(open_image),
+                    )
+                });
+                crate::ui::keyboard::focus_outline(interface, &image, 4.0, theme::accent_color());
+                if image.clicked() {
+                    self.opened_image.invalidate(|_| true);
+                    self.image_viewer = Some(source);
+                }
+            }
+            Some(None) => {}
+            None => {
+                if !self.inline_images.is_pending(&source)
+                    && let Some(path) = source.local_copy(root)
+                {
+                    self.inline_images.request(interface.ctx(), source, {
+                        let size = attachment.size;
+                        let sha256 = attachment.sha256.clone();
+                        move || crate::media::image_preview::load_for_chat(&path, size, &sha256)
+                    });
+                }
+            }
+        }
+    }
+
+    pub(crate) fn show_image_link(
+        &mut self,
+        interface: &mut egui::Ui,
+        root: &Path,
+        attachment: &files::Attachment,
+        outgoing: bool,
+        label: &str,
+    ) -> bool {
+        if !is_image(attachment) {
+            return false;
+        }
+        let source = ImageSource {
+            attachment: attachment.clone(),
+            outgoing,
+        };
+        if source.local_copy(root).is_none() {
+            return false;
+        }
+        if interface
+            .link(label)
+            .on_hover_text(tr!(open_image))
+            .clicked()
+        {
+            self.image_viewer = Some(source);
+            self.opened_image.invalidate(|_| true);
+        }
+        true
+    }
+
+    pub fn image_viewer_is_open(&self) -> bool {
+        self.image_viewer.is_some()
+    }
+
+    pub fn show_image_viewer(&mut self, context: &egui::Context, root: &Path) {
+        self.opened_image.poll(context);
+        let Some(source) = &self.image_viewer else {
+            return;
+        };
+        let image = self.opened_image.get(source);
+        let loading = image.is_none();
+        let dialog = crate::ui::dialog::modal(egui::Id::new("chat_image_viewer")).show(
+            context,
+            |interface| {
+                let bounds = context.content_rect().size();
+                let width = (bounds.x - 80.0).clamp(1.0, 1120.0);
+                let height = (bounds.y - 160.0).clamp(1.0, 820.0);
+                interface.set_width(width);
+                interface.add(
+                    egui::Label::new(RichText::new(&source.attachment.name).strong()).truncate(),
+                );
+                interface
+                    .vertical_centered(|interface| {
+                        match image {
+                            Some(Some(texture)) => {
+                                interface.add(
+                                    egui::Image::new(texture)
+                                        .fit_to_exact_size(egui::vec2(width, height))
+                                        .maintain_aspect_ratio(true),
+                                );
+                            }
+                            Some(None) => {
+                                interface.label(tr!(could_not_open_image));
+                            }
+                            None => {
+                                interface.spinner();
+                            }
+                        }
+                        interface.button(tr!(close)).clicked()
+                    })
+                    .inner
+            },
+        );
+        if dialog.inner || dialog.should_close() {
+            self.image_viewer = None;
+            self.opened_image.invalidate(|_| true);
+        } else if loading && !self.opened_image.is_pending(source) {
+            let source = source.clone();
+            let directory = root.to_path_buf();
+            self.opened_image.request(context, source.clone(), move || {
+                let path = source.local_copy(&directory)?;
+                let file = source.attachment;
+                crate::media::image_preview::load_for_viewer(&path, file.size, &file.sha256)
+            });
         }
     }
 
@@ -162,20 +256,26 @@ impl RoomAttachments {
         self.page = 0;
         self.matches.clear();
         self.cached_length = usize::MAX;
-        self.previews.invalidate(|_| true);
+        self.inline_images.invalidate(|_| true);
+        self.image_viewer = None;
+        self.opened_image.invalidate(|_| true);
         self.invalidate_messages();
     }
-    pub fn invalidate_preview(&mut self, attachment_id: &str) {
-        self.previews
-            .invalidate(|key| key.attachment.id == attachment_id);
+    pub fn forget_image(&mut self, attachment_id: &str) {
+        self.invalidate_inline_image(attachment_id);
+        if self
+            .image_viewer
+            .as_ref()
+            .is_some_and(|source| source.attachment.id == attachment_id)
+        {
+            self.image_viewer = None;
+            self.opened_image.invalidate(|_| true);
+        }
     }
 
-    #[cfg(all(test, windows))]
-    pub(crate) fn has_preview_texture(&mut self, attachment_id: &str) -> bool {
-        self.previews
-            .get_matching(|key| key.attachment.id == attachment_id)
-            .flatten()
-            .is_some()
+    pub fn invalidate_inline_image(&mut self, attachment_id: &str) {
+        self.inline_images
+            .invalidate(|source| source.attachment.id == attachment_id);
     }
 
     pub fn invalidate_messages(&mut self) {
@@ -251,7 +351,6 @@ impl RoomAttachments {
         if !self.open {
             return None;
         }
-        self.poll_previews(context);
         let mut chosen = None;
         let width = (context.content_rect().width() - 80.0).clamp(320.0, 740.0);
         let modal = crate::ui::dialog::modal(egui::Id::new("room_attachments"))
@@ -271,7 +370,6 @@ impl RoomAttachments {
                         self.page = 0;
                     }
                     if interface.button(tr!(refresh)).clicked() {
-                        self.previews.invalidate(|_| true);
                         self.invalidate_messages();
                     }
                 });
@@ -355,21 +453,23 @@ impl RoomAttachments {
                                         }
                                         let name: String =
                                             attachment.name.chars().take(120).collect();
-                                        interface.add(
-                                            egui::Label::new(RichText::new(name).strong()).wrap(),
-                                        );
-                                        interface.small(crate::ui::file_transfer::format_bytes(
-                                            attachment.size,
-                                        ));
-                                        if is_image(attachment) && self.filter != Filter::Files {
-                                            self.show_preview(
+                                        if self.filter == Filter::Files
+                                            || !self.show_image_link(
                                                 interface,
                                                 files_directory,
                                                 attachment,
-                                                message,
-                                                own_id,
+                                                message.author == own_id,
+                                                &name,
+                                            )
+                                        {
+                                            interface.add(
+                                                egui::Label::new(RichText::new(name).strong())
+                                                    .wrap(),
                                             );
                                         }
+                                        interface.small(crate::ui::file_transfer::format_bytes(
+                                            attachment.size,
+                                        ));
                                     }
                                     if let Some(embedded) = &message.media {
                                         media.show_message(

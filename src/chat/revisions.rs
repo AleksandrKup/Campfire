@@ -135,7 +135,6 @@ impl MessageChange {
                 message.text.clear();
                 message.attachment = None;
                 message.attachments.clear();
-                message.image_previews.clear();
                 message.media = None;
                 message.reply_to = None;
             }
@@ -186,7 +185,6 @@ impl ChatMessage {
                 !revision.deleted
                     || (self.text.is_empty()
                         && !self.has_files()
-                        && self.image_previews.is_empty()
                         && self.media.is_none()
                         && self.reply_to.is_none()),
                 "Удалённое сообщение содержит прежние данные"

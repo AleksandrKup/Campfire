@@ -25,9 +25,6 @@ fn grouped_caption_edits_and_deletion_survive_a_history_rewrite() {
             sha256: "a".repeat(64),
         })
         .collect();
-    original
-        .image_previews
-        .insert("file-0".into(), "dGVzdA==".into());
     storage.append(&room, &original, 12).unwrap();
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     record["future_field"] = serde_json::json!({"preserve":true});
@@ -46,7 +43,6 @@ fn grouped_caption_edits_and_deletion_survive_a_history_rewrite() {
     let edited = save_change(&storage, &room, "author", &edit, &cancelled, || {}, || {}).unwrap();
     let loaded = storage.load(&room).unwrap();
     assert_eq!(loaded[0].message.attachments, original.attachments);
-    assert_eq!(loaded[0].message.image_previews, original.image_previews);
     assert!(loaded[0].message.text.is_empty());
     let deletion = MessageChange::new(&edited, "author", MessageOperation::Delete).unwrap();
     save_change(
@@ -64,7 +60,6 @@ fn grouped_caption_edits_and_deletion_survive_a_history_rewrite() {
         raw.get("attachments").is_none(),
         "Deleted record kept grouped attachment metadata"
     );
-    assert!(raw.get("image_previews").is_none());
     assert_eq!(raw["future_field"]["preserve"], true);
     let loaded = storage.load(&room).unwrap();
     assert_eq!(loaded.len(), 1);

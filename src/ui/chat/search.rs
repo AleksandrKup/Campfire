@@ -471,7 +471,6 @@ mod tests {
     #[test]
     fn unicode_text_author_dates_and_attachments_are_filtered_together() {
         let messages = vec![ChatMessage {
-            image_previews: Default::default(),
             attachments: vec![crate::networking::files::Attachment {
                 id: "second".into(),
                 name: "Второй.txt".into(),

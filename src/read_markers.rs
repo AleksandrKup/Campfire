@@ -155,7 +155,6 @@ mod tests {
     fn message(author: &str, id: &str, timestamp: u64) -> ChatMessage {
         ChatMessage {
             attachments: Vec::new(),
-            image_previews: Default::default(),
             channel: crate::chat::channels::TextChannel::General,
             revision: None,
             id: id.into(),

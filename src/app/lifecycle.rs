@@ -79,7 +79,9 @@ impl eframe::App for Campfire {
                 }
                 crate::desktop_integration::DesktopAction::Exit => {
                     self.exiting = true;
-                    context.send_viewport_cmd(egui::ViewportCommand::Close);
+                    if !context.input(|input| input.viewport().close_requested()) {
+                        context.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
                 }
                 crate::desktop_integration::DesktopAction::ToggleStartup => {
                     if let Err(error) = crate::desktop_integration::set_startup(
@@ -120,6 +122,7 @@ impl eframe::App for Campfire {
         self.dismiss_suppressed_notification();
         self.poll_game_activity();
         self.poll_events(context);
+        self.poll_automatic_images();
         self.poll_portable_update();
         self.poll_message_changes();
         self.poll_friend_requests();
@@ -156,8 +159,24 @@ impl eframe::App for Campfire {
             .as_deref()
             .filter(|_| self.room.handle.is_some())
             .map(|room_id| (room_id, self.room.name.as_str(), self.chat.channel));
-        let room_open = room.is_some();
-        if let Some(status) = self.file_drop.receive(interface.ctx(), room) {
+        let room_chat_visible = !self.fullscreen
+            && !self.friends_page
+            && self.call_chat_is_visible()
+            && !self.direct_chat.is_open()
+            && !self.settings_dialog
+            && !self.room_dialog
+            && !self.share_dialog
+            && !self.chat.attachments.is_open()
+            && !self.chat.attachments.image_viewer_is_open()
+            && !self.chat.history_search.is_open()
+            && !self.all_history.is_open()
+            && !self.chat.pinned_messages_open
+            && !self.message_changes.has_dialog();
+        let chat_accepts_files = room.is_some() && room_chat_visible;
+        if let Some(status) = self
+            .file_drop
+            .receive(interface.ctx(), room, room_chat_visible)
+        {
             self.status = status;
         }
         if !self.missed_calls_dialog
@@ -169,6 +188,7 @@ impl eframe::App for Campfire {
             && self.profile_card.is_none()
             && !self.chat.history_search.is_open()
             && !self.chat.attachments.is_open()
+            && !self.chat.attachments.image_viewer_is_open()
             && !self.chat.pinned_messages_open
             && self.room.admission_requests.is_empty()
             && !egui::Popup::is_any_open(interface.ctx())
@@ -364,7 +384,10 @@ impl eframe::App for Campfire {
                 message_key,
             });
         }
-        if let Some(pending) = self.file_drop.show(interface.ctx(), room_open) {
+        self.chat
+            .attachments
+            .show_image_viewer(interface.ctx(), &self.paths.files);
+        if let Some(pending) = self.file_drop.show(interface.ctx(), chat_accepts_files) {
             if self.room.id.as_ref() == Some(&pending.room_id)
                 && self.chat.channel == pending.channel
                 && let Some(handle) = &self.room.handle

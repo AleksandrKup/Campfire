@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "target": "x86_64-unknown-linux-gnu",
-  "cargo_lock_sha256": "a4c3935dd2927d5638a394e9eca505e55048e4c80ec1d7d5d0bfe7229133c63b",
+  "cargo_lock_sha256": "d109a062ca299288f9b30182f5d3ca5c406581e65b1b3c422c31f91117461bcf",
   "scope": "Resolved Linux default-feature dependencies including build and dev tools; packaged notices for registry packages and local networking patches",
   "packages": [
     {

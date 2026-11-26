@@ -1,5 +1,6 @@
 mod actions;
 mod attachment_picker;
+mod automatic_images;
 mod call_layout;
 mod call_selection;
 mod call_view;

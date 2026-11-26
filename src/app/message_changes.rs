@@ -265,6 +265,11 @@ impl Campfire {
         }
         self.all_history.invalidate();
         if self.chat.history_room.as_ref() == Some(&pending.room_id) {
+            if saved.is_deleted() {
+                self.chat
+                    .automatic_images
+                    .forget(&saved, &self.chat.downloads);
+            }
             self.chat.timeline.invalidate_reads();
             if saved.is_deleted()
                 && let Some(index) = &mut self.chat.timeline.index
@@ -279,7 +284,7 @@ impl Campfire {
             {
                 if saved.is_deleted() {
                     for attachment in message.files() {
-                        self.chat.attachments.invalidate_preview(&attachment.id);
+                        self.chat.attachments.forget_image(&attachment.id);
                     }
                 }
                 let _ = message.merge_revision(&saved);
