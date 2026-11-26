@@ -45,11 +45,15 @@ pub fn resolve_device_urls(
         None => descriptor,
     };
 
-    urls.wan = urls.wan.take().and_then(|mut wan| {
-        wan.control_schema_url = resolve_reference(&base, &wan.control_schema_url, descriptor_addr, allowed).ok()?;
-        wan.control_url = resolve_reference(&base, &wan.control_url, descriptor_addr, allowed).ok()?;
-        Some(wan)
-    });
+    urls.wan = std::mem::take(&mut urls.wan)
+        .into_iter()
+        .filter_map(|mut wan| {
+            wan.control_schema_url =
+                resolve_reference(&base, &wan.control_schema_url, descriptor_addr, allowed).ok()?;
+            wan.control_url = resolve_reference(&base, &wan.control_url, descriptor_addr, allowed).ok()?;
+            Some(wan)
+        })
+        .collect();
     #[cfg(feature = "ipv6")]
     {
         urls.ipv6_firewall_control_url = urls
