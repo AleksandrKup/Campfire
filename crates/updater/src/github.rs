@@ -1,14 +1,14 @@
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 use super::{
     install::github_manifest,
     package::{EXECUTABLE_NAME, MANIFEST_NAME, UpdateRelease},
 };
 use anyhow::Context;
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 use anyhow::ensure;
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 use reqwest::Client;
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -16,27 +16,27 @@ use std::{
     time::Duration,
 };
 
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 const RELEASES: &str = "https://github.com/AleksandrKup/Campfire-Releases/releases";
 pub(super) const BUILTIN_SEQUENCE: u64 = 18;
 
-pub(super) fn publisher() -> anyhow::Result<campfire_networking::identity::PublicKey> {
+pub(super) fn publisher() -> anyhow::Result<iroh_base::PublicKey> {
     include_str!("publisher.pub")
         .trim()
         .parse()
         .context("Некорректный встроенный ключ издателя")
 }
 
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 struct GithubRelease {
     release: UpdateRelease,
     manifest: Vec<u8>,
 }
 
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 fn client() -> anyhow::Result<Client> {
-    // Iroh already uses ring. reqwest's rustls-no-provider feature requires
-    // an installed default even when the user checks before joining a room.
+    // reqwest's rustls-no-provider feature needs a default provider even when
+    // the fixture runs without starting networking.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
@@ -49,7 +49,7 @@ fn client() -> anyhow::Result<Client> {
         .build()?)
 }
 
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 async fn fetch(
     url: String,
     timeout: Duration,
@@ -81,14 +81,14 @@ async fn fetch(
     Ok(bytes)
 }
 
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
 }
 
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 fn latest(data: &Path) -> anyhow::Result<GithubRelease> {
     let mut manifest = Vec::new();
     runtime()?.block_on(fetch(
@@ -101,7 +101,7 @@ fn latest(data: &Path) -> anyhow::Result<GithubRelease> {
     Ok(GithubRelease { release, manifest })
 }
 
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 fn download(data: &Path, selected: &GithubRelease) -> anyhow::Result<PathBuf> {
     let release = github_manifest(data, &selected.manifest)?;
     ensure!(release == selected.release, "Выбранный выпуск изменился");
@@ -130,7 +130,7 @@ fn download(data: &Path, selected: &GithubRelease) -> anyhow::Result<PathBuf> {
         drop(output);
         release.verify_executable(&partial, &mut io::sink())?;
         fs::rename(&partial, directory.join(EXECUTABLE_NAME))?;
-        crate::storage::write_atomically(&manifest, &selected.manifest)?;
+        campfire_infrastructure::storage::write_atomically(&manifest, &selected.manifest)?;
         Ok(manifest)
     })();
     if result.is_err() {
@@ -139,40 +139,33 @@ fn download(data: &Path, selected: &GithubRelease) -> anyhow::Result<PathBuf> {
     result
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(feature = "test-support")]
+pub(super) mod fixtures {
     use super::*;
 
-    #[test]
-    fn official_channel_rejects_a_manually_pinned_different_publisher() -> anyhow::Result<()> {
-        let data = crate::storage::initialize()?
-            .root
-            .join(crate::identifiers::random_id());
+    pub fn official_channel_rejects_a_manually_pinned_different_publisher(
+        data_root: &Path,
+    ) -> anyhow::Result<()> {
+        let data = data_root.join(campfire_infrastructure::random_id());
         fs::create_dir_all(&data)?;
         let other = data.join("other.pub");
         fs::write(
             &other,
-            campfire_networking::identity::SecretKey::generate()
-                .public()
-                .to_string(),
+            iroh_base::SecretKey::generate().public().to_string(),
         )?;
-        crate::portable_update::pin_publisher(&data, &other)?;
+        crate::install::pin_publisher(&data, &other)?;
         let error = github_manifest(&data, b"{}").unwrap_err();
         assert!(error.to_string().contains("другой издатель"));
         fs::remove_dir_all(data)?;
         Ok(())
     }
 
-    #[test]
-    #[ignore = "Downloads and verifies the public signed Windows release from GitHub"]
-    fn signed_public_release_download() -> anyhow::Result<()> {
-        let data = crate::storage::initialize()?
-            .root
-            .join(crate::identifiers::random_id());
+    pub fn signed_public_release_download(data_root: &Path) -> anyhow::Result<()> {
+        let data = data_root.join(campfire_infrastructure::random_id());
         let release = latest(&data)?;
         let manifest = download(&data, &release)?;
         assert_eq!(
-            crate::portable_update::checked_release(&data, &manifest)?,
+            crate::install::checked_release(&data, &manifest)?,
             release.release
         );
         // Exercise the same replacement and backup paths as the installer,
@@ -181,7 +174,7 @@ mod tests {
         let previous = b"previous fixture executable";
         fs::write(&installed, previous)?;
         let updates = data.join("Updates");
-        crate::portable_update::install::apply(
+        crate::install::apply(
             &updates,
             &installed,
             &manifest,
@@ -189,7 +182,7 @@ mod tests {
         )?;
         assert!(release.release.matches_installed(&installed)?);
         assert_eq!(
-            fs::read(updates.join(crate::portable_update::install::PREVIOUS_EXECUTABLE))?,
+            fs::read(updates.join(crate::install::PREVIOUS_EXECUTABLE))?,
             previous
         );
         println!(

@@ -1,13 +1,14 @@
 use super::{
-    checked_release,
-    install::{PREVIOUS_EXECUTABLE, apply},
+    install::{PREVIOUS_EXECUTABLE, apply, checked_release, pin_publisher},
     package::{EXECUTABLE_NAME, create_signing_key, sign_distribution},
-    pin_publisher,
 };
-use crate::identifiers::random_id;
+use campfire_infrastructure::random_id;
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 struct UpdateFixture {
     root: PathBuf,
@@ -18,10 +19,8 @@ struct UpdateFixture {
 }
 
 impl UpdateFixture {
-    fn new() -> anyhow::Result<Self> {
-        let root = crate::storage::initialize()?
-            .root
-            .join(format!("update-test-{}", random_id()));
+    fn new(data_root: &Path) -> anyhow::Result<Self> {
+        let root = data_root.join(format!("update-test-{}", random_id()));
         let install = root.join("Installed");
         let download = root.join("Downloaded");
         let fixture = Self {
@@ -97,9 +96,10 @@ fn sample_executable(payload: u8) -> Vec<u8> {
     bytes
 }
 
-#[test]
-fn signed_replacement_preserves_profile_and_backup_on_retry() -> anyhow::Result<()> {
-    let fixture = UpdateFixture::new()?;
+pub fn signed_replacement_preserves_profile_and_backup_on_retry(
+    data_root: &Path,
+) -> anyhow::Result<()> {
+    let fixture = UpdateFixture::new(data_root)?;
     let profile = fixture.data().join("profile.txt");
     fs::write(&profile, b"profile-state")?;
     let approval = fixture.publish(2, 2)?;
@@ -121,9 +121,10 @@ fn signed_replacement_preserves_profile_and_backup_on_retry() -> anyhow::Result<
     Ok(())
 }
 
-#[test]
-fn signatures_and_payload_are_checked_before_replacing_anything() -> anyhow::Result<()> {
-    let fixture = UpdateFixture::new()?;
+pub fn signatures_and_payload_are_checked_before_replacing_anything(
+    data_root: &Path,
+) -> anyhow::Result<()> {
+    let fixture = UpdateFixture::new(data_root)?;
     let approval = fixture.publish(2, 2)?;
     fs::write(fixture.download.join(EXECUTABLE_NAME), sample_executable(3))?;
     assert!(fixture.apply(&approval).is_err());
@@ -152,9 +153,10 @@ fn signatures_and_payload_are_checked_before_replacing_anything() -> anyhow::Res
 }
 
 #[cfg(windows)]
-#[test]
-fn interrupted_replacement_resumes_when_windows_releases_the_executable() -> anyhow::Result<()> {
-    let fixture = UpdateFixture::new()?;
+pub fn interrupted_replacement_resumes_when_windows_releases_the_executable(
+    data_root: &Path,
+) -> anyhow::Result<()> {
+    let fixture = UpdateFixture::new(data_root)?;
     let approval = fixture.publish(3, 3)?;
     let held_open = fs::OpenOptions::new()
         .read(true)
@@ -171,9 +173,8 @@ fn interrupted_replacement_resumes_when_windows_releases_the_executable() -> any
     Ok(())
 }
 
-#[test]
-fn publisher_cannot_sign_a_non_x64_executable() -> anyhow::Result<()> {
-    let fixture = UpdateFixture::new()?;
+pub fn publisher_cannot_sign_a_non_x64_executable(data_root: &Path) -> anyhow::Result<()> {
+    let fixture = UpdateFixture::new(data_root)?;
     let mut executable = sample_executable(2);
     #[cfg(windows)]
     executable[68..70].copy_from_slice(&0x14c_u16.to_le_bytes());

@@ -19,9 +19,15 @@ campfire
 ├── infrastructure → application, domain
 ├── audio ──────────→ application, domain
 ├── networking ─────→ application, domain, infrastructure, audio
+├── updater ────────→ infrastructure
 ├── application ───→ domain
 └── domain
 ```
+
+Portable-обновления выполняет `campfire-updater`. Desktop разбирает CLI и
+предоставляет обе блокировки Campfire. Установщик сначала дожидается выхода
+старого процесса, затем удерживает блокировки при проверке и замене EXE и
+освобождает их перед перезапуском.
 
 Domain определяет правила звонков, историю пропущенных вызовов, голосовые и
 текстовые каналы, ключи и реакции сообщений, отметки прочтения и порядок

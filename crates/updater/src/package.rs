@@ -1,6 +1,6 @@
 use anyhow::{Context, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use campfire_networking::identity::{PublicKey, SecretKey};
+use iroh_base::{PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(windows)]
@@ -120,14 +120,14 @@ pub(super) fn verified_manifest_bytes(
     publisher
         .verify(
             &signed.release.signature_message()?,
-            &campfire_networking::identity::Signature::from_bytes(&signature),
+            &iroh_base::Signature::from_bytes(&signature),
         )
         .context("Подпись не соответствует доверенному ключу издателя")?;
     signed.release.validate()?;
     Ok(signed.release)
 }
 
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub(super) fn sign_distribution(
     directory: &Path,
     sequence: u64,
@@ -136,7 +136,8 @@ pub(super) fn sign_distribution(
     sign_package(directory, sequence, key_file, false)
 }
 
-pub(super) fn sign_package(
+/// Signs a release manifest for the executable in the supplied directory.
+pub fn sign_package(
     directory: &Path,
     sequence: u64,
     key_file: &Path,
@@ -175,13 +176,14 @@ pub(super) fn sign_package(
     };
     release.validate()?;
     let signature = STANDARD.encode(key.sign(&release.signature_message()?).to_bytes());
-    crate::storage::write_atomically(
+    campfire_infrastructure::storage::write_atomically(
         &directory.join(MANIFEST_NAME),
         &serde_json::to_vec_pretty(&SignedRelease { release, signature })?,
     )
 }
 
-pub(super) fn create_signing_key(key_file: &Path) -> anyhow::Result<()> {
+/// Creates a new signing key and its companion public key.
+pub fn create_signing_key(key_file: &Path) -> anyhow::Result<()> {
     ensure!(
         key_file
             .extension()

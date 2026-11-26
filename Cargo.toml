@@ -8,6 +8,7 @@ members = [
     "crates/networking",
     "crates/presentation",
     "crates/session",
+    "crates/updater",
 ]
 default-members = ["apps/desktop"]
 resolver = "3"
@@ -17,6 +18,7 @@ edition = "2024"
 
 [workspace.dependencies]
 campfire-session = { path = "crates/session" }
+campfire-updater = { path = "crates/updater" }
 campfire-domain = { path = "crates/domain" }
 campfire-infrastructure = { path = "crates/infrastructure" }
 campfire-networking = { path = "crates/networking" }

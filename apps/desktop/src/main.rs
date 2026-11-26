@@ -51,7 +51,6 @@ mod notification_sounds;
 #[cfg(test)]
 #[path = "fixtures/parser_mutations.rs"]
 mod parser_mutations;
-#[path = "adapters/portable_update/mod.rs"]
 mod portable_update;
 #[cfg(all(test, windows))]
 use campfire_networking::process_resources;

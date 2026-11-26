@@ -612,6 +612,7 @@ dependencies = [
  "campfire-networking",
  "campfire-presentation",
  "campfire-session",
+ "campfire-updater",
  "futures-util",
  "global-hotkey",
  "image",
@@ -623,10 +624,8 @@ dependencies = [
  "mslnk",
  "rand 0.9.5",
  "raw-window-handle",
- "reqwest",
  "rfd",
  "rustix 1.1.6",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -758,6 +757,25 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "campfire-updater"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "campfire-infrastructure",
+ "iroh-base",
+ "reqwest",
+ "rustix 1.1.6",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "windows",
  "zeroize",
 ]
 

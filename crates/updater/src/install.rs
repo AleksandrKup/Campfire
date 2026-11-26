@@ -1,6 +1,6 @@
 use super::package::{EXECUTABLE_NAME, UpdateRelease, read_small_file, verified_manifest};
 use anyhow::{Context, ensure};
-use campfire_networking::identity::PublicKey;
+use iroh_base::PublicKey;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsStr,
@@ -53,7 +53,7 @@ impl UpdateTrust {
     }
 
     fn write(&self, directory: &Path) -> anyhow::Result<()> {
-        crate::storage::write_atomically(
+        campfire_infrastructure::storage::write_atomically(
             &directory.join(TRUST_STATE_NAME),
             &serde_json::to_vec(self)?,
         )
@@ -83,7 +83,7 @@ impl UpdateTrust {
     }
 }
 
-#[cfg(all(windows, test))]
+#[cfg(all(windows, feature = "test-support"))]
 pub(super) fn github_manifest(data: &Path, bytes: &[u8]) -> anyhow::Result<UpdateRelease> {
     let trust = UpdateTrust::read(&data.join(UPDATE_DIRECTORY))?;
     ensure!(
@@ -95,13 +95,13 @@ pub(super) fn github_manifest(data: &Path, bytes: &[u8]) -> anyhow::Result<Updat
     Ok(release)
 }
 
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 fn publisher_is_pinned(data: &Path) -> bool {
     data.join(UPDATE_DIRECTORY).join(TRUST_STATE_NAME).exists()
 }
 
-#[cfg(test)]
-pub fn pin_publisher(data: &Path, key_file: &Path) -> anyhow::Result<()> {
+#[cfg(feature = "test-support")]
+pub(super) fn pin_publisher(data: &Path, key_file: &Path) -> anyhow::Result<()> {
     let public_key =
         read_small_file(key_file, 128).context("Не удалось прочитать ключ издателя")?;
     let publisher = std::str::from_utf8(&public_key)?
@@ -118,23 +118,26 @@ pub fn pin_publisher(data: &Path, key_file: &Path) -> anyhow::Result<()> {
     .write(&directory)
 }
 
-#[cfg(test)]
-pub fn checked_release(data: &Path, manifest: &Path) -> anyhow::Result<UpdateRelease> {
+#[cfg(feature = "test-support")]
+pub(super) fn checked_release(data: &Path, manifest: &Path) -> anyhow::Result<UpdateRelease> {
     let release = UpdateTrust::read(&data.join(UPDATE_DIRECTORY))?.verify(manifest)?;
     release.verify_executable(&manifest.with_file_name(EXECUTABLE_NAME), &mut io::sink())?;
     Ok(release)
 }
 
-#[cfg(not(test))]
+/// Removes a leftover staged installer when the regular app starts.
 pub fn remove_installer(data: &Path) {
     let _ = fs::remove_file(data.join(UPDATE_DIRECTORY).join(INSTALLER_NAME));
 }
 
-pub(super) fn run_installer(
+/// Validates the installer location and waits for the old process to exit.
+/// Holds the caller's instance guard through replacement and releases it before relaunch.
+pub fn run_installer<Guard>(
     installed_name: &OsStr,
     manifest: &Path,
     approval: &str,
     running_pid: u32,
+    lock_installation: impl FnOnce(&Path) -> anyhow::Result<Guard>,
 ) -> anyhow::Result<()> {
     let installer = std::env::current_exe()?;
     let updates = installer.parent().context("Не найдена папка обновлений")?;
@@ -156,14 +159,10 @@ pub(super) fn run_installer(
         "Некорректный путь обновления"
     );
     wait_for_exit(running_pid)?;
-    let session_instance = crate::desktop_integration::InstanceGuard::acquire_for_update()?
-        .context("Закройте Campfire перед обновлением")?;
-    let paths = crate::storage::DataPaths::in_directory(install_directory)?;
-    let profile_instance = paths.lock_instance()?;
+    let installation_guard = lock_installation(install_directory)?;
     let executable = install_directory.join(executable_name);
     apply(updates, &executable, manifest, approval)?;
-    drop(profile_instance);
-    drop(session_instance);
+    drop(installation_guard);
     Command::new(executable)
         .current_dir(install_directory)
         .spawn()
