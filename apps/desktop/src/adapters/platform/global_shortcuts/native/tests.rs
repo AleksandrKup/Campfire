@@ -1,4 +1,5 @@
 use super::*;
+use crate::global_shortcuts::OVERLAY_SLOT;
 use windows::{
     Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
@@ -59,16 +60,16 @@ fn native_registration_rejects_conflicts_routes_current_bindings_and_releases_on
     let wakeup: Wakeup = std::sync::Arc::new(|| {});
     let mut owner = Registration::for_window(window.0, wakeup.clone()).unwrap();
     let mut preferences = Preferences::default();
-    preferences.entries[0].enabled = true;
-    preferences.entries[0].binding.control = true;
-    preferences.entries[0].binding.alt = true;
-    preferences.entries[0].binding.shift = true;
+    preferences.overlay.enabled = true;
+    preferences.overlay.binding.control = true;
+    preferences.overlay.binding.alt = true;
+    preferences.overlay.binding.shift = true;
     // Use an available F13–F24 chord; never displace another application's binding.
     let binding = (0x7c..=0x87)
         .find_map(|virtual_key| {
-            preferences.entries[0].binding.virtual_key = virtual_key;
+            preferences.overlay.binding.virtual_key = virtual_key;
             owner.configure(&preferences, None);
-            owner.state.active.get()[0]
+            owner.state.active.get()[OVERLAY_SLOT]
         })
         .expect("No synthetic hotkey chord available");
     assert!(owner.errors.is_empty());
@@ -79,23 +80,23 @@ fn native_registration_rejects_conflicts_routes_current_bindings_and_releases_on
         callback(
             window.0,
             WM_HOTKEY,
-            WPARAM(FIRST_ID as usize),
+            WPARAM(FIRST_ID as usize + OVERLAY_SLOT),
             parameter,
             SUBCLASS_ID,
             reference,
         );
     }
-    assert!(matches!(owner.actions().as_slice(), [Action::Mute]));
+    assert!(matches!(owner.actions().as_slice(), [Action::Overlay]));
     let mut contender = Registration::for_window(second.0, wakeup).unwrap();
     contender.configure(&preferences, None);
     assert_eq!(contender.errors.len(), 1);
-    assert!(contender.state.active.get()[0].is_none());
+    assert!(contender.state.active.get()[OVERLAY_SLOT].is_none());
     // A stale callback with another virtual key is not delivered.
     unsafe {
         callback(
             window.0,
             WM_HOTKEY,
-            WPARAM(FIRST_ID as usize),
+            WPARAM(FIRST_ID as usize + OVERLAY_SLOT),
             LPARAM(0),
             SUBCLASS_ID,
             reference,
@@ -106,7 +107,7 @@ fn native_registration_rejects_conflicts_routes_current_bindings_and_releases_on
     contender.retry();
     contender.configure(&preferences, None);
     assert!(contender.errors.is_empty());
-    assert_eq!(contender.state.active.get()[0], Some(binding));
+    assert_eq!(contender.state.active.get()[OVERLAY_SLOT], Some(binding));
     contender.configure(&Preferences::default(), None);
     assert_eq!(contender.state.active.get(), [None; ACTION_COUNT]);
 }

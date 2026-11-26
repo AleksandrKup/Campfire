@@ -103,6 +103,10 @@ Application, реализацию порта в инфраструктурной
 направление зависимостей между библиотеками проверяет Cargo.
 
 Команды Iced для чата и голосовых каналов входят через `application::room`.
+`crates/presentation/src/main_window/game_overlay.rs` владеет окном оверлея,
+его настройками и обработкой событий. `apps/desktop/src/adapters/platform/game_overlay.rs`
+подключает нативное окно и регистрацию глобальной клавиши.
+
 `crates/presentation/src/main_window/navigation.rs` отображает управление голосом,
 `adapters/networking/room_workspace.rs` обрабатывает команды в фоне.
 `adapters/networking/room_workspace/voice.rs` связывает подписку комнаты из

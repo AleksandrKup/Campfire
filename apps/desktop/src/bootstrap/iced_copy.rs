@@ -27,6 +27,34 @@ pub(super) fn main_window_copy(language: Language) -> campfire_presentation::Mai
 
     localization::select(language.code());
     MainWindowCopy {
+        overlay: campfire_presentation::OverlayCopy {
+            title: tr!(campfire_game_overlay),
+            overlay: tr!(game_overlay),
+            enabled: tr!(show_call_participants_over_the_game),
+            opacity: tr!(opacity),
+            font_size: tr!(text_size),
+            rows: tr!(visible_participants),
+            reset_position: tr!(move_overlay_back_to_the_main_window),
+            reset_hint: tr!(iced_overlay_position_hint),
+            shortcuts: tr!(iced_overlay_shortcut),
+            shortcut_hint: tr!(iced_overlay_shortcut_hint),
+            retry: tr!(register_global_shortcuts_again),
+            preview: tr!(adjust_position),
+            preview_title: tr!(overlay_preview),
+            done: tr!(done),
+            save_error: tr!(could_not_save_settings),
+            window_error: tr!(iced_overlay_window_error),
+            microphone_sound: |muted, deafened| {
+                let mic = if muted { tr!(off_2) } else { tr!(on_2) };
+                let sound = if deafened { tr!(off_2) } else { tr!(on_2) };
+                tr!(microphone_sound, mic, sound)
+            },
+            sound_off: tr!(sound_off),
+            microphone_muted: tr!(microphone_muted_2),
+            more: |hidden| tr!(more_participants, hidden = hidden),
+            alone: tr!(you_are_the_only_person_in_voice_chat),
+            channels: [tr!(general), tr!(games), tr!(chill)],
+        },
         screen_share: screen_share_copy(),
         rooms: tr!(rooms),
         room_entry: RoomEntryCopy {

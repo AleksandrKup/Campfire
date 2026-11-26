@@ -1,5 +1,5 @@
 use super::{ACTION_COUNT, Action, Binding, Preferences, TalkShortcut, Wakeup, validated};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::RawWindowHandle;
 use std::{cell::Cell, sync::mpsc};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -9,7 +9,7 @@ use windows::Win32::{
             UnregisterHotKey,
         },
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-        WindowsAndMessaging::WM_HOTKEY,
+        WindowsAndMessaging::{WM_HOTKEY, WM_NCDESTROY},
     },
 };
 
@@ -17,8 +17,9 @@ const SUBCLASS_ID: usize = 0x4341474c;
 const FIRST_ID: i32 = 0x4300;
 
 struct State {
+    destroyed: Cell<bool>,
     active: Cell<[Option<Binding>; ACTION_COUNT]>,
-    sender: mpsc::Sender<Action>,
+    sender: mpsc::SyncSender<Action>,
     wakeup: Wakeup,
 }
 
@@ -30,16 +31,16 @@ pub(crate) struct Registration {
     pub errors: Vec<String>,
 }
 impl Registration {
-    #[expect(dead_code, reason = "Iced has yet to connect global shortcuts")]
-    pub fn new(window: &impl HasWindowHandle, wakeup: Wakeup) -> anyhow::Result<Self> {
-        let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
+    pub fn new(window: RawWindowHandle, wakeup: Wakeup) -> anyhow::Result<Self> {
+        let RawWindowHandle::Win32(handle) = window else {
             anyhow::bail!("Нет окна Windows для глобальных клавиш");
         };
         Self::for_window(HWND(handle.hwnd.get() as *mut _), wakeup)
     }
     fn for_window(window: HWND, wakeup: Wakeup) -> anyhow::Result<Self> {
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::sync_channel(32);
         let state = Box::new(State {
+            destroyed: Cell::new(false),
             active: Cell::new([None; ACTION_COUNT]),
             sender,
             wakeup,
@@ -72,6 +73,7 @@ impl Registration {
         // Discard callbacks queued for the old configuration.
         self.receiver.try_iter().for_each(drop);
     }
+    #[cfg(test)]
     pub fn retry(&mut self) {
         self.previous = None;
     }
@@ -110,15 +112,17 @@ impl Registration {
         self.errors = errors;
         self.previous = Some((preferences.clone(), talk));
     }
-    pub fn actions(&self) -> Vec<Action> {
+    pub fn actions(&mut self) -> Vec<Action> {
         self.receiver.try_iter().collect()
     }
 }
 impl Drop for Registration {
     fn drop(&mut self) {
-        self.unregister();
-        unsafe {
-            let _ = RemoveWindowSubclass(self.window, Some(callback), SUBCLASS_ID);
+        if !self.state.destroyed.get() {
+            self.unregister();
+            unsafe {
+                let _ = RemoveWindowSubclass(self.window, Some(callback), SUBCLASS_ID);
+            }
         }
     }
 }
@@ -144,6 +148,12 @@ unsafe extern "system" fn callback(
     reference: usize,
 ) -> LRESULT {
     let state = unsafe { &*(reference as *const State) };
+    if message == WM_NCDESTROY {
+        state.destroyed.set(true);
+        unsafe {
+            let _ = RemoveWindowSubclass(window, Some(callback), SUBCLASS_ID);
+        }
+    }
     if message == WM_HOTKEY
         && let Some(index) = word
             .0
@@ -153,8 +163,8 @@ unsafe extern "system" fn callback(
         if let Some(binding) = state.active.get()[index]
             && ((parameter.0 as u32 >> 16) as u16 == binding.virtual_key)
             && (parameter.0 as u32 & 0xffff) == modifiers(binding).0
+            && state.sender.try_send(Action::ALL[index]).is_ok()
         {
-            let _ = state.sender.send(Action::ALL[index]);
             (state.wakeup)();
         }
         return LRESULT(0);

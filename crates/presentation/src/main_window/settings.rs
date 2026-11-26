@@ -127,6 +127,7 @@ pub(super) enum Message {
     Profile(profile::FormMessage),
     Status(status::Message),
     Interface(interface::Message),
+    Overlay(super::game_overlay::Action),
     Avatar(avatar::Message),
     Backup(backup::Message),
     Network(network::Message),
@@ -319,10 +320,12 @@ impl<Exporter> Panels<Exporter> {
         self.interface.theme()
     }
 
-    pub(super) fn view(
-        &self,
+    pub(super) fn view<'a>(
+        &'a self,
         account_avatar: Option<&image::Handle>,
-    ) -> Option<Element<'_, Message>> {
+        overlay: &'a super::game_overlay::Panel,
+        overlay_copy: super::OverlayCopy,
+    ) -> Option<Element<'a, Message>> {
         let screen = self.screen?;
         let copy = self.copy;
         let navigation = Screen::ALL
@@ -360,7 +363,13 @@ impl<Exporter> Panels<Exporter> {
             .height(Length::Fill)
             .into(),
             Screen::Interface => scrollable(
-                container(self.interface.view(copy.interface).map(Message::Interface)).padding(20),
+                column![
+                    self.interface.view(copy.interface).map(Message::Interface),
+                    rule::horizontal(1),
+                    overlay.settings(overlay_copy),
+                ]
+                .spacing(16)
+                .padding(20),
             )
             .height(Length::Fill)
             .into(),

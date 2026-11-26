@@ -1,11 +1,12 @@
 use super::{
-    ACTION_COUNT, Action, Binding, Preferences, TalkShortcut, Wakeup, key_label, validated,
+    ACTION_COUNT, Action, Binding, OVERLAY_SLOT, Preferences, TalkShortcut, Wakeup, key_label,
+    validated,
 };
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::RawWindowHandle;
 use std::cell::Cell;
 
-use super::{portal, x11_talk};
+use super::portal;
 
 pub(crate) struct Registration {
     manager: Option<GlobalHotKeyManager>,
@@ -16,26 +17,22 @@ pub(crate) struct Registration {
     portal: Option<portal::Registration>,
     portal_bound: [bool; portal::SLOT_COUNT],
     portal_down: [bool; portal::SLOT_COUNT],
-    x11_talk: Option<x11_talk::Keyboard>,
     pub errors: Vec<String>,
 }
 
 impl Registration {
-    pub fn new(window: &impl HasWindowHandle, wakeup: Wakeup) -> anyhow::Result<Self> {
-        let manager = if matches!(
-            window.window_handle()?.as_raw(),
-            RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)
-        ) {
+    pub fn new(window: RawWindowHandle, wakeup: Wakeup) -> anyhow::Result<Self> {
+        let manager = if matches!(window, RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) {
             let manager = GlobalHotKeyManager::new()?;
             let wakeup = wakeup.clone();
             GlobalHotKeyEvent::set_event_handler(Some(move |event| {
                 let _ = HOTKEYS
                     .get_or_init(|| {
-                        let (sender, receiver) = std::sync::mpsc::channel();
+                        let (sender, receiver) = std::sync::mpsc::sync_channel(64);
                         (sender, std::sync::Mutex::new(receiver))
                     })
                     .0
-                    .send(event);
+                    .try_send(event);
                 wakeup();
             }));
             Some(manager)
@@ -51,7 +48,6 @@ impl Registration {
             portal: None,
             portal_bound: [false; portal::SLOT_COUNT],
             portal_down: [false; portal::SLOT_COUNT],
-            x11_talk: None,
             errors: Vec::new(),
         })
     }
@@ -60,7 +56,6 @@ impl Registration {
         self.portal = None;
         self.portal_bound.fill(false);
         self.portal_down.fill(false);
-        self.x11_talk = None;
         if let Some(manager) = &self.manager {
             for hotkey in self.native.iter_mut().filter_map(Option::take) {
                 let _ = manager.unregister(hotkey);
@@ -70,10 +65,6 @@ impl Registration {
             }
         }
         self.pressed.set([false; ACTION_COUNT]);
-    }
-
-    pub fn retry(&mut self) {
-        self.previous = None;
     }
 
     pub fn configure(&mut self, preferences: &Preferences, talk: Option<TalkShortcut>) {
@@ -98,17 +89,8 @@ impl Registration {
                 }
             }
         }
-        if self.manager.is_some() {
-            if let Some(talk) = talk.filter(|talk| !matches!(talk.virtual_key, 0x05 | 0x06)) {
-                match x11_talk::Keyboard::new(talk) {
-                    Ok(keyboard) => self.x11_talk = Some(keyboard),
-                    Err(error) => {
-                        errors.push(format!("Глобальный Push-to-Talk недоступен: {error}"))
-                    }
-                }
-            }
-        } else {
-            match portal::Registration::start(active, talk, self.wakeup.clone()) {
+        if self.manager.is_none() {
+            match portal::Registration::start(active, None, self.wakeup.clone()) {
                 Ok(portal) => self.portal = portal,
                 Err(error) => errors.push(format!("Не удалось открыть портал сочетаний: {error}")),
             }
@@ -117,15 +99,8 @@ impl Registration {
         self.previous = Some((preferences.clone(), talk));
     }
 
-    pub fn global_talk_pressed(&self, shortcut: TalkShortcut) -> bool {
-        self.previous
-            .as_ref()
-            .is_some_and(|(_, talk)| *talk == Some(shortcut))
-            && (self
-                .x11_talk
-                .as_ref()
-                .is_some_and(x11_talk::Keyboard::pressed)
-                || (self.portal_bound[portal::TALK] && self.portal_down[portal::TALK]))
+    pub fn focused_fallback(&self) -> bool {
+        self.manager.is_none() && !self.portal_bound[OVERLAY_SLOT]
     }
 
     pub fn actions(&mut self) -> Vec<Action> {
@@ -136,6 +111,11 @@ impl Registration {
                     portal::Event::Bound(bound) => {
                         self.portal_bound = bound;
                         self.portal_down.fill(false);
+                        if !bound[OVERLAY_SLOT] {
+                            self.errors = vec!["Портал не назначил сочетание оверлея.".into()];
+                        } else {
+                            self.errors.clear();
+                        }
                     }
                     portal::Event::Key { slot, down } => {
                         if down
@@ -178,7 +158,7 @@ impl Registration {
 }
 
 type EventChannel = (
-    std::sync::mpsc::Sender<GlobalHotKeyEvent>,
+    std::sync::mpsc::SyncSender<GlobalHotKeyEvent>,
     std::sync::Mutex<std::sync::mpsc::Receiver<GlobalHotKeyEvent>>,
 );
 

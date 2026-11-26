@@ -353,6 +353,18 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                 .on_press_maybe(available.then_some(Message::CallVoice(
                     VoiceRequest::SetDeafened(!voice.deafened)
                 ))),
+            button(state.copy.overlay.overlay)
+                .style(if state.overlay.preferences.enabled {
+                    appearance::accent
+                } else {
+                    appearance::quiet
+                })
+                .on_press_maybe(
+                    voice
+                        .channel
+                        .is_some()
+                        .then_some(Message::Overlay(super::game_overlay::Action::Toggle))
+                ),
             state
                 .screen_share
                 .call_controls(state.room.is_some())

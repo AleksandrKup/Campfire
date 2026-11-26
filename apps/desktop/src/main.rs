@@ -28,6 +28,8 @@ mod friend_requests;
 )]
 #[path = "adapters/platform/game_activity/mod.rs"]
 mod game_activity;
+#[path = "adapters/platform/game_overlay.rs"]
+mod game_overlay;
 #[path = "adapters/platform/global_shortcuts/mod.rs"]
 mod global_shortcuts;
 #[path = "adapters/history/mod.rs"]

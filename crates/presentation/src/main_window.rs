@@ -40,6 +40,7 @@ mod call_window;
 mod chat;
 mod chat_actions;
 mod contacts;
+mod game_overlay;
 mod history_search;
 mod navigation;
 mod participant_voice;
@@ -56,6 +57,7 @@ mod talk_input;
 pub use call_window::CallCopy;
 pub use chat_actions::ChatActionsCopy;
 pub use contacts::ContactsCopy;
+pub use game_overlay::{OverlayCopy, OverlayPlatform, ShortcutStatus};
 pub use history_search::HistorySearchCopy;
 pub use participant_voice::ParticipantVoiceCopy;
 pub use reactions::ReactionCopy;
@@ -81,6 +83,7 @@ pub struct SavedRoom {
 
 #[derive(Clone, Copy)]
 pub struct MainWindowCopy {
+    pub overlay: OverlayCopy,
     pub screen_share: ScreenShareCopy,
     pub rooms: &'static str,
     pub room_entry: RoomEntryCopy,
@@ -117,6 +120,9 @@ pub struct MainWindowCopy {
 }
 
 pub struct MainWindowSetup {
+    pub overlay: campfire_application::profile::preferences::OverlayPreferences,
+    pub global_shortcuts: campfire_application::profile::preferences::GlobalShortcuts,
+    pub overlay_platform: Arc<dyn OverlayPlatform>,
     pub screen_share: campfire_application::screen_share::Preferences,
     pub saved: Vec<SavedRoom>,
     pub notice: Option<String>,
@@ -167,7 +173,15 @@ pub fn run_main_window<
                 exit_on_close_request: false,
                 ..window::Settings::default()
             });
+            let overlay = game_overlay::Panel::new(
+                setup.overlay,
+                setup.global_shortcuts,
+                setup.overlay_platform,
+                setup.settings.interface.scale.factor(),
+            );
             let state = MainWindow {
+                overlay_events: Events(overlay.event_signal()),
+                overlay,
                 focused_talk: talk_input::FocusedTalk::default(),
                 live_video: crate::live_video::LiveVideo::new(live_frames.clone()),
                 stream_window: stream_window::Panel::default(),
@@ -208,13 +222,18 @@ pub fn run_main_window<
                 close_request: None,
                 settings: settings::Panels::new(setup.settings, report_exporter, copy.settings),
             };
-            (state, opened.discard())
+            (
+                state,
+                opened.map(|_| Message::Overlay(game_overlay::Action::MainOpened)),
+            )
         },
         update,
         window_view,
     )
     .title(|state: &MainWindow<Workspace, _>, id| {
-        if let Some(title) = stream_window::title(state, id) {
+        if state.overlay.id == Some(id) {
+            state.copy.overlay.title.into()
+        } else if let Some(title) = stream_window::title(state, id) {
             title
         } else if state.call_window.id == Some(id) {
             format!("Campfire · {}", state.copy.call.title)
@@ -222,14 +241,28 @@ pub fn run_main_window<
             "Campfire".into()
         }
     })
-    .theme(|state: &MainWindow<Workspace, _>, _| state.settings.theme().clone())
-    .scale_factor(|state, _| state.settings.interface_preferences().scale.factor())
+    .theme(|state: &MainWindow<Workspace, _>, id| {
+        if state.overlay.id == Some(id) {
+            state.overlay.theme.clone()
+        } else {
+            state.settings.theme().clone()
+        }
+    })
+    .scale_factor(|state, id| {
+        if state.overlay.id == Some(id) {
+            state.overlay.zoom
+        } else {
+            state.settings.interface_preferences().scale.factor()
+        }
+    })
     .subscription(subscriptions)
     .run()
 }
 
 struct MainWindow<Workspace, Exporter> {
     focused_talk: talk_input::FocusedTalk,
+    overlay: game_overlay::Panel,
+    overlay_events: Events,
     live_video: crate::live_video::LiveVideo,
     stream_window: stream_window::Panel,
     workspace: Workspace,
@@ -279,6 +312,7 @@ enum RoomTransition {
 impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     fn close_when_idle(&mut self) -> Task<Message> {
         if !self.settings.is_writing()
+            && !self.overlay.needs_poll()
             && !self.sending
             && !self.chat_actions.is_busy()
             && !self.reactions.is_busy()
@@ -693,6 +727,8 @@ fn same_avatar(image: &image::Handle, avatar: &Avatar) -> bool {
 
 #[derive(Clone, Debug)]
 enum Message {
+    Overlay(game_overlay::Action),
+    OverlayKey(window::Id, iced::keyboard::Event),
     TalkInput(
         campfire_application::profile::preferences::TalkShortcut,
         talk_input::Input,
@@ -746,6 +782,8 @@ impl Message {
         !matches!(
             self,
             Self::TalkInput(..)
+                | Self::Overlay(..)
+                | Self::OverlayKey(..)
                 | Self::ToggleMenu(_)
                 | Self::EventsReady
                 | Self::Tick
@@ -777,11 +815,20 @@ fn subscriptions<Workspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
 ) -> Subscription<Message> {
     let pending_work = state.settings.needs_poll()
+        || state.overlay.needs_poll()
         || state.history_search.is_busy()
         || state.chat_actions.needs_pin_refresh()
         || state.screen_share.needs_poll()
         || state.close_request.is_some();
     Subscription::batch([
+        Subscription::run_with(state.overlay_events.clone(), |events| {
+            stream::unfold(events.clone(), |events| async {
+                events.0.next().await;
+                Some((Message::Overlay(game_overlay::Action::ShortcutWake), events))
+            })
+        }),
+        game_overlay::focused_events(state),
+        game_overlay::window_events(state.overlay.id),
         Subscription::run_with(state.event_signal.clone(), |events| {
             stream::unfold(events.clone(), |events| async {
                 events.0.next().await;
@@ -864,6 +911,26 @@ fn update<
         state.menu = None;
     }
     match message {
+        Message::Overlay(action) | Message::Settings(settings::Message::Overlay(action)) => {
+            return update_overlay(state, Some(action));
+        }
+        Message::OverlayKey(id, event)
+            if (state.window == Some(id)
+                || state.call_window.id == Some(id)
+                || state.stream_window.matches_window(id))
+                && state.overlay.focused_shortcut(&event) =>
+        {
+            return update_overlay(state, Some(game_overlay::Action::FocusedShortcut));
+        }
+        Message::Settings(settings::Message::Close) if state.overlay.previewing() => {
+            return update_overlay(state, Some(game_overlay::Action::Done));
+        }
+        Message::CallEscape(id) if state.overlay.id == Some(id) => {
+            return update_overlay(state, Some(game_overlay::Action::Done));
+        }
+        Message::CloseRequested(id) if state.overlay.id == Some(id) => {
+            return update_overlay(state, Some(game_overlay::Action::Closed(id)));
+        }
         Message::TalkInput(binding, input) => {
             if Some(binding) == talk_binding {
                 state
@@ -1200,6 +1267,7 @@ fn update<
             if state.close_request.is_none() {
                 state.chat_actions.refresh_shared_pins(&mut state.workspace);
             }
+            let overlay_task = update_overlay(state, None);
             state.settings.set_in_voice(state.voice.channel.is_some());
             let binding = state.settings.talk_binding().filter(|_| {
                 state.voice.channel.is_some() && !state.voice.muted && !state.voice.deafened
@@ -1224,6 +1292,7 @@ fn update<
                 state.close_when_idle(),
                 call_window,
                 stream_window,
+                overlay_task,
                 profile_focus,
                 if more_contacts || more_room {
                     Task::done(Message::EventsReady)
@@ -1269,10 +1338,43 @@ fn update<
     state.close_when_idle()
 }
 
+fn update_overlay<Workspace: ProfileWorkspace, Exporter>(
+    state: &mut MainWindow<Workspace, Exporter>,
+    action: Option<game_overlay::Action>,
+) -> Task<Message> {
+    let Some(main) = state.window else {
+        return Task::none();
+    };
+    state.overlay.zoom = state.settings.interface_preferences().scale.factor();
+    let effect = action.map_or_else(Task::none, |action| state.overlay.update(action, main));
+    state
+        .overlay
+        .poll(&mut state.workspace, state.close_request.is_some());
+    let channel = state.voice.channel;
+    let in_call = channel.is_some() && state.room.is_some();
+    let participants =
+        if in_call && (state.overlay.preferences.enabled || state.overlay.id.is_some()) {
+            state
+                .members
+                .iter()
+                .filter(|member| member.voice_channel == channel)
+                .count()
+        } else {
+            0
+        };
+    let sync = state
+        .overlay
+        .sync(main, state.settings.talk_binding(), in_call, participants);
+    Task::batch([effect, sync])
+}
+
 fn window_view<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
     id: window::Id,
 ) -> Element<'_, Message> {
+    if state.overlay.id == Some(id) {
+        return game_overlay::view(state, id);
+    }
     if let Some(player) = stream_window::view(state, id) {
         return player;
     }
@@ -1341,7 +1443,11 @@ fn view<Workspace: RoomWorkspace, Exporter>(
         .flatten()
     {
         Some(panel)
-    } else if let Some(panel) = state.settings.view(state.account_avatar.as_ref()) {
+    } else if let Some(panel) =
+        state
+            .settings
+            .view(state.account_avatar.as_ref(), &state.overlay, copy.overlay)
+    {
         Some(panel.map(Message::Settings))
     } else if state.room_entry.is_open() {
         let opening = (state.transition == Some(RoomTransition::Opening))

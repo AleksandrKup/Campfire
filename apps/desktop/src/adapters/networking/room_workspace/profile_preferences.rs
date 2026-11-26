@@ -1,6 +1,10 @@
 use super::{Controller, DesktopRoomWorkspace, Intent, Settings, profile_settings};
 use campfire_application::{
-    profile::{Preferences, SaveError, Workspace, preferences::InterfacePreferences, status},
+    profile::{
+        Preferences, SaveError, Workspace,
+        preferences::{InterfacePreferences, OverlayPreferences, ShortcutEntry},
+        status,
+    },
     session::QueueUnavailable,
 };
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -8,6 +12,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 pub(super) enum Edit {
     Identity(Preferences),
     Interface(InterfacePreferences),
+    Overlay(OverlayPreferences, ShortcutEntry),
     Status(status::Preferences),
 }
 
@@ -15,6 +20,7 @@ pub(super) enum Edit {
 enum Kind {
     Identity,
     Interface,
+    Overlay,
     Status,
 }
 
@@ -23,6 +29,7 @@ impl Edit {
         match self {
             Self::Identity(_) => Kind::Identity,
             Self::Interface(_) => Kind::Interface,
+            Self::Overlay(..) => Kind::Overlay,
             Self::Status(_) => Kind::Status,
         }
     }
@@ -80,6 +87,18 @@ impl Workspace for DesktopRoomWorkspace {
         self.poll_profile_edit(Kind::Interface)
     }
 
+    fn save_overlay(
+        &mut self,
+        preferences: OverlayPreferences,
+        shortcut: ShortcutEntry,
+    ) -> Result<(), QueueUnavailable> {
+        self.submit_profile_edit(Edit::Overlay(preferences, shortcut))
+    }
+
+    fn poll_overlay_save(&mut self) -> Option<Result<(), SaveError>> {
+        self.poll_profile_edit(Kind::Overlay)
+    }
+
     fn save_status(&mut self, preferences: status::Preferences) -> Result<(), QueueUnavailable> {
         self.submit_profile_edit(Edit::Status(preferences))
     }
@@ -135,6 +154,17 @@ impl Controller {
                 assign_interface(settings, preferences);
                 if let Err(error) = profile_settings::persist_preferences(directory, settings) {
                     assign_interface(settings, previous);
+                    return Err(error);
+                }
+            }
+            Edit::Overlay(preferences, shortcut) => {
+                let previous =
+                    std::mem::replace(&mut settings.game_overlay, preferences.normalized());
+                let previous_shortcut =
+                    std::mem::replace(&mut settings.global_shortcuts.overlay, shortcut);
+                if let Err(error) = profile_settings::persist_preferences(directory, settings) {
+                    settings.game_overlay = previous;
+                    settings.global_shortcuts.overlay = previous_shortcut;
                     return Err(error);
                 }
             }
