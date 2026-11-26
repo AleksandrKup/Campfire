@@ -29,7 +29,8 @@ pub(super) struct MicrophonePacketizer {
     pub(super) input_gain: Arc<AtomicU32>,
     pub(super) voice_activation: Arc<AtomicU32>,
     pub(super) activation_gate: ActivationGate,
-    pub(super) transmitting: Arc<AtomicBool>,
+    pub(super) consecutive_active_frames: u8,
+    pub(super) speech_activity: Arc<AtomicBool>,
     pub(super) input_clipped: Arc<AtomicBool>,
     pub(super) capture_effects: Arc<AtomicU8>,
     pub(super) processing: CaptureProcessing,
@@ -57,7 +58,8 @@ impl MicrophonePacketizer {
             input_gain: audio.input_gain.clone(),
             voice_activation: audio.voice_activation.clone(),
             activation_gate: ActivationGate::default(),
-            transmitting: audio.transmitting.clone(),
+            consecutive_active_frames: 0,
+            speech_activity: audio.speech_activity.clone(),
             input_clipped: audio.input_clipped.clone(),
             capture_effects: audio.capture_effects.clone(),
             processing: CaptureProcessing::new(
@@ -78,7 +80,8 @@ impl MicrophonePacketizer {
             self.resampler.reset();
             self.limiter.reset();
             self.activation_gate.reset();
-            self.transmitting.store(false, Ordering::Relaxed);
+            self.consecutive_active_frames = 0;
+            self.speech_activity.store(false, Ordering::Relaxed);
             self.level.store(0, Ordering::Relaxed);
             return;
         }
@@ -102,7 +105,15 @@ impl MicrophonePacketizer {
                     let allowed = self
                         .activation_gate
                         .permits_packet(&self.pending, activation);
-                    self.transmitting.store(allowed, Ordering::Relaxed);
+                    if allowed && has_voice_level(&self.pending) {
+                        self.consecutive_active_frames =
+                            self.consecutive_active_frames.saturating_add(1);
+                        if self.consecutive_active_frames >= 2 {
+                            self.speech_activity.store(true, Ordering::Relaxed);
+                        }
+                    } else {
+                        self.consecutive_active_frames = 0;
+                    }
                     if !allowed {
                         self.pending.clear();
                         continue;
@@ -132,6 +143,19 @@ impl MicrophonePacketizer {
         }
     }
 }
+fn has_voice_level(samples: &[i16]) -> bool {
+    // Measure the processed packet and remove DC bias. A raw microphone
+    // peak, such as a single keyboard click, should not indicate speech.
+    let (sum, squared_sum) = samples
+        .iter()
+        .fold((0.0, 0.0), |(sum, squared_sum), &sample| {
+            let sample = f64::from(sample) / 32768.0;
+            (sum + sample, squared_sum + sample * sample)
+        });
+    let count = samples.len() as f64;
+    squared_sum / count - (sum / count).powi(2) >= 0.012_f64.powi(2)
+}
+
 #[cfg(all(feature = "test-support", windows))]
 pub fn probe_tone_packets() -> Vec<Bytes> {
     let (sender, mut receiver) = mpsc::channel(128);
@@ -149,7 +173,8 @@ pub fn probe_tone_packets() -> Vec<Bytes> {
         input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
         voice_activation: Arc::new(AtomicU32::new(VoiceActivation::default().encode())),
         activation_gate: ActivationGate::default(),
-        transmitting: Arc::new(AtomicBool::new(false)),
+        consecutive_active_frames: 0,
+        speech_activity: Arc::new(AtomicBool::new(false)),
         input_clipped: Arc::new(AtomicBool::new(false)),
         capture_effects: Arc::new(AtomicU8::default()),
         processing: CaptureProcessing::new(Default::default(), CaptureEffects::default()),

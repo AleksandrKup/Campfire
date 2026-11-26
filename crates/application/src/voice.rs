@@ -5,8 +5,6 @@ use settings::InputProcessing;
 pub mod gate;
 pub mod settings;
 
-const SPEAKING_LEVEL: f32 = 0.025;
-
 pub const MAX_PEER_GAIN_PERCENT: u16 = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +53,7 @@ pub trait AudioOutput: Sized {
 
 pub struct InputActivity {
     pub clipped: bool,
-    pub transmitting_level: Option<f32>,
+    pub speech_detected: bool,
 }
 
 pub struct AudioFeedback<Error> {
@@ -95,9 +93,7 @@ pub fn update_output<Output: AudioOutput>(
     }
     AudioFeedback {
         clipped: activity.clipped,
-        speaking: activity
-            .transmitting_level
-            .is_some_and(|level| level > SPEAKING_LEVEL),
+        speaking: transmit && !deafened && activity.speech_detected,
         error,
     }
 }

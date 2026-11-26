@@ -37,6 +37,11 @@ fn friends_can_be_amplified_independently_and_muted_immediately() {
 }
 
 #[test]
+fn speech_indicator_ignores_background_peaks_and_reports_fresh_voice_frames() {
+    test_support::speech_indicator_ignores_background_peaks_and_reports_fresh_voice_frames();
+}
+
+#[test]
 fn voice_activation_filters_packets_and_mute_clears_the_release_tail() {
     test_support::voice_activation_filters_packets_and_mute_clears_the_release_tail();
 }

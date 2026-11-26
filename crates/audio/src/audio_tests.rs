@@ -425,6 +425,27 @@ pub fn friends_can_be_amplified_independently_and_muted_immediately() {
     assert_eq!(frame, [0.0625; 2]);
     assert_eq!(mixer.lock().unwrap()["bob"].gain, 0.5);
 }
+pub fn speech_indicator_ignores_background_peaks_and_reports_fresh_voice_frames() {
+    let (mut capture, mut receiver) = test_microphone(VOICE_SAMPLE_RATE, 1);
+    let quiet = [0.001; VOICE_SAMPLES_PER_PACKET];
+    let mut background = quiet;
+    background[VOICE_SAMPLES_PER_PACKET / 2] = 0.25;
+    for _ in 0..3 {
+        capture.packetize_input(&background, 0, |sample| sample);
+        assert!(receiver.try_recv().is_ok());
+        assert!(!capture.speech_activity.swap(false, Ordering::Relaxed));
+    }
+    let voiced = std::array::from_fn::<_, VOICE_SAMPLES_PER_PACKET, _>(|index| {
+        (index as f32 * 0.06).sin() * 0.09
+    });
+    capture.packetize_input(&voiced, 0, |sample| sample);
+    assert!(!capture.speech_activity.swap(false, Ordering::Relaxed));
+    capture.packetize_input(&voiced, 0, |sample| sample);
+    assert!(capture.speech_activity.swap(false, Ordering::Relaxed));
+    capture.packetize_input(&quiet, 0, |sample| sample);
+    assert!(!capture.speech_activity.swap(false, Ordering::Relaxed));
+}
+
 pub fn voice_activation_filters_packets_and_mute_clears_the_release_tail() {
     let (mut capture, mut receiver) = test_microphone(VOICE_SAMPLE_RATE, 1);
     let preferences = VoiceActivation {
@@ -437,7 +458,7 @@ pub fn voice_activation_filters_packets_and_mute_clears_the_release_tail() {
         .store(preferences.encode(), Ordering::Relaxed);
     capture.packetize_input(&[0.01; VOICE_SAMPLES_PER_PACKET], 0, |sample| sample);
     assert!(receiver.try_recv().is_err());
-    assert!(!capture.transmitting.load(Ordering::Relaxed));
+    assert!(!capture.speech_activity.load(Ordering::Relaxed));
     assert!(capture.level.load(Ordering::Relaxed) != 0);
     capture.packetize_input(&[0.5; VOICE_SAMPLES_PER_PACKET], 0, |sample| sample);
     let packet = receiver.try_recv().unwrap();
@@ -463,7 +484,7 @@ pub fn voice_activation_filters_packets_and_mute_clears_the_release_tail() {
     capture.muted.store(false, Ordering::Relaxed);
     capture.packetize_input(&[0.01; VOICE_SAMPLES_PER_PACKET], 0, |sample| sample);
     assert!(receiver.try_recv().is_err());
-    assert!(!capture.transmitting.load(Ordering::Relaxed));
+    assert!(!capture.speech_activity.load(Ordering::Relaxed));
     capture
         .voice_activation
         .store(VoiceActivation::default().encode(), Ordering::Relaxed);
@@ -616,7 +637,8 @@ fn test_microphone(rate: u32, channels: usize) -> (MicrophonePacketizer, mpsc::R
         input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
         voice_activation: Arc::new(AtomicU32::new(VoiceActivation::default().encode())),
         activation_gate: ActivationGate::default(),
-        transmitting: Arc::new(AtomicBool::new(false)),
+        consecutive_active_frames: 0,
+        speech_activity: Arc::new(AtomicBool::new(false)),
         input_clipped: Arc::new(AtomicBool::new(false)),
         capture_effects: Arc::new(AtomicU8::default()),
         processing: CaptureProcessing::new(Default::default(), CaptureEffects::default()),
