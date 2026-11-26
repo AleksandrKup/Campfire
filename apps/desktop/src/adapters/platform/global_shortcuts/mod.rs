@@ -23,35 +23,19 @@ type Wakeup = Arc<dyn Fn() + Send + Sync>;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Action {
-    Mute,
-    Deafen,
-    Fullscreen,
-    Chat,
-    Overlay,
-}
-impl Action {
-    pub const ALL: [Self; 5] = [
-        Self::Mute,
-        Self::Deafen,
-        Self::Fullscreen,
-        Self::Chat,
-        Self::Overlay,
-    ];
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Mute => "Микрофон",
-            Self::Deafen => "Весь звук",
-            Self::Fullscreen => "Полный экран",
-            Self::Chat => "Чат во время звонка",
-            Self::Overlay => "Игровой оверлей",
-        }
-    }
-}
+use campfire_application::profile::preferences::ShortcutAction as Action;
 
 const ACTION_COUNT: usize = Action::ALL.len();
-const OVERLAY_SLOT: usize = Action::Overlay as usize;
+
+fn label(action: Action) -> &'static str {
+    match action {
+        Action::Mute => "Микрофон",
+        Action::Deafen => "Весь звук",
+        Action::Fullscreen => "Полный экран",
+        Action::Chat => "Чат во время звонка",
+        Action::Overlay => "Игровой оверлей",
+    }
+}
 
 fn valid(binding: Binding) -> bool {
     let function = (0x70..=0x87).contains(&binding.virtual_key) && binding.virtual_key != 0x7b;
@@ -100,7 +84,7 @@ fn validated(
             None
         };
         if let Some(reason) = reason {
-            errors.push(format!("{}: {reason}", Action::ALL[index].label()));
+            errors.push(format!("{}: {reason}", label(Action::ALL[index])));
         } else {
             active[index] = Some(entry.binding);
         }
@@ -120,71 +104,59 @@ fn key_label(key: u16) -> String {
 // Native registrations belong to the thread receiving window events.
 // The Iced daemon calls these functions through window::run.
 thread_local! {
-    static OVERLAY_REGISTRATION: std::cell::RefCell<Option<native::Registration>> =
+    static REGISTRATION: std::cell::RefCell<Option<native::Registration>> =
         const { std::cell::RefCell::new(None) };
 }
 
-pub(crate) fn configure_overlay(
+pub(crate) fn configure_shortcuts(
     window: raw_window_handle::RawWindowHandle,
     preferences: &Preferences,
     talk: Option<TalkShortcut>,
     wakeup: Wakeup,
 ) -> ShortcutStatus {
-    OVERLAY_REGISTRATION.with_borrow_mut(|slot| {
+    REGISTRATION.with_borrow_mut(|slot| {
         *slot = None;
-        if !preferences.overlay.enabled {
-            return ShortcutStatus::default();
-        }
-
         let (active, errors) = validated(preferences, talk);
-        if active[OVERLAY_SLOT].is_none() {
+        if active.iter().all(Option::is_none) {
             return ShortcutStatus {
-                error: errors.into_iter().last(),
+                errors,
                 ..ShortcutStatus::default()
             };
         }
-
         let mut registration = match native::Registration::new(window, wakeup) {
             Ok(registration) => registration,
             Err(error) => {
                 return ShortcutStatus {
-                    error: Some(error.to_string()),
+                    errors: vec![error.to_string()],
                     ..ShortcutStatus::default()
                 };
             }
         };
-        // Keep the other four saved bindings available for conflict detection.
-        // Their actions have their own migration to Iced.
-        registration.configure(
-            &Preferences {
-                overlay: preferences.overlay,
-                ..Preferences::default()
-            },
-            talk,
-        );
+        registration.configure(preferences, talk);
         let status = status(&registration);
         *slot = Some(registration);
         status
     })
 }
 
-pub(crate) fn overlay_events() -> (bool, ShortcutStatus) {
-    OVERLAY_REGISTRATION.with_borrow_mut(|registration| {
-        registration
-            .as_mut()
-            .map_or((false, ShortcutStatus::default()), |registration| {
-                let toggled = registration.actions().len() % 2 == 1;
-                (toggled, status(registration))
-            })
+pub(crate) fn shortcut_events() -> (Vec<Action>, ShortcutStatus) {
+    REGISTRATION.with_borrow_mut(|registration| {
+        registration.as_mut().map_or_else(
+            || (Vec::new(), ShortcutStatus::default()),
+            |registration| (registration.actions(), status(registration)),
+        )
     })
 }
 
 fn status(registration: &native::Registration) -> ShortcutStatus {
     ShortcutStatus {
         #[cfg(windows)]
-        focused_fallback: false,
+        focused_fallback: [None; ACTION_COUNT],
         #[cfg(target_os = "linux")]
         focused_fallback: registration.focused_fallback(),
-        error: registration.errors.first().cloned(),
+        #[cfg(windows)]
+        errors: registration.errors.clone(),
+        #[cfg(target_os = "linux")]
+        errors: registration.errors().cloned().collect(),
     }
 }

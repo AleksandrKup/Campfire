@@ -309,6 +309,50 @@ pub struct GlobalShortcuts {
     // A separate optional field preserves existing four-entry JSON arrays.
     pub overlay: ShortcutEntry,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutAction {
+    Mute,
+    Deafen,
+    Fullscreen,
+    Chat,
+    Overlay,
+}
+
+impl ShortcutAction {
+    pub const ALL: [Self; 5] = [
+        Self::Mute,
+        Self::Deafen,
+        Self::Fullscreen,
+        Self::Chat,
+        Self::Overlay,
+    ];
+}
+
+impl GlobalShortcuts {
+    pub fn entry(&self, action: ShortcutAction) -> ShortcutEntry {
+        if action == ShortcutAction::Overlay {
+            self.overlay
+        } else {
+            self.entries[action as usize]
+        }
+    }
+
+    pub fn set_entry(&mut self, action: ShortcutAction, entry: ShortcutEntry) {
+        if action == ShortcutAction::Overlay {
+            self.overlay = entry;
+        } else {
+            self.entries[action as usize] = entry;
+        }
+    }
+}
+
+/// Full snapshot of the controls saved by the profile worker.
+pub struct CallControlsPreferences {
+    pub overlay: OverlayPreferences,
+    pub shortcuts: GlobalShortcuts,
+    pub show_call_chat: bool,
+}
+
 impl Default for GlobalShortcuts {
     fn default() -> Self {
         Self {

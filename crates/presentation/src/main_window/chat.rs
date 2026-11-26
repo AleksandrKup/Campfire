@@ -69,17 +69,20 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
     if let Some(status) = &state.status {
         center = center.push(notice(status.text(), copy.dismiss_notice));
     }
-    center = center.push(timeline(state, room_ready));
-    if let Some(error) = state.chat_actions.error() {
-        center = center.push(error_notice((copy.chat_actions.error)(error)));
+    if state.call_chat_visible() {
+        center = center.push(timeline(state, room_ready));
+        if let Some(error) = state.chat_actions.error() {
+            center = center.push(error_notice((copy.chat_actions.error)(error)));
+        }
+        if let Some(error) = state.reactions.error() {
+            center = center.push(error_notice((copy.reactions.error)(error)));
+        }
+        if let Some(error) = state.files.error() {
+            center = center.push(error_notice((copy.files.error)(error)));
+        }
+        center = center.push(composer(state, room_ready));
     }
-    if let Some(error) = state.reactions.error() {
-        center = center.push(error_notice((copy.reactions.error)(error)));
-    }
-    if let Some(error) = state.files.error() {
-        center = center.push(error_notice((copy.files.error)(error)));
-    }
-    let center = container(center.push(composer(state, room_ready)))
+    let center = container(center)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(appearance::chat);

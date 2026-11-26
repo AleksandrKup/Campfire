@@ -1,4 +1,5 @@
 use crate::{VoiceCopy, WindowActivation, WindowActivationEvent};
+use campfire_application::profile::preferences::ShortcutAction;
 use campfire_application::{
     build_information::ReportExporter,
     calls::{self as call_workspace, Request as CallRequest},
@@ -122,6 +123,7 @@ pub struct MainWindowCopy {
 pub struct MainWindowSetup {
     pub overlay: campfire_application::profile::preferences::OverlayPreferences,
     pub global_shortcuts: campfire_application::profile::preferences::GlobalShortcuts,
+    pub show_call_chat: bool,
     pub overlay_platform: Arc<dyn OverlayPlatform>,
     pub screen_share: campfire_application::screen_share::Preferences,
     pub saved: Vec<SavedRoom>,
@@ -176,6 +178,7 @@ pub fn run_main_window<
             let overlay = game_overlay::Panel::new(
                 setup.overlay,
                 setup.global_shortcuts,
+                setup.show_call_chat,
                 setup.overlay_platform,
                 setup.settings.interface.scale.factor(),
             );
@@ -219,6 +222,7 @@ pub fn run_main_window<
                 notification_policy: notifications::Policy::default(),
                 notification_publisher: setup.notification_publisher,
                 window: Some(window),
+                main_fullscreen: false,
                 close_request: None,
                 settings: settings::Panels::new(setup.settings, report_exporter, copy.settings),
             };
@@ -299,6 +303,7 @@ struct MainWindow<Workspace, Exporter> {
     notification_policy: notifications::Policy,
     notification_publisher: Arc<dyn notifications::Publisher>,
     window: Option<window::Id>,
+    main_fullscreen: bool,
     close_request: Option<window::Id>,
     settings: settings::Panels<Exporter>,
 }
@@ -475,7 +480,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 }));
                 self.members.clear();
                 self.member_avatars.clear();
-                self.voice = VoiceState::default();
+                self.voice.channel = None;
                 self.voice_pending = false;
                 self.call_window.selection = None;
                 self.call_window.reset_stage();
@@ -572,7 +577,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             RoomEvent::Attention(attention) => {
                 let visible = match attention.origin {
                     notifications::Origin::Room(channel) => {
-                        self.room_input_available() && self.drafts.channel() == channel
+                        self.call_chat_visible()
+                            && self.room_input_available()
+                            && self.drafts.channel() == channel
                     }
                     notifications::Origin::Direct(contact) => {
                         self.contacts.shows_conversation(&contact)
@@ -696,12 +703,17 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         self.reactions = reactions::Controls::default();
         self.files.set_destination(None);
         self.sending = false;
-        self.voice = VoiceState::default();
+        self.voice.channel = None;
         self.voice_pending = false;
         self.call_window.selection = None;
         self.call_window.reset_stage();
         self.screen_share.reset();
         self.participant_voice.close();
+    }
+
+    fn call_chat_visible(&self) -> bool {
+        self.overlay.show_call_chat
+            || (self.voice.channel.is_none() && !self.screen_share.has_watchers())
     }
 
     fn can_send(&self) -> bool {
@@ -728,7 +740,7 @@ fn same_avatar(image: &image::Handle, avatar: &Avatar) -> bool {
 #[derive(Clone, Debug)]
 enum Message {
     Overlay(game_overlay::Action),
-    OverlayKey(window::Id, iced::keyboard::Event),
+    ShortcutKey(window::Id, iced::keyboard::Event),
     TalkInput(
         campfire_application::profile::preferences::TalkShortcut,
         talk_input::Input,
@@ -783,7 +795,7 @@ impl Message {
             self,
             Self::TalkInput(..)
                 | Self::Overlay(..)
-                | Self::OverlayKey(..)
+                | Self::ShortcutKey(..)
                 | Self::ToggleMenu(_)
                 | Self::EventsReady
                 | Self::Tick
@@ -911,16 +923,26 @@ fn update<
         state.menu = None;
     }
     match message {
+        Message::Overlay(game_overlay::Action::ShortcutEvents(generation, actions, status)) => {
+            if state.overlay.accept_shortcut_events(generation, status) {
+                return Task::batch(
+                    actions
+                        .into_iter()
+                        .map(|action| apply_shortcut(state, action)),
+                );
+            }
+        }
         Message::Overlay(action) | Message::Settings(settings::Message::Overlay(action)) => {
             return update_overlay(state, Some(action));
         }
-        Message::OverlayKey(id, event)
+        Message::ShortcutKey(id, event)
             if (state.window == Some(id)
                 || state.call_window.id == Some(id)
-                || state.stream_window.matches_window(id))
-                && state.overlay.focused_shortcut(&event) =>
+                || state.stream_window.matches_window(id)) =>
         {
-            return update_overlay(state, Some(game_overlay::Action::FocusedShortcut));
+            if let Some(action) = state.overlay.focused_shortcut(&event) {
+                return apply_shortcut(state, action);
+            }
         }
         Message::Settings(settings::Message::Close) if state.overlay.previewing() => {
             return update_overlay(state, Some(game_overlay::Action::Done));
@@ -1043,6 +1065,9 @@ fn update<
             return state.call_window.escape_stage();
         }
         Message::CallEscape(id) if state.window == Some(id) => {
+            if std::mem::take(&mut state.main_fullscreen) {
+                return window::set_mode(id, window::Mode::Windowed);
+            }
             state.call_window.selection = None;
             state.call_window.missed_open = false;
         }
@@ -1336,6 +1361,63 @@ fn update<
         _ => {}
     }
     state.close_when_idle()
+}
+
+fn apply_shortcut<Workspace: RoomWorkspace + ProfileWorkspace, Exporter>(
+    state: &mut MainWindow<Workspace, Exporter>,
+    action: ShortcutAction,
+) -> Task<Message> {
+    match action {
+        ShortcutAction::Mute | ShortcutAction::Deafen => {
+            let request = if action == ShortcutAction::Mute {
+                VoiceRequest::ToggleMuted
+            } else {
+                VoiceRequest::ToggleDeafened
+            };
+            if let Err(error) = state.workspace.voice(request) {
+                state.status = Some(Status::error(error, state.copy.room_status));
+            }
+            Task::none()
+        }
+        ShortcutAction::Overlay => update_overlay(state, Some(game_overlay::Action::Toggle)),
+        ShortcutAction::Chat => {
+            let toggle = update_overlay(state, Some(game_overlay::Action::ToggleChat));
+            Task::batch([
+                toggle,
+                state
+                    .window
+                    .map_or_else(Task::none, WindowActivation::restore),
+            ])
+        }
+        ShortcutAction::Fullscreen => {
+            if let Some(call) = state.call_window.id {
+                return restore_shortcut_window(call).chain(state.call_window.fullscreen(false));
+            }
+            if let Some(main) = state.window {
+                state.main_fullscreen = !state.main_fullscreen;
+                return restore_shortcut_window(main).chain(window::set_mode(
+                    main,
+                    if state.main_fullscreen {
+                        window::Mode::Fullscreen
+                    } else {
+                        window::Mode::Windowed
+                    },
+                ));
+            }
+            Task::none()
+        }
+    }
+}
+
+fn restore_shortcut_window(id: window::Id) -> Task<Message> {
+    window::mode(id).then(move |mode| {
+        let show = if mode == window::Mode::Hidden {
+            window::set_mode(id, window::Mode::Windowed)
+        } else {
+            Task::none()
+        };
+        show.chain(WindowActivation::restore(id))
+    })
 }
 
 fn update_overlay<Workspace: ProfileWorkspace, Exporter>(

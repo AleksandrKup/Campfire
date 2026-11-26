@@ -1,6 +1,5 @@
 use super::{
-    ACTION_COUNT, Action, Binding, OVERLAY_SLOT, Preferences, TalkShortcut, Wakeup, key_label,
-    validated,
+    ACTION_COUNT, Action, Binding, Preferences, TalkShortcut, Wakeup, key_label, label, validated,
 };
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use raw_window_handle::RawWindowHandle;
@@ -11,6 +10,8 @@ use super::portal;
 pub(crate) struct Registration {
     manager: Option<GlobalHotKeyManager>,
     native: [Option<HotKey>; ACTION_COUNT],
+    active: [Option<Binding>; ACTION_COUNT],
+    portal_error: Option<String>,
     pressed: Cell<[bool; ACTION_COUNT]>,
     previous: Option<(Preferences, Option<TalkShortcut>)>,
     wakeup: Wakeup,
@@ -42,6 +43,8 @@ impl Registration {
         Ok(Self {
             manager,
             native: [None; ACTION_COUNT],
+            active: [None; ACTION_COUNT],
+            portal_error: None,
             pressed: Cell::default(),
             previous: None,
             wakeup,
@@ -54,6 +57,7 @@ impl Registration {
 
     fn unregister(&mut self) {
         self.portal = None;
+        self.portal_error = None;
         self.portal_bound.fill(false);
         self.portal_down.fill(false);
         if let Some(manager) = &self.manager {
@@ -83,7 +87,7 @@ impl Registration {
                 match register(manager, selected) {
                     Ok(hotkey) => self.native[index] = Some(hotkey),
                     Err(error) => {
-                        errors.push(format!("{}: {error}", Action::ALL[index].label()));
+                        errors.push(format!("{}: {error}", label(Action::ALL[index])));
                         *binding = None;
                     }
                 }
@@ -95,12 +99,23 @@ impl Registration {
                 Err(error) => errors.push(format!("Не удалось открыть портал сочетаний: {error}")),
             }
         }
+        self.active = active;
         self.errors = errors;
         self.previous = Some((preferences.clone(), talk));
     }
 
-    pub fn focused_fallback(&self) -> bool {
-        self.manager.is_none() && !self.portal_bound[OVERLAY_SLOT]
+    pub fn focused_fallback(&self) -> [Option<Binding>; ACTION_COUNT] {
+        std::array::from_fn(|index| {
+            if self.manager.is_none() && !self.portal_bound[index] {
+                self.active[index]
+            } else {
+                None
+            }
+        })
+    }
+
+    pub fn errors(&self) -> impl Iterator<Item = &String> {
+        self.errors.iter().chain(self.portal_error.iter())
     }
 
     pub fn actions(&mut self) -> Vec<Action> {
@@ -111,11 +126,12 @@ impl Registration {
                     portal::Event::Bound(bound) => {
                         self.portal_bound = bound;
                         self.portal_down.fill(false);
-                        if !bound[OVERLAY_SLOT] {
-                            self.errors = vec!["Портал не назначил сочетание оверлея.".into()];
-                        } else {
-                            self.errors.clear();
-                        }
+                        self.portal_error = self
+                            .active
+                            .iter()
+                            .zip(bound)
+                            .any(|(active, bound)| active.is_some() && !bound)
+                            .then(|| "Портал назначил не все глобальные сочетания.".into());
                     }
                     portal::Event::Key { slot, down } => {
                         if down
@@ -129,8 +145,7 @@ impl Registration {
                     portal::Event::Unavailable => {
                         self.portal_bound.fill(false);
                         self.portal_down.fill(false);
-                        self.errors
-                            .push("Портал глобальных сочетаний недоступен.".into());
+                        self.portal_error = Some("Портал глобальных сочетаний недоступен.".into());
                     }
                 }
             }

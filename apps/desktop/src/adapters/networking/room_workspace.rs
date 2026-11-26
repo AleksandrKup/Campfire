@@ -232,6 +232,7 @@ impl DesktopRoomWorkspace {
                     identity_store.clone(),
                 );
                 Controller {
+                    idle_voice: VoiceState::default(),
                     input_level: publish_level,
                     focused_talk: held_talk,
                     live_frames: playback_frames,
@@ -396,6 +397,7 @@ impl<Event> Output<Event> {
 }
 
 struct Controller {
+    idle_voice: VoiceState,
     input_level: tokio::sync::watch::Sender<campfire_application::voice::settings::MicrophoneLevel>,
     focused_talk: tokio::sync::watch::Receiver<
         Option<campfire_application::profile::preferences::TalkShortcut>,
@@ -510,7 +512,15 @@ impl Controller {
                 Ok(Intent::ChatAction(action)) => self.apply_chat_action(action),
                 Ok(Intent::Reaction(request)) => self.react(request),
                 Ok(Intent::Files(request)) => self.apply_file_request(request),
-                Ok(Intent::Voice(request)) => self.apply_voice(request),
+                Ok(Intent::Voice(request)) => {
+                    if matches!(
+                        request,
+                        VoiceRequest::ToggleMuted | VoiceRequest::ToggleDeafened
+                    ) {
+                        monitor = None;
+                    }
+                    self.apply_voice(request);
+                }
                 Ok(Intent::SetPeerVoiceGain(session, gain)) => {
                     let result = self.save_peer_voice_gain(session, gain);
                     self.output
@@ -672,7 +682,7 @@ impl Controller {
             shared_pins: Vec::new(),
             message_changes: chat_actions::Changes::default(),
             reactions: crate::chat::reactions::ReactionState::default(),
-            voice: WorkspaceVoice::default(),
+            voice: WorkspaceVoice::with_idle_state(self.idle_voice),
             sharing: screen_share::Session::new(self.live_frames.clone()),
             published_voice: None,
             room_name_pending: false,
@@ -790,10 +800,23 @@ impl Controller {
             self.notification_audio = None;
         }
         let Some(session) = self.room.as_mut().filter(|session| session.room.is_some()) else {
-            self.output.send(RoomEvent::VoiceFailed {
-                error: RoomError::NotConnected,
-                state: VoiceState::default(),
-            });
+            match request {
+                VoiceRequest::ToggleMuted => self.idle_voice.muted = !self.idle_voice.muted,
+                VoiceRequest::ToggleDeafened => {
+                    self.idle_voice.deafened = !self.idle_voice.deafened
+                }
+                _ => {
+                    self.output.send(RoomEvent::VoiceFailed {
+                        error: RoomError::NotConnected,
+                        state: self.idle_voice,
+                    });
+                    return;
+                }
+            }
+            if let Some(opening) = &mut self.room {
+                opening.voice = WorkspaceVoice::with_idle_state(self.idle_voice);
+            }
+            self.output.send(RoomEvent::VoiceChanged(self.idle_voice));
             return;
         };
         let result = session
@@ -802,6 +825,10 @@ impl Controller {
             .map_err(RoomError::Voice);
         session.publish_presence(&self.settings);
         let state = session.voice.state();
+        self.idle_voice = VoiceState {
+            channel: None,
+            ..state
+        };
         match result {
             Ok(()) => {
                 self.output.send(RoomEvent::VoiceChanged(state));

@@ -1,4 +1,4 @@
-use super::{ACTION_COUNT, Action, Binding, Preferences, TalkShortcut, Wakeup, validated};
+use super::{ACTION_COUNT, Action, Binding, Preferences, TalkShortcut, Wakeup, label, validated};
 use raw_window_handle::RawWindowHandle;
 use std::{cell::Cell, sync::mpsc};
 use windows::Win32::{
@@ -103,7 +103,7 @@ impl Registration {
             } {
                 errors.push(format!(
                     "{}: Windows не зарегистрировала сочетание (занято или недоступно): {error}",
-                    Action::ALL[index].label()
+                    label(Action::ALL[index])
                 ));
                 *binding = None;
             }

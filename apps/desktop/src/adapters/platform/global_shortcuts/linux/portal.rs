@@ -1,4 +1,4 @@
-use super::{ACTION_COUNT, Action, Binding, TalkShortcut, Wakeup};
+use super::{ACTION_COUNT, Action, Binding, TalkShortcut, Wakeup, label};
 use anyhow::{Context, Result};
 use ashpd::desktop::{
     CreateSessionOptions,
@@ -42,7 +42,7 @@ impl Registration {
             .into_iter()
             .enumerate()
             .filter_map(|(index, binding)| {
-                Some(shortcut(index, Action::ALL[index].label(), binding?))
+                Some(shortcut(index, label(Action::ALL[index]), binding?))
             })
             .collect();
         if let Some(talk) = talk.filter(|talk| !matches!(talk.virtual_key, 0x05 | 0x06)) {

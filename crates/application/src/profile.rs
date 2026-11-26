@@ -91,14 +91,13 @@ pub trait Workspace {
 
     fn poll_interface_preferences_save(&mut self) -> Option<Result<(), SaveError>>;
 
-    /// Merge overlay fields into the active profile.
-    fn save_overlay(
+    /// Merge call control fields into the active profile.
+    fn save_call_controls(
         &mut self,
-        preferences: preferences::OverlayPreferences,
-        shortcut: preferences::ShortcutEntry,
+        preferences: preferences::CallControlsPreferences,
     ) -> Result<(), QueueUnavailable>;
 
-    fn poll_overlay_save(&mut self) -> Option<Result<(), SaveError>>;
+    fn poll_call_controls_save(&mut self) -> Option<Result<(), SaveError>>;
 
     fn save_status(&mut self, preferences: status::Preferences) -> Result<(), QueueUnavailable>;
 

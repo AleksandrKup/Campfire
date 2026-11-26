@@ -78,6 +78,8 @@ pub enum VoiceRequest {
     Leave,
     SetMuted(bool),
     SetDeafened(bool),
+    ToggleMuted,
+    ToggleDeafened,
 }
 
 /// The state confirmed by the workspace after applying a voice action.

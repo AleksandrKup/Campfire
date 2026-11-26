@@ -1,5 +1,5 @@
 use campfire_application::{
-    profile::preferences::{GlobalShortcuts, TalkShortcut},
+    profile::preferences::{GlobalShortcuts, ShortcutAction, TalkShortcut},
     session::{EventSignal, NextEvent},
 };
 use campfire_presentation::{OverlayPlatform, ShortcutStatus};
@@ -39,7 +39,7 @@ impl OverlayPlatform for DesktopOverlay {
         talk: Option<TalkShortcut>,
     ) -> ShortcutStatus {
         let wake = self.wake.clone();
-        crate::global_shortcuts::configure_overlay(
+        crate::global_shortcuts::configure_shortcuts(
             window,
             preferences,
             talk,
@@ -47,8 +47,8 @@ impl OverlayPlatform for DesktopOverlay {
         )
     }
 
-    fn shortcut_events(&self) -> (bool, ShortcutStatus) {
-        crate::global_shortcuts::overlay_events()
+    fn shortcut_events(&self) -> (Vec<ShortcutAction>, ShortcutStatus) {
+        crate::global_shortcuts::shortcut_events()
     }
 
     fn prepare(&self, window: RawWindowHandle, header_height: f32) -> Result<Option<f32>, String> {

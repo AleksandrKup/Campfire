@@ -147,6 +147,7 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
     let setup = MainWindowSetup {
         overlay: loaded.value.game_overlay.clone(),
         global_shortcuts: loaded.value.global_shortcuts.clone(),
+        show_call_chat: loaded.value.show_call_chat,
         overlay_platform: std::sync::Arc::new(crate::game_overlay::DesktopOverlay::default()),
         saved,
         notice: loaded.notice,

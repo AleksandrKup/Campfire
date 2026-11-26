@@ -1,5 +1,5 @@
 use super::*;
-use crate::global_shortcuts::OVERLAY_SLOT;
+const OVERLAY_SLOT: usize = Action::Overlay as usize;
 use windows::{
     Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,

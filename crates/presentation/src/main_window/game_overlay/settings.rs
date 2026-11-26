@@ -1,6 +1,6 @@
 use super::{Action, OverlayCopy, Panel};
 use crate::main_window::{appearance, settings::Message};
-use campfire_application::profile::preferences::{ShortcutBinding, ShortcutEntry};
+use campfire_application::profile::preferences::{ShortcutAction, ShortcutBinding, ShortcutEntry};
 use iced::{
     Alignment, Element,
     widget::{button, checkbox, column, pick_list, row, rule, slider, text},
@@ -9,20 +9,6 @@ use iced::{
 impl Panel {
     pub(in crate::main_window) fn settings(&self, copy: OverlayCopy) -> Element<'_, Message> {
         let preferences = &self.preferences;
-        let shortcut = self.shortcuts.overlay;
-        let binding = shortcut.binding;
-        let keys: Vec<_> = (0x70..=0x87)
-            .filter(|key| *key != 0x7b)
-            .chain(0x41..=0x5a)
-            .chain(0x30..=0x39)
-            .map(KeyChoice)
-            .collect();
-        let change_binding = move |binding| {
-            Message::Overlay(Action::Shortcut(ShortcutEntry {
-                binding,
-                ..shortcut
-            }))
-        };
         let mut body = column![
             text(copy.overlay).size(18),
             checkbox(preferences.enabled)
@@ -59,40 +45,24 @@ impl Panel {
             rule::horizontal(1),
             text(copy.shortcuts).size(18),
             text(copy.shortcut_hint).size(13),
-            checkbox(shortcut.enabled)
-                .label(copy.overlay)
-                .on_toggle(
-                    move |enabled| Message::Overlay(Action::Shortcut(ShortcutEntry {
-                        enabled,
-                        ..shortcut
-                    }))
-                ),
-            row![
-                checkbox(binding.control)
-                    .label("Ctrl")
-                    .on_toggle(move |control| change_binding(ShortcutBinding {
-                        control,
-                        ..binding
-                    })),
-                checkbox(binding.alt)
-                    .label("Alt")
-                    .on_toggle(move |alt| change_binding(ShortcutBinding { alt, ..binding })),
-                checkbox(binding.shift)
-                    .label("Shift")
-                    .on_toggle(move |shift| change_binding(ShortcutBinding { shift, ..binding })),
-                pick_list(keys, Some(KeyChoice(binding.virtual_key)), move |key| {
-                    change_binding(ShortcutBinding {
-                        virtual_key: key.0,
-                        ..binding
-                    })
-                }),
-                button(copy.retry).on_press(Message::Overlay(Action::RetryShortcut)),
-            ]
-            .align_y(Alignment::Center)
-            .spacing(10)
         ]
         .spacing(9);
-        if let Some(error) = &self.shortcut_status.error {
+        let keys: Vec<_> = (0x70..=0x87)
+            .filter(|key| *key != 0x7b)
+            .chain(0x41..=0x5a)
+            .chain(0x30..=0x39)
+            .map(KeyChoice)
+            .collect();
+        for action in ShortcutAction::ALL {
+            body = body.push(shortcut_editor(
+                action,
+                self.shortcuts.entry(action),
+                copy.shortcut_labels[action as usize],
+                keys.clone(),
+            ));
+        }
+        body = body.push(button(copy.retry).on_press(Message::Overlay(Action::RetryShortcut)));
+        for error in &self.shortcut_status.errors {
             body = body.push(text(error).color(appearance::DANGER));
         }
         if self.save_failed {
@@ -109,6 +79,56 @@ impl Panel {
         }
         body.into()
     }
+}
+
+fn shortcut_editor(
+    action: ShortcutAction,
+    shortcut: ShortcutEntry,
+    label: &'static str,
+    keys: Vec<KeyChoice>,
+) -> Element<'static, Message> {
+    let binding = shortcut.binding;
+    let change_binding = move |binding| {
+        Message::Overlay(Action::Shortcut(
+            action,
+            ShortcutEntry {
+                binding,
+                ..shortcut
+            },
+        ))
+    };
+    row![
+        checkbox(shortcut.enabled)
+            .label(label)
+            .width(235)
+            .on_toggle(move |enabled| {
+                Message::Overlay(Action::Shortcut(
+                    action,
+                    ShortcutEntry {
+                        enabled,
+                        ..shortcut
+                    },
+                ))
+            }),
+        checkbox(binding.control)
+            .label("Ctrl")
+            .on_toggle(move |control| change_binding(ShortcutBinding { control, ..binding })),
+        checkbox(binding.alt)
+            .label("Alt")
+            .on_toggle(move |alt| change_binding(ShortcutBinding { alt, ..binding })),
+        checkbox(binding.shift)
+            .label("Shift")
+            .on_toggle(move |shift| change_binding(ShortcutBinding { shift, ..binding })),
+        pick_list(keys, Some(KeyChoice(binding.virtual_key)), move |key| {
+            change_binding(ShortcutBinding {
+                virtual_key: key.0,
+                ..binding
+            })
+        }),
+    ]
+    .align_y(Alignment::Center)
+    .spacing(10)
+    .into()
 }
 
 fn numeric(

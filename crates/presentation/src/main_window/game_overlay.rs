@@ -6,7 +6,10 @@ mod view;
 use campfire_application::{
     profile::{
         Workspace,
-        preferences::{GlobalShortcuts, OverlayPreferences, ShortcutEntry, TalkShortcut},
+        preferences::{
+            CallControlsPreferences, GlobalShortcuts, OverlayPreferences, ShortcutAction,
+            ShortcutBinding, ShortcutEntry, TalkShortcut,
+        },
     },
     session::{EventSignal, QueueUnavailable},
 };
@@ -35,7 +38,7 @@ pub trait OverlayPlatform: Send + Sync {
         preferences: &GlobalShortcuts,
         talk: Option<TalkShortcut>,
     ) -> ShortcutStatus;
-    fn shortcut_events(&self) -> (bool, ShortcutStatus);
+    fn shortcut_events(&self) -> (Vec<ShortcutAction>, ShortcutStatus);
     /// Prepare a hidden overlay before it becomes visible. Returns the work-area height if known.
     fn prepare(&self, window: RawWindowHandle, header_height: f32) -> Result<Option<f32>, String>;
 
@@ -45,8 +48,8 @@ pub trait OverlayPlatform: Send + Sync {
 
 #[derive(Clone, Debug, Default)]
 pub struct ShortcutStatus {
-    pub focused_fallback: bool,
-    pub error: Option<String>,
+    pub focused_fallback: [Option<ShortcutBinding>; ShortcutAction::ALL.len()],
+    pub errors: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -60,6 +63,8 @@ pub struct OverlayCopy {
     pub reset_position: &'static str,
     pub reset_hint: &'static str,
     pub shortcuts: &'static str,
+    pub shortcut_labels: [&'static str; ShortcutAction::ALL.len()],
+    pub show_call_chat: &'static str,
     pub shortcut_hint: &'static str,
     pub retry: &'static str,
     pub preview: &'static str,
@@ -82,7 +87,7 @@ pub(super) enum Action {
     Opacity(u8),
     FontSize(u8),
     Rows(u8),
-    Shortcut(ShortcutEntry),
+    Shortcut(ShortcutAction, ShortcutEntry),
     RetryShortcut,
     RetrySave,
     Preview,
@@ -98,8 +103,8 @@ pub(super) enum Action {
     Closed(window::Id),
     ShortcutWake,
     ShortcutConfigured(u64, ShortcutStatus),
-    ShortcutEvents(u64, bool, ShortcutStatus),
-    FocusedShortcut,
+    ShortcutEvents(u64, Vec<ShortcutAction>, ShortcutStatus),
+    ToggleChat,
 }
 
 pub(super) struct Panel {
@@ -109,8 +114,9 @@ pub(super) struct Panel {
     pub(super) preferences: OverlayPreferences,
     platform: Arc<dyn OverlayPlatform>,
     shortcuts: GlobalShortcuts,
+    pub(super) show_call_chat: bool,
     shortcut_status: ShortcutStatus,
-    configured: Option<(ShortcutEntry, Option<TalkShortcut>)>,
+    configured: Option<(GlobalShortcuts, Option<TalkShortcut>)>,
     generation: u64,
     main_ready: bool,
     anchor: Option<Point>,
@@ -131,6 +137,7 @@ impl Panel {
     pub(super) fn new(
         preferences: OverlayPreferences,
         shortcuts: GlobalShortcuts,
+        show_call_chat: bool,
         platform: Arc<dyn OverlayPlatform>,
         zoom: f32,
     ) -> Self {
@@ -147,6 +154,7 @@ impl Panel {
             preferences: preferences.normalized(),
             platform,
             shortcuts,
+            show_call_chat,
             shortcut_status: ShortcutStatus::default(),
             configured: None,
             generation: 0,
@@ -185,7 +193,7 @@ impl Panel {
 
     pub(super) fn poll(&mut self, workspace: &mut impl Workspace, closing: bool) {
         if self.saving {
-            let Some(result) = workspace.poll_overlay_save() else {
+            let Some(result) = workspace.poll_call_controls_save() else {
                 return;
             };
             self.saving = false;
@@ -195,7 +203,11 @@ impl Panel {
             .save_after
             .is_some_and(|deadline| closing || Instant::now() >= deadline)
         {
-            match workspace.save_overlay(self.preferences.clone(), self.shortcuts.overlay) {
+            match workspace.save_call_controls(CallControlsPreferences {
+                overlay: self.preferences.clone(),
+                shortcuts: self.shortcuts.clone(),
+                show_call_chat: self.show_call_chat,
+            }) {
                 Ok(()) => {
                     self.saving = true;
                     self.save_after = None;
@@ -230,8 +242,8 @@ impl Panel {
                 self.preferences.visible_members = rows;
                 self.changed();
             }
-            Action::Shortcut(shortcut) => {
-                self.shortcuts.overlay = shortcut;
+            Action::Shortcut(action, shortcut) => {
+                self.shortcuts.set_entry(action, shortcut);
                 self.changed();
             }
             Action::RetryShortcut => self.configured = None,
@@ -299,26 +311,21 @@ impl Panel {
                     self.changed();
                 }
             }
-            Action::ShortcutWake if self.configured.is_some_and(|(entry, _)| entry.enabled) => {
+            Action::ShortcutWake if self.configured.is_some() => {
                 let platform = self.platform.clone();
                 let generation = self.generation;
                 return window::run(main, move |_| platform.shortcut_events()).map(
-                    move |(toggle, status)| {
-                        Message::Overlay(Action::ShortcutEvents(generation, toggle, status))
+                    move |(actions, status)| {
+                        Message::Overlay(Action::ShortcutEvents(generation, actions, status))
                     },
                 );
             }
             Action::ShortcutConfigured(generation, status) if generation == self.generation => {
-                self.shortcut_status = status
-            }
-            Action::ShortcutEvents(generation, toggle, status) if generation == self.generation => {
                 self.shortcut_status = status;
-                if toggle {
-                    return self.update(Action::Toggle, main);
-                }
             }
-            Action::FocusedShortcut if self.shortcut_status.focused_fallback => {
-                return self.update(Action::Toggle, main);
+            Action::ToggleChat => {
+                self.show_call_chat = !self.show_call_chat;
+                self.changed();
             }
             _ => {}
         }
@@ -335,8 +342,8 @@ impl Panel {
         if !self.main_ready {
             return Task::none();
         }
-        let shortcut = (self.shortcuts.overlay, talk);
-        let configure = if self.configured != Some(shortcut) {
+        let shortcut = (self.shortcuts.clone(), talk);
+        let configure = if self.configured.as_ref() != Some(&shortcut) {
             self.configured = Some(shortcut);
             self.generation = self.generation.wrapping_add(1);
             self.shortcut_status = ShortcutStatus::default();
@@ -346,7 +353,7 @@ impl Panel {
             window::run(main, move |window| match window.window_handle() {
                 Ok(handle) => platform.configure_shortcut(handle.as_raw(), &shortcuts, talk),
                 Err(error) => ShortcutStatus {
-                    error: Some(error.to_string()),
+                    errors: vec![error.to_string()],
                     ..ShortcutStatus::default()
                 },
             })
@@ -435,11 +442,19 @@ impl Panel {
         Task::batch([configure, window_task])
     }
 
-    pub(super) fn focused_shortcut(&self, event: &keyboard::Event) -> bool {
-        let binding = self.shortcuts.overlay.binding;
-        if !self.shortcuts.overlay.enabled || !self.shortcut_status.focused_fallback {
+    pub(super) fn accept_shortcut_events(
+        &mut self,
+        generation: u64,
+        status: ShortcutStatus,
+    ) -> bool {
+        if generation != self.generation {
             return false;
         }
+        self.shortcut_status = status;
+        true
+    }
+
+    pub(super) fn focused_shortcut(&self, event: &keyboard::Event) -> Option<ShortcutAction> {
         let keyboard::Event::KeyPressed {
             key,
             physical_key,
@@ -448,13 +463,21 @@ impl Panel {
             ..
         } = event
         else {
-            return false;
+            return None;
         };
-        virtual_key(key, *physical_key) == Some(binding.virtual_key)
-            && modifiers.control() == binding.control
-            && modifiers.alt() == binding.alt
-            && modifiers.shift() == binding.shift
-            && !modifiers.logo()
+        if modifiers.logo() {
+            return None;
+        }
+        let virtual_key = virtual_key(key, *physical_key)?;
+        ShortcutAction::ALL.into_iter().find(|action| {
+            self.shortcut_status.focused_fallback[*action as usize]
+                == Some(ShortcutBinding {
+                    virtual_key,
+                    control: modifiers.control(),
+                    alt: modifiers.alt(),
+                    shift: modifiers.shift(),
+                })
+        })
     }
 
     fn header_height(&self) -> f32 {
@@ -582,7 +605,13 @@ pub(super) fn window_events(id: Option<window::Id>) -> Subscription<Message> {
 pub(super) fn focused_events<Workspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
 ) -> Subscription<Message> {
-    if !state.overlay.shortcut_status.focused_fallback {
+    if state
+        .overlay
+        .shortcut_status
+        .focused_fallback
+        .iter()
+        .all(Option::is_none)
+    {
         return Subscription::none();
     }
     // Deliver window input through the same reducer as native actions.
@@ -590,5 +619,5 @@ pub(super) fn focused_events<Workspace, Exporter>(
         iced::Event::Keyboard(event) => Some((id, event)),
         _ => None,
     })
-    .map(|(id, event)| Message::OverlayKey(id, event))
+    .map(|(id, event)| Message::ShortcutKey(id, event))
 }

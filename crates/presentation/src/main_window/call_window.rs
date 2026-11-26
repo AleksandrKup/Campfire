@@ -385,6 +385,9 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                 .on_toggle_maybe(
                     (!state.call_window.layout_pending).then_some(Message::CallStreamsOnly)
                 ),
+            checkbox(state.overlay.show_call_chat)
+                .label(state.copy.overlay.show_call_chat)
+                .on_toggle(|_| Message::Overlay(super::game_overlay::Action::ToggleChat)),
             button(fullscreen)
                 .style(appearance::quiet)
                 .on_press(Message::CallFullscreen),

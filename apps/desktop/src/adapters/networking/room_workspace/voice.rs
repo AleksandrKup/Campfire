@@ -88,6 +88,13 @@ pub(crate) struct WorkspaceVoice {
 }
 
 impl WorkspaceVoice {
+    pub(super) fn with_idle_state(state: VoiceState) -> Self {
+        Self {
+            state,
+            ..Self::default()
+        }
+    }
+
     fn set_peer_gain(&self, peer: &str, gain_percent: u16) {
         if let Some(audio) = &self.audio {
             audio.voice_volume(peer, gain_percent);
@@ -219,13 +226,23 @@ impl WorkspaceVoice {
                 Ok(())
             }
             VoiceRequest::SetMuted(muted) => self.set_muted(muted, connection, settings),
-            VoiceRequest::SetDeafened(deafened) => {
-                let audio = self.audio.as_ref().ok_or(VoiceError::OutputDisconnected)?;
-                self.state.deafened = deafened;
-                audio.set_deafened(deafened);
-                audio.allow_transmission(can_transmit(self.state, settings.push_to_talk));
+            VoiceRequest::ToggleMuted => self.set_muted(!self.state.muted, connection, settings),
+            VoiceRequest::ToggleDeafened => {
+                self.set_deafened(!self.state.deafened, settings);
                 Ok(())
             }
+            VoiceRequest::SetDeafened(deafened) => {
+                self.set_deafened(deafened, settings);
+                Ok(())
+            }
+        }
+    }
+
+    fn set_deafened(&mut self, deafened: bool, settings: &Settings) {
+        self.state.deafened = deafened;
+        if let Some(audio) = &self.audio {
+            audio.set_deafened(deafened);
+            audio.allow_transmission(can_transmit(self.state, settings.push_to_talk));
         }
     }
 
@@ -267,14 +284,14 @@ impl WorkspaceVoice {
             &settings.input_device,
             &settings.voice_volumes,
         );
-        if let Err(error) = voice::join(&mut room, channel, false) {
+        if let Err(error) = voice::join(&mut room, channel, !self.state.muted) {
             self.stop(connection);
             eprintln!("voice capture: {error:#}");
             return Err(VoiceError::InputDevice);
         }
 
         self.state.channel = Some(channel);
-        self.state.muted = true;
+        audio.allow_transmission(can_transmit(self.state, settings.push_to_talk));
         self.last_spoke = None;
         Ok(())
     }
@@ -285,6 +302,10 @@ impl WorkspaceVoice {
         connection: &RoomConnection,
         settings: &Settings,
     ) -> Result<(), VoiceError> {
+        if self.state.channel.is_none() {
+            self.state.muted = muted;
+            return Ok(());
+        }
         let audio = self.audio.as_mut().ok_or(VoiceError::OutputDisconnected)?;
         if muted == self.state.muted {
             return Ok(());
@@ -355,7 +376,6 @@ impl WorkspaceVoice {
             let _ = audio.microphone(|_| false, "", false);
             audio.clear_voice_playback();
         }
-        self.state.muted = true;
         self.last_spoke = None;
     }
 }

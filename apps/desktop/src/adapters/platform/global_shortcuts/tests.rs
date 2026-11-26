@@ -59,3 +59,35 @@ fn talk_modifiers_reserve_overlapping_chords_and_invalid_keys_never_register() {
         assert!(validated(&preferences, None).0[0].is_none());
     }
 }
+
+#[test]
+fn all_five_actions_keep_their_persisted_slots_and_talk_priority() {
+    let mut preferences = Preferences::default();
+    let expected = [0x78, 0x79, 0x7a, 0x76, 0x75];
+    for (action, key) in Action::ALL.into_iter().zip(expected) {
+        let mut entry = preferences.entry(action);
+        assert_eq!(entry.binding.virtual_key, key);
+        entry.enabled = true;
+        preferences.set_entry(action, entry);
+    }
+
+    let serialized = serde_json::to_value(&preferences).unwrap();
+    assert_eq!(serialized["entries"].as_array().unwrap().len(), 4);
+    assert_eq!(serialized["overlay"]["binding"]["virtual_key"], expected[4]);
+    assert_eq!(
+        serde_json::from_value::<Preferences>(serialized).unwrap(),
+        preferences
+    );
+    for (index, key) in expected.into_iter().enumerate() {
+        let (active, errors) = validated(
+            &preferences,
+            Some(TalkShortcut {
+                virtual_key: key,
+                ..TalkShortcut::default()
+            }),
+        );
+        assert!(active[index].is_none());
+        assert_eq!(active.into_iter().flatten().count(), 4);
+        assert_eq!(errors.len(), 1);
+    }
+}
