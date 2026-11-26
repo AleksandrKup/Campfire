@@ -1,5 +1,5 @@
 pub(crate) mod attachments;
-mod formatting;
+pub(crate) mod formatting;
 pub(crate) mod layout;
 pub(crate) mod media;
 mod preview_cache;

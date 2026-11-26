@@ -109,7 +109,6 @@ mod tests {
     fn caption_edits_keep_all_files_and_deletion_removes_the_whole_group() {
         let mut message = message();
         message.attachments = vec![file(0), file(1)];
-        message.image_previews.insert(file(1).id, "dGVzdA==".into());
         let edit = MessageChange::new(
             &message,
             "author",
@@ -120,12 +119,10 @@ mod tests {
         .unwrap();
         edit.apply_to("author", &mut message).unwrap();
         assert_eq!(message.files().count(), 2);
-        assert_eq!(message.image_previews.len(), 1);
         let deletion = MessageChange::new(&message, "author", MessageOperation::Delete).unwrap();
         deletion.apply_to("author", &mut message).unwrap();
         assert!(message.is_deleted());
         assert!(!message.has_files());
-        assert!(message.image_previews.is_empty());
         assert!(message.validate_revision().is_ok());
         message.attachments.push(file(2));
         assert!(message.validate_revision().is_err());

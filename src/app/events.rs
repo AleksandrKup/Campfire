@@ -373,15 +373,21 @@ impl Campfire {
                         .received_at
                         .insert(crate::chat::MessageKey::from(&message), received_at);
                     let key = crate::chat::MessageKey::from(&message);
+                    self.chat
+                        .automatic_images
+                        .enqueue(&message, &self.room.own_id);
                     self.chat.messages.push(message);
                     self.apply_pending_reactions(&key);
                 }
                 Event::Status(status) => self.status = status,
                 Event::FileSaved { id, path } => {
-                    self.chat.attachments.invalidate_preview(&id);
+                    self.chat.attachments.invalidate_inline_image(&id);
                     self.chat.file_verifications.remove(&id);
+                    let automatic = self.chat.automatic_images.saved(&id);
                     self.chat.downloaded.insert(id, path);
-                    self.status = tr!(file_downloaded).into();
+                    if !automatic {
+                        self.status = tr!(file_downloaded).into();
+                    }
                 }
                 Event::DownloadStarted { id, progress } => {
                     self.chat.downloads.insert(id, progress);

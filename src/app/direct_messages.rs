@@ -15,6 +15,12 @@ pub(super) struct DirectChat {
     unread: HashSet<EndpointId>,
 }
 
+impl DirectChat {
+    pub(super) fn is_open(&self) -> bool {
+        self.conversation.is_some()
+    }
+}
+
 struct Conversation {
     contact: EndpointId,
     entries: Vec<Entry>,
@@ -230,7 +236,7 @@ impl Campfire {
                                     timezone.clone(),
                                 ));
                             });
-                            interface.label(&entry.message.text);
+                            crate::ui::chat::formatting::show(interface, &entry.message.text);
                             self.chat
                                 .video_previews
                                 .show(interface, &entry.message.text);

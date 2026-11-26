@@ -10,12 +10,12 @@ struct Pending<Key> {
     discard: bool,
 }
 
-pub(super) struct TextureCache<Key> {
+pub(super) struct TextureCache<Key, const CAPACITY: usize = CACHE_SIZE> {
     ready: VecDeque<(Key, Option<egui::TextureHandle>)>,
     pending: Vec<Pending<Key>>,
 }
 
-impl<Key> Default for TextureCache<Key> {
+impl<Key, const CAPACITY: usize> Default for TextureCache<Key, CAPACITY> {
     fn default() -> Self {
         Self {
             ready: VecDeque::new(),
@@ -24,7 +24,7 @@ impl<Key> Default for TextureCache<Key> {
     }
 }
 
-impl<Key: Eq> TextureCache<Key> {
+impl<Key: Eq, const CAPACITY: usize> TextureCache<Key, CAPACITY> {
     pub(super) fn invalidate(&mut self, remove: impl Fn(&Key) -> bool) {
         self.ready.retain(|(key, _)| !remove(key));
         for job in &mut self.pending {
@@ -55,7 +55,7 @@ impl<Key: Eq> TextureCache<Key> {
                 context.load_texture("chat-preview", pixels, egui::TextureOptions::LINEAR)
             });
             self.ready.push_back((job.key, texture));
-            if self.ready.len() > CACHE_SIZE {
+            if self.ready.len() > CAPACITY {
                 self.ready.pop_front();
             }
         }

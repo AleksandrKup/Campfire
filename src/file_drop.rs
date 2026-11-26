@@ -113,6 +113,7 @@ impl FileDrop {
         &mut self,
         context: &egui::Context,
         room: Option<(&str, &str, crate::chat::channels::TextChannel)>,
+        chat_visible: bool,
     ) -> Option<String> {
         let mut status = None;
         if self.pending.as_ref().is_some_and(|pending| {
@@ -130,6 +131,9 @@ impl FileDrop {
         let Some((room_id, room_name, channel)) = room else {
             return Some(tr!(open_a_room_before_sending_files).into());
         };
+        if !chat_visible {
+            return Some(tr!(open_the_room_chat_to_drop_files).into());
+        }
         let paths: Vec<_> = dropped
             .iter()
             .map(|file| file.path())
@@ -145,7 +149,11 @@ impl FileDrop {
         status
     }
 
-    pub fn show(&mut self, context: &egui::Context, room_open: bool) -> Option<PendingFiles> {
+    pub fn show(
+        &mut self,
+        context: &egui::Context,
+        chat_accepts_files: bool,
+    ) -> Option<PendingFiles> {
         if context.input(|input| !input.raw.hovered_files.is_empty()) {
             egui::Area::new(egui::Id::new("file_drop_hint"))
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
@@ -156,10 +164,10 @@ impl FileDrop {
                         interface,
                         |interface| {
                             interface.label(
-                                RichText::new(if room_open {
+                                RichText::new(if chat_accepts_files {
                                     tr!(drop_files_to_select_them_for_sending)
                                 } else {
-                                    tr!(open_a_room_first)
+                                    tr!(open_the_room_chat_to_drop_files)
                                 })
                                 .size(20.0)
                                 .color(Color32::WHITE),
@@ -387,6 +395,31 @@ mod tests {
     }
 
     #[test]
+    fn dropping_files_outside_the_room_chat_does_not_queue_an_attachment() {
+        let context = egui::Context::default();
+        let mut files = FileDrop::default();
+        let mut output = context.run_ui(
+            egui::RawInput {
+                dropped_files: vec![Arc::new(TestDroppedFile(absolute_fixture("first.txt")))],
+                ..Default::default()
+            },
+            |interface| {
+                assert!(
+                    files
+                        .receive(
+                            interface.ctx(),
+                            Some(("room", "Room", Default::default())),
+                            false,
+                        )
+                        .is_some()
+                );
+            },
+        );
+        output.textures_delta.clear();
+        assert!(files.pending.is_none());
+    }
+
+    #[test]
     fn changing_rooms_discards_the_previous_destination_before_another_drop() {
         let context = egui::Context::default();
         let mut files = FileDrop::default();
@@ -401,6 +434,7 @@ mod tests {
                 files.receive(
                     interface.ctx(),
                     Some(("first-room", "First", Default::default())),
+                    true,
                 );
             },
         );
@@ -412,6 +446,7 @@ mod tests {
                 .receive(
                     interface.ctx(),
                     Some(("second-room", "Second", Default::default())),
+                    true,
                 )
                 .is_some();
         });
@@ -467,7 +502,8 @@ mod tests {
                 files
                     .receive(
                         interface.ctx(),
-                        Some(("room", "Room", crate::chat::channels::TextChannel::Media))
+                        Some(("room", "Room", crate::chat::channels::TextChannel::Media)),
+                        true,
                     )
                     .is_some()
             );

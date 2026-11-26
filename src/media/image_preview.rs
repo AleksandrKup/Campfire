@@ -6,8 +6,7 @@ use std::{
     path::Path,
 };
 
-const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
-pub(crate) const MAX_THUMBNAIL_BYTES: usize = 6 * 1024;
+const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(crate) fn is_supported_name(name: &str) -> bool {
     Path::new(name)
@@ -20,8 +19,29 @@ pub(crate) fn is_supported_name(name: &str) -> bool {
         })
 }
 
-/// Read a verified, bounded snapshot. Call on a worker; previews stay in memory.
-pub fn load(path: &Path, expected_size: u64, expected_sha256: &str) -> Option<RgbaImage> {
+/// Read the verified local file on a worker and bound the size of its display texture.
+pub(crate) fn load_for_viewer(
+    path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Option<RgbaImage> {
+    load_attachment_image(path, expected_size, expected_sha256, 2048)
+}
+
+pub(crate) fn load_for_chat(
+    path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Option<RgbaImage> {
+    load_attachment_image(path, expected_size, expected_sha256, 480)
+}
+
+fn load_attachment_image(
+    path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+    max_display_edge: u32,
+) -> Option<RgbaImage> {
     if expected_size == 0
         || expected_size > MAX_SOURCE_BYTES
         || expected_sha256.len() != 64
@@ -40,26 +60,19 @@ pub fn load(path: &Path, expected_size: u64, expected_sha256: &str) -> Option<Rg
     {
         return None;
     }
-    decode(&bytes, 8192, 64 * 1024 * 1024)
-}
-
-pub(crate) fn encode_thumbnail(image: RgbaImage) -> Option<Vec<u8>> {
-    let image = image::DynamicImage::ImageRgba8(image);
-    for edge in [192, 144, 96] {
-        let edge = edge.min(image.width().max(image.height()));
-        let thumbnail = image.thumbnail(edge, edge).into_rgb8();
-        let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 75)
-            .encode_image(&thumbnail)
-            .ok()?;
-        if jpeg.len() <= MAX_THUMBNAIL_BYTES {
-            return Some(jpeg);
-        }
-    }
-    None
+    decode_at_size(&bytes, 8192, 64 * 1024 * 1024, max_display_edge)
 }
 
 pub(crate) fn decode(bytes: &[u8], max_edge: u32, max_alloc: u64) -> Option<RgbaImage> {
+    decode_at_size(bytes, max_edge, max_alloc, 256)
+}
+
+fn decode_at_size(
+    bytes: &[u8],
+    max_edge: u32,
+    max_alloc: u64,
+    display_edge: u32,
+) -> Option<RgbaImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -72,7 +85,7 @@ pub(crate) fn decode(bytes: &[u8], max_edge: u32, max_alloc: u64) -> Option<Rgba
     limits.max_alloc = Some(max_alloc);
     reader.limits(limits);
     let image = reader.decode().ok()?;
-    let edge = 256.min(image.width().max(image.height()));
+    let edge = display_edge.min(image.width().max(image.height()));
     Some(image.thumbnail(edge, edge).into_rgba8())
 }
 
@@ -90,15 +103,17 @@ mod tests {
         source.save(&path).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         let checksum = format!("{:x}", Sha256::digest(&bytes));
-        let preview = load(&path, bytes.len() as u64, &checksum).unwrap();
-        assert_eq!((preview.width(), preview.height()), (256, 192));
-        assert!(load(&path, bytes.len() as u64 + 1, &checksum).is_none());
-        assert!(load(&path, MAX_SOURCE_BYTES + 1, &checksum).is_none());
+        let expanded = load_for_viewer(&path, bytes.len() as u64, &checksum).unwrap();
+        assert_eq!(expanded.dimensions(), (640, 480));
+        let inline = load_for_chat(&path, bytes.len() as u64, &checksum).unwrap();
+        assert_eq!(inline.dimensions(), (480, 360));
+        assert!(load_for_viewer(&path, bytes.len() as u64 + 1, &checksum).is_none());
+        assert!(load_for_viewer(&path, MAX_SOURCE_BYTES + 1, &checksum).is_none());
         let mut corrupt = bytes.clone();
         let last = corrupt.len() - 1;
         corrupt[last] ^= 1;
         std::fs::write(&path, corrupt).unwrap();
-        assert!(load(&path, bytes.len() as u64, &checksum).is_none());
+        assert!(load_for_viewer(&path, bytes.len() as u64, &checksum).is_none());
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
         let jpeg = directory.join("portrait.jpg");
         image::RgbImage::from_pixel(300, 600, image::Rgb([50, 80, 120]))
@@ -106,8 +121,8 @@ mod tests {
             .unwrap();
         let bytes = std::fs::read(&jpeg).unwrap();
         let checksum = format!("{:x}", Sha256::digest(&bytes));
-        let preview = load(&jpeg, bytes.len() as u64, &checksum).unwrap();
-        assert_eq!((preview.width(), preview.height()), (128, 256));
+        let preview = load_for_viewer(&jpeg, bytes.len() as u64, &checksum).unwrap();
+        assert_eq!(preview.dimensions(), (300, 600));
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
     }
 }

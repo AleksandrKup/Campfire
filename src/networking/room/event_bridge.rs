@@ -127,7 +127,6 @@ mod tests {
             revision: None,
             attachment: None,
             attachments: vec![],
-            image_previews: Default::default(),
             media: None,
             reply_to: None,
         };

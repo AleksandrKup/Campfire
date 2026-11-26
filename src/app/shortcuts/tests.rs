@@ -35,7 +35,7 @@ impl Fixture {
             .as_ref()
             .map_err(|error| anyhow::anyhow!(error.clone()))
     }
-    fn advance(&mut self, context: &egui::Context) -> Result<bool> {
+    fn advance(&mut self, context: &egui::Context) -> Result<()> {
         match self.stage {
             Stage::WaitingHidden
                 if !self.registration()?.is_visible()
@@ -76,28 +76,29 @@ impl Fixture {
                 println!(
                     "Synthetic native hotkeys changed mute/deafen while hidden without another UI render"
                 );
+                self.app
+                    .desktop
+                    .as_ref()
+                    .context("Missing tray integration")?
+                    .request_fixture_exit();
                 self.stage = Stage::Done;
-                return Ok(true);
             }
             _ => {}
         }
         ensure!(
             self.started.elapsed() < Duration::from_secs(10),
-            "Hidden hotkey check timed out"
+            "Hidden hotkey and tray exit check timed out"
         );
-        Ok(false)
+        Ok(())
     }
 }
 impl eframe::App for Fixture {
     fn logic(&mut self, context: &egui::Context, frame: &mut eframe::Frame) {
         eframe::App::logic(&mut self.app, context, frame);
-        match self.advance(context) {
-            Ok(false) => {}
-            result => {
-                *self.report.lock().unwrap() = Some(result.map(|_| ()));
-                self.app.exiting = true;
-                context.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+        if let Err(error) = self.advance(context) {
+            *self.report.lock().unwrap() = Some(Err(error));
+            self.app.exiting = true;
+            context.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
     fn ui(&mut self, interface: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -114,6 +115,17 @@ impl eframe::App for Fixture {
         }
     }
     fn on_exit(&mut self, graphics: Option<&eframe::glow::Context>) {
+        self.report.lock().unwrap().get_or_insert_with(|| {
+            ensure!(
+                matches!(self.stage, Stage::Done)
+                    && self.app.exiting
+                    && self.ui_calls == self.hidden_ui_calls
+                    && !self.registration()?.is_visible(),
+                "Tray exit did not complete while the application was hidden"
+            );
+            println!("Native tray exit completed while hidden without user input");
+            Ok(())
+        });
         eframe::App::on_exit(&mut self.app, graphics);
     }
 }
@@ -125,7 +137,7 @@ fn hidden_window_global_audio_shortcuts_ui_fixture() -> Result<()> {
     let paths = DataPaths::initialize()?;
     let mut settings = load_settings(&paths.settings)?;
     settings.value.network_mode = crate::networking::mode::NetworkMode::LocalNetwork;
-    settings.value.close_to_tray = false;
+    settings.value.close_to_tray = true;
     let preferences = WindowPreferences::load(&paths.settings)?;
     let result = Arc::new(Mutex::new(None));
     let report = result.clone();

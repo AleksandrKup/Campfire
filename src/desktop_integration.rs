@@ -103,9 +103,17 @@ struct CallbackState {
     icon_data: NOTIFYICONDATAW,
 }
 impl CallbackState {
-    fn send(&self, action: DesktopAction) {
-        let _ = self.sender.send(action);
-        self.context.request_repaint();
+    fn send(&self, window: HWND, action: DesktopAction) {
+        if self.sender.send(action).is_err() {
+            return;
+        }
+        // Wake the native loop after the popup has returned. A viewport close
+        // command alone needs another egui pass, which can wait while hidden.
+        if matches!(action, DesktopAction::Exit) {
+            let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+        self.context
+            .request_repaint_of(eframe::egui::ViewportId::ROOT);
     }
 }
 /// The callback and its state live on the GUI thread. Drop removes the subclass
@@ -193,6 +201,11 @@ impl DesktopIntegration {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn request_fixture_exit(&self) {
+        self.state.send(self.window, DesktopAction::Exit);
+    }
+
     pub(crate) fn is_focused(&self) -> bool {
         unsafe { GetForegroundWindow() == self.window }
     }
@@ -252,7 +265,7 @@ unsafe extern "system" fn window_callback(
         return result;
     }
     if message == state.activation {
-        state.send(DesktopAction::Show);
+        state.send(window, DesktopAction::Show);
         return LRESULT(0);
     }
     if message == state.taskbar_created {
@@ -262,7 +275,7 @@ unsafe extern "system" fn window_callback(
     }
     if message == TRAY_MESSAGE {
         match parameter.0 as u32 {
-            WM_LBUTTONUP | NIN_BALLOONUSERCLICK => state.send(DesktopAction::Show),
+            WM_LBUTTONUP | NIN_BALLOONUSERCLICK => state.send(window, DesktopAction::Show),
             WM_RBUTTONUP | WM_CONTEXTMENU => unsafe {
                 show_menu(window, state);
             },
@@ -274,7 +287,7 @@ unsafe extern "system" fn window_callback(
 }
 unsafe fn show_menu(window: HWND, state: &CallbackState) {
     if let Some(action) = unsafe { tray_menu::show(window, &state.context) } {
-        state.send(action);
+        state.send(window, action);
     }
 }
 

@@ -165,7 +165,7 @@ fn responsive_interface_layout_ui_fixture() -> Result<()> {
             name: app.room.members[index % 10].name.clone(),
             text: format!("Сообщение {index}: проверяем перенос длинного текста, отступы и расположение кнопок. {}", "ОченьДлинноеСловоБезПробелов".repeat(5)),
             timestamp: 1_795_220_000 + index as u64 * 60,
-            revision: None, attachment: None, attachments: vec![], image_previews: Default::default(), media: None, reply_to: None,
+            revision: None, attachment: None, attachments: vec![], media: None, reply_to: None,
         }).collect();
         app.chat.messages[0].author.clone_from(&app.room.own_id);
         for message in &app.chat.messages {

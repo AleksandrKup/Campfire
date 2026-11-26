@@ -27,7 +27,6 @@ struct UnreadFixture {
 fn fixture_message(index: usize, author: &str) -> ChatMessage {
     ChatMessage {
         attachments: Vec::new(),
-        image_previews: Default::default(),
         channel: crate::chat::channels::TextChannel::General,
         revision: None,
         id: format!("message-{index:04}"),
