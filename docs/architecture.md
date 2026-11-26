@@ -19,6 +19,7 @@ campfire
 ├── infrastructure → application, domain
 ├── audio ──────────→ application, domain
 ├── networking ─────→ application, domain, infrastructure, audio
+├── media ──────────→ application, networking
 ├── updater ────────→ infrastructure
 ├── application ───→ domain
 └── domain
@@ -51,13 +52,14 @@ Infrastructure реализует JSONL-журналы комнат, JSON-хра
 передачу файлов и видео, общий UDP-сокет и выбор сетевого маршрута.
 Presentation содержит окна Iced и состояние сетки звонка.
 `apps/desktop/src/bootstrap.rs` связывает порты с адаптерами и запускает GUI.
-Захват экрана, аппаратные видеокодеки, нативный видеовывод и системные окна
-находятся в адаптерах desktop.
+`campfire-media` владеет захватом экрана, видеокодеками и обменом с
+дочерним процессом. Desktop обрабатывает вход медиаворкера и владеет
+нативным видеовыводом и системными окнами.
 
 Сетевые акторы отправляют через `room::notice::Notice` результат доставки,
 контекст соединения и классифицированную причину ошибки. Событие очистки
 убирает баннер. Тексты баннеров и пояснения к сетевым ошибкам выбираются
-из каталога языка профиля в `bootstrap/room_notice.rs`. Проверка приглашений
+из каталога языка профиля в `crates/presentation/src/localization/room_notice.rs`. Проверка приглашений
 и полномочий возвращает `room::admission::AdmissionFailure`. При сбое
 привязки UDP `network_settings::binding::ProfileBindingFailure` указывает
 службу, причину и, при необходимости, имя выбранного в профиле адаптера.

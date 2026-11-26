@@ -165,3 +165,9 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 }
+
+impl campfire_application::screen_share::CaptureStatus for Capture {
+    fn take_capture_error(&self) -> Option<String> {
+        self.errors.try_recv().ok()
+    }
+}

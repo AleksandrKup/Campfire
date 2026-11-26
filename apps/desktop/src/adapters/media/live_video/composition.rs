@@ -1,11 +1,11 @@
 //! Present decoder textures inside the Iced call window without a CPU readback.
 use super::LiveFrames;
 use crate::media::{
-    codec_process::NativePicture,
     d3d11_video::{VideoProcessor, VideoTarget},
     video::DecodedVideoFrame,
 };
 use anyhow::{Result, ensure};
+use campfire_media::NativePicture;
 use campfire_presentation::live_video::{NativeLayer, NativeScene, TileBounds};
 use std::{
     rc::Rc,
@@ -100,7 +100,7 @@ impl Layer {
         bounds: TileBounds,
         zoom: f32,
     ) -> Result<()> {
-        let Some(source) = frame.surface.native() else {
+        let Some(source) = frame.surface().native() else {
             return Ok(());
         };
         if self
@@ -234,7 +234,7 @@ impl Player {
         }
         if self.submitted != Some(frame.frame_id()) {
             let color = frame
-                .surface
+                .surface()
                 .color()
                 .unwrap_or_else(|| moq_video::Color::infer(frame.size()));
             let view = self.converter.submit(source, color, &self.target)?;
@@ -263,11 +263,8 @@ impl Drop for Player {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::{
-        codec_process::{Control, PresentationDevices, RemoteDecoder},
-        video::VideoEncoder,
-    };
     use anyhow::Context;
+    use campfire_media::test_support::{Control, PresentationDevices, RemoteDecoder, VideoEncoder};
     use moq_video::{Frame, I420, Size, Surface};
     use windows::{
         Win32::UI::WindowsAndMessaging::{
@@ -288,6 +285,7 @@ mod tests {
     #[ignore = "Requires Windows, DWM and a hardware H.264 device. Synthetic frame, no capture."]
     fn native_call_tile_presents_a_4k_decoder_texture() -> Result<()> {
         crate::validate_ui_fixture_directory()?;
+        crate::media::install_fixture_host();
         // Built-in STATIC class, hidden and scoped to the fixture.
         let window = FixtureWindow(unsafe {
             CreateWindowExW(
@@ -329,7 +327,7 @@ mod tests {
             }
         }
         let frame = frame.context("Decoder did not return a frame")?;
-        ensure!(frame.size() == size && frame.surface.native().is_some());
+        ensure!(frame.size() == size && frame.surface().native().is_some());
         let frames = LiveFrames::default();
         frames.publish("fixture", frame.clone());
         let scene = Scene::open(frames.clone(), window.0.0 as isize)?;

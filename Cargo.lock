@@ -609,6 +609,7 @@ dependencies = [
  "campfire-audio",
  "campfire-domain",
  "campfire-infrastructure",
+ "campfire-media",
  "campfire-networking",
  "campfire-presentation",
  "campfire-session",
@@ -618,7 +619,6 @@ dependencies = [
  "image",
  "iroh",
  "ksni",
- "moq-mux",
  "moq-net",
  "moq-video",
  "mslnk",
@@ -696,6 +696,31 @@ dependencies = [
  "windows-registry",
  "zbus",
  "zeroize",
+]
+
+[[package]]
+name = "campfire-media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bytes",
+ "campfire-application",
+ "campfire-audio",
+ "campfire-infrastructure",
+ "campfire-networking",
+ "image",
+ "iroh",
+ "moq-mux",
+ "moq-net",
+ "moq-video",
+ "rand 0.9.5",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "windows",
 ]
 
 [[package]]

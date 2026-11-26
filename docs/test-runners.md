@@ -37,7 +37,9 @@ GUI-раннер открывает главное окно Iced с изолир
 в том же EXE под префиксом `networking_fixtures::`. Тесты совместимости чата
 и истории вызываются из этого же EXE по прежним префиксам `chat::` и
 `history::`. Сценарии выполняются в `campfire-session` и
-`campfire-infrastructure`, а каталоги им передаёт desktop-фикстура слота.
+`campfire-infrastructure`, а каталоги им передаёт desktop-фикстура слота. Сценарии захвата и кодеков
+вызывают `campfire-media` под прежними именами `media::…`. Дочерний процесс
+открывает тот же тестовый EXE через `media::codec_process::worker_entry`.
 
 Сценарии сохраняют отдельные данные в
 `<slot>/DataCampfire/Profiles/<FixtureName>/DataCampfire`. Переносить или удалять

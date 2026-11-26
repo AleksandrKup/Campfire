@@ -23,17 +23,21 @@ pub fn install(paths: ProfilePaths, validate: ValidateFixture) {
     let _ = HOST.set(FixtureHost { paths, validate });
 }
 
+pub fn fixture_host_installed() -> bool {
+    HOST.get().is_some()
+}
+
 fn host() -> io::Result<FixtureHost> {
     HOST.get()
         .copied()
         .ok_or_else(|| io::Error::other("The fixed desktop fixture host is required"))
 }
 
-pub(crate) fn initialize() -> io::Result<DataPaths> {
+pub fn initialize() -> io::Result<DataPaths> {
     (host()?.paths)()
 }
 
-pub(crate) fn test_fixture_root() -> PathBuf {
+pub fn test_fixture_root() -> PathBuf {
     let root = initialize()
         .expect("locate fixed test profile")
         .settings
@@ -42,7 +46,7 @@ pub(crate) fn test_fixture_root() -> PathBuf {
     root
 }
 
-pub(crate) fn validate_ui_fixture_directory() -> anyhow::Result<()> {
+pub fn validate_ui_fixture_directory() -> anyhow::Result<()> {
     (host()?.validate)()
 }
 

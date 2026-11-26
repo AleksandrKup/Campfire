@@ -1,0 +1,336 @@
+use crate::media::codec_workers::{CodecTask, CodecWorkers};
+use crate::media::video::{
+    EncodedVideoPacket, StreamStatistics, VideoEncoder, validate_dimensions,
+};
+use anyhow::{Context, Result};
+use bytes::Bytes;
+use campfire_networking::video_wire::VideoSendPressure;
+use moq_video::Size;
+use std::sync::{Arc, atomic::Ordering, mpsc};
+use std::time::Instant;
+use tokio::sync::{oneshot, watch};
+
+pub(crate) mod bitrate;
+#[allow(
+    dead_code,
+    reason = "Iced has not connected the capture catalog or preview dialog"
+)]
+pub mod catalog;
+mod process;
+pub(crate) use process::CaptureServer;
+pub(crate) mod preview;
+pub(crate) mod quality;
+#[cfg(all(feature = "test-support", windows))]
+pub(crate) mod source_end_fixture;
+use bitrate::AdaptiveBitrate;
+pub use campfire_application::screen_share::ShareQuality;
+pub use preview::PreviewCapture;
+pub(super) use preview::current_frame_preview;
+
+pub use campfire_application::capture_catalog::ScreenSource as Source;
+
+fn native_source(source: Source) -> moq_video::capture::Source {
+    match source {
+        Source::Display(id) => moq_video::capture::Source::Display(id),
+        Source::Window(id) => moq_video::capture::Source::Window(id),
+    }
+}
+
+fn supports_preview(_source: &Source) -> bool {
+    #[cfg(target_os = "linux")]
+    if matches!(_source, Source::Display(None)) && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return false;
+    }
+    true
+}
+
+fn sources() -> Result<Vec<(String, Source)>> {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return Ok(vec![(
+            "Выбрать экран в системе…".into(),
+            Source::Display(None),
+        )]);
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let mut result = vec![];
+        for (index, display) in moq_video::capture::displays()
+            .await?
+            .into_iter()
+            .enumerate()
+        {
+            result.push((
+                format!("Экран {} · {}×{}", index + 1, display.width, display.height),
+                Source::Display(Some(display.id)),
+            ));
+        }
+        for window in moq_video::capture::windows().await? {
+            if !window.title.is_empty() {
+                result.push((format!("Окно: {}", window.title), Source::Window(window.id)));
+            }
+        }
+        Ok(result)
+    })
+}
+pub struct Sharing {
+    process: Option<crate::media::codec_process::Control>,
+    stop: watch::Sender<bool>,
+    task: Option<CodecTask<VideoEncoder>>,
+    pub errors: mpsc::Receiver<String>,
+    pub(in crate::media) stats: Arc<StreamStatistics>,
+}
+
+pub struct PendingSharing {
+    sharing: Sharing,
+    ready: oneshot::Receiver<()>,
+    activate: oneshot::Sender<()>,
+}
+
+impl PendingSharing {
+    pub fn ready(&mut self) -> Result<bool> {
+        if let Ok(error) = self.sharing.errors.try_recv() {
+            anyhow::bail!("{error}");
+        }
+        match self.ready.try_recv() {
+            Ok(()) => Ok(true),
+            Err(oneshot::error::TryRecvError::Empty) => Ok(false),
+            Err(oneshot::error::TryRecvError::Closed) => {
+                anyhow::bail!("Не удалось подготовить источник трансляции")
+            }
+        }
+    }
+
+    pub fn activate(self) -> Sharing {
+        let _ = self.activate.send(());
+        self.sharing
+    }
+}
+
+struct AwaitingActivation {
+    ready: oneshot::Sender<()>,
+    activate: oneshot::Receiver<()>,
+}
+
+impl AwaitingActivation {
+    async fn wait(self, stopped: &mut watch::Receiver<bool>) -> bool {
+        if self.ready.send(()).is_err() {
+            return false;
+        }
+        tokio::select! {
+            biased;
+            _ = stopped.changed() => false,
+            result = self.activate => result.is_ok(),
+        }
+    }
+}
+
+impl Sharing {
+    #[allow(dead_code, reason = "Iced has not connected live capture statistics")]
+    pub fn statistics(&self) -> &dyn campfire_application::media_statistics::VideoStatistics {
+        self.stats.as_ref()
+    }
+
+    fn prepare_local(
+        source: Source,
+        sender: tokio::sync::mpsc::Sender<Bytes>,
+        quality: ShareQuality,
+        send_pressure: Arc<VideoSendPressure>,
+        workers: &Arc<CodecWorkers<VideoEncoder>>,
+    ) -> PendingSharing {
+        let (stop, mut stopped) = watch::channel(false);
+        let (report_ready, ready) = oneshot::channel();
+        let (activate, wait_for_activation) = oneshot::channel();
+        let (error_sender, errors) = mpsc::channel();
+        let stats = Arc::new(StreamStatistics::default());
+        let counters = stats.clone();
+        let task = workers.start(move |idle| {
+            let mut encoder: Option<VideoEncoder> = None;
+            let result = (|| -> Result<()> {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                runtime.block_on(async {
+                    let mut waiting = Some(AwaitingActivation {
+                        ready: report_ready,
+                        activate: wait_for_activation,
+                    });
+                    let mut config = moq_video::capture::Config::default();
+                    config.source = native_source(source);
+                    config.framerate = Some(moq_video::Rate::new(quality.frames_per_second, 1)?);
+                    let mut adaptive = AdaptiveBitrate::new(
+                        quality.minimum_bitrate_mbps,
+                        quality.bitrate_limit_mbps,
+                        Instant::now(),
+                        send_pressure.feedback(),
+                    );
+                    let mut keyframe_request = send_pressure.feedback().keyframe_request;
+                    loop {
+                        let mut capture = tokio::select! {
+                            _=stopped.changed() => return Ok(()),
+                            capture=moq_video::capture::open(&config) => capture?,
+                        };
+                        let source_size = Size::new(capture.width(), capture.height());
+                        validate_dimensions(source_size.width, source_size.height)?;
+                        let encoded_size = quality::encoded_size(quality.resolution, source_size);
+                        counters
+                            .width
+                            .store(encoded_size.width.into(), Ordering::Relaxed);
+                        counters
+                            .height
+                            .store(encoded_size.height.into(), Ordering::Relaxed);
+                        loop {
+                            let frame = tokio::select! {
+                                _=stopped.changed() => return Ok(()),
+                                frame=capture.read() => frame?,
+                            };
+                            let packets = if let Some(frame) = frame {
+                                anyhow::ensure!(
+                                    frame.size() == source_size,
+                                    "Размер источника изменился"
+                                );
+                                let frame = quality::resize_frame(frame, encoded_size)?;
+                                if encoder
+                                    .as_ref()
+                                    .is_some_and(|active| !active.matches_input(&frame))
+                                {
+                                    encoder.take();
+                                }
+                                let active_encoder = match encoder.as_mut() {
+                                    Some(active) => active,
+                                    None => {
+                                        let bitrate = adaptive
+                                            .prepare_encoder(&counters, send_pressure.feedback());
+                                        let prepared = VideoEncoder::for_sharing(
+                                            &frame,
+                                            quality.frames_per_second,
+                                            bitrate,
+                                            quality.encoder,
+                                            idle,
+                                        )?;
+                                        counters.set_encoder(prepared.backend_name());
+                                        encoder.insert(prepared)
+                                    }
+                                };
+                                if waiting.is_none() {
+                                    let feedback = send_pressure.feedback();
+                                    adaptive.adjust_encoder(
+                                        active_encoder,
+                                        &counters,
+                                        feedback,
+                                        |target| {
+                                            VideoEncoder::for_sharing(
+                                                &frame,
+                                                quality.frames_per_second,
+                                                target,
+                                                quality.encoder,
+                                                idle,
+                                            )
+                                        },
+                                    )?;
+                                    if feedback.keyframe_request != keyframe_request {
+                                        keyframe_request = feedback.keyframe_request;
+                                        active_encoder.request_keyframe();
+                                    }
+                                }
+                                active_encoder.encode(&frame)?
+                            } else {
+                                let Some(mut completed) = encoder.take() else {
+                                    break;
+                                };
+                                let packets = completed.drain_packets()?;
+                                if completed.is_reusable() {
+                                    idle.store(completed);
+                                }
+                                packets
+                            };
+                            for packet in packets {
+                                if waiting.is_some()
+                                    && !EncodedVideoPacket::parse(packet.clone())?.keyframe
+                                {
+                                    continue;
+                                }
+                                if let Some(activation) = waiting.take() {
+                                    if !activation.wait(&mut stopped).await {
+                                        return Ok(());
+                                    }
+                                    adaptive
+                                        .reset_samples(Instant::now(), send_pressure.feedback());
+                                }
+                                let length = packet.len();
+                                tokio::select! {
+                                    biased;
+                                    _=stopped.changed() => return Ok(()),
+                                    result=sender.send(packet) => {
+                                        result.context("Трансляция отключена")?;
+                                    }
+                                }
+                                counters.record_packet(length);
+                                counters.record_frame(encoded_size.width, encoded_size.height);
+                            }
+                            if encoder.is_none() {
+                                break;
+                            }
+                        }
+                        // A resized source is reopened at its new native geometry.
+                    }
+                })
+            })();
+            if let Err(error) = result {
+                idle.clear();
+                eprintln!("capture: {error:#}");
+                let _ = error_sender.send(format!("{error:#}"));
+            } else if let Some(encoder) = encoder {
+                encoder.park(idle);
+            }
+        });
+        PendingSharing {
+            sharing: Self {
+                process: None,
+                stop,
+                task: Some(task),
+                errors,
+                stats,
+            },
+            ready,
+            activate,
+        }
+    }
+}
+impl Drop for Sharing {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+        if let Some(process) = &self.process {
+            process.stop();
+        }
+        self.task.take();
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) mod tests {
+    use super::*;
+
+    pub async fn a_ready_source_waits_for_activation_and_can_still_be_cancelled() {
+        for activate_source in [true, false] {
+            let (stop, mut stopped) = watch::channel(false);
+            let (report_ready, ready) = oneshot::channel();
+            let (activate, wait_for_activation) = oneshot::channel();
+            let candidate = AwaitingActivation {
+                ready: report_ready,
+                activate: wait_for_activation,
+            };
+            let worker = tokio::spawn(async move { candidate.wait(&mut stopped).await });
+            ready.await.unwrap();
+            assert!(!worker.is_finished());
+            if activate_source {
+                activate.send(()).unwrap();
+            } else {
+                stop.send(true).unwrap();
+            }
+            assert_eq!(worker.await.unwrap(), activate_source);
+        }
+    }
+}

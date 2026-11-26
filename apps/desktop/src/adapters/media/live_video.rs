@@ -58,7 +58,7 @@ impl LiveFrames {
         });
         let mut latest = slot.lock().unwrap_or_else(|error| error.into_inner());
         #[cfg(windows)]
-        if frame.surface.native().is_some() {
+        if frame.surface().native().is_some() {
             latest.last_native = frame.frame_id();
             latest.visible = Some(Frame::Native(frame));
             return;
@@ -111,11 +111,11 @@ fn start_converter() -> std::io::Result<ConversionQueue> {
                     continue;
                 };
                 #[cfg(windows)]
-                let Picture::Local(surface) = &frame.surface else {
+                let Picture::Local(surface) = frame.surface() else {
                     continue;
                 };
                 #[cfg(not(windows))]
-                let Picture::Local(surface) = &frame.surface;
+                let Picture::Local(surface) = frame.surface();
                 let Ok(image) = surface.to_rgba(&Default::default()) else {
                     continue;
                 };
@@ -179,7 +179,7 @@ mod tests {
         let frames = LiveFrames::default();
         let size = moq_video::Size::new(32, 16);
         let surface = moq_video::Surface::rgba(&[235, 25, 20, 255].repeat(32 * 16), size).unwrap();
-        let decoded = DecodedVideoFrame::picture(Picture::Local(surface), Default::default(), 1, 0);
+        let decoded = campfire_media::test_support::decoded_frame(surface);
         frames.publish("first", decoded);
         let deadline = Instant::now() + Duration::from_secs(2);
         let image = loop {

@@ -14,6 +14,7 @@ campfire-audio.workspace = true
 campfire-domain.workspace = true
 campfire-infrastructure.workspace = true
 campfire-networking.workspace = true
+campfire-media.workspace = true
 campfire-presentation.workspace = true
 campfire-session.workspace = true
 campfire-updater.workspace = true
@@ -27,9 +28,8 @@ serde.workspace = true
 serde_json = "1"
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs", "net"] }
-moq-video = { version = "=0.1.23", default-features = false, features = ["capture", "openh264"] }
+moq-video = { version = "=0.1.23", default-features = false }
 moq-net = "=0.3.23"
-moq-mux = "=0.10.24"
 zeroize.workspace = true
 raw-window-handle.workspace = true
 
@@ -45,7 +45,6 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 global-hotkey = "0.10"
 ksni = "=0.3.7"
 rustix = { version = "1.1", features = ["event", "fs", "process", "time"] }
-moq-video = { version = "=0.1.23", default-features = false, features = ["pipewire", "vaapi"] }
 x11rb = "0.14"
 zbus.workspace = true
 
@@ -56,6 +55,7 @@ sha2.workspace = true
 toml = "1.2"
 
 [dev-dependencies]
+campfire-media = { workspace = true, features = ["test-support"] }
 campfire-updater = { workspace = true, features = ["test-support"] }
 campfire-session = { workspace = true, features = ["test-support"] }
 campfire-networking = { workspace = true, features = ["test-support"] }

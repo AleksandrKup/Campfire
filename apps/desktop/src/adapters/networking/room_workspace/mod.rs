@@ -6,7 +6,6 @@ use crate::{
         device_catalog::DesktopDeviceCatalog,
         live_video::LiveFrames,
         screen::{PendingSharing, Sharing, catalog::DesktopCaptureCatalog},
-        share_session::EncoderPool,
         video::{Player, PlayerWorkers},
     },
 };
@@ -18,6 +17,7 @@ use campfire_application::{
     profile::preferences::TalkShortcut,
     screen_share::{ScreenAudioSelection, ShareQuality, VideoPacketSink},
 };
+use campfire_media::EncoderPool;
 use campfire_networking::session::RoomConnection;
 use campfire_session::{platform, room_workspace::Platform};
 use std::{
@@ -174,12 +174,12 @@ impl platform::RoomMedia for RoomMedia {
         connection: &RoomConnection,
     ) -> platform::VideoPreparation {
         let (sender, _, pressure) = connection.sharing_output();
-        platform::VideoPreparation(Box::new(self.encoders.prepare(
+        platform::VideoPreparation(Box::new(PreparedVideo(self.encoders.prepare(
             source,
             quality,
             sender.clone(),
             pressure.clone(),
-        )))
+        ))))
     }
 
     fn release_idle_encoders(&self) {
@@ -198,15 +198,33 @@ impl platform::RoomMedia for RoomMedia {
     }
 }
 
-impl platform::PreparedVideo for PendingSharing {
-    fn activate(self: Box<Self>) -> Box<dyn platform::VideoCapture> {
-        Box::new((*self).activate())
+struct PreparedVideo(PendingSharing);
+
+impl campfire_application::screen_share::CapturePreparation for PreparedVideo {
+    type Error = anyhow::Error;
+
+    fn ready(&mut self) -> anyhow::Result<bool> {
+        self.0.ready()
     }
 }
 
-impl platform::VideoCapture for Sharing {
+impl platform::PreparedVideo for PreparedVideo {
+    fn activate(self: Box<Self>) -> Box<dyn platform::VideoCapture> {
+        Box::new(VideoCapture(self.0.activate()))
+    }
+}
+
+struct VideoCapture(Sharing);
+
+impl campfire_application::screen_share::CaptureStatus for VideoCapture {
+    fn take_capture_error(&self) -> Option<String> {
+        self.0.take_capture_error()
+    }
+}
+
+impl platform::VideoCapture for VideoCapture {
     fn summary(&self) -> campfire_application::media_statistics::VideoSummary {
-        self.statistics().summary()
+        self.0.statistics().summary()
     }
 }
 

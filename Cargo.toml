@@ -6,6 +6,7 @@ members = [
     "crates/audio",
     "crates/infrastructure",
     "crates/networking",
+    "crates/media",
     "crates/presentation",
     "crates/session",
     "crates/updater",
@@ -22,6 +23,7 @@ campfire-updater = { path = "crates/updater" }
 campfire-domain = { path = "crates/domain" }
 campfire-infrastructure = { path = "crates/infrastructure" }
 campfire-networking = { path = "crates/networking" }
+campfire-media = { path = "crates/media" }
 campfire-application = { path = "crates/application" }
 campfire-audio = { path = "crates/audio" }
 campfire-presentation = { path = "crates/presentation" }
