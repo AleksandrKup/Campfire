@@ -1,10 +1,11 @@
 use super::room::PortMappingStatus;
 use anyhow::{Context, Result, ensure};
 use igd_next::{
-    AddPortError, GatewayIpVersion, PortMappingEntry, PortMappingProtocol, SearchOptions,
+    AddPortError, GatewayIpVersion, GetExternalIpError, PortMappingEntry, PortMappingProtocol,
+    RequestError, SearchOptions,
     aio::{
         Gateway, Provider,
-        tokio::{Tokio, search_gateway},
+        tokio::{Tokio, search_gateways},
     },
 };
 use iroh::Endpoint;
@@ -117,20 +118,46 @@ fn router_route() -> Result<(Ipv4Addr, Ipv4Addr)> {
     Ok((source, gateway_ipv4(&interface)?))
 }
 
-async fn discover_router(source: Ipv4Addr, expected_router: Ipv4Addr) -> Result<Gateway<Tokio>> {
+async fn discover_router(
+    source: Ipv4Addr,
+    expected_router: Ipv4Addr,
+) -> Result<(Gateway<Tokio>, Ipv4Addr)> {
     let mut options = SearchOptions::default();
     options.bind_addr = (source, 0).into();
     options.gateway_ip_version = GatewayIpVersion::V4;
     options.expected_responder = Some(expected_router.into());
     options.timeout = Some(DISCOVERY_TIMEOUT);
-    let mut gateway = search_gateway(options).await.map_err(|error| match error {
-        igd_next::SearchError::NoResponseWithinTimeout => {
-            anyhow::anyhow!("Роутер не ответил на поиск UPnP")
+    let gateways = search_gateways(options)
+        .await
+        .map_err(|error| match error {
+            igd_next::SearchError::NoResponseWithinTimeout => {
+                anyhow::anyhow!("Роутер не ответил на поиск UPnP")
+            }
+            _ => anyhow::anyhow!("Не удалось прочитать данные UPnP роутера: {error}"),
+        })?;
+    select_wan_service(gateways).await
+}
+
+async fn select_wan_service<Router: Provider>(
+    gateways: Vec<Gateway<Router>>,
+) -> Result<(Gateway<Router>, Ipv4Addr)> {
+    let mut address_error = None;
+    let mut mapping_error = None;
+    for mut gateway in gateways {
+        if let Err(error) = check_temporary_mapping_support(&mut gateway) {
+            mapping_error.get_or_insert(error);
+            continue;
         }
-        _ => anyhow::anyhow!("Не удалось прочитать данные UPnP роутера: {error}"),
-    })?;
-    check_temporary_mapping_support(&mut gateway)?;
-    Ok(gateway)
+        match external_ip(&gateway).await {
+            Ok(ip) => return Ok((gateway, ip)),
+            Err(error) => {
+                address_error.get_or_insert(error);
+            }
+        }
+    }
+    Err(address_error
+        .or(mapping_error)
+        .unwrap_or_else(|| anyhow::anyhow!("Роутер не объявил подходящий WAN-сервис UPnP")))
 }
 
 fn check_temporary_mapping_support(gateway: &mut Gateway<impl Provider>) -> Result<()> {
@@ -177,8 +204,20 @@ fn public_ipv4(address: IpAddr) -> Result<Ipv4Addr> {
     Ok(address)
 }
 
-async fn external_ip(gateway: &Gateway<Tokio>) -> Result<Ipv4Addr> {
-    public_ipv4(time::timeout(IO_TIMEOUT, gateway.get_external_ip()).await??)
+async fn external_ip(gateway: &Gateway<impl Provider>) -> Result<Ipv4Addr> {
+    let address = time::timeout(IO_TIMEOUT, gateway.get_external_ip())
+        .await
+        .context("Роутер вовремя не ответил на запрос внешнего IP")?
+        .map_err(|error| match error {
+            GetExternalIpError::ActionNotAuthorized => {
+                anyhow::anyhow!("Роутер запретил чтение внешнего IP через UPnP")
+            }
+            GetExternalIpError::RequestError(RequestError::InvalidResponse(_)) => {
+                anyhow::anyhow!("Роутер не вернул корректный внешний IP через UPnP")
+            }
+            error => anyhow::anyhow!("Не удалось получить внешний IP по UPnP: {error}"),
+        })?;
+    public_ipv4(address)
 }
 
 fn owns_udp_mapping(entry: &PortMappingEntry, local: SocketAddr) -> bool {
@@ -252,9 +291,8 @@ async fn run(
 ) {
     let discovery = async {
         let (source, expected_router) = router_route()?;
-        let gateway = discover_router(source, expected_router).await?;
+        let (gateway, ip) = discover_router(source, expected_router).await?;
         let local = SocketAddrV4::new(source, port);
-        let ip = external_ip(&gateway).await?;
         Ok::<_, anyhow::Error>((gateway, local, ip))
     };
     let discovered = tokio::select! {
@@ -366,9 +404,8 @@ async fn selected_physical_adapter_discovers_upnp_gateway() -> Result<()> {
     let adapter = super::vpn_bypass::connected_test_adapter()?;
     super::vpn_bypass::configure(Some(&adapter));
     let (source, router) = router_route()?;
-    let gateway = discover_router(source, router).await?;
+    let (gateway, _) = discover_router(source, router).await?;
     assert_eq!(gateway.addr.ip(), IpAddr::V4(router));
-    let _ = external_ip(&gateway).await?;
     Ok(())
 }
 
@@ -379,7 +416,7 @@ async fn physical_router_reuses_a_temporary_port_after_release() -> Result<()> {
     let adapter = super::vpn_bypass::connected_test_adapter()?;
     super::vpn_bypass::configure(Some(&adapter));
     let (source, router) = router_route()?;
-    let gateway = discover_router(source, router).await?;
+    let (gateway, _) = discover_router(source, router).await?;
     let socket = std::net::UdpSocket::bind((source, 0))?;
     let local = socket.local_addr()?;
 
@@ -420,6 +457,124 @@ async fn verify_and_release_test_mapping(
         "Router still reports the mapping after removal"
     );
     Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn selects_another_wan_service_after_an_empty_external_address() -> Result<()> {
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::{TcpListener, UdpSocket},
+    };
+
+    let http = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let ssdp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let broadcast_address = ssdp.local_addr()?;
+    let http_address = http.local_addr()?;
+    let responder = tokio::spawn(async move {
+        let (_, client) = ssdp.recv_from(&mut [0; 1024]).await?;
+        let reply = format!("HTTP/1.1 200 OK\r\nLOCATION: http://{http_address}/root.xml\r\n\r\n");
+        ssdp.send_to(reply.as_bytes(), client).await
+    });
+    let server = tokio::spawn(async move {
+        let actions: [(&str, &[&str]); 3] = [
+            ("GetExternalIPAddress", &[]),
+            (
+                "AddPortMapping",
+                &[
+                    "NewExternalPort",
+                    "NewProtocol",
+                    "NewInternalPort",
+                    "NewInternalClient",
+                    "NewLeaseDuration",
+                ],
+            ),
+            ("DeletePortMapping", &["NewExternalPort", "NewProtocol"]),
+        ];
+        let action_list: String = actions
+            .into_iter()
+            .map(|(action, arguments)| {
+                let fields: String = arguments
+                    .iter()
+                    .map(|name| {
+                        format!("<argument><name>{name}</name><direction>in</direction></argument>")
+                    })
+                    .collect();
+                format!(
+                    "<action><name>{action}</name><argumentList>{fields}</argumentList></action>"
+                )
+            })
+            .collect();
+        let schema = format!("<scpd><actionList>{action_list}</actionList></scpd>");
+        let description = ["WANIPConnection", "WANPPPConnection"].map(|service| {
+            format!("<service><serviceType>urn:schemas-upnp-org:service:{service}:1</serviceType><SCPDURL>/schema.xml</SCPDURL><controlURL>/{service}</controlURL></service>")
+        }).concat();
+        let description =
+            format!("<root><device><serviceList>{description}</serviceList></device></root>");
+        for _ in 0..6 {
+            let (socket, _) = http.accept().await?;
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await?;
+            let request_target = line.split_ascii_whitespace().nth(1).unwrap().to_owned();
+            let mut body_length = 0;
+            loop {
+                line.clear();
+                if socket.read_line(&mut line).await? == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    body_length = value.trim().parse().unwrap();
+                }
+            }
+            socket.read_exact(&mut vec![0; body_length]).await?;
+            let body = match request_target.as_str() {
+                "/root.xml" => description.clone(),
+                "/schema.xml" => schema.clone(),
+                "/WANIPConnection" | "/WANPPPConnection" => {
+                    let ip = if request_target == "/WANPPPConnection" {
+                        "93.184.215.14"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "<Envelope><Body><GetExternalIPAddressResponse><NewExternalIPAddress>{ip}</NewExternalIPAddress></GetExternalIPAddressResponse></Body></Envelope>"
+                    )
+                }
+                _ => anyhow::bail!("Unexpected mock request {request_target}"),
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await?;
+            socket.shutdown().await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let verify = async {
+        let mut options = SearchOptions::default();
+        options.bind_addr = (Ipv4Addr::LOCALHOST, 0).into();
+        options.broadcast_address = broadcast_address;
+        options.expected_responder = Some(Ipv4Addr::LOCALHOST.into());
+        options.allowed_gateway_ips.push(Ipv4Addr::LOCALHOST.into());
+        let gateways = search_gateways(options).await?;
+        assert_eq!(gateways.len(), 2);
+        assert_eq!(
+            external_ip(&gateways[0]).await.unwrap_err().to_string(),
+            "Роутер не вернул корректный внешний IP через UPnP"
+        );
+        let (gateway, ip) = select_wan_service(gateways).await?;
+        assert!(gateway.service_type.contains("WANPPPConnection"));
+        assert_eq!(ip, Ipv4Addr::new(93, 184, 215, 14));
+        responder.await??;
+        server.await??;
+        Ok::<_, anyhow::Error>(())
+    };
+    time::timeout(Duration::from_secs(10), verify).await?
 }
 
 #[cfg(test)]

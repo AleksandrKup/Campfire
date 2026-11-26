@@ -85,7 +85,7 @@ where
     R: io::Read,
 {
     let urls = parse_device_urls(resp)?;
-    let wan = urls.wan.ok_or(SearchError::InvalidResponse)?;
+    let wan = urls.wan.into_iter().next().ok_or(SearchError::InvalidResponse)?;
     Ok((wan.service_type, wan.control_schema_url, wan.control_url))
 }
 
@@ -93,8 +93,8 @@ where
 pub struct DeviceUrls {
     /// Base URL from the device description, when present.
     pub url_base: Option<String>,
-    /// The WAN connection service, if the device exposes one.
-    pub wan: Option<WanConnectionUrls>,
+    /// WAN connection services in device-description order.
+    pub wan: Vec<WanConnectionUrls>,
     /// Control URL of the IPv6 firewall service, if the device exposes one.
     #[cfg(feature = "ipv6")]
     pub ipv6_firewall_control_url: Option<String>,
@@ -121,14 +121,12 @@ where
         .and_then(|child| child.get_text())
         .map(|text| text.into_owned());
 
-    let wan = root.children.iter().find_map(|child| {
-        let child = child.as_element()?;
-        if child.name == "device" {
-            parse_device(child)
-        } else {
-            None
+    let mut wan = Vec::new();
+    for device in root.children.iter().filter_map(|child| child.as_element()) {
+        if device.name == "device" {
+            collect_wan_services(device, &mut wan);
         }
-    });
+    }
 
     #[cfg(feature = "ipv6")]
     let ipv6_firewall_control_url = root.children.iter().find_map(|child| {
@@ -141,21 +139,17 @@ where
     });
 
     #[cfg(feature = "ipv6")]
-    if wan.is_none() && ipv6_firewall_control_url.is_none() {
+    if wan.is_empty() && ipv6_firewall_control_url.is_none() {
         return Err(SearchError::InvalidResponse);
     }
     #[cfg(not(feature = "ipv6"))]
-    if wan.is_none() {
+    if wan.is_empty() {
         return Err(SearchError::InvalidResponse);
     }
 
     Ok(DeviceUrls {
         url_base,
-        wan: wan.map(|(service_type, control_schema_url, control_url)| WanConnectionUrls {
-            service_type,
-            control_schema_url,
-            control_url,
-        }),
+        wan,
         #[cfg(feature = "ipv6")]
         ipv6_firewall_control_url,
     })
@@ -206,23 +200,30 @@ fn find_firewall_control_url(device: &Element) -> Option<String> {
     None
 }
 
-fn parse_device(device: &Element) -> Option<(String, String, String)> {
+fn collect_wan_services(device: &Element, services: &mut Vec<WanConnectionUrls>) {
+    const MAX_WAN_SERVICES: usize = 8;
     let mut pending = vec![device];
     while let Some(device) = pending.pop() {
         if let Some(service_list) = device.get_child("serviceList") {
-            if let Some(service) = service_list
+            for (service_type, control_schema_url, control_url) in service_list
                 .children
                 .iter()
                 .filter_map(|child| child.as_element())
                 .filter(|child| child.name == "service")
-                .find_map(parse_service)
+                .filter_map(parse_service)
             {
-                return Some(service);
+                if services.len() >= MAX_WAN_SERVICES {
+                    return;
+                }
+                services.push(WanConnectionUrls {
+                    service_type,
+                    control_schema_url,
+                    control_url,
+                });
             }
         }
         push_child_devices(device, &mut pending);
     }
-    None
 }
 
 fn push_child_devices<'a>(device: &'a Element, pending: &mut Vec<&'a Element>) {
