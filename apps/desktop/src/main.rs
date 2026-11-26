@@ -17,17 +17,13 @@ mod desktop_integration;
 #[cfg(test)]
 #[path = "support/diagnostics.rs"]
 mod diagnostics;
-#[path = "features/friend_requests.rs"]
-mod friend_requests;
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Preserve serialized game preferences and the platform probe for the Iced settings migration"
-    )
-)]
-#[path = "adapters/platform/game_activity/mod.rs"]
-mod game_activity;
+use campfire_networking::contact_requests as friend_requests;
+#[cfg(test)]
+#[path = "fixtures/contact_requests.rs"]
+mod friend_request_fixtures;
+#[cfg(test)]
+#[path = "fixtures/game_activity.rs"]
+mod game_activity_fixtures;
 #[path = "adapters/platform/game_overlay.rs"]
 mod game_overlay;
 #[path = "adapters/platform/global_shortcuts/mod.rs"]
@@ -86,8 +82,9 @@ mod profile_presence;
 )]
 #[path = "adapters/profile/profile_settings.rs"]
 mod profile_settings;
-#[path = "adapters/platform/steam/mod.rs"]
-mod steam;
+#[cfg(test)]
+#[path = "fixtures/steam.rs"]
+mod steam_fixtures;
 #[path = "adapters/filesystem/storage.rs"]
 mod storage;
 #[cfg(test)]

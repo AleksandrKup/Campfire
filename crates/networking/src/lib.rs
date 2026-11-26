@@ -4,6 +4,7 @@ pub(crate) mod binding;
 pub mod chat;
 pub mod connection_status;
 pub mod contact_model;
+pub mod contact_requests;
 pub mod contacts;
 pub mod errors;
 pub(crate) mod event_queue;

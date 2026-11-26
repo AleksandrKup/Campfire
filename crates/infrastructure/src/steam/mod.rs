@@ -1,4 +1,4 @@
-use campfire_infrastructure::profile_avatar::ProfileAvatar;
+use crate::profile_avatar::ProfileAvatar;
 use std::{
     collections::HashMap,
     fs::File,
@@ -9,16 +9,12 @@ use std::{
 #[cfg(windows)]
 pub(crate) mod library;
 
-pub(crate) struct SteamProfile {
-    pub(crate) nickname: String,
-    pub(crate) avatar: Option<ProfileAvatar>,
+pub struct SteamProfile {
+    pub nickname: String,
+    pub avatar: Option<ProfileAvatar>,
 }
 
-pub(crate) fn local_profile(include_avatar: bool) -> Option<SteamProfile> {
-    // Isolated UI fixtures must never import the operator's real Steam profile.
-    if cfg!(any(test, feature = "ui-fixture")) {
-        return None;
-    }
+pub fn local_profile(include_avatar: bool) -> Option<SteamProfile> {
     #[cfg(windows)]
     let root = windows_registry::CURRENT_USER
         .open("Software\\Valve\\Steam")
@@ -183,15 +179,14 @@ fn parse(tokens: &[String], index: &mut usize, depth: usize) -> Option<HashMap<S
     }
     (depth == 0).then_some(result)
 }
-#[cfg(test)]
-mod tests {
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
     use super::*;
     use std::fs;
 
-    #[test]
-    fn imports_only_the_selected_accounts_cached_avatar() -> anyhow::Result<()> {
-        let config = crate::storage::test_fixture_root()
-            .join(format!("steam-avatar-{}", crate::identifiers::random_id()));
+    pub fn imports_only_the_selected_accounts_cached_avatar(root: &Path) -> anyhow::Result<()> {
+        let config = root.join(format!("steam-avatar-{}", crate::random_id()));
         let cache = config.join("avatarcache");
         fs::create_dir_all(&cache)?;
         let logins = config.join("loginusers.vdf");
@@ -221,13 +216,11 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn selects_most_recent_account_and_handles_escaped_names() {
+    pub fn selects_most_recent_account_and_handles_escaped_names() {
         let text = r#""users" { "1" {"PersonaName" "Old" "MostRecent" "0" "Timestamp" "900"} "2" {"PersonaName" "Друг \"42\"" "MostRecent" "1" "Timestamp" "100"}}"#;
         assert_eq!(from_vdf(text), Some(("2".into(), "Друг \"42\"".into())));
     }
-    #[test]
-    fn missing_or_corrupt_steam_is_optional() {
+    pub fn missing_or_corrupt_steam_is_optional() {
         assert!(from_vdf("\"users\" {").is_none());
         assert!(from_vdf("\"users\" { }").is_none());
     }

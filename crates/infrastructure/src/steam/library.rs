@@ -30,7 +30,7 @@ fn manifest_name(library: &Path, app: &str) -> Option<String> {
     let Value::Text(title) = fields.get("name")? else {
         return None;
     };
-    let name = crate::game_activity::normalize_name(title);
+    let name = campfire_application::profile::status::normalize_activity(title);
     (!name.is_empty()).then_some(name)
 }
 

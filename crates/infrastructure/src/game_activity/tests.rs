@@ -9,8 +9,7 @@ fn selected() -> Preferences {
     }
 }
 
-#[test]
-fn default_is_private_and_preferences_round_trip_without_publishing_a_path() {
+pub fn default_is_private_and_preferences_round_trip_without_publishing_a_path() {
     let preferences: Preferences = serde_json::from_str("{}").unwrap();
     assert!(!preferences.enabled);
     assert!(preferences.selection().unwrap().is_none());
@@ -18,7 +17,7 @@ fn default_is_private_and_preferences_round_trip_without_publishing_a_path() {
     let restored: Preferences =
         serde_json::from_str(&serde_json::to_string(&enabled).unwrap()).unwrap();
     assert!(restored == enabled);
-    let profile = crate::profile_presence::ProfilePresence {
+    let profile = campfire_application::profile::status::ProfilePresence {
         activity: Some("Synthetic game".into()),
         ..Default::default()
     };
@@ -27,8 +26,7 @@ fn default_is_private_and_preferences_round_trip_without_publishing_a_path() {
     assert!(payload.contains("Synthetic game"));
 }
 
-#[test]
-fn disabling_hiding_changing_or_stale_probe_results_cannot_publish_the_old_game() {
+pub fn disabling_hiding_changing_or_stale_probe_results_cannot_publish_the_old_game() {
     let preferences = selected();
     let selection = preferences.selection().unwrap().unwrap();
     let mut activity = Activity {
@@ -61,8 +59,7 @@ fn disabling_hiding_changing_or_stale_probe_results_cannot_publish_the_old_game(
     assert!(activity.public_name(&changed, true).is_none());
 }
 
-#[test]
-fn native_detection_matches_only_the_selected_image_in_the_current_session() {
+pub fn native_detection_matches_only_the_selected_image_in_the_current_session() {
     let executable = std::env::current_exe().unwrap();
     assert!(process::is_running(&executable, &AtomicBool::new(false)).unwrap());
     #[cfg(windows)]
@@ -95,8 +92,7 @@ fn native_detection_matches_only_the_selected_image_in_the_current_session() {
     );
 }
 
-#[test]
-fn disabled_or_hidden_activity_does_not_start_a_process_probe() {
+pub fn disabled_or_hidden_activity_does_not_start_a_process_probe() {
     let mut activity = Activity::default();
     assert!(!activity.poll(&Preferences::default(), true));
     assert!(activity.probe.is_none());
@@ -105,8 +101,7 @@ fn disabled_or_hidden_activity_does_not_start_a_process_probe() {
 }
 
 #[cfg(windows)]
-#[test]
-fn steam_needs_no_executable_and_never_republishes_a_cancelled_probe() {
+pub fn steam_needs_no_executable_and_never_republishes_a_cancelled_probe() {
     let manual = selected();
     let mut legacy = serde_json::to_value(&manual).unwrap();
     legacy.as_object_mut().unwrap().remove("steam_auto");
@@ -144,8 +139,7 @@ fn steam_needs_no_executable_and_never_republishes_a_cancelled_probe() {
     assert!(activity.public_name(&steam, true).is_none());
 }
 
-#[test]
-fn asynchronous_probe_publishes_and_disabling_clears_activity() {
+pub fn asynchronous_probe_publishes_and_disabling_clears_activity() {
     let mut preferences = selected();
     let mut activity = Activity::default();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -170,8 +164,7 @@ fn asynchronous_probe_publishes_and_disabling_clears_activity() {
     assert!(activity.probe.is_none());
 }
 
-#[test]
-fn closing_activity_does_not_wait_for_a_blocked_filesystem_probe() {
+pub fn closing_activity_does_not_wait_for_a_blocked_filesystem_probe() {
     let selection = selected().selection().unwrap().unwrap();
     let (entered, waiting) = mpsc::channel();
     let (release, released) = mpsc::channel();

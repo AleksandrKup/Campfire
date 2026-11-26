@@ -74,7 +74,7 @@ pub(crate) struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) avatar: Option<ProfileAvatar>,
     pub(crate) steam_avatar_dismissed: bool,
-    pub(crate) game_activity: crate::game_activity::Preferences,
+    pub(crate) game_activity: campfire_infrastructure::game_activity::Preferences,
     pub(crate) room_nicknames: HashMap<String, String>,
     pub(crate) output_device: String,
     pub(crate) microphone_gain_percent: u16,
@@ -197,7 +197,7 @@ impl Default for Settings {
 impl Settings {
     pub(crate) fn fill_missing_steam_profile(
         &mut self,
-        lookup: impl FnOnce(bool) -> Option<crate::steam::SteamProfile>,
+        lookup: impl FnOnce(bool) -> Option<campfire_infrastructure::steam::SteamProfile>,
     ) -> bool {
         let needs_name = self.name.trim().is_empty();
         let needs_avatar = self.avatar.is_none() && !self.steam_avatar_dismissed;

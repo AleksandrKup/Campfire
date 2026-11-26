@@ -2,6 +2,7 @@
 
 pub mod attachment_preview;
 pub mod attachments;
+pub mod game_activity;
 pub mod history;
 mod identifiers;
 pub mod network_resume;
@@ -11,6 +12,7 @@ pub mod profile_avatar;
 pub mod profile_backup;
 pub mod profile_keys;
 pub mod reports;
+pub mod steam;
 pub mod storage;
 pub mod storage_usage;
 

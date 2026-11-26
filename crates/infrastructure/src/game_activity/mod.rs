@@ -12,7 +12,7 @@ use std::{
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub(crate) struct Preferences {
+pub struct Preferences {
     pub enabled: bool,
     pub steam_auto: bool,
     pub executable: Option<PathBuf>,
@@ -132,7 +132,7 @@ impl Drop for Probe {
 }
 
 #[derive(Default)]
-pub(crate) struct Activity {
+pub struct Activity {
     selection: Option<Selection>,
     detected_name: Option<String>,
     probe: Option<Probe>,
@@ -219,5 +219,11 @@ impl Activity {
     }
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+#[path = "tests.rs"]
+pub mod test_support;
+
+#[cfg(all(windows, feature = "test-support"))]
+#[doc(hidden)]
+pub use steam::reports_only_a_confirmed_game_from_the_same_live_steam_session;

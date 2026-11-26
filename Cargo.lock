@@ -694,6 +694,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "windows",
+ "windows-registry",
  "zbus",
  "zeroize",
 ]

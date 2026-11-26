@@ -1,10 +1,10 @@
-use crate::contacts::Friend;
+use crate::contact_model::Friend;
 use crate::{clock::timestamp, identifiers::random_id};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum RequestState {
+pub enum RequestState {
     Incoming,
     Outgoing,
     Declined,
@@ -13,23 +13,23 @@ pub(crate) enum RequestState {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct FriendRequest {
-    pub(crate) id: String,
-    pub(crate) room_id: String,
-    pub(crate) profile: Friend,
-    pub(crate) state: RequestState,
-    pub(crate) created_at: u64,
+pub struct FriendRequest {
+    pub id: String,
+    pub room_id: String,
+    pub profile: Friend,
+    pub state: RequestState,
+    pub created_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) established_token: Option<String>,
+    pub established_token: Option<String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(crate) struct FriendRequests(pub(crate) Vec<FriendRequest>);
+pub struct FriendRequests(pub Vec<FriendRequest>);
 
-pub(crate) fn established_retry_token(
+pub fn established_retry_token(
     friends: &[Friend],
-    identity: campfire_networking::identity::EndpointId,
+    identity: crate::identity::EndpointId,
     peer: &str,
 ) -> Option<String> {
     friends
@@ -39,20 +39,20 @@ pub(crate) fn established_retry_token(
 }
 
 impl FriendRequests {
-    pub(crate) fn mark_accepted(&mut self, id: &str, token: String) {
+    pub fn mark_accepted(&mut self, id: &str, token: String) {
         if let Some(request) = self.0.iter_mut().find(|request| request.id == id) {
             request.state = RequestState::Accepted;
             request.established_token = Some(token);
         }
     }
 
-    pub(crate) fn cancelled_establishment(
+    pub fn cancelled_establishment(
         &self,
         room_id: &str,
         peer: &str,
         token: &str,
         friends: &[Friend],
-    ) -> Option<campfire_networking::identity::EndpointId> {
+    ) -> Option<crate::identity::EndpointId> {
         self.matching(room_id, peer, token, RequestState::Accepted)
             .filter(|request| {
                 friends.iter().any(|friend| {
@@ -62,11 +62,11 @@ impl FriendRequests {
             })
             .map(|request| request.profile.address.id)
     }
-    pub(crate) fn get(&self, id: &str) -> Option<&FriendRequest> {
+    pub fn get(&self, id: &str) -> Option<&FriendRequest> {
         self.0.iter().find(|request| request.id == id)
     }
 
-    pub(crate) fn record(
+    pub fn record(
         &mut self,
         room_id: &str,
         profile: Friend,
@@ -124,7 +124,7 @@ impl FriendRequests {
         (id, true)
     }
 
-    pub(crate) fn matching(
+    pub fn matching(
         &self,
         room_id: &str,
         peer: &str,
@@ -139,7 +139,7 @@ impl FriendRequests {
         })
     }
 
-    pub(crate) fn remove_matching(
+    pub fn remove_matching(
         &mut self,
         room_id: &str,
         peer: &str,
@@ -156,7 +156,7 @@ impl FriendRequests {
         before != self.0.len()
     }
 
-    pub(crate) fn accepted_token(&self, incoming: &FriendRequest) -> String {
+    pub fn accepted_token(&self, incoming: &FriendRequest) -> String {
         self.0
             .iter()
             .filter(|request| {
@@ -172,7 +172,7 @@ impl FriendRequests {
             .to_owned()
     }
 
-    pub(crate) fn finish_contact(&mut self, identity: campfire_networking::identity::EndpointId) {
+    pub fn finish_contact(&mut self, identity: crate::identity::EndpointId) {
         self.0.retain(|request| {
             request.profile.address.id != identity
                 || !matches!(
@@ -182,7 +182,7 @@ impl FriendRequests {
         });
     }
 
-    pub(crate) fn revoke_contact(&mut self, identity: campfire_networking::identity::EndpointId) {
+    pub fn revoke_contact(&mut self, identity: crate::identity::EndpointId) {
         for request in &mut self.0 {
             if request.profile.address.id == identity {
                 request.state = match request.state {
@@ -196,10 +196,11 @@ impl FriendRequests {
     }
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
     use super::*;
-    fn profile(identity: campfire_networking::identity::EndpointId, token: char) -> Friend {
+    fn profile(identity: crate::identity::EndpointId, token: char) -> Friend {
         Friend {
             name: "Друг".into(),
             address: identity.into(),
@@ -208,9 +209,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn different_room_keys_cannot_replace_a_request_or_supply_its_shared_token() {
-        let identity = campfire_networking::identity::SecretKey::generate().public();
+    pub fn different_room_keys_cannot_replace_a_request_or_supply_its_shared_token() {
+        let identity = crate::identity::SecretKey::generate().public();
         let mut honest = profile(identity, 'z');
         honest.room_peer = "honest-room-key".into();
         honest.name = "Настоящий отправитель".into();
@@ -250,9 +250,8 @@ mod tests {
         assert!(restored.get(&impostor_id).is_some());
     }
 
-    #[test]
-    fn saved_requests_keep_decisions_and_ignore_old_nonces_and_other_rooms() {
-        let identity = campfire_networking::identity::SecretKey::generate().public();
+    pub fn saved_requests_keep_decisions_and_ignore_old_nonces_and_other_rooms() {
+        let identity = crate::identity::SecretKey::generate().public();
         let mut requests = FriendRequests::default();
         let (incoming, _) =
             requests.record("room-a", profile(identity, 'a'), RequestState::Incoming);
@@ -299,9 +298,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn retry_never_discloses_a_contact_token_to_a_different_room_key() {
-        let identity = campfire_networking::identity::SecretKey::generate().public();
+    pub fn retry_never_discloses_a_contact_token_to_a_different_room_key() {
+        let identity = crate::identity::SecretKey::generate().public();
         let friend = profile(identity, 'a');
         let peer = friend.room_peer.clone();
         assert_eq!(
@@ -315,16 +313,15 @@ mod tests {
         assert!(
             established_retry_token(
                 &[friend],
-                campfire_networking::identity::SecretKey::generate().public(),
+                crate::identity::SecretKey::generate().public(),
                 &peer
             )
             .is_none()
         );
     }
 
-    #[test]
-    fn cancellation_can_revoke_only_its_unacknowledged_friendship() {
-        let identity = campfire_networking::identity::SecretKey::generate().public();
+    pub fn cancellation_can_revoke_only_its_unacknowledged_friendship() {
+        let identity = crate::identity::SecretKey::generate().public();
         let peer = identity.to_string();
         let mut requests = FriendRequests::default();
         let (id, _) = requests.record("room", profile(identity, 'a'), RequestState::Incoming);
@@ -376,10 +373,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn simultaneous_requests_choose_the_same_token_and_cancellation_disables_acceptance() {
-        let alice = campfire_networking::identity::SecretKey::generate().public();
-        let bob = campfire_networking::identity::SecretKey::generate().public();
+    pub fn simultaneous_requests_choose_the_same_token_and_cancellation_disables_acceptance() {
+        let alice = crate::identity::SecretKey::generate().public();
+        let bob = crate::identity::SecretKey::generate().public();
         let mut alice_requests = FriendRequests::default();
         let mut bob_requests = FriendRequests::default();
         let (outgoing, _) =
