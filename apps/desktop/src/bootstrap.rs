@@ -1,8 +1,4 @@
-mod iced_copy;
-mod room_notice;
-mod settings_copy;
-
-use iced_copy::{main_window_copy, profile_copy};
+use campfire_presentation::localization::{main_window_copy, profile_copy};
 
 use crate::{
     build_info, desktop_integration, media, portable_update, profile_import, profile_keys,

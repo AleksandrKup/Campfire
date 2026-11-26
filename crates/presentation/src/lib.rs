@@ -4,6 +4,7 @@ mod build_information;
 pub mod calls;
 mod license_notices;
 pub mod live_video;
+pub mod localization;
 mod profile;
 mod system_tray;
 mod window_activation;

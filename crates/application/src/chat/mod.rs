@@ -10,7 +10,7 @@ pub mod room_files;
 pub mod room_reactions;
 
 use campfire_domain::chat::media::ChatMedia;
-pub use campfire_domain::chat::media::MediaKind;
+pub use campfire_domain::chat::media::{MediaKind, is_legacy_fallback};
 
 /// Metadata for a message preview. The image payload remains in the archive.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -3,11 +3,12 @@
 use super::settings_copy;
 use campfire_application::profile::Language;
 
-pub(super) fn profile_copy() -> [campfire_presentation::ProfileCopy; 2] {
+/// Returns the profile editor labels in language selection order.
+pub fn profile_copy() -> [crate::ProfileCopy; 2] {
     use crate::localization::{self, tr};
     [Language::Russian, Language::English].map(|language| {
         localization::select(language.code());
-        campfire_presentation::ProfileCopy {
+        crate::ProfileCopy {
             title: tr!(profile),
             name: tr!(campfire_name),
             name_placeholder: tr!(enter_your_name),
@@ -19,16 +20,15 @@ pub(super) fn profile_copy() -> [campfire_presentation::ProfileCopy; 2] {
     })
 }
 
-pub(super) fn main_window_copy(language: Language) -> campfire_presentation::MainWindowCopy {
+/// Selects the interface language and resolves the labels for the main window.
+pub fn main_window_copy(language: Language) -> crate::MainWindowCopy {
     use crate::localization::{self, tr};
-    use campfire_presentation::{
-        BuildInformationCopy, MainWindowCopy, RoomEntryCopy, SettingsCopy, VoiceCopy,
-    };
+    use crate::{BuildInformationCopy, MainWindowCopy, RoomEntryCopy, SettingsCopy, VoiceCopy};
 
     localization::select(language.code());
     MainWindowCopy {
         startup_change_failed: tr!(iced_startup_change_failed),
-        overlay: campfire_presentation::OverlayCopy {
+        overlay: crate::OverlayCopy {
             title: tr!(campfire_game_overlay),
             overlay: tr!(game_overlay),
             enabled: tr!(show_call_participants_over_the_game),
@@ -119,7 +119,7 @@ pub(super) fn main_window_copy(language: Language) -> campfire_presentation::Mai
             network: settings_copy::network(),
             notifications: settings_copy::notifications(),
             retention: settings_copy::retention(),
-            status: campfire_presentation::StatusCopy {
+            status: crate::StatusCopy {
                 title: tr!(status),
                 modes: [tr!(online), tr!(away), tr!(do_not_disturb), tr!(invisible)],
                 custom: tr!(custom_status),
@@ -129,7 +129,7 @@ pub(super) fn main_window_copy(language: Language) -> campfire_presentation::Mai
             },
             voice: voice_settings_copy(),
             storage: storage_settings_copy(),
-            licenses: campfire_presentation::LicenseNoticesCopy {
+            licenses: crate::LicenseNoticesCopy {
                 title: tr!(library_and_font_licenses),
                 search: tr!(iced_license_search),
                 empty: tr!(no_results_found),
@@ -163,7 +163,7 @@ pub(super) fn main_window_copy(language: Language) -> campfire_presentation::Mai
                 close: tr!(close),
             },
         },
-        room_status: campfire_presentation::RoomStatusCopy {
+        room_status: crate::RoomStatusCopy {
             error: room_workspace_error,
             notice: super::room_notice::text,
         },
@@ -175,10 +175,10 @@ pub(super) fn main_window_copy(language: Language) -> campfire_presentation::Mai
     }
 }
 
-fn screen_share_copy() -> campfire_presentation::ScreenShareCopy {
+fn screen_share_copy() -> crate::ScreenShareCopy {
     use crate::localization::tr;
     use campfire_application::screen_share::Error;
-    campfire_presentation::ScreenShareCopy {
+    crate::ScreenShareCopy {
         title: tr!(share_screen),
         source: tr!(source),
         refresh: tr!(refresh),
@@ -246,12 +246,12 @@ fn screen_share_copy() -> campfire_presentation::ScreenShareCopy {
     }
 }
 
-fn call_copy() -> campfire_presentation::CallCopy {
+fn call_copy() -> crate::CallCopy {
     use crate::localization::tr;
     use campfire_application::calls::{CallPhase, EndReason, Error, MissedReason};
 
-    campfire_presentation::CallCopy {
-        participant_voice: campfire_presentation::ParticipantVoiceCopy {
+    crate::CallCopy {
+        participant_voice: crate::ParticipantVoiceCopy {
             gain: tr!(voice_volume),
             speaking: tr!(iced_peer_speaking),
             muted: tr!(microphone_muted),
@@ -342,10 +342,10 @@ fn call_copy() -> campfire_presentation::CallCopy {
     }
 }
 
-fn interface_settings_copy() -> campfire_presentation::InterfaceCopy {
+fn interface_settings_copy() -> crate::InterfaceCopy {
     use crate::localization::tr;
 
-    campfire_presentation::InterfaceCopy {
+    crate::InterfaceCopy {
         title: tr!(appearance),
         theme: tr!(dark_theme),
         themes: [tr!(classic), tr!(black), tr!(slate)],
@@ -362,10 +362,10 @@ fn interface_settings_copy() -> campfire_presentation::InterfaceCopy {
     }
 }
 
-fn voice_settings_copy() -> campfire_presentation::VoiceSettingsCopy {
+fn voice_settings_copy() -> crate::VoiceSettingsCopy {
     use crate::localization::tr;
 
-    campfire_presentation::VoiceSettingsCopy {
+    crate::VoiceSettingsCopy {
         title: tr!(voice),
         input: tr!(microphone),
         output: tr!(headphones_or_speakers),
@@ -409,11 +409,11 @@ fn voice_settings_copy() -> campfire_presentation::VoiceSettingsCopy {
     }
 }
 
-fn storage_settings_copy() -> campfire_presentation::StorageCopy {
+fn storage_settings_copy() -> crate::StorageCopy {
     use crate::localization::tr;
     use campfire_application::storage::Error;
 
-    campfire_presentation::StorageCopy {
+    crate::StorageCopy {
         intro: tr!(campfire_data_stored_next_to_the_executable),
         refresh: tr!(refresh_storage_usage),
         working: tr!(working_with_the_data_folder),
@@ -456,11 +456,11 @@ fn storage_settings_copy() -> campfire_presentation::StorageCopy {
     }
 }
 
-fn chat_actions_copy() -> campfire_presentation::ChatActionsCopy {
+fn chat_actions_copy() -> crate::ChatActionsCopy {
     use crate::localization::tr;
     use campfire_application::chat::room_actions::ChatActionError;
 
-    campfire_presentation::ChatActionsCopy {
+    crate::ChatActionsCopy {
         reply: tr!(reply),
         edit: tr!(edit_message),
         delete: tr!(delete_message),
@@ -494,10 +494,10 @@ fn chat_actions_copy() -> campfire_presentation::ChatActionsCopy {
     }
 }
 
-fn contacts_copy() -> campfire_presentation::ContactsCopy {
+fn contacts_copy() -> crate::ContactsCopy {
     use crate::localization::tr;
     use campfire_application::contacts::Error;
-    campfire_presentation::ContactsCopy {
+    crate::ContactsCopy {
         friends: tr!(friends),
         close: tr!(close),
         no_friends: tr!(no_friends_yet),
@@ -559,10 +559,10 @@ fn contacts_copy() -> campfire_presentation::ContactsCopy {
     }
 }
 
-fn reactions_copy() -> campfire_presentation::ReactionCopy {
+fn reactions_copy() -> crate::ReactionCopy {
     use crate::localization::tr;
     use campfire_application::chat::room_reactions::ReactionError;
-    campfire_presentation::ReactionCopy {
+    crate::ReactionCopy {
         add: tr!(add_reaction),
         labels: [
             tr!(iced_reaction_like),
@@ -583,10 +583,10 @@ fn reactions_copy() -> campfire_presentation::ReactionCopy {
     }
 }
 
-fn room_files_copy() -> campfire_presentation::RoomFilesCopy {
+fn room_files_copy() -> crate::RoomFilesCopy {
     use crate::localization::tr;
     use campfire_application::chat::room_files::FileError;
-    campfire_presentation::RoomFilesCopy {
+    crate::RoomFilesCopy {
         attach: tr!(attach_a_file),
         title: tr!(send_files),
         room_files: tr!(room_attachments),
@@ -630,10 +630,10 @@ fn room_files_copy() -> campfire_presentation::RoomFilesCopy {
     }
 }
 
-fn history_search_copy() -> campfire_presentation::HistorySearchCopy {
+fn history_search_copy() -> crate::HistorySearchCopy {
     use crate::localization::tr;
     use campfire_application::history::archive::ArchiveReadError;
-    campfire_presentation::HistorySearchCopy {
+    crate::HistorySearchCopy {
         room: tr!(search_room_history),
         all_rooms: tr!(search_all_rooms),
         close: tr!(close),

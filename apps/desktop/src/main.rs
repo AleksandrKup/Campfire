@@ -33,8 +33,7 @@ mod history;
 #[cfg(test)]
 #[path = "support/identifiers.rs"]
 mod identifiers;
-#[path = "support/localization.rs"]
-mod localization;
+use campfire_presentation::localization;
 #[path = "adapters/media/mod.rs"]
 mod media;
 #[cfg(test)]

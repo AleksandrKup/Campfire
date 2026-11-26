@@ -1,20 +1,30 @@
+//! Localized Iced labels and captions used by the system dialogs.
+
+mod iced_copy;
+mod room_notice;
+mod settings_copy;
+
+pub use iced_copy::{main_window_copy, profile_copy};
+
 use std::cell::Cell;
 
-macro_rules! render {
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __render_translation {
     ($text:literal) => { $text };
     ($text:literal, $($arguments:tt)+) => { format!($text, $($arguments)+) };
 }
-pub(crate) use render;
 
 include!(concat!(env!("OUT_DIR"), "/localization.rs"));
-pub(crate) use tr;
+pub use tr;
 
 // Each event loop or background worker selects its own interface language.
 thread_local! {
     static CURRENT: Cell<usize> = const { Cell::new(0) };
 }
 
-pub(crate) fn select(code: &str) {
+/// Sets the language for the current event loop or worker.
+pub fn select(code: &str) {
     let index = LANGUAGE_CODES
         .iter()
         .position(|language| *language == code)
@@ -22,17 +32,19 @@ pub(crate) fn select(code: &str) {
     CURRENT.set(index);
 }
 
-pub(crate) fn current() -> usize {
+#[doc(hidden)]
+pub fn current() -> usize {
     CURRENT.get()
 }
 
-pub(crate) fn chat_media_caption(
+/// Localizes an empty or legacy media caption.
+pub fn chat_media_caption(
     text: &str,
     kind: campfire_application::chat::MediaKind,
     name: &str,
 ) -> Option<String> {
     use campfire_application::chat::MediaKind;
-    if !text.is_empty() && !campfire_networking::chat::media::is_legacy_fallback(text, kind, name) {
+    if !text.is_empty() && !campfire_application::chat::is_legacy_fallback(text, kind, name) {
         return None;
     }
     let label = match kind {

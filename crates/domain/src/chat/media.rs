@@ -35,3 +35,22 @@ impl ChatMedia {
             && self.png.len() <= MAX_ENCODED_BYTES
     }
 }
+
+fn legacy_prefix(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Emoji => "Эмодзи «",
+        MediaKind::Sticker => "Стикер «",
+    }
+}
+
+/// Text sent to legacy peers and retained in existing message archives.
+pub fn legacy_fallback(media: &ChatMedia) -> String {
+    format!("{}{}»", legacy_prefix(media.kind()), media.name())
+}
+
+/// Recognize the compatibility caption without interpreting other message text.
+pub fn is_legacy_fallback(text: &str, kind: MediaKind, name: &str) -> bool {
+    text.strip_prefix(legacy_prefix(kind))
+        .and_then(|text| text.strip_suffix('»'))
+        == Some(name)
+}

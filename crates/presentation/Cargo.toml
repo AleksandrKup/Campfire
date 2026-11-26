@@ -9,3 +9,6 @@ bytes.workspace = true
 campfire-application.workspace = true
 iced.workspace = true
 jiff.workspace = true
+
+[build-dependencies]
+serde_json = "1"

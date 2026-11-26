@@ -738,6 +738,7 @@ dependencies = [
  "campfire-application",
  "iced",
  "jiff",
+ "serde_json",
 ]
 
 [[package]]

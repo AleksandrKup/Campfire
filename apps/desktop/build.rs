@@ -1,8 +1,6 @@
 use std::{env, fs, io, path::Path};
 #[path = "../../build_support/licenses.rs"]
 mod licenses;
-#[path = "../../build_support/localization.rs"]
-mod localization;
 #[path = "../../build_support/provenance.rs"]
 mod provenance;
 
@@ -18,7 +16,6 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=campfire=/Brepro");
     }
     let output = env::var_os("OUT_DIR").expect("Cargo did not set OUT_DIR");
-    localization::generate(&workspace, Path::new(&output)).expect("Invalid localization catalogs");
     fs::write(
         Path::new(&output).join("bundled_media.rs"),
         bundled_media_catalog(&workspace).expect("Could not read the bundled media packs"),

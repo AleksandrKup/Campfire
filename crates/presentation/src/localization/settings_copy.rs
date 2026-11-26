@@ -1,8 +1,8 @@
 use crate::localization::tr;
+use crate::{AvatarCopy, BackupCopy, NetworkCopy, NotificationCopy, RetentionCopy};
 use campfire_application::{
     history::retention::Error, network_settings::binding::AdapterFailure, notifications::Kind,
 };
-use campfire_presentation::{AvatarCopy, BackupCopy, NetworkCopy, NotificationCopy, RetentionCopy};
 
 pub(super) fn avatar() -> AvatarCopy {
     AvatarCopy {

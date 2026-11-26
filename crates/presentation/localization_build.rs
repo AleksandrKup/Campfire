@@ -35,7 +35,7 @@ pub fn generate(workspace: &Path, output: &Path) -> Result<(), Box<dyn std::erro
         }
         writeln!(source, "{code:?},")?;
     }
-    source.push_str("];\n\nmacro_rules! tr {\n");
+    source.push_str("];\n\n#[macro_export]\nmacro_rules! tr {\n");
     // Keep each translation a Rust literal so Rust can validate format strings
     // and their arguments at the call site.
     for (key, default) in &russian {
@@ -56,19 +56,19 @@ pub fn generate(workspace: &Path, output: &Path) -> Result<(), Box<dyn std::erro
         if translations.is_empty() {
             writeln!(
                 source,
-                "$crate::localization::render!({default:?} $(, $($arguments)+)?)"
+                "$crate::__render_translation!({default:?} $(, $($arguments)+)?)"
             )?;
         } else {
             source.push_str("match $crate::localization::current() {\n");
             for (index, message) in translations {
                 writeln!(
                     source,
-                    "{index} => $crate::localization::render!({message:?} $(, $($arguments)+)?),"
+                    "{index} => $crate::__render_translation!({message:?} $(, $($arguments)+)?),"
                 )?;
             }
             writeln!(
                 source,
-                "_ => $crate::localization::render!({default:?} $(, $($arguments)+)?),"
+                "_ => $crate::__render_translation!({default:?} $(, $($arguments)+)?),"
             )?;
             source.push_str("}\n");
         }
