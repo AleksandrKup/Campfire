@@ -1,0 +1,99 @@
+use campfire_session::room_workspace::test_support;
+
+#[test]
+fn room_entry_receives_the_invitation_error_and_the_final_shared_socket_failure()
+-> anyhow::Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    let root = crate::storage::test_fixture_root();
+    let media = std::sync::Arc::new(crate::networking::room_workspace::DesktopMedia::default());
+    test_support::room_entry_receives_the_invitation_error_and_the_final_shared_socket_failure(
+        &root,
+        crate::networking::room_workspace::platform(media),
+    )
+}
+
+#[test]
+fn wake_is_retained_and_coalesced_until_the_window_drains_events() {
+    test_support::wake_is_retained_and_coalesced_until_the_window_drains_events();
+}
+
+#[test]
+fn dismissing_settings_invalidates_a_late_file_selection() {
+    test_support::dismissing_settings_invalidates_a_late_file_selection();
+}
+
+#[test]
+fn workspace_starts_without_audio_and_transmission_requires_an_open_gate() {
+    test_support::workspace_starts_without_audio_and_transmission_requires_an_open_gate();
+}
+
+#[test]
+fn changed_or_departed_members_discard_stale_images() {
+    test_support::changed_or_departed_members_discard_stale_images();
+}
+
+#[test]
+fn pending_avatar_request_retries_after_full_queue_and_waits_for_response() {
+    test_support::pending_avatar_request_retries_after_full_queue_and_waits_for_response();
+}
+
+#[test]
+fn closing_a_queued_monitor_cancels_it_before_devices_open() {
+    test_support::closing_a_queued_monitor_cancels_it_before_devices_open();
+}
+
+#[test]
+fn closed_monitor_preserves_its_terminal_status() {
+    test_support::closed_monitor_preserves_its_terminal_status();
+}
+
+#[test]
+fn applying_voice_preferences_preserves_the_portable_profile_format() {
+    test_support::applying_voice_preferences_preserves_the_portable_profile_format();
+}
+
+#[test]
+fn cleanup_retries_busy_rooms_and_releases_the_deferred_room_when_it_closes() {
+    test_support::cleanup_retries_busy_rooms_and_releases_the_deferred_room_when_it_closes();
+}
+
+#[test]
+fn opening_a_room_drains_already_committed_cleanup_events() {
+    test_support::opening_a_room_drains_already_committed_cleanup_events();
+}
+
+#[test]
+fn a_slow_event_consumer_does_not_shorten_the_cleanup_retry_delay() {
+    test_support::a_slow_event_consumer_does_not_shorten_the_cleanup_retry_delay();
+}
+
+#[test]
+fn explicit_preview_and_live_decoder_share_the_same_packet_bytes() {
+    test_support::explicit_preview_and_live_decoder_share_the_same_packet_bytes();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "Requires an explicit synthetic ALSA playback device. Opens no microphone or physical audio device"]
+fn loopback_workspaces_cancel_accept_and_leave_room_calls() -> anyhow::Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    let root = crate::storage::test_fixture_root();
+    let media = std::sync::Arc::new(crate::networking::room_workspace::DesktopMedia::default());
+    test_support::loopback_workspaces_cancel_accept_and_leave_room_calls(
+        &root,
+        crate::networking::room_workspace::platform(media),
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "Requires an explicit synthetic ALSA playback device. Opens no microphone or physical audio device"]
+fn loopback_workspaces_cancel_and_confirm_private_contact_calls() -> anyhow::Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    let root = crate::storage::test_fixture_root();
+    let media = std::sync::Arc::new(crate::networking::room_workspace::DesktopMedia::default());
+    test_support::loopback_workspaces_cancel_and_confirm_private_contact_calls(
+        &root,
+        crate::networking::room_workspace::platform(media),
+    )
+}

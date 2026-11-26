@@ -16,7 +16,7 @@ apps/
         history/          подключение журнала комнат и фикстуры истории
         media/            захват экрана, кодеки трансляций, нативное видео и GPU
         media/live_video/ нативный вывод Windows через DirectComposition
-        networking/       контроллер профиля и сеанса, подключение сети и медиа
+        networking/       подключение медиа, клавиатуры и системных диалогов к сеансу
         platform/         трей, активация, горячие клавиши
         portable_update/  проверка и применение переносимых обновлений
       features/           модели desktop-сценариев и форматы, ещё связанные с адаптерами
@@ -58,7 +58,10 @@ crates/
     src/video_wire/       формат пакетов, приём кадров и измерения отправки
     src/shared_endpoint.rs  общий сокет комнат и контактов
     src/vpn_bypass.rs     выбор физического сетевого адаптера
-  session/                схема профиля, подготовка входа и фоновый поток сеанса
+  session/                контроллер комнат, контактов, профиля и медиа
+    src/platform.rs          контракты с захватом, декодерами и системными диалогами
+    src/room_workspace.rs   рабочее состояние и цикл обработки команд
+    src/room_workspace/     контакты, звонки, архив, файлы, голос и трансляции
     src/profile_settings.rs  чтение, совместимость и запись settings.json
     src/profile_edit.rs      изменения настроек и откат при ошибке записи
     src/profile_import.rs    журнал восстановления и применение политики доступа
@@ -125,10 +128,10 @@ Application, реализацию порта в инфраструктурной
 подключает нативное окно и регистрацию глобальной клавиши.
 
 `crates/presentation/src/main_window/navigation.rs` отображает управление голосом,
-`adapters/networking/room_workspace.rs` подключает обработчики комнат, медиа и
-системных диалогов к потоку `campfire-session`. `campfire-session` использует
-порты Application, сетевые типы и инфраструктурные хранилища.
-`adapters/networking/room_workspace/voice.rs` связывает подписку комнаты из
-`campfire-networking` и её настройки с потоками `campfire-audio`.
+`crates/session/src/room_workspace.rs` обрабатывает команды в фоне.
+`apps/desktop/src/adapters/networking/room_workspace/` реализует порты
+`campfire-session`: создает нативные захваты и декодеры, публикует готовые кадры
+и открывает системные диалоги. Голосовой адаптер сеанса связывает подписку комнаты
+из `campfire-networking` с потоками `campfire-audio`.
 `support/build_info.rs` читает встроенный манифест и передаёт ресурсы адаптеру
 `crates/infrastructure/src/reports.rs` для экспорта.

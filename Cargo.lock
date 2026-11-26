@@ -621,7 +621,6 @@ dependencies = [
  "moq-net",
  "moq-video",
  "mslnk",
- "pulldown-cmark",
  "rand 0.9.5",
  "raw-window-handle",
  "reqwest",
@@ -747,10 +746,15 @@ name = "campfire-session"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "bytes",
  "campfire-application",
+ "campfire-audio",
  "campfire-domain",
  "campfire-infrastructure",
  "campfire-networking",
+ "pulldown-cmark",
+ "rand 0.9.5",
  "serde",
  "serde_json",
  "tokio",

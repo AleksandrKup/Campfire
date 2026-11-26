@@ -23,6 +23,4 @@ mod timeline;
 
 #[cfg(test)]
 pub(crate) use campfire_networking::history::new_storage;
-pub(crate) use campfire_networking::history::{
-    HistoryService, Index, RoomArchive as DesktopHistory, SaveEvent, start,
-};
+pub(crate) use campfire_networking::history::start;

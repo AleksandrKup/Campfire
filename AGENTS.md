@@ -28,7 +28,10 @@
   Domain хранит правила без GUI, внешних клиентов и системных API.
   Application объявляет порты. Presentation получает зависимости от
   `apps/desktop/src/bootstrap.rs`. Infrastructure реализует порты Application
-  и не зависит от Presentation. `campfire-audio` владеет устройствами,
+  и не зависит от Presentation. `campfire-session` владеет контроллером
+  сеанса и профиля. Bootstrap передаёт ему адаптеры захвата, декодирования,
+  глобального Push-to-Talk и системных диалогов через `session::platform`.
+  `campfire-audio` владеет устройствами,
   обработкой и воспроизведением звука. `campfire-networking` владеет Iroh,
   комнатами, контактами и транспортом вложений и трансляций. Ключи загружаются
   через `IdentityStore` из Infrastructure. Захват, нативный видеовывод и

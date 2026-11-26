@@ -112,8 +112,8 @@ fn editor_preferences(settings: &profile_settings::Settings) -> Preferences {
 }
 
 fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
-    use crate::networking::room_workspace::{self, DesktopRoomWorkspace};
     use campfire_presentation::{MainWindowSetup, SavedRoom, SettingsSetup};
+    use campfire_session::room_workspace::{self, DesktopRoomWorkspace};
 
     let _profile_lock = paths.lock_instance()?;
     let mut loaded = load_profile(&paths.settings)?;
@@ -188,16 +188,20 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         campfire_infrastructure::history::rooms::JsonRetentionSettings(paths.settings.clone());
     let attachment_files =
         campfire_infrastructure::attachments::LocalAttachments::new(paths.files.clone());
-    let workspace = DesktopRoomWorkspace::new(
+    let media = std::sync::Arc::new(crate::networking::room_workspace::DesktopMedia::default());
+    let live_frames = std::sync::Arc::new(media.frames.clone());
+    let workspace = DesktopRoomWorkspace::new(room_workspace::Setup {
         paths,
-        loaded.value,
+        settings: loaded.value,
         history,
         attachment_files,
-        Box::new(retention),
+        retention_settings: Box::new(retention),
         local_avatar,
-        std::sync::Arc::new(campfire_infrastructure::profile_keys::PortableIdentityStore),
-    )?;
-    let live_frames = std::sync::Arc::new(workspace.live_frames.clone());
+        identity_store: std::sync::Arc::new(
+            campfire_infrastructure::profile_keys::PortableIdentityStore,
+        ),
+        platform: crate::networking::room_workspace::platform(media),
+    })?;
     campfire_presentation::run_main_window(
         workspace,
         report_exporter,

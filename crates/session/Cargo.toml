@@ -5,15 +5,20 @@ edition.workspace = true
 publish = false
 
 [features]
-test-support = []
+test-support = ["campfire-networking/test-support", "campfire-audio/test-support", "campfire-infrastructure/test-support"]
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
+bytes.workspace = true
 campfire-application.workspace = true
+campfire-audio.workspace = true
 campfire-domain.workspace = true
 campfire-infrastructure.workspace = true
 campfire-networking.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
+rand = "0.9"
 serde.workspace = true
 serde_json = { version = "1", features = ["raw_value"] }
-zeroize.workspace = true
 tokio = { workspace = true, features = ["sync"] }
+zeroize.workspace = true

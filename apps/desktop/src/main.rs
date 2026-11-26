@@ -3,11 +3,12 @@
 mod bootstrap;
 #[path = "support/build_info.rs"]
 mod build_info;
+#[cfg(test)]
 #[path = "features/chat/mod.rs"]
 mod chat;
+#[cfg(test)]
 #[path = "support/clock.rs"]
 mod clock;
-use campfire_networking::contact_model as contacts;
 #[cfg(windows)]
 #[path = "adapters/platform/desktop_integration/mod.rs"]
 mod desktop_integration;
@@ -17,7 +18,6 @@ mod desktop_integration;
 #[cfg(test)]
 #[path = "support/diagnostics.rs"]
 mod diagnostics;
-use campfire_networking::contact_requests as friend_requests;
 #[cfg(test)]
 #[path = "fixtures/contact_requests.rs"]
 mod friend_request_fixtures;
@@ -30,6 +30,7 @@ mod game_overlay;
 mod global_shortcuts;
 #[path = "adapters/history/mod.rs"]
 mod history;
+#[cfg(test)]
 #[path = "support/identifiers.rs"]
 mod identifiers;
 #[path = "support/localization.rs"]
@@ -44,6 +45,7 @@ mod networking;
 #[cfg(test)]
 #[path = "fixtures/networking.rs"]
 mod networking_fixtures;
+#[cfg(test)]
 #[path = "features/notification_sounds.rs"]
 mod notification_sounds;
 #[cfg(test)]
@@ -53,6 +55,7 @@ mod parser_mutations;
 mod portable_update;
 #[cfg(all(test, windows))]
 use campfire_networking::process_resources;
+#[cfg(test)]
 use campfire_session::profile_backup;
 #[cfg(test)]
 #[path = "fixtures/profile/profile_backup.rs"]
@@ -100,6 +103,7 @@ use campfire_networking::voice_timing_fixture;
 
 #[cfg(test)]
 use campfire_domain::calls as call_states;
+#[cfg(test)]
 use campfire_domain::voice_channels;
 
 #[cfg(test)]
@@ -115,3 +119,7 @@ use ui_slot::validate_ui_fixture_directory;
 fn main() {
     bootstrap::run();
 }
+
+#[cfg(test)]
+#[path = "fixtures/room_workspace.rs"]
+mod room_workspace_fixtures;

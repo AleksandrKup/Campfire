@@ -1,6 +1,6 @@
 use super::{
     codec_workers::CodecWorkers,
-    desktop_audio::{Capture, PreparedSource},
+    desktop_audio::Capture,
     screen::{PendingSharing, ShareQuality, Sharing, Source},
     video::VideoEncoder,
 };
@@ -14,74 +14,26 @@ use tokio::sync::mpsc::Sender;
 pub(crate) struct EncoderPool(Arc<CodecWorkers<VideoEncoder>>);
 
 impl EncoderPool {
-    #[allow(
-        dead_code,
-        reason = "Iced has not connected the screen sharing controls"
-    )]
+    pub(crate) fn prepare(
+        &self,
+        source: Source,
+        quality: ShareQuality,
+        video_sender: Sender<Bytes>,
+        pressure: Arc<VideoSendPressure>,
+    ) -> PendingSharing {
+        Sharing::prepare(source, video_sender, quality, pressure, &self.0)
+    }
+
     pub(crate) fn release_idle(&self) {
         self.0.release_idle();
     }
 }
 
-pub(crate) struct ShareRequest<'a> {
-    pub(crate) source: Source,
-    pub(crate) quality: ShareQuality,
-    pub(crate) audio: Option<PreparedSource>,
-    pub(crate) encoders: &'a EncoderPool,
-}
-
-pub(crate) struct PreparedShare {
-    video: PendingSharing,
-    audio: Option<PreparedAudio>,
-}
-
-impl PreparedShare {
-    pub(crate) fn start(
-        request: ShareRequest<'_>,
-        video_sender: Sender<Bytes>,
-        audio_sender: &Sender<Bytes>,
-        pressure: Arc<VideoSendPressure>,
-    ) -> Self {
-        Self {
-            video: Sharing::prepare(
-                request.source,
-                video_sender,
-                request.quality,
-                pressure,
-                &request.encoders.0,
-            ),
-            audio: request
-                .audio
-                .map(|source| PreparedAudio(source, audio_sender.clone())),
-        }
-    }
-
-    #[allow(
-        dead_code,
-        reason = "Iced has not connected the screen sharing controls"
-    )]
-    pub(crate) fn activate(self) -> (Sharing, Option<PreparedAudio>) {
-        (self.video.activate(), self.audio)
-    }
-}
-
-impl CapturePreparation for PreparedShare {
+impl CapturePreparation for PendingSharing {
     type Error = anyhow::Error;
 
     fn ready(&mut self) -> anyhow::Result<bool> {
-        self.video.ready()
-    }
-}
-
-pub(crate) struct PreparedAudio(PreparedSource, Sender<Bytes>);
-
-impl PreparedAudio {
-    #[allow(
-        dead_code,
-        reason = "Iced has not connected the screen sharing controls"
-    )]
-    pub(crate) fn start(self) -> Capture {
-        Capture::start(self.0, self.1)
+        Self::ready(self)
     }
 }
 
