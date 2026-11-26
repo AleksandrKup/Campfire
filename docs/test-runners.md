@@ -34,7 +34,10 @@ Iced через `build --features ui-fixture`. Раннер копирует р�
 GUI-раннер открывает главное окно Iced с изолированным профилем. Для проверок
 кодеков, сети и звука по-прежнему используется `run-local-tests.ps1`.
 Сетевые сценарии собираются с `campfire-networking/test-support` и доступны
-в том же EXE под префиксом `networking_fixtures::`.
+в том же EXE под префиксом `networking_fixtures::`. Тесты совместимости чата
+и истории вызываются из этого же EXE по прежним префиксам `chat::` и
+`history::`. Сценарии выполняются в `campfire-session` и
+`campfire-infrastructure`, а каталоги им передаёт desktop-фикстура слота.
 
 Сценарии сохраняют отдельные данные в
 `<slot>/DataCampfire/Profiles/<FixtureName>/DataCampfire`. Переносить или удалять

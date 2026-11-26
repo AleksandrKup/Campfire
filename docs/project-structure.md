@@ -12,13 +12,14 @@ apps/
       portable_update.rs CLI обновлений и захват блокировок сеанса и профиля
       adapters/
         filesystem/       выбор профиля рядом с EXE
-        history/          подключение журнала комнат и фикстуры истории
         media/            захват экрана, кодеки трансляций, нативное видео и GPU
         media/live_video/ нативный вывод Windows через DirectComposition
         networking/       подключение медиа, клавиатуры и системных диалогов к сеансу
         platform/         трей, активация, горячие клавиши
       features/           модели desktop-сценариев и форматы, ещё связанные с адаптерами
       fixtures/           сценарии для постоянного тестового EXE, включая audio/
+        chat.rs           регистрация тестов чата из session
+        history.rs        регистрация тестов истории из infrastructure
         networking.rs     сетевые сценарии с префиксом networking_fixtures::
         network_video.rs  сценарии доставки CFV2 через QUIC
         profile_keys.rs   сценарии защиты ключей Windows

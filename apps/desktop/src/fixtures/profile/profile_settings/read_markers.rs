@@ -1,10 +1,10 @@
-use crate::chat::ChatMessage;
 use campfire_domain::chat::read_markers::ReadMarkers;
+use campfire_networking::chat::ChatMessage;
 fn message(author: &str, id: &str, timestamp: u64) -> ChatMessage {
     ChatMessage {
         attachments: Vec::new(),
         image_previews: Default::default(),
-        channel: crate::chat::channels::TextChannel::General,
+        channel: campfire_domain::chat::channels::TextChannel::General,
         revision: None,
         id: id.into(),
         author: author.into(),

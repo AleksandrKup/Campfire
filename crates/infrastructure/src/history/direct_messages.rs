@@ -62,3 +62,6 @@ impl History for JsonHistory {
         JsonHistory::record(self, contact, entry).map_err(anyhow::Error::into_boxed_dyn_error)
     }
 }
+
+#[cfg(feature = "test-support")]
+pub(super) mod test_support;

@@ -87,10 +87,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_real_download_holds_the_same_lock_as_the_storage_manager() -> anyhow::Result<()> {
-        use crate::{
-            chat::attachments::Attachment,
-            networking::{files, room::loopback_endpoint_builder},
-        };
+        use crate::networking::{files, room::loopback_endpoint_builder};
+        use campfire_domain::chat::attachments::Attachment;
         const PROTOCOL: &[u8] = b"campfire/storage-lock-test/1";
         let fixture = DownloadFixture::new()?;
         let original = b"previous completed copy";

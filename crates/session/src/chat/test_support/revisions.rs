@@ -1,5 +1,6 @@
-use super::*;
 use crate::chat::MAX_CHAT_MESSAGE_BYTES;
+use crate::chat::{ChatMessage, revisions::MessageOperation};
+use campfire_domain::chat::revisions::MessageRevision;
 
 fn message() -> ChatMessage {
     serde_json::from_value(serde_json::json!({
@@ -7,8 +8,7 @@ fn message() -> ChatMessage {
     })).unwrap()
 }
 
-#[test]
-fn edits_are_author_scoped_ordered_and_do_not_rewrite_the_original_send_time() {
+pub fn edits_are_author_scoped_ordered_and_do_not_rewrite_the_original_send_time() {
     let original = message();
     let author = original.author.clone();
     let first = crate::chat::revisions::new_message_change(
@@ -48,8 +48,7 @@ fn edits_are_author_scoped_ordered_and_do_not_rewrite_the_original_send_time() {
     );
 }
 
-#[test]
-fn deletion_wins_over_out_of_order_edits_and_old_replay_snapshots() {
+pub fn deletion_wins_over_out_of_order_edits_and_old_replay_snapshots() {
     let mut original = message();
     original.attachment = Some(crate::chat::attachments::Attachment {
         id: "file".into(),
@@ -104,8 +103,7 @@ fn deletion_wins_over_out_of_order_edits_and_old_replay_snapshots() {
     }
 }
 
-#[test]
-fn simultaneous_revisions_converge_and_invalid_or_exhausted_versions_are_rejected() {
+pub fn simultaneous_revisions_converge_and_invalid_or_exhausted_versions_are_rejected() {
     let original = message();
     let author = original.author.clone();
     assert!(

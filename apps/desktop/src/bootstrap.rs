@@ -135,7 +135,7 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
             title: room.name.clone(),
         })
         .collect();
-    let history = crate::history::start(paths.chats.clone());
+    let history = campfire_networking::history::start(paths.chats.clone());
     let local_avatar = loaded
         .value
         .avatar

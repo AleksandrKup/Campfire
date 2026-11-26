@@ -4,7 +4,7 @@ mod bootstrap;
 #[path = "support/build_info.rs"]
 mod build_info;
 #[cfg(test)]
-#[path = "features/chat/mod.rs"]
+#[path = "fixtures/chat.rs"]
 mod chat;
 #[cfg(test)]
 #[path = "support/clock.rs"]
@@ -28,7 +28,8 @@ mod game_activity_fixtures;
 mod game_overlay;
 #[path = "adapters/platform/global_shortcuts/mod.rs"]
 mod global_shortcuts;
-#[path = "adapters/history/mod.rs"]
+#[cfg(test)]
+#[path = "fixtures/history.rs"]
 mod history;
 #[cfg(test)]
 #[path = "support/identifiers.rs"]
