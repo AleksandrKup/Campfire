@@ -4,9 +4,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::{env, io};
 
-pub(crate) use campfire_infrastructure::storage::{
-    DataPaths, LoadedJson, load_json_recover, save_json, write_atomically,
-};
+pub(crate) use campfire_infrastructure::storage::{DataPaths, LoadedJson, write_atomically};
+
+#[cfg(test)]
+pub(crate) use campfire_infrastructure::storage::{load_json_recover, save_json};
 
 pub(crate) fn initialize() -> io::Result<DataPaths> {
     #[cfg(test)]

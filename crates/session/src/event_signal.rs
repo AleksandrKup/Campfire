@@ -3,13 +3,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
 #[derive(Default)]
-pub(super) struct WorkspaceEventSignal {
+pub(crate) struct WorkspaceEventSignal {
     signaled: AtomicBool,
     permit: Notify,
 }
 
 impl WorkspaceEventSignal {
-    pub(super) fn event_queued(&self) {
+    pub(crate) fn event_queued(&self) {
         if !self.signaled.swap(true, Ordering::AcqRel) {
             self.permit.notify_one();
         }
@@ -26,13 +26,13 @@ impl EventSignal for WorkspaceEventSignal {
     }
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
     use super::*;
     use std::task::{Context, Waker};
 
-    #[test]
-    fn wake_is_retained_and_coalesced_until_the_window_drains_events() {
+    pub fn wake_is_retained_and_coalesced_until_the_window_drains_events() {
         let signal = WorkspaceEventSignal::default();
         let mut context = Context::from_waker(Waker::noop());
         signal.event_queued();

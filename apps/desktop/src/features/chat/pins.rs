@@ -1,71 +1,16 @@
-use super::MessageKey;
-use serde::{Deserialize, Serialize};
-
-const MAX_PINNED_MESSAGES: usize = 1_000;
-
-/// Local references only: edits and deletion always resolve against current history.
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct PinnedMessages(Vec<PinnedMessage>);
-
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct PinnedMessage {
-    pub(crate) room_id: String,
-    pub(crate) key: MessageKey,
-}
-
-#[cfg(test)]
-impl PinnedMessage {
-    pub(crate) fn resolve<'history>(
-        &self,
-        messages: &'history [crate::chat::ChatMessage],
-    ) -> Option<&'history crate::chat::ChatMessage> {
-        messages
-            .iter()
-            .find(|message| self.key.matches(message) && !message.is_deleted())
-    }
-}
-
-impl PinnedMessages {
-    pub(crate) fn contains(&self, room_id: &str, key: &MessageKey) -> bool {
-        self.0
-            .iter()
-            .any(|pin| pin.room_id == room_id && pin.key == *key)
-    }
-
-    pub(crate) fn in_room(&self, room_id: &str) -> impl Iterator<Item = &PinnedMessage> {
-        self.0
-            .iter()
-            .rev()
-            .filter(move |pin| pin.room_id == room_id)
-    }
-
-    pub(crate) fn set(
-        &mut self,
-        room_id: &str,
-        key: MessageKey,
-        pinned: bool,
-    ) -> anyhow::Result<()> {
-        if !pinned {
-            self.0
-                .retain(|pin| pin.room_id != room_id || pin.key != key);
-        } else if !self.contains(room_id, &key) {
-            anyhow::ensure!(
-                self.0.len() < MAX_PINNED_MESSAGES,
-                "Сохранено 1000 закреплений. Снимите ненужное закрепление перед добавлением нового"
-            );
-            self.0.push(PinnedMessage {
-                room_id: room_id.to_owned(),
-                key,
-            });
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::chat::MessageKey;
+    use campfire_session::profile_settings::{PinnedMessage, PinnedMessages};
+
+    fn resolve<'a>(
+        pin: &PinnedMessage,
+        messages: &'a [crate::chat::ChatMessage],
+    ) -> Option<&'a crate::chat::ChatMessage> {
+        messages
+            .iter()
+            .find(|message| pin.key.matches(message) && !message.is_deleted())
+    }
 
     fn key(author: &str) -> MessageKey {
         serde_json::from_value(serde_json::json!({"author": author, "id": "same-id"})).unwrap()
@@ -116,7 +61,7 @@ mod tests {
         )
         .unwrap();
         edit.apply_to(&author, &mut messages[0]).unwrap();
-        assert_eq!(pin.resolve(&messages).unwrap().text, "After");
+        assert_eq!(resolve(&pin, &messages).unwrap().text, "After");
         let deletion = crate::chat::revisions::new_message_change(
             &messages[0],
             &author,
@@ -124,15 +69,15 @@ mod tests {
         )
         .unwrap();
         deletion.apply_to(&author, &mut messages[0]).unwrap();
-        assert!(pin.resolve(&messages).is_none());
+        assert!(resolve(&pin, &messages).is_none());
         messages.clear();
-        assert!(pin.resolve(&messages).is_none());
+        assert!(resolve(&pin, &messages).is_none());
     }
 
     #[test]
     fn reaching_the_limit_does_not_discard_existing_pins_or_prevent_removal() {
         let mut pins = PinnedMessages::default();
-        for index in 0..MAX_PINNED_MESSAGES {
+        for index in 0..1_000 {
             pins.set(&format!("room-{index}"), key("one"), true)
                 .unwrap();
         }

@@ -2,6 +2,6 @@
 
 #[cfg(test)]
 pub(crate) use campfire_networking::udp_fixture;
-pub(crate) use campfire_networking::{contacts, files, mode, room, vpn_bypass};
+pub(crate) use campfire_networking::{contacts, files, room, vpn_bypass};
 pub(crate) mod room_workspace;
 mod share;

@@ -1,10 +1,12 @@
 pub(crate) mod attachments;
+#[cfg(test)]
 pub(crate) mod channels;
 pub(crate) mod direct_messages;
 mod identity;
 
 pub(crate) mod mentions;
-pub(crate) mod pins;
+#[cfg(test)]
+mod pins;
 pub(crate) mod reactions;
 pub(crate) use campfire_networking::chat::replies;
 pub(crate) mod revisions;

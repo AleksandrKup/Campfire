@@ -12,7 +12,7 @@ impl Workspace for DesktopRoomWorkspace {
     }
 
     fn poll_contact_event(&mut self) -> Option<Event> {
-        self.contact_events.try_recv().ok()
+        self.worker.contact_event()
     }
 }
 

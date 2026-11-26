@@ -19,12 +19,12 @@ apps/
         networking/       контроллер профиля и сеанса, подключение сети и медиа
         platform/         трей, активация, горячие клавиши
         portable_update/  проверка и применение переносимых обновлений
-        profile/          JSON-схема профиля, снимок и восстановление
       features/           модели desktop-сценариев и форматы, ещё связанные с адаптерами
       fixtures/           сценарии для постоянного тестового EXE, включая audio/
         networking.rs     сетевые сценарии с префиксом networking_fixtures::
         network_video.rs  сценарии доставки CFV2 через QUIC
         profile_keys.rs   сценарии защиты ключей Windows
+        profile/          совместимость и восстановление профиля
       support/            диагностика, локализация, время и сведения о сборке
 crates/
   domain/                 правила звонков, голосовые маршруты, сообщения и реакции
@@ -58,6 +58,13 @@ crates/
     src/video_wire/       формат пакетов, приём кадров и измерения отправки
     src/shared_endpoint.rs  общий сокет комнат и контактов
     src/vpn_bypass.rs     выбор физического сетевого адаптера
+  session/                схема профиля, подготовка входа и фоновый поток сеанса
+    src/profile_settings.rs  чтение, совместимость и запись settings.json
+    src/profile_edit.rs      изменения настроек и откат при ошибке записи
+    src/profile_import.rs    журнал восстановления и применение политики доступа
+    src/profile_backup.rs    экспорт профиля вместе с сетевыми ключами
+    src/room_entry.rs        подготовка запроса до смены комнаты
+    src/worker.rs            ограниченные очереди и завершение фонового потока
   presentation/           окна Iced, состояние сетки звонка
     src/main_window.rs    навигация и маршрутизация сообщений главного окна
     src/main_window/appearance.rs  палитра, стили и изображения главного окна
@@ -118,7 +125,9 @@ Application, реализацию порта в инфраструктурной
 подключает нативное окно и регистрацию глобальной клавиши.
 
 `crates/presentation/src/main_window/navigation.rs` отображает управление голосом,
-`adapters/networking/room_workspace.rs` обрабатывает команды в фоне.
+`adapters/networking/room_workspace.rs` подключает обработчики комнат, медиа и
+системных диалогов к потоку `campfire-session`. `campfire-session` использует
+порты Application, сетевые типы и инфраструктурные хранилища.
 `adapters/networking/room_workspace/voice.rs` связывает подписку комнаты из
 `campfire-networking` и её настройки с потоками `campfire-audio`.
 `support/build_info.rs` читает встроенный манифест и передаёт ресурсы адаптеру

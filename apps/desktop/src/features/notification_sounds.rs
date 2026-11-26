@@ -1,7 +1,6 @@
 use crate::networking::room::Member;
 use std::collections::HashSet;
 
-pub use campfire_application::notifications::Sounds as NotificationPreferences;
 pub use campfire_audio::sounds::ActivitySound;
 
 pub fn voice_activity_sound(

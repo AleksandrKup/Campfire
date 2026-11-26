@@ -53,10 +53,14 @@ mod parser_mutations;
 mod portable_update;
 #[cfg(all(test, windows))]
 use campfire_networking::process_resources;
-#[path = "adapters/profile/profile_backup.rs"]
-mod profile_backup;
-#[path = "adapters/profile/profile_import.rs"]
-mod profile_import;
+use campfire_session::profile_backup;
+#[cfg(test)]
+#[path = "fixtures/profile/profile_backup.rs"]
+mod profile_backup_fixtures;
+use campfire_session::profile_import;
+#[cfg(test)]
+#[path = "fixtures/profile/profile_import.rs"]
+mod profile_import_fixtures;
 use campfire_infrastructure::profile_keys;
 #[cfg(all(test, windows))]
 #[path = "fixtures/network_profile_restore.rs"]
@@ -64,13 +68,7 @@ mod network_profile_restore;
 #[cfg(all(test, windows))]
 #[path = "fixtures/profile_keys.rs"]
 mod profile_key_fixtures;
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "Preserve profile presence and call controls for subsequent Iced screens"
-    )
-)]
+#[cfg(test)]
 #[path = "features/profile_presence.rs"]
 mod profile_presence;
 #[cfg_attr(
@@ -80,8 +78,10 @@ mod profile_presence;
         reason = "Keep profile fields and accessors for media and contacts settings pending Iced controls"
     )
 )]
-#[path = "adapters/profile/profile_settings.rs"]
-mod profile_settings;
+use campfire_session::profile_settings;
+#[cfg(test)]
+#[path = "fixtures/profile/profile_settings.rs"]
+mod profile_settings_fixtures;
 #[cfg(test)]
 #[path = "fixtures/steam.rs"]
 mod steam_fixtures;

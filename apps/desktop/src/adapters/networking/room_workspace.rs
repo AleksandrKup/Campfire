@@ -36,7 +36,6 @@ mod call_layout;
 mod calls;
 mod chat_actions;
 mod contacts;
-mod event_signal;
 mod files;
 mod friends;
 mod network_settings;
@@ -54,17 +53,16 @@ mod voice_preferences;
 use campfire_infrastructure::{attachments::LocalAttachments, history::JsonHistory};
 use campfire_networking::mode::EndpointMode;
 use campfire_networking::session::{ContactsConnection, RoomConnection};
-use event_signal::WorkspaceEventSignal;
+use campfire_session::worker::{Output, Worker};
 pub(crate) use network_settings::read as read_network_preferences;
 pub(crate) use notifications::read as read_notification_preferences;
 pub(crate) use profile_preferences::{interface_preferences, status_preferences};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
-    thread::{self, JoinHandle},
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 pub(crate) use voice_preferences::read as read_voice_preferences;
@@ -78,23 +76,18 @@ struct NetworkStartup {
 }
 
 pub(crate) struct DesktopRoomWorkspace {
+    worker: Worker<Intent>,
     input_level:
         tokio::sync::watch::Receiver<campfire_application::voice::settings::MicrophoneLevel>,
     focused_talk: tokio::sync::watch::Sender<
         Option<campfire_application::profile::preferences::TalkShortcut>,
     >,
     pub(crate) live_frames: crate::media::live_video::LiveFrames,
-    commands: SyncSender<Intent>,
-    events: Receiver<RoomEvent>,
-    contact_events: Receiver<contact_workspace::Event>,
-    event_signal: Arc<WorkspaceEventSignal>,
     preferences_save: Option<profile_preferences::Pending>,
     avatar_result: Option<avatar_settings::PendingResult>,
     profile_backup: profile_backup::Requests,
     voice_preferences: voice_preferences::Requests,
     sharing: screen_share::Requests,
-    stopping: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
 }
 
 enum Intent {
@@ -139,7 +132,7 @@ enum Intent {
     Call(call_workspace::Request),
     Contact(contact_workspace::Request),
     SavePreferences {
-        edit: profile_preferences::Edit,
+        edit: campfire_session::profile_edit::Edit,
         complete: SyncSender<Result<(), SaveError>>,
     },
     CheckMicrophone {
@@ -192,100 +185,75 @@ impl DesktopRoomWorkspace {
             mode,
             identity_store,
         } = network;
-        let (commands, requests) = mpsc::sync_channel(16);
-        let (sender, events) = mpsc::sync_channel(64);
-        let (contact_sender, contact_events) = mpsc::sync_channel(64);
-        let stopping = Arc::new(AtomicBool::new(false));
-        let event_signal = Arc::new(WorkspaceEventSignal::default());
-        let output = Output {
-            sender,
-            stopping: stopping.clone(),
-            event_signal: event_signal.clone(),
-        };
-        let contact_output = Output {
-            sender: contact_sender,
-            stopping: stopping.clone(),
-            event_signal: event_signal.clone(),
-        };
         let (publish_level, input_level) = tokio::sync::watch::channel(Default::default());
         let (focused_talk, held_talk) = tokio::sync::watch::channel(None);
         let live_frames = crate::media::live_video::LiveFrames::default();
         let playback_frames = live_frames.clone();
-        let worker = thread::Builder::new()
-            .name("campfire-room-workspace".into())
-            .spawn(move || {
-                crate::localization::select(&settings.interface_language);
-                let retention = RetentionController::load(
-                    retention_settings,
-                    Instant::now(),
-                    retention::emit(&output),
-                );
-                if settings.bypass_vpn {
-                    super::vpn_bypass::configure(settings.vpn_adapter.as_ref());
-                }
-                let contacts = ContactsConnection::start(
-                    paths.settings.clone(),
-                    settings.contact_profile(),
-                    settings.friends.clone(),
-                    mode,
-                    Arc::new(JsonHistory::new(paths.settings.join("DirectMessages"))),
-                    identity_store.clone(),
-                );
-                Controller {
-                    idle_voice: VoiceState::default(),
-                    input_level: publish_level,
-                    focused_talk: held_talk,
-                    live_frames: playback_frames,
-                    output,
-                    contact_output,
-                    paths,
-                    settings,
-                    local_avatar,
-                    avatar_picker: None,
-                    notification_audio: None,
-                    last_ringtone: None,
-                    retention,
-                    contacts,
-                    contact_address: None,
-                    contact_profile_pending: false,
-                    contact_list_pending: false,
-                    drafts_need_write: false,
-                    file_jobs: files::FileJobs::default(),
-                    history,
-                    attachment_files,
-                    identity_store,
-                    endpoint_mode: mode,
-                    calls: calls::Calls::default(),
-                    share_preview: None,
-                    preview_decoder: None,
-                    share_audio_applications: Default::default(),
-                    room: None,
-                }
-                .run(requests);
-            })?;
+        let worker = Worker::start(move |requests, output, contact_output| {
+            crate::localization::select(&settings.interface_language);
+            let retention = RetentionController::load(
+                retention_settings,
+                Instant::now(),
+                retention::emit(&output),
+            );
+            if settings.bypass_vpn {
+                super::vpn_bypass::configure(settings.vpn_adapter.as_ref());
+            }
+            let contacts = ContactsConnection::start(
+                paths.settings.clone(),
+                settings.contact_profile(),
+                settings.friends.clone(),
+                mode,
+                Arc::new(JsonHistory::new(paths.settings.join("DirectMessages"))),
+                identity_store.clone(),
+            );
+            Controller {
+                idle_voice: VoiceState::default(),
+                input_level: publish_level,
+                focused_talk: held_talk,
+                live_frames: playback_frames,
+                output,
+                contact_output,
+                paths,
+                settings,
+                local_avatar,
+                avatar_picker: None,
+                notification_audio: None,
+                last_ringtone: None,
+                retention,
+                contacts,
+                contact_address: None,
+                contact_profile_pending: false,
+                contact_list_pending: false,
+                drafts_need_write: false,
+                file_jobs: files::FileJobs::default(),
+                history,
+                attachment_files,
+                identity_store,
+                endpoint_mode: mode,
+                calls: calls::Calls::default(),
+                share_preview: None,
+                preview_decoder: None,
+                share_audio_applications: Default::default(),
+                room: None,
+            }
+            .run(requests);
+        })?;
         Ok(Self {
             input_level,
             focused_talk,
             live_frames,
-            commands,
-            events,
-            contact_events,
-            event_signal,
+            worker,
             preferences_save: None,
             avatar_result: None,
             profile_backup: Default::default(),
             voice_preferences: Default::default(),
             sharing: Default::default(),
-            stopping,
-            worker: Some(worker),
         })
     }
 
     fn queue(&self, intent: Intent) -> Result<(), QueueUnavailable> {
-        self.commands.try_send(intent).map_err(|error| match error {
-            TrySendError::Full(_) => QueueUnavailable::Full,
-            TrySendError::Disconnected(_) => QueueUnavailable::Closed,
-        })
+        self.worker.try_send(intent)
     }
 }
 
@@ -351,48 +319,11 @@ impl RoomWorkspace for DesktopRoomWorkspace {
     }
 
     fn poll(&mut self) -> Option<RoomEvent> {
-        self.events.try_recv().ok()
+        self.worker.room_event()
     }
 
     fn event_signal(&self) -> Arc<dyn EventSignal> {
-        self.event_signal.clone()
-    }
-}
-
-impl Drop for DesktopRoomWorkspace {
-    fn drop(&mut self) {
-        self.stopping.store(true, Ordering::Relaxed);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
-
-struct Output<Event> {
-    sender: SyncSender<Event>,
-    stopping: Arc<AtomicBool>,
-    event_signal: Arc<WorkspaceEventSignal>,
-}
-
-impl<Event> Output<Event> {
-    fn stopping(&self) -> bool {
-        self.stopping.load(Ordering::Relaxed)
-    }
-
-    fn send(&self, mut event: Event) {
-        while !self.stopping() {
-            match self.sender.try_send(event) {
-                Ok(()) => {
-                    self.event_signal.event_queued();
-                    return;
-                }
-                Err(TrySendError::Disconnected(_)) => return,
-                Err(TrySendError::Full(waiting)) => {
-                    event = waiting;
-                    thread::sleep(Duration::from_millis(2));
-                }
-            }
-        }
+        self.worker.event_signal()
     }
 }
 
@@ -608,34 +539,9 @@ impl Controller {
     }
 
     fn open(&mut self, request: RoomRequest) -> Result<(), RoomError> {
-        let parse_invite = |code: &str| -> Result<Invite, RoomError> {
-            let invitation = Invite::parse(code).map_err(RoomError::InvalidInvitation)?;
-            if invitation.is_private_call() {
-                return Err(RoomError::PrivateInvitation);
-            }
-            Ok(invitation)
-        };
-        let (invite, name) = match request {
-            RoomRequest::Create(name) => {
-                let name: String = name.trim().chars().take(60).collect();
-                if name.is_empty() {
-                    return Err(RoomError::InvalidTitle);
-                }
-                (None, Some(name))
-            }
-            RoomRequest::Join(code) => (Some(parse_invite(&code)?), None),
-            RoomRequest::Saved(id) => {
-                let saved = self
-                    .settings
-                    .rooms
-                    .iter()
-                    .find(|saved| saved.id == id)
-                    .ok_or(RoomError::MissingSavedRoom)?;
-                (Some(parse_invite(&saved.invite)?), Some(saved.name.clone()))
-            }
-        };
+        let entry = campfire_session::room_entry::resolve(request, &self.settings.rooms)?;
         self.cancel_calls();
-        self.open_session(invite, name, None);
+        self.open_session(entry.invitation, entry.name, None);
         Ok(())
     }
 

@@ -611,6 +611,7 @@ dependencies = [
  "campfire-infrastructure",
  "campfire-networking",
  "campfire-presentation",
+ "campfire-session",
  "futures-util",
  "global-hotkey",
  "image",
@@ -739,6 +740,21 @@ dependencies = [
  "campfire-application",
  "iced",
  "jiff",
+]
+
+[[package]]
+name = "campfire-session"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "campfire-application",
+ "campfire-domain",
+ "campfire-infrastructure",
+ "campfire-networking",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]

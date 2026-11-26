@@ -120,14 +120,16 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
     #[cfg(not(test))]
     portable_update::remove_installer(&paths.root);
     crate::localization::select(&loaded.value.interface_language);
-    loaded.value.fill_missing_steam_profile(|include_avatar| {
-        // The fixture keeps the default name fallback without reading the operator's Steam profile.
-        if cfg!(any(test, feature = "ui-fixture")) {
-            None
-        } else {
-            campfire_infrastructure::steam::local_profile(include_avatar)
-        }
-    });
+    loaded
+        .value
+        .fill_missing_steam_profile(crate::localization::tr!(friend), |include_avatar| {
+            // The fixture keeps the default name fallback without reading the operator's Steam profile.
+            if cfg!(any(test, feature = "ui-fixture")) {
+                None
+            } else {
+                campfire_infrastructure::steam::local_profile(include_avatar)
+            }
+        });
     let saved = loaded
         .value
         .rooms

@@ -1,7 +1,5 @@
 use std::cell::Cell;
 
-pub(crate) const DEFAULT_LANGUAGE: &str = "ru";
-
 macro_rules! render {
     ($text:literal) => { $text };
     ($text:literal, $($arguments:tt)+) => { format!($text, $($arguments)+) };

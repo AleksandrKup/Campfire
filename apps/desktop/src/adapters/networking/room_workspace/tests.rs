@@ -59,8 +59,8 @@ fn room_entry_receives_the_invitation_error_and_the_final_shared_socket_failure(
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let event = workspace
-                .events
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+                .worker
+                .wait_for_room_event(deadline.saturating_duration_since(Instant::now()))?;
             if matches!(
                 event,
                 RoomEvent::Closed(_) | RoomEvent::OpenFailed(_) | RoomEvent::Opened { .. }
@@ -74,8 +74,8 @@ fn room_entry_receives_the_invitation_error_and_the_final_shared_socket_failure(
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let event = workspace
-            .events
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+            .worker
+            .wait_for_room_event(deadline.saturating_duration_since(Instant::now()))?;
         if let RoomEvent::NetworkSettings(network_settings::Event::Refreshed { route, .. }) = event
         {
             assert_eq!(route.local, LocalEndpoint::Failed(failure));
@@ -86,4 +86,9 @@ fn room_entry_receives_the_invitation_error_and_the_final_shared_socket_failure(
     drop(workspace);
     std::fs::remove_dir_all(fixture)?;
     Ok(())
+}
+
+#[test]
+fn wake_is_retained_and_coalesced_until_the_window_drains_events() {
+    campfire_session::test_support::wake_is_retained_and_coalesced_until_the_window_drains_events();
 }

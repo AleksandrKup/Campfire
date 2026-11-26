@@ -15,6 +15,7 @@ campfire-domain.workspace = true
 campfire-infrastructure.workspace = true
 campfire-networking.workspace = true
 campfire-presentation.workspace = true
+campfire-session.workspace = true
 anyhow = "1"
 base64 = "0.22"
 bytes.workspace = true
@@ -57,6 +58,7 @@ sha2.workspace = true
 toml = "1.2"
 
 [dev-dependencies]
+campfire-session = { workspace = true, features = ["test-support"] }
 campfire-networking = { workspace = true, features = ["test-support"] }
 campfire-audio = { workspace = true, features = ["test-support"] }
 campfire-infrastructure = { workspace = true, features = ["test-support"] }
