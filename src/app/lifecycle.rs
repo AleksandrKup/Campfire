@@ -37,6 +37,16 @@ impl eframe::App for Campfire {
     }
 
     fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.chat.video_previews.player_is_open()
+            && context.input(|input| {
+                let viewport = input.viewport();
+                viewport.close_requested()
+                    || viewport.visible() == Some(false)
+                    || viewport.minimized == Some(true)
+            })
+        {
+            self.chat.video_previews.close_player();
+        }
         self.poll_network_resume();
         self.poll_global_shortcuts(context);
         self.poll_avatar_selection();
@@ -138,10 +148,11 @@ impl eframe::App for Campfire {
             },
         ));
     }
-    fn ui(&mut self, interface: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, interface: &mut egui::Ui, frame: &mut eframe::Frame) {
         if interface.input(|input| {
             input.viewport().visible() == Some(false) || input.viewport().minimized == Some(true)
         }) {
+            self.chat.video_previews.close_player();
             // Eframe still services a hidden parent while a child is visible.
             // Keep the child viewport tree alive without rebuilding main panels.
             self.draw_stream_window(interface.ctx());
@@ -191,6 +202,7 @@ impl eframe::App for Campfire {
             && !self.chat.attachments.image_viewer_is_open()
             && !self.chat.pinned_messages_open
             && self.room.admission_requests.is_empty()
+            && !self.chat.video_previews.player_is_open()
             && !egui::Popup::is_any_open(interface.ctx())
             && interface.input(|input_state| input_state.key_pressed(egui::Key::Escape))
             && !self.chat.media_picker.close_panel()
@@ -387,6 +399,9 @@ impl eframe::App for Campfire {
         self.chat
             .attachments
             .show_image_viewer(interface.ctx(), &self.paths.files);
+        self.chat
+            .video_previews
+            .draw_player(interface.ctx(), frame, &self.paths.root);
         if let Some(pending) = self.file_drop.show(interface.ctx(), chat_accepts_files) {
             if self.room.id.as_ref() == Some(&pending.room_id)
                 && self.chat.channel == pending.channel
@@ -415,6 +430,7 @@ impl eframe::App for Campfire {
         self.draw_game_overlay(interface.ctx());
     }
     fn on_exit(&mut self, graphics_context: Option<&eframe::glow::Context>) {
+        self.chat.video_previews.close_player();
         self.history_retention.stop();
         self.window_preferences.flush();
         self.leave_room();

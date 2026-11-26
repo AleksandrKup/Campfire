@@ -13,7 +13,7 @@ case "$1" in
         DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends \
             binutils build-essential ca-certificates clang cmake git libclang-dev nasm pkg-config python3 \
             libasound2-dev libdrm-dev libegl1-mesa-dev libgbm-dev libgl-dev libpipewire-0.3-dev \
-            libpulse-dev libva-dev libwayland-dev libx11-dev libxcb-randr0-dev libxcb-shm0-dev \
+            libpulse-dev libva-dev libwayland-dev libwebkit2gtk-4.1-dev libx11-dev libxcb-randr0-dev libxcb-shm0-dev \
             libxcb-xfixes0-dev libxcursor-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-0 libxrandr-dev
         if [[ "$1" == ubuntu-24.04 ]]; then
             DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends desktop-file-utils dpkg-dev
@@ -33,16 +33,17 @@ case "$1" in
             binutils ca-certificates clang libclang19 cmake gcc-c++ git gzip make nasm pkg-config python3 tar util-linux \
             libalsa-devel libdrm-devel libglvnd-devel pipewire-libs-devel libpulseaudio-devel \
             libva-devel libgbm-devel libwayland-client-devel libwayland-egl-devel libX11-devel libxcb-devel libXcursor-devel libXi-devel \
-            libxkbcommon-devel libxkbcommon-x11 libXrandr-devel
+            libxkbcommon-devel libxkbcommon-x11 libXrandr-devel 'pkgconfig(webkit2gtk-4.1)'
         apt-get clean
         ;;
     centos-stream-10)
         test "$ID:$VERSION_ID" = centos:10
+        dnf -qy install epel-release
         dnf -qy --setopt=install_weak_deps=False --enablerepo=crb install \
             binutils ca-certificates clang clang-devel cmake diffutils findutils gcc gcc-c++ git gzip make nasm \
             pkgconf-pkg-config python3 tar util-linux \
             alsa-lib-devel libdrm-devel libva-devel libX11-devel libxcb-devel libXcursor-devel libXi-devel \
-            libxkbcommon-devel libxkbcommon-x11 libXrandr-devel mesa-libGL-devel pipewire-devel pulseaudio-libs-devel wayland-devel
+            libxkbcommon-devel libxkbcommon-x11 libXrandr-devel mesa-libGL-devel pipewire-devel pulseaudio-libs-devel wayland-devel webkit2gtk4.1-devel
         dnf clean all
         ;;
     *)
