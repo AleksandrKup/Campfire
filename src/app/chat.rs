@@ -508,7 +508,9 @@ impl Campfire {
                                 message,
                                 can_reply && !message.is_deleted(),
                                 &mention_names,
-                                |interface| self.room.avatars.show(interface, &message.name, &message.author, 36.0, false),
+                                |interface| super::profile_avatar::show_chat_avatar(
+                                    interface, message, &self.room, &self.settings.friends, &self.friend_avatars.images,
+                                ),
                                 |interface| {
                                     self.chat.video_previews.show(interface, &message.text);
                                     if let Some(media) = &message.media {

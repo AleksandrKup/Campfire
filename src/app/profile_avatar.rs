@@ -109,6 +109,66 @@ mod tests {
         assert!(!cache.entries().contains_key(id));
         assert_eq!(requested, [former.digest(), current.digest()]);
     }
+
+    #[test]
+    fn room_chat_uses_a_saved_friend_avatar_after_the_author_leaves() {
+        let room_identity = iroh::SecretKey::generate().public();
+        let contact_identity = iroh::SecretKey::generate().public();
+        let author = room_identity.to_string();
+        let message = serde_json::from_value(serde_json::json!({
+            "id": "saved-message", "author": author, "name": "Friend", "text": "Hello", "timestamp": 0,
+        })).unwrap();
+        let friends = [crate::networking::contacts::Friend {
+            name: "Friend".into(),
+            address: iroh::EndpointAddr::new(contact_identity),
+            room_peer: author.clone(),
+            token: String::new(),
+        }];
+        let context = egui::Context::default();
+        let mut room = super::super::rooms::RoomSession::new();
+        let mut friend_avatars = AvatarCache::default();
+        friend_avatars.set_local(
+            &contact_identity.to_string(),
+            Some(ProfileAvatar::solid_for_test([20, 40, 80, 255])),
+        );
+        let render = |room: &super::super::rooms::RoomSession,
+                      friends: &[crate::networking::contacts::Friend]| {
+            let mut output = context.run_ui(egui::RawInput::default(), |interface| {
+                show_chat_avatar(interface, &message, room, friends, &friend_avatars);
+            });
+            output.textures_delta.clear();
+            context.tessellate(output.shapes, output.pixels_per_point).iter().find_map(|primitive| {
+                match &primitive.primitive {
+                    egui::epaint::Primitive::Mesh(mesh)
+                        if matches!(mesh.texture_id, egui::TextureId::Managed(id) if id > 0) =>
+                    {
+                        Some(mesh.texture_id)
+                    }
+                    _ => None,
+                }
+            })
+        };
+        assert!(render(&room, &[]).is_none());
+        let saved = render(&room, &friends).expect("offline friend avatar");
+        room.avatars.set_local(
+            &author,
+            Some(ProfileAvatar::solid_for_test([80, 40, 20, 255])),
+        );
+        assert_ne!(render(&room, &friends).unwrap(), saved);
+        room.avatars.remove(&author);
+        assert_eq!(render(&room, &friends), Some(saved));
+        room.members.push(crate::networking::room::Member {
+            name: "Friend".into(),
+            address: iroh::EndpointAddr::new(room_identity),
+            presence: Default::default(),
+            structured_calls: true,
+            contact: None,
+        });
+        assert!(
+            render(&room, &friends).is_none(),
+            "An explicit removal takes precedence over the saved avatar"
+        );
+    }
 }
 
 #[derive(Default)]
@@ -133,6 +193,12 @@ impl AvatarCache {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn has_image(&self, id: &str) -> bool {
+        self.entries()
+            .get(id)
+            .is_some_and(|entry| entry.image.is_some())
     }
 
     pub(super) fn observe(
@@ -257,6 +323,32 @@ impl AvatarCache {
                 speaking,
             );
         }
+    }
+}
+
+pub(super) fn show_chat_avatar(
+    interface: &mut egui::Ui,
+    message: &crate::networking::room::ChatMessage,
+    room: &super::rooms::RoomSession,
+    friends: &[crate::networking::contacts::Friend],
+    friend_images: &AvatarCache,
+) {
+    if !room.avatars.has_image(&message.author)
+        && let Some(contact_id) = friends
+            .iter()
+            .find(|friend| friend.room_peer == message.author)
+            .map(|friend| friend.address.id.to_string())
+        && let Ok(author) = message.author.parse::<iroh::EndpointId>()
+        && !room
+            .members
+            .iter()
+            .any(|member| member.address.id == author && member.presence.avatar_digest.is_none())
+        && friend_images.has_image(&contact_id)
+    {
+        friend_images.show(interface, &message.name, &contact_id, 36.0, false);
+    } else {
+        room.avatars
+            .show(interface, &message.name, &message.author, 36.0, false);
     }
 }
 
