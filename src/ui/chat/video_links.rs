@@ -151,25 +151,21 @@ impl VideoPreviews {
                 .show(interface, |interface| {
                     interface.set_max_width(interface.available_width().min(380.0));
                     if let Some(id) = &link.youtube_id {
-                        self.show_youtube(interface, id, link.url.as_str());
+                        self.show_youtube(interface, id);
                     } else {
                         interface.strong(tr!(linked_video));
                         if let Some(host) = link.url.host_str() {
                             interface.label(egui::RichText::new(host).small().weak());
                         }
                     }
-                    if interface.small_button(tr!(open_video_in_browser)).clicked() {
-                        open_browser(interface.ctx(), link.url.as_str());
-                    }
                 });
         }
     }
 
-    fn show_youtube(&mut self, interface: &mut egui::Ui, id: &str, url: &str) {
+    fn show_youtube(&mut self, interface: &mut egui::Ui, id: &str) {
         let heading = interface.label(egui::RichText::new("YouTube").small().weak());
         let cached = self.covers.get_preview_matching(|key| key == id);
-        let mut play = false;
-        match cached {
+        let cover = match cached {
             Some(Some(preview)) => {
                 let metadata = &preview.metadata;
                 if !metadata.author_name.is_empty() {
@@ -178,28 +174,10 @@ impl VideoPreviews {
                 if !metadata.title.is_empty() {
                     interface.label(egui::RichText::new(&metadata.title).strong());
                 }
-                if let Some(texture) = &preview.texture {
-                    let image = preview_cache::show_image(interface, texture);
-                    let center = image.rect.center();
-                    interface.painter().circle_filled(
-                        center,
-                        20.0,
-                        egui::Color32::from_black_alpha(185),
-                    );
-                    interface.painter().add(egui::Shape::convex_polygon(
-                        vec![
-                            center + egui::vec2(-5.0, -8.0),
-                            center + egui::vec2(8.0, 0.0),
-                            center + egui::vec2(-5.0, 8.0),
-                        ],
-                        egui::Color32::WHITE,
-                        egui::Stroke::NONE,
-                    ));
-                    play |= image
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(tr!(play_video_in_chat))
-                        .clicked();
-                }
+                preview
+                    .texture
+                    .as_ref()
+                    .map(|texture| preview_cache::show_image(interface, texture))
             }
             Some(None) => {
                 interface.small(tr!(youtube_preview_unavailable));
@@ -207,6 +185,7 @@ impl VideoPreviews {
                     self.covers.invalidate(|key| key == id);
                     interface.ctx().request_repaint();
                 }
+                None
             }
             None if !interface.is_sizing_pass() && interface.is_rect_visible(heading.rect) => {
                 let video_id = id.to_owned();
@@ -214,17 +193,49 @@ impl VideoPreviews {
                     .request_preview(interface.ctx(), video_id.clone(), move || {
                         fetch_preview(&video_id)
                     });
+                None
             }
-            None => {}
-        }
-        if play || interface.small_button(tr!(play_video_in_chat)).clicked() {
-            self.player.open(id, url);
+            None => None,
+        };
+        let preview = cover.unwrap_or_else(|| {
+            let width = interface.available_width().clamp(1.0, 380.0);
+            let (rect, response) = interface
+                .allocate_exact_size(egui::vec2(width, width * 9.0 / 16.0), egui::Sense::click());
+            interface
+                .painter()
+                .rect_filled(rect, 6.0, interface.visuals().extreme_bg_color);
+            response
+        });
+        if play_on_preview(interface, preview) {
+            self.player.open(id);
         }
     }
 }
 
-pub(super) fn open_browser(context: &egui::Context, url: &str) {
-    context.open_url(egui::OpenUrl::new_tab(url));
+fn play_on_preview(interface: &egui::Ui, preview: egui::Response) -> bool {
+    let label = tr!(play_video_in_chat);
+    preview.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, preview.enabled(), label)
+    });
+    let center = preview.rect.center();
+    let radius = 20.0_f32.min(preview.rect.size().min_elem() / 2.0);
+    let painter = interface.painter();
+    let preview = preview
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label);
+    let opacity = if preview.hovered() { 220 } else { 185 };
+    painter.circle_filled(center, radius, egui::Color32::from_black_alpha(opacity));
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            center + egui::vec2(-0.25, -0.4) * radius,
+            center + egui::vec2(0.4, 0.0) * radius,
+            center + egui::vec2(-0.25, 0.4) * radius,
+        ],
+        egui::Color32::WHITE,
+        egui::Stroke::NONE,
+    ));
+    crate::ui::keyboard::focus_outline(interface, &preview, 2.0, theme::accent_color());
+    preview.clicked()
 }
 
 async fn limited_body(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
@@ -309,6 +320,77 @@ pub(super) fn full_preview_available(video_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicking_the_play_icon_on_the_cover_opens_the_player() {
+        const VIDEO_ID: &str = "M7lc1UVf-VE";
+        let context = egui::Context::default();
+        let mut previews = VideoPreviews::default();
+        assert!(
+            previews
+                .covers
+                .request_preview(&context, VIDEO_ID.into(), || {
+                    Some((
+                        YoutubeMetadata::default(),
+                        Some(image::RgbaImage::new(320, 180)),
+                    ))
+                })
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while previews
+            .covers
+            .get_preview_matching(|key| key == VIDEO_ID)
+            .is_none()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Cover fixture never loaded"
+            );
+            previews.poll(&context);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let link = format!("https://youtu.be/{VIDEO_ID}");
+        let mut render = |events| {
+            let output = context.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |interface| previews.show(interface, &link),
+            );
+            (output, previews.player_is_open())
+        };
+        let (mut initial, opened) = render(Vec::new());
+        assert!(!opened);
+        assert!(!initial.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == tr!(play_video_in_chat))
+        }));
+        let center = initial
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle) if circle.radius == 20.0 => Some(circle.center),
+                _ => None,
+            })
+            .expect("Play icon on the cover");
+        initial.textures_delta.clear();
+        let click = |pressed| {
+            vec![
+                egui::Event::PointerMoved(center),
+                egui::Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        render(click(true)).0.textures_delta.clear();
+        let (mut clicked, opened) = render(click(false));
+        assert!(opened);
+        assert!(clicked.platform_output.commands.is_empty());
+        clicked.textures_delta.clear();
+    }
 
     #[test]
     fn cards_accept_video_links_and_ignore_duplicates_code_and_fake_youtube_hosts() {
