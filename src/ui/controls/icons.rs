@@ -11,6 +11,7 @@ pub enum Icon {
     Eye,
     Hangup,
     Plus,
+    Close,
     Fullscreen,
     PopOut,
     People,
@@ -36,6 +37,10 @@ pub fn paint_icon(painter: &egui::Painter, center: Pos2, icon: Icon, color: Colo
         );
     };
     match icon {
+        Icon::Close => {
+            line([-5.0, -5.0], [5.0, 5.0]);
+            line([5.0, -5.0], [-5.0, 5.0]);
+        }
         Icon::Microphone => {
             painter.rect_stroke(
                 egui::Rect::from_center_size(center + Vec2::new(0.0, -3.0), egui::vec2(7.0, 12.0)),
