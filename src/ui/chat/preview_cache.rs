@@ -4,18 +4,23 @@ use std::{collections::VecDeque, sync::mpsc};
 const CACHE_SIZE: usize = 24;
 const MAX_WORKERS: usize = 2;
 
-struct Pending<Key> {
+struct Pending<Key, Metadata> {
     key: Key,
-    result: mpsc::Receiver<Option<image::RgbaImage>>,
+    result: mpsc::Receiver<Option<(Metadata, Option<image::RgbaImage>)>>,
     discard: bool,
 }
 
-pub(super) struct TextureCache<Key, const CAPACITY: usize = CACHE_SIZE> {
-    ready: VecDeque<(Key, Option<egui::TextureHandle>)>,
-    pending: Vec<Pending<Key>>,
+pub(super) struct CachedPreview<Metadata> {
+    pub(super) metadata: Metadata,
+    pub(super) texture: Option<egui::TextureHandle>,
 }
 
-impl<Key, const CAPACITY: usize> Default for TextureCache<Key, CAPACITY> {
+pub(super) struct TextureCache<Key, const CAPACITY: usize = CACHE_SIZE, Metadata = ()> {
+    ready: VecDeque<(Key, Option<CachedPreview<Metadata>>)>,
+    pending: Vec<Pending<Key, Metadata>>,
+}
+
+impl<Key, const CAPACITY: usize, Metadata> Default for TextureCache<Key, CAPACITY, Metadata> {
     fn default() -> Self {
         Self {
             ready: VecDeque::new(),
@@ -25,6 +30,24 @@ impl<Key, const CAPACITY: usize> Default for TextureCache<Key, CAPACITY> {
 }
 
 impl<Key: Eq, const CAPACITY: usize> TextureCache<Key, CAPACITY> {
+    pub(super) fn request(
+        &mut self,
+        context: &egui::Context,
+        key: Key,
+        load: impl FnOnce() -> Option<image::RgbaImage> + Send + 'static,
+    ) -> bool {
+        self.request_preview(context, key, || load().map(|image| ((), Some(image))))
+    }
+
+    pub(super) fn get(&mut self, key: &Key) -> Option<Option<&egui::TextureHandle>> {
+        self.get_preview_matching(|cached| cached == key)
+            .map(|result| result.and_then(|preview| preview.texture.as_ref()))
+    }
+}
+
+impl<Key: Eq, const CAPACITY: usize, Metadata: Send + 'static>
+    TextureCache<Key, CAPACITY, Metadata>
+{
     pub(super) fn invalidate(&mut self, remove: impl Fn(&Key) -> bool) {
         self.ready.retain(|(key, _)| !remove(key));
         for job in &mut self.pending {
@@ -47,43 +70,42 @@ impl<Key: Eq, const CAPACITY: usize> TextureCache<Key, CAPACITY> {
             if job.discard {
                 continue;
             }
-            let texture = result.map(|image| {
-                let pixels = egui::ColorImage::from_rgba_unmultiplied(
-                    [image.width() as usize, image.height() as usize],
-                    image.as_raw(),
-                );
-                context.load_texture("chat-preview", pixels, egui::TextureOptions::LINEAR)
+            let preview = result.map(|(metadata, image)| {
+                let texture = image.map(|image| {
+                    let pixels = egui::ColorImage::from_rgba_unmultiplied(
+                        [image.width() as usize, image.height() as usize],
+                        image.as_raw(),
+                    );
+                    context.load_texture("chat-preview", pixels, egui::TextureOptions::LINEAR)
+                });
+                CachedPreview { metadata, texture }
             });
-            self.ready.push_back((job.key, texture));
+            self.ready.push_back((job.key, preview));
             if self.ready.len() > CAPACITY {
                 self.ready.pop_front();
             }
         }
     }
 
-    pub(super) fn get(&mut self, key: &Key) -> Option<Option<&egui::TextureHandle>> {
-        self.get_matching(|cached| cached == key)
-    }
-
-    pub(super) fn get_matching(
+    pub(super) fn get_preview_matching(
         &mut self,
         matches: impl Fn(&Key) -> bool,
-    ) -> Option<Option<&egui::TextureHandle>> {
+    ) -> Option<Option<&CachedPreview<Metadata>>> {
         let index = self.ready.iter().position(|(cached, _)| matches(cached))?;
         let entry = self.ready.remove(index)?;
         self.ready.push_back(entry);
-        self.ready.back().map(|(_, texture)| texture.as_ref())
+        self.ready.back().map(|(_, preview)| preview.as_ref())
     }
 
     pub(super) fn is_pending(&self, key: &Key) -> bool {
         self.pending.iter().any(|job| &job.key == key)
     }
 
-    pub(super) fn request(
+    pub(super) fn request_preview(
         &mut self,
         context: &egui::Context,
         key: Key,
-        load: impl FnOnce() -> Option<image::RgbaImage> + Send + 'static,
+        load: impl FnOnce() -> Option<(Metadata, Option<image::RgbaImage>)> + Send + 'static,
     ) -> bool {
         if self.pending.len() >= MAX_WORKERS || self.is_pending(&key) {
             return false;
@@ -112,11 +134,12 @@ pub(super) fn show_image(
     interface: &mut egui::Ui,
     texture: &egui::TextureHandle,
 ) -> egui::Response {
-    let width = interface.available_width().clamp(1.0, 300.0);
+    let width = interface.available_width().clamp(1.0, 380.0);
     interface.add(
         egui::Image::new(texture)
             .fit_to_original_size(1.5)
-            .max_size(egui::vec2(width, 200.0))
+            .max_size(egui::vec2(width, 214.0))
+            .sense(egui::Sense::click())
             .maintain_aspect_ratio(true),
     )
 }
@@ -164,7 +187,7 @@ mod tests {
             discard: false,
         });
         fresh_sender
-            .send(Some(image::RgbaImage::new(2, 1)))
+            .send(Some(((), Some(image::RgbaImage::new(2, 1)))))
             .unwrap();
         cache.poll(&context);
         assert_eq!(cache.get(&1).flatten().unwrap().size(), [2, 1]);

@@ -7,3 +7,6 @@ pub(crate) mod reactions;
 pub(crate) mod replies;
 pub(crate) mod search;
 pub(crate) mod video_links;
+mod youtube_player;
+#[cfg(any(windows, target_os = "linux"))]
+mod youtube_route;
