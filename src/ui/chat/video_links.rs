@@ -202,11 +202,7 @@ impl VideoPreviews {
                 }
             }
             Some(None) => {
-                interface.small(if crate::networking::vpn_bypass::enabled() {
-                    tr!(youtube_preview_unavailable_on_selected_adapter)
-                } else {
-                    tr!(youtube_preview_unavailable)
-                });
+                interface.small(tr!(youtube_preview_unavailable));
                 if interface.small_button(tr!(retry_youtube_preview)).clicked() {
                     self.covers.invalidate(|key| key == id);
                     interface.ctx().request_repaint();
@@ -231,7 +227,7 @@ pub(super) fn open_browser(context: &egui::Context, url: &str) {
     context.open_url(egui::OpenUrl::new_tab(url));
 }
 
-pub(super) async fn limited_body(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
+async fn limited_body(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
     if !response.status().is_success()
         || response
             .content_length()
@@ -264,18 +260,12 @@ fn fetch_preview(video_id: &str) -> Option<(YoutubeMetadata, Option<image::RgbaI
         .build()
         .ok()?
         .block_on(async {
-            let builder = reqwest::Client::builder()
+            let client = reqwest::Client::builder()
                 .https_only(true)
                 .timeout(Duration::from_secs(10))
-                .redirect(reqwest::redirect::Policy::none());
-            #[cfg(any(windows, target_os = "linux"))]
-            let route = super::youtube_route::YoutubeRoute::start().await.ok()?;
-            #[cfg(any(windows, target_os = "linux"))]
-            let builder = match &route {
-                Some(route) => route.configure(builder).ok()?,
-                None => builder,
-            };
-            let client = builder.build().ok()?;
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok()?;
             let metadata = async {
                 let mut endpoint = Url::parse("https://www.youtube.com/oembed").ok()?;
                 endpoint

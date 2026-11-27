@@ -543,7 +543,6 @@
     "retry_youtube_preview": "Retry loading the preview",
     "youtube_player_unavailable": "The YouTube player is unavailable. You can open the video in your browser.",
     "youtube_preview_unavailable": "Could not load the YouTube preview.",
-    "youtube_preview_unavailable_on_selected_adapter": "Could not load the YouTube preview through the selected adapter.",
     "original_message_unavailable": "Original message unavailable",
     "original_up_to_4k": "Original (up to 4K)",
     "other": "Other",

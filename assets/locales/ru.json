@@ -543,7 +543,6 @@
     "retry_youtube_preview": "Повторить загрузку превью",
     "youtube_player_unavailable": "Плеер YouTube недоступен. Видео можно открыть в браузере.",
     "youtube_preview_unavailable": "Не удалось загрузить превью YouTube.",
-    "youtube_preview_unavailable_on_selected_adapter": "Не удалось загрузить превью YouTube через выбранный адаптер.",
     "original_message_unavailable": "Исходное сообщение недоступно",
     "original_up_to_4k": "Исходное (до 4K)",
     "other": "Прочее",
