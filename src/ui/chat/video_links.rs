@@ -10,69 +10,52 @@ const MAX_CARDS: usize = 3;
 const MAX_METADATA_BYTES: usize = 32 * 1024;
 const MAX_COVER_BYTES: usize = 256 * 1024;
 
-#[derive(Debug)]
-struct VideoLink {
-    url: Url,
-    youtube_id: Option<String>,
-}
-
-impl VideoLink {
-    fn parse(candidate: &str) -> Option<Self> {
-        if candidate.len() > 2048 || candidate.chars().any(char::is_control) {
-            return None;
-        }
-        let url = Url::parse(candidate).ok()?;
-        if !matches!(url.scheme(), "https" | "http")
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return None;
-        }
-        let host = url.host_str()?;
-        let youtube_id = match (host, url.path()) {
-            ("youtube.com" | "www.youtube.com" | "m.youtube.com", "/watch") => url
-                .query_pairs()
-                .find_map(|(key, value)| (key == "v").then(|| value.into_owned())),
-            ("youtu.be", path) => Some(path.trim_start_matches('/').to_owned()),
-            ("youtube.com" | "www.youtube.com" | "m.youtube.com", path) => path
-                .strip_prefix("/shorts/")
-                .or_else(|| path.strip_prefix("/live/"))
-                .or_else(|| path.strip_prefix("/embed/"))
-                .map(str::to_owned),
-            _ => None,
-        }
-        .filter(|id| {
-            url.port().is_none()
-                && id.len() == 11
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        });
-        let direct_video = url.path().rsplit_once('.').is_some_and(|(_, extension)| {
-            ["mp4", "webm", "mov", "m4v", "ogv"]
-                .iter()
-                .any(|format| extension.eq_ignore_ascii_case(format))
-        });
-        (youtube_id.is_some() || direct_video).then_some(Self { url, youtube_id })
+fn youtube_id(candidate: &str) -> Option<String> {
+    if candidate.len() > 2048 || candidate.chars().any(char::is_control) {
+        return None;
     }
+    let url = Url::parse(candidate).ok()?;
+    if !matches!(url.scheme(), "https" | "http")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let host = url.host_str()?;
+    match (host, url.path()) {
+        ("youtube.com" | "www.youtube.com" | "m.youtube.com", "/watch") => url
+            .query_pairs()
+            .find_map(|(key, value)| (key == "v").then(|| value.into_owned())),
+        ("youtu.be", path) => Some(path.trim_start_matches('/').to_owned()),
+        ("youtube.com" | "www.youtube.com" | "m.youtube.com", path) => path
+            .strip_prefix("/shorts/")
+            .or_else(|| path.strip_prefix("/live/"))
+            .or_else(|| path.strip_prefix("/embed/"))
+            .map(str::to_owned),
+        _ => None,
+    }
+    .filter(|id| {
+        url.port().is_none()
+            && id.len() == 11
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    })
 }
 
-fn links(text: &str) -> Vec<VideoLink> {
+fn youtube_ids(text: &str) -> Vec<String> {
     const LINK_PREFIXES: [&str; 2] = ["http://", "https://"];
     if !LINK_PREFIXES.iter().any(|prefix| text.contains(prefix)) {
         return Vec::new();
     }
-    let mut cards: Vec<VideoLink> = Vec::new();
+    let mut cards = Vec::new();
     let mut hidden_text = 0_u32;
     let mut push_link = |candidate: &str| {
         if cards.len() < MAX_CARDS
-            && let Some(link) = VideoLink::parse(candidate)
-            && !cards.iter().any(|existing| {
-                existing.url == link.url
-                    || link.youtube_id.is_some() && existing.youtube_id == link.youtube_id
-            })
+            && let Some(id) = youtube_id(candidate)
+            && !cards.contains(&id)
         {
-            cards.push(link);
+            cards.push(id);
         }
     };
     for event in Parser::new(text) {
@@ -143,21 +126,14 @@ impl VideoPreviews {
     }
 
     pub(crate) fn show(&mut self, interface: &mut egui::Ui, text: &str) {
-        for link in links(text) {
+        for id in youtube_ids(text) {
             egui::Frame::new()
                 .fill(theme::surface_color())
                 .corner_radius(8)
                 .inner_margin(10)
                 .show(interface, |interface| {
                     interface.set_max_width(interface.available_width().min(380.0));
-                    if let Some(id) = &link.youtube_id {
-                        self.show_youtube(interface, id);
-                    } else {
-                        interface.strong(tr!(linked_video));
-                        if let Some(host) = link.url.host_str() {
-                            interface.label(egui::RichText::new(host).small().weak());
-                        }
-                    }
+                    self.show_youtube(interface, &id);
                 });
         }
     }
@@ -393,18 +369,18 @@ mod tests {
     }
 
     #[test]
-    fn cards_accept_video_links_and_ignore_duplicates_code_and_fake_youtube_hosts() {
-        let message = "[Видео](https://www.youtube.com/watch?v=7lCDEYXw3mM) \
+    fn only_youtube_links_use_card_slots() {
+        let message = "https://example.org/one.MP4 https://example.org/two.webm \
+            https://example.org/three.mov [Видео](https://www.youtube.com/watch?v=7lCDEYXw3mM) \
             https://youtu.be/7lCDEYXw3mM, https://youtube.com/shorts/Dn_w8yJWCnE \
             `https://youtu.be/aaaaaaaaaaa` https://youtube.com.example/watch?v=bbbbbbbbbbb \
-            https://example.org/movie.MP4?download=1";
-        let cards = links(message);
-        assert_eq!(cards.len(), 3);
-        assert_eq!(cards[0].youtube_id.as_deref(), Some("7lCDEYXw3mM"));
-        assert_eq!(cards[1].youtube_id.as_deref(), Some("Dn_w8yJWCnE"));
-        assert_eq!(cards[2].url.host_str(), Some("example.org"));
-        assert!(links("    https://youtu.be/aaaaaaaaaaa\n").is_empty());
-        assert!(links("https://youtube.com:444/watch?v=bbbbbbbbbbb").is_empty());
-        assert!(links("https://someone@site.test/movie.mp4").is_empty());
+            https://youtube.com/live/ccccccccccc https://youtu.be/ddddddddddd";
+        assert_eq!(
+            youtube_ids(message),
+            ["7lCDEYXw3mM", "Dn_w8yJWCnE", "ccccccccccc"]
+        );
+        assert!(youtube_ids("    https://youtu.be/aaaaaaaaaaa\n").is_empty());
+        assert!(youtube_ids("https://youtube.com:444/watch?v=bbbbbbbbbbb").is_empty());
+        assert!(youtube_ids("https://someone@youtube.com/watch?v=bbbbbbbbbbb").is_empty());
     }
 }
