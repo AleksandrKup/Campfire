@@ -201,29 +201,25 @@ impl RoomAttachments {
                 let width = (bounds.x - 80.0).clamp(1.0, 1120.0);
                 let height = (bounds.y - 160.0).clamp(1.0, 820.0);
                 interface.set_width(width);
-                interface.add(
-                    egui::Label::new(RichText::new(&source.attachment.name).strong()).truncate(),
-                );
-                interface
-                    .vertical_centered(|interface| {
-                        match image {
-                            Some(Some(texture)) => {
-                                interface.add(
-                                    egui::Image::new(texture)
-                                        .fit_to_exact_size(egui::vec2(width, height))
-                                        .maintain_aspect_ratio(true),
-                                );
-                            }
-                            Some(None) => {
-                                interface.label(tr!(could_not_open_image));
-                            }
-                            None => {
-                                interface.spinner();
-                            }
-                        }
-                        interface.button(tr!(close)).clicked()
-                    })
-                    .inner
+                let close =
+                    crate::ui::dialog::title_with_close(interface, width, &source.attachment.name)
+                        .clicked();
+                interface.vertical_centered(|interface| match image {
+                    Some(Some(texture)) => {
+                        interface.add(
+                            egui::Image::new(texture)
+                                .fit_to_exact_size(egui::vec2(width, height))
+                                .maintain_aspect_ratio(true),
+                        );
+                    }
+                    Some(None) => {
+                        interface.label(tr!(could_not_open_image));
+                    }
+                    None => {
+                        interface.spinner();
+                    }
+                });
+                close
             },
         );
         if dialog.inner || dialog.should_close() {

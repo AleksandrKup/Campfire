@@ -72,12 +72,8 @@ impl YoutubePlayer {
         let modal =
             egui::Modal::new(egui::Id::new("campfire-youtube-player")).show(context, |interface| {
                 interface.set_max_width(width);
-                let close = interface
-                    .horizontal_wrapped(|interface| {
-                        interface.strong("YouTube");
-                        interface.button(tr!(close)).clicked()
-                    })
-                    .inner;
+                let close =
+                    crate::ui::dialog::title_with_close(interface, width, "YouTube").clicked();
                 let bounds = if playback.unavailable || width < 200.0 || height < 200.0 {
                     interface.label(tr!(youtube_player_unavailable));
                     None
