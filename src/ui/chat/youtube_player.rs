@@ -1,4 +1,3 @@
-use super::video_links::open_browser;
 use crate::localization::tr;
 use eframe::egui;
 use std::path::Path;
@@ -15,17 +14,15 @@ pub(super) struct YoutubePlayer {
 
 struct Playback {
     id: String,
-    url: String,
     unavailable: bool,
     #[cfg(any(windows, target_os = "linux"))]
     view: Option<native::PlayerView>,
 }
 
 impl YoutubePlayer {
-    pub(super) fn open(&mut self, id: &str, url: &str) {
+    pub(super) fn open(&mut self, id: &str) {
         self.active = Some(Playback {
             id: id.into(),
-            url: url.into(),
             unavailable: false,
             #[cfg(any(windows, target_os = "linux"))]
             view: None,
@@ -78,10 +75,6 @@ impl YoutubePlayer {
                 let close = interface
                     .horizontal_wrapped(|interface| {
                         interface.strong("YouTube");
-                        if interface.button(tr!(open_video_in_browser)).clicked() {
-                            open_browser(context, &playback.url);
-                            return true;
-                        }
                         interface.button(tr!(close)).clicked()
                     })
                     .inner;

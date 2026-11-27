@@ -1,4 +1,3 @@
-use super::super::youtube_route::YoutubeRoute;
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use std::{
@@ -18,19 +17,16 @@ use tokio::{
 };
 
 pub(super) struct BrowserRuntime {
-    route: Option<YoutubeRoute>,
     runtime: tokio::runtime::Runtime,
 }
 
 impl BrowserRuntime {
     fn new() -> Result<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()?;
-        let route = runtime.block_on(YoutubeRoute::start())?;
-        Ok(Self { route, runtime })
+        Ok(Self { runtime })
     }
 }
 
@@ -171,9 +167,9 @@ pub(super) fn start(
     let cancel = server.abort_handle();
     let create = || -> Result<PlayerView> {
         #[cfg(windows)]
-        let webview = windows_view(builder.with_url(url), frame, browser.route.as_ref())?;
+        let webview = builder.with_url(url).build_as_child(frame)?;
         #[cfg(target_os = "linux")]
-        let (webview, window, closed) = linux_view(builder, frame, &url, browser.route.as_ref())?;
+        let (webview, window, closed) = linux_view(builder, frame, &url)?;
         #[cfg(target_os = "linux")]
         context.request_repaint_after(Duration::from_millis(16));
         Ok(PlayerView {
@@ -201,14 +197,10 @@ fn linux_view(
     builder: wry::WebViewBuilder<'_>,
     frame: &eframe::Frame,
     url: &str,
-    route: Option<&YoutubeRoute>,
 ) -> Result<(wry::WebView, Option<gtk::Window>, Arc<AtomicBool>)> {
     use gtk::prelude::*;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use webkit2gtk::{
-        NetworkProxyMode, NetworkProxySettings, SettingsExt, WebContextExt, WebViewExt,
-        WebsiteDataManagerExt,
-    };
+    use webkit2gtk::{SettingsExt, WebViewExt};
     use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
     let closed = Arc::new(AtomicBool::new(false));
     let (webview, window) = if matches!(
@@ -230,37 +222,11 @@ fn linux_view(
         settings.set_enable_webrtc(false);
         settings.set_enable_media_stream(false);
     }
-    if let Some(route) = route {
-        let manager = native
-            .context()
-            .and_then(|context| context.website_data_manager())
-            .context("WebKit proxy configuration is unavailable")?;
-        let proxy = route.proxy_url();
-        let mut settings = NetworkProxySettings::new(Some(&proxy), &["127.0.0.1"]);
-        manager.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut settings));
-    }
     webview.load_url(url)?;
     if let Some(window) = &window {
         window.show_all();
     }
     Ok((webview, window, closed))
-}
-
-#[cfg(windows)]
-fn windows_view(
-    builder: wry::WebViewBuilder<'_>,
-    frame: &eframe::Frame,
-    route: Option<&YoutubeRoute>,
-) -> Result<wry::WebView> {
-    use wry::WebViewBuilderExtWindows;
-    let builder = match route {
-        Some(route) => builder.with_additional_browser_args(format!(
-            "--proxy-server={} --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-background-networking --autoplay-policy=no-user-gesture-required",
-            route.proxy_url(),
-        )),
-        None => builder,
-    };
-    Ok(builder.build_as_child(frame)?)
 }
 
 async fn serve_player(video_id: &str) -> Result<(String, JoinHandle<()>)> {
@@ -332,9 +298,17 @@ async fn player_page_is_local_and_serves_only_the_selected_video() -> Result<()>
 #[ignore = "Opens a local WebView and plays a public YouTube video without audio"]
 fn an_embedded_youtube_video_reaches_playing() -> Result<()> {
     crate::validate_ui_fixture_directory()?;
-    if std::env::var_os("CAMPFIRE_YOUTUBE_QA_BYPASS").is_some() {
-        let adapter = crate::networking::vpn_bypass::connected_test_adapter()?;
-        crate::networking::vpn_bypass::configure(Some(&adapter));
+    match std::env::var("CAMPFIRE_YOUTUBE_QA_BYPASS").as_deref() {
+        Ok("unavailable") => {
+            crate::networking::vpn_bypass::configure(None);
+            ensure!(crate::networking::vpn_bypass::active().is_err());
+        }
+        Ok("1") => {
+            let adapter = crate::networking::vpn_bypass::connected_test_adapter()?;
+            crate::networking::vpn_bypass::configure(Some(&adapter));
+            ensure!(crate::networking::vpn_bypass::active().is_ok_and(|adapter| adapter.is_some()));
+        }
+        _ => {}
     }
     let video = "M7lc1UVf-VE";
     ensure!(
