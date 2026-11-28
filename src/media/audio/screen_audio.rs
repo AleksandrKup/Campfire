@@ -3,7 +3,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -14,6 +14,7 @@ const PACKET_BYTES: usize = HEADER_BYTES + FRAME_SAMPLES * 4;
 // Frames are 5 ms. Start with 40 ms and keep at most 120 ms of queued audio.
 const PREROLL_PACKETS: usize = 8;
 const RECOVERY_PACKETS: usize = 4;
+const RECOVERY_SPAN_PACKETS: u64 = RECOVERY_PACKETS as u64 + 2;
 const MAX_PACKETS: usize = 24;
 const MAX_CONCEALED_PACKETS: u8 = 3;
 
@@ -54,7 +55,7 @@ mod tests {
             (gap.underruns, gap.current_gap_ms, gap.concealed_packets),
             (1, 10, 3)
         );
-        for sequence in 14..18 {
+        for sequence in [14, 16, 17, 19] {
             buffer.insert(make_packet(sequence));
         }
         buffer.fill(&mut samples);
@@ -62,6 +63,9 @@ mod tests {
         assert_eq!(recovered.current_gap_ms, 0);
         assert_eq!(recovered.last_recovery_ms, Some(10));
         assert_eq!(recovered.longest_recovery_ms, Some(10));
+        assert_eq!(samples.len(), FRAME_SAMPLES);
+        buffer.insert(make_packet(14));
+        assert_eq!(buffer.statistics().unwrap().late_or_repeated_packets, 1);
     }
 }
 
@@ -70,15 +74,19 @@ pub(crate) struct ScreenAudioInput {
     deafened: Arc<AtomicBool>,
     discard_pending: AtomicBool,
     statistics: Mutex<Option<ScreenAudioStatistics>>,
+    input_drops: AtomicU64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct ScreenAudioStatistics {
     underruns: u64,
     concealed_packets: u64,
     current_gap_ms: u64,
     last_recovery_ms: Option<u64>,
     longest_recovery_ms: Option<u64>,
+    input_drops: u64,
+    late_or_repeated_packets: u64,
 }
 
 impl ScreenAudioStatistics {
@@ -86,12 +94,14 @@ impl ScreenAudioStatistics {
         let duration =
             |millis: Option<u64>| millis.map_or_else(|| "—".into(), |value| format!("{value} мс"));
         format!(
-            "Звук у зрителя · Провалов: {} · Замаскировано пакетов: {}\nПауза сейчас: {} мс · Восстановление последнее / самое долгое: {} / {}",
+            "Звук у зрителя · Провалов: {} · Замаскировано пакетов: {}\nПауза сейчас: {} мс · Восстановление последнее / самое долгое: {} / {}\nСброшено во входной очереди: {} · Поздних или повторных: {}",
             self.underruns,
             self.concealed_packets,
             self.current_gap_ms,
             duration(self.last_recovery_ms),
-            duration(self.longest_recovery_ms)
+            duration(self.longest_recovery_ms),
+            self.input_drops,
+            self.late_or_repeated_packets
         )
     }
 }
@@ -103,6 +113,7 @@ impl ScreenAudioInput {
             deafened,
             discard_pending: AtomicBool::new(false),
             statistics: Mutex::default(),
+            input_drops: AtomicU64::new(0),
         }
     }
 
@@ -120,6 +131,7 @@ impl ScreenAudioInput {
             }
             if pending.len() == MAX_PACKETS {
                 pending.pop_front();
+                self.input_drops.fetch_add(1, Ordering::Relaxed);
             }
             pending.push_back(ScreenAudioPacket {
                 session: u64::from_be_bytes(bytes[4..12].try_into().unwrap()),
@@ -144,7 +156,10 @@ impl ScreenAudioInput {
 
     pub(super) fn publish_statistics(&self, buffer: &ScreenAudioBuffer) {
         if let Ok(mut snapshot) = self.statistics.try_lock() {
-            *snapshot = buffer.statistics();
+            *snapshot = buffer.statistics().map(|statistics| ScreenAudioStatistics {
+                input_drops: self.input_drops.load(Ordering::Relaxed),
+                ..statistics
+            });
         }
     }
 
@@ -171,6 +186,8 @@ impl ScreenAudioBuffer {
     pub(super) fn insert(&mut self, packet: ScreenAudioPacket) {
         let sequence = packet.sequence;
         if self.played_through.is_some_and(|played| sequence <= played) {
+            self.statistics.late_or_repeated_packets =
+                self.statistics.late_or_repeated_packets.saturating_add(1);
             return;
         }
         self.packets.entry(sequence).or_insert(packet.payload);
@@ -210,12 +227,12 @@ impl ScreenAudioBuffer {
                     self.record_silent_sample();
                     return;
                 }
-                let needed = if self.recovering {
-                    RECOVERY_PACKETS
+                let start = if self.recovering {
+                    self.recovery_start()
                 } else {
-                    PREROLL_PACKETS
+                    self.contiguous_start(PREROLL_PACKETS)
                 };
-                let Some(first) = self.contiguous_start(needed) else {
+                let Some(first) = start else {
                     self.last_sample = [0.0; 2];
                     self.record_silent_sample();
                     return;
@@ -312,6 +329,16 @@ impl ScreenAudioBuffer {
             previous = Some(sequence);
         }
         None
+    }
+
+    fn recovery_start(&self) -> Option<u64> {
+        // A few holes in a short run can already be concealed. Requiring a
+        // completely intact run here can keep muting an otherwise playable stream.
+        let mut tail = self.packets.keys().skip(RECOVERY_PACKETS - 1);
+        self.packets.keys().copied().find(|first| {
+            tail.next()
+                .is_some_and(|last| last.saturating_sub(*first) < RECOVERY_SPAN_PACKETS)
+        })
     }
 
     #[cfg(test)]
