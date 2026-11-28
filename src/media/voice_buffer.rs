@@ -7,6 +7,8 @@ const MAX_BUFFER_PACKETS: u32 = 8;
 const MAX_QUEUED_PACKETS: usize = MAX_BUFFER_PACKETS as usize + 2;
 const MAX_SEQUENCE_GAP: u64 = 128;
 
+mod compaction;
+
 #[cfg(test)]
 mod replay;
 
@@ -26,6 +28,7 @@ pub struct VoiceBuffer {
     late_packets: u64,
     concealed_frames: u64,
     trimmed_packets: u64,
+    compaction: compaction::Compaction,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -42,6 +45,23 @@ pub struct Playout {
     pub payload: Option<Bytes>,
 }
 impl VoiceBuffer {
+    pub(super) fn shorten_decoded(
+        &mut self,
+        samples: &mut [f32; crate::media::voice_codec::FRAME_SAMPLES],
+        received: bool,
+    ) -> usize {
+        let target = self.target_packets();
+        let can_shorten = received
+            && self.next_sequence.is_some_and(|next| {
+                self.packets.len() >= target
+                    && (0..target).all(|offset| {
+                        next.checked_add(offset as u64)
+                            .is_some_and(|sequence| self.packets.contains_key(&sequence))
+                    })
+            });
+        self.compaction.apply(samples, can_shorten)
+    }
+
     pub(crate) fn statistics(&self, now: Instant) -> Option<VoicePlayoutStatistics> {
         let (_, last_arrival) = self.last_arrival?;
         if now.saturating_duration_since(last_arrival) > std::time::Duration::from_secs(2) {
@@ -418,5 +438,44 @@ mod tests {
         assert_eq!(buffer.target_packets(), 2);
         assert_eq!(buffer.trimmed_packets, 0);
         assert_eq!(play(&mut buffer, start + PACKET_DURATION * 6), Some(0.0));
+    }
+
+    #[test]
+    fn a_backlog_drains_toward_forty_ms_without_losing_a_packet() {
+        use crate::media::voice_codec::{FRAME_SAMPLES, SAMPLE_RATE};
+        let start = Instant::now();
+        let mut buffer = VoiceBuffer::default();
+        let mut arrived = 0_u64;
+        let mut output = 8 * FRAME_SAMPLES as u64;
+        let mut last_sequence = None;
+        while output < u64::from(SAMPLE_RATE) * 6 {
+            while arrived * FRAME_SAMPLES as u64 <= output {
+                buffer.insert(
+                    arrived,
+                    packet(0.1),
+                    start + PACKET_DURATION * arrived as u32,
+                );
+                arrived += 1;
+            }
+            let now = start + Duration::from_secs_f64(output as f64 / f64::from(SAMPLE_RATE));
+            let frame = buffer
+                .pop_packet(now)
+                .expect("a continuous stream must stay primed");
+            assert!(frame.payload.is_some());
+            assert_eq!(
+                frame.sequence,
+                last_sequence.map_or(0, |previous| previous + 1)
+            );
+            last_sequence = Some(frame.sequence);
+            let mut samples = std::array::from_fn(|index| {
+                (std::f32::consts::TAU * (index % 480) as f32 / 480.0).sin()
+            });
+            output += buffer.shorten_decoded(&mut samples, true) as u64;
+        }
+        assert_eq!(buffer.target_packets(), 2);
+        // In addition to the queued packets, the receiver is playing one.
+        assert!((1..=2).contains(&buffer.packets.len()));
+        assert_eq!(buffer.trimmed_packets, 0);
+        assert_eq!(buffer.concealed_frames, 0);
     }
 }

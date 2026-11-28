@@ -492,6 +492,7 @@ impl Campfire {
                         .captured_frames_per_second
                         .load(Ordering::Relaxed)
                 }),
+                stream_source_stages: None,
                 stream_pressure: self.sharing.as_ref().and(self.room.handle.as_ref()).map(
                     |handle| {
                         let feedback = handle.video_send_pressure.feedback();

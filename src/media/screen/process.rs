@@ -89,6 +89,7 @@ impl CaptureClient {
                 anyhow::bail!("Неверный ответ процесса захвата")
             };
             self.stats.width.store(status.width, Ordering::Relaxed);
+            self.stats.set_child_stages(status.stages);
             self.stats.height.store(status.height, Ordering::Relaxed);
             self.stats
                 .captured_frames_per_second
@@ -111,6 +112,7 @@ impl CaptureClient {
                 break;
             }
             let length = bytes.len();
+            let enqueue_started = Instant::now();
             let sent = runtime.block_on(async {
                 tokio::select! {
                     biased;
@@ -121,6 +123,7 @@ impl CaptureClient {
             if !sent {
                 break;
             }
+            self.stats.record_enqueue_wait(enqueue_started.elapsed());
             self.stats.record_packet(length);
             self.stats
                 .record_frame(status.width as u32, status.height as u32);
@@ -278,6 +281,7 @@ impl CaptureServer {
         Ok((
             Reply::Video(CaptureStatus {
                 capture_fps: stats.capture_rate(),
+                stages: stats.source_stages(),
                 width: stats.width.load(Ordering::Relaxed),
                 height: stats.height.load(Ordering::Relaxed),
                 bitrate: stats.target_bits_per_second.load(Ordering::Relaxed),

@@ -606,6 +606,9 @@ impl Campfire {
                     if !own && let Some(pressure) = &member.presence.stream_pressure {
                         interface.label(pressure.label());
                     }
+                    if !own && let Some(stages) = member.presence.stream_source_stages {
+                        interface.label(stages.label());
+                    }
                     interface.label(statistics.details(own));
                 });
                 keyboard::focus_outline(interface, &statistics_button, 4.0, accent_color());
@@ -630,7 +633,19 @@ impl Campfire {
                         if !own && let Some(pressure) = &member.presence.stream_pressure {
                             interface.label(pressure.label());
                         }
+                        if !own && let Some(stages) = member.presence.stream_source_stages {
+                            interface.label(stages.label());
+                        }
                         interface.label(statistics.details(own));
+                        if !own
+                            && let Some(audio) = self
+                                .call
+                                .audio
+                                .as_ref()
+                                .and_then(|audio| audio.screen_audio_statistics(&id))
+                        {
+                            interface.label(audio.label());
+                        }
                         self.draw_viewer_stream_stats(interface, &member, own);
                         if interface.button(tr!(close)).clicked() {
                             interface.close();

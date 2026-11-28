@@ -23,10 +23,77 @@ pub(super) struct ScreenAudioPacket {
     payload: Bytes,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn underrun_measures_actual_silent_output_and_ignores_initial_preroll() {
+        let mut buffer = ScreenAudioBuffer::default();
+        let mut samples = VecDeque::new();
+        let make_packet = |sequence| ScreenAudioPacket {
+            session: 1,
+            sequence,
+            payload: Bytes::from(vec![0; FRAME_SAMPLES * 4]),
+        };
+        buffer.fill(&mut samples);
+        assert_eq!(buffer.statistics(), None);
+        for sequence in 0..8 {
+            buffer.insert(make_packet(sequence));
+        }
+        for _ in 0..11 {
+            buffer.fill(&mut samples);
+            assert_eq!(samples.len(), FRAME_SAMPLES);
+            samples.clear();
+        }
+        for _ in 0..480 {
+            buffer.fill(&mut samples);
+        }
+        let gap = buffer.statistics().unwrap();
+        assert_eq!(
+            (gap.underruns, gap.current_gap_ms, gap.concealed_packets),
+            (1, 10, 3)
+        );
+        for sequence in 14..18 {
+            buffer.insert(make_packet(sequence));
+        }
+        buffer.fill(&mut samples);
+        let recovered = buffer.statistics().unwrap();
+        assert_eq!(recovered.current_gap_ms, 0);
+        assert_eq!(recovered.last_recovery_ms, Some(10));
+        assert_eq!(recovered.longest_recovery_ms, Some(10));
+    }
+}
+
 pub(crate) struct ScreenAudioInput {
     pending: Mutex<VecDeque<ScreenAudioPacket>>,
     deafened: Arc<AtomicBool>,
     discard_pending: AtomicBool,
+    statistics: Mutex<Option<ScreenAudioStatistics>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ScreenAudioStatistics {
+    underruns: u64,
+    concealed_packets: u64,
+    current_gap_ms: u64,
+    last_recovery_ms: Option<u64>,
+    longest_recovery_ms: Option<u64>,
+}
+
+impl ScreenAudioStatistics {
+    pub(crate) fn label(self) -> String {
+        let duration =
+            |millis: Option<u64>| millis.map_or_else(|| "—".into(), |value| format!("{value} мс"));
+        format!(
+            "Звук у зрителя · Провалов: {} · Замаскировано пакетов: {}\nПауза сейчас: {} мс · Восстановление последнее / самое долгое: {} / {}",
+            self.underruns,
+            self.concealed_packets,
+            self.current_gap_ms,
+            duration(self.last_recovery_ms),
+            duration(self.longest_recovery_ms)
+        )
+    }
 }
 
 impl ScreenAudioInput {
@@ -35,6 +102,7 @@ impl ScreenAudioInput {
             pending: Mutex::default(),
             deafened,
             discard_pending: AtomicBool::new(false),
+            statistics: Mutex::default(),
         }
     }
 
@@ -73,6 +141,16 @@ impl ScreenAudioInput {
     pub(super) fn clear(&self) {
         self.discard_pending.store(true, Ordering::Release);
     }
+
+    pub(super) fn publish_statistics(&self, buffer: &ScreenAudioBuffer) {
+        if let Ok(mut snapshot) = self.statistics.try_lock() {
+            *snapshot = buffer.statistics();
+        }
+    }
+
+    pub(super) fn statistics(&self) -> Option<ScreenAudioStatistics> {
+        *self.statistics.try_lock().ok()?
+    }
 }
 
 #[derive(Default)]
@@ -85,6 +163,8 @@ pub(super) struct ScreenAudioBuffer {
     recovering: bool,
     needs_preroll_check: bool,
     last_sample: [f32; 2],
+    silent_samples: u64,
+    statistics: ScreenAudioStatistics,
 }
 
 impl ScreenAudioBuffer {
@@ -127,6 +207,7 @@ impl ScreenAudioBuffer {
             Some(sequence) => sequence,
             None => {
                 if !std::mem::take(&mut self.needs_preroll_check) {
+                    self.record_silent_sample();
                     return;
                 }
                 let needed = if self.recovering {
@@ -136,6 +217,7 @@ impl ScreenAudioBuffer {
                 };
                 let Some(first) = self.contiguous_start(needed) else {
                     self.last_sample = [0.0; 2];
+                    self.record_silent_sample();
                     return;
                 };
                 while self
@@ -150,12 +232,20 @@ impl ScreenAudioBuffer {
         };
         let recovered = self.recovering || self.concealed != 0;
         let payload = if let Some(payload) = self.packets.remove(&sequence) {
+            if self.silent_samples > 0 {
+                let duration = Self::samples_to_millis(self.silent_samples);
+                self.statistics.last_recovery_ms = Some(duration);
+                self.statistics.longest_recovery_ms =
+                    self.statistics.longest_recovery_ms.max(Some(duration));
+                self.silent_samples = 0;
+            }
             self.recovering = false;
             self.concealed = 0;
             self.last = Some(payload.clone());
             payload
         } else if let Some(last) = &self.last {
             self.concealed += 1;
+            self.statistics.concealed_packets = self.statistics.concealed_packets.saturating_add(1);
             last.clone()
         } else {
             return;
@@ -183,6 +273,26 @@ impl ScreenAudioBuffer {
             samples.push_back(frame);
             self.last_sample = frame;
         }
+    }
+
+    fn record_silent_sample(&mut self) {
+        if self.recovering && self.played_through.is_some() {
+            if self.silent_samples == 0 {
+                self.statistics.underruns = self.statistics.underruns.saturating_add(1);
+            }
+            self.silent_samples = self.silent_samples.saturating_add(1);
+        }
+    }
+
+    fn samples_to_millis(samples: u64) -> u64 {
+        samples.div_ceil(u64::from(SAMPLE_RATE / 1_000))
+    }
+
+    fn statistics(&self) -> Option<ScreenAudioStatistics> {
+        self.played_through.map(|_| ScreenAudioStatistics {
+            current_gap_ms: Self::samples_to_millis(self.silent_samples),
+            ..self.statistics
+        })
     }
 
     fn contiguous_start(&self, needed: usize) -> Option<u64> {

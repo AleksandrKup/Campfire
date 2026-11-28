@@ -18,12 +18,15 @@ const SAMPLE_EXPIRY: Duration = Duration::from_secs(4);
 
 impl Campfire {
     pub(super) fn refresh_media_samples(&mut self, presence: &mut Presence) {
-        if self.players.is_empty() && !self.call.in_voice {
+        if self.players.is_empty() && !self.call.in_voice && self.sharing.is_none() {
             self.room.viewer_drop_totals.clear();
             return;
         }
         let previous = &self.room.last_presence;
         if self.room.media_sample_tick.elapsed() < SAMPLE_INTERVAL {
+            if self.sharing.is_some() {
+                presence.stream_source_stages = previous.stream_source_stages;
+            }
             if !self.players.is_empty() {
                 presence.viewer_stream_samples = previous.viewer_stream_samples.clone();
             }
@@ -37,6 +40,10 @@ impl Campfire {
             return;
         }
         let now = Instant::now();
+        presence.stream_source_stages = self
+            .sharing
+            .as_ref()
+            .map(|sharing| sharing.stats.source_stages());
         self.room.media_sample_tick = now;
         self.room
             .viewer_drop_totals
@@ -81,6 +88,12 @@ impl Campfire {
                         .map(|loss| (loss.percent() * 100.0).round() as u16),
                     route: network.map(|status| status.route),
                     dropped,
+                    recent_presentation: Some(player.stats.recent_presentation()),
+                    screen_audio_playout: self
+                        .call
+                        .audio
+                        .as_ref()
+                        .and_then(|audio| audio.screen_audio_statistics(publisher_id)),
                 })
             })
             .take(MAX_VIEWER_STREAM_SAMPLES)
@@ -238,6 +251,12 @@ impl Campfire {
                                 interface.vertical(|interface| {
                                     interface.label(bottleneck(source, target, report));
                                     draw_dropped_frames(interface, report.dropped);
+                                    if let Some(recent) = report.recent_presentation {
+                                        interface.small(recent.label());
+                                    }
+                                    if let Some(audio) = report.screen_audio_playout {
+                                        interface.small(audio.label());
+                                    }
                                 });
                             } else {
                                 interface.weak("—");
@@ -325,6 +344,8 @@ mod tests {
                 outbound_loss_basis_points: None,
                 route: None,
                 dropped: ViewerStreamDrops::default(),
+                recent_presentation: None,
+                screen_audio_playout: None,
             };
             assert_eq!(bottleneck(source, Some(60), &sample), label);
         }

@@ -54,6 +54,11 @@ fn viewer_lists_follow_each_publisher_and_clear_on_unwatch_disconnect_and_stop()
             before_present: 34,
             ..Default::default()
         },
+        recent_presentation: Some(crate::media::stream_statistics::RecentPresentation {
+            replaced: 70,
+            longest_gap_ms: 85,
+        }),
+        screen_audio_playout: Some(crate::media::audio::ScreenAudioStatistics::default()),
     };
     let voice_sample = crate::networking::room::VoiceLinkSample {
         speaker: alice_id,
