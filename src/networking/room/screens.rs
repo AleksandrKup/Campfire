@@ -3,7 +3,10 @@ use bytes::Bytes;
 use iroh::endpoint::Connection;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -56,9 +59,11 @@ impl ScreenEgress {
         }
     }
 
-    pub(super) fn send_audio(&self, packet: &Bytes) {
+    pub(super) fn send_audio(&self, packet: &Bytes, rejected: &AtomicU64) {
         for peer in self.0.lock().unwrap().values().filter(|peer| peer.watching) {
-            let _ = peer.connection.send_datagram(packet.clone());
+            if peer.connection.send_datagram(packet.clone()).is_err() {
+                rejected.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }

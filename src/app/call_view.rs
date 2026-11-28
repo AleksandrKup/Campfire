@@ -600,6 +600,7 @@ impl Campfire {
                             member.presence.stream_target_bps,
                             member.presence.stream_encoded_bps,
                             member.presence.stream_encoded_fps,
+                            member.presence.stream_captured_fps,
                         ));
                     }
                     if !own && let Some(pressure) = &member.presence.stream_pressure {
@@ -622,6 +623,7 @@ impl Campfire {
                                     member.presence.stream_target_bps,
                                     member.presence.stream_encoded_bps,
                                     member.presence.stream_encoded_fps,
+                                    member.presence.stream_captured_fps,
                                 ),
                             );
                         }

@@ -486,6 +486,12 @@ impl Campfire {
                     .sharing
                     .as_ref()
                     .map(|share| share.stats.measured_frames_per_second()),
+                stream_captured_fps: self.sharing.as_ref().map(|share| {
+                    share
+                        .stats
+                        .captured_frames_per_second
+                        .load(Ordering::Relaxed)
+                }),
                 stream_pressure: self.sharing.as_ref().and(self.room.handle.as_ref()).map(
                     |handle| {
                         let feedback = handle.video_send_pressure.feedback();

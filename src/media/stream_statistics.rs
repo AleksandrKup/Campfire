@@ -93,6 +93,7 @@ impl RateMeter {
 pub struct StreamStatistics {
     pub frames: AtomicU64,
     pub frames_per_second: AtomicU64,
+    pub(crate) captured_frames_per_second: AtomicU64,
     pub width: AtomicU64,
     pub height: AtomicU64,
     pub(crate) target_bits_per_second: AtomicU64,
@@ -105,6 +106,7 @@ pub struct StreamStatistics {
     pub decode_errors: AtomicU64,
     pub presentation_skipped: AtomicU64,
     meter: Mutex<RateMeter>,
+    capture_meter: Mutex<RateMeter>,
     encoder: Mutex<Option<String>>,
 }
 impl StreamStatistics {
@@ -126,6 +128,17 @@ impl StreamStatistics {
         self.record(0, 0);
         self.frames_per_second.load(Ordering::Relaxed)
     }
+    pub(crate) fn record_capture(&self) {
+        self.capture_meter
+            .lock()
+            .unwrap()
+            .record(1, 0, Instant::now());
+    }
+    pub(crate) fn capture_rate(&self) -> u64 {
+        let mut meter = self.capture_meter.lock().unwrap();
+        meter.record(0, 0, Instant::now());
+        meter.frames_per_second
+    }
     pub(crate) fn set_encoder(&self, name: &str) {
         *self.encoder.lock().unwrap() = Some(name.to_owned());
     }
@@ -142,6 +155,7 @@ impl StreamStatistics {
             .store(meter.bits_per_second, Ordering::Relaxed);
     }
     pub(crate) fn measured_bits_per_second(&self) -> u64 {
+        self.record(0, 0);
         self.bits_per_second.load(Ordering::Relaxed)
     }
     pub fn record_packet(&self, length: usize) {
@@ -168,6 +182,7 @@ impl StreamStatistics {
         target: Option<u64>,
         encoded: Option<u64>,
         frames: Option<u64>,
+        captured: Option<u64>,
     ) -> String {
         let rate = |value: Option<u64>| {
             value.map_or_else(
@@ -175,12 +190,16 @@ impl StreamStatistics {
                 |bps| format!("{:.2} Мбит/с", bps as f64 / 1_000_000.0),
             )
         };
-        format!(
+        let mut label = format!(
             "У источника · Цель {} · Кодирует {} · {} кадров/с",
             rate(target),
             rate(encoded),
             frames.map_or_else(|| "—".into(), |value| value.to_string())
-        )
+        );
+        if let Some(captured) = captured {
+            label.push_str(&format!(" · Захват {captured} кадров/с"));
+        }
+        label
     }
 
     pub fn viewer_label(&self, source_target_bps: Option<u64>) -> String {
@@ -211,8 +230,9 @@ impl StreamStatistics {
                 .encoder_name()
                 .unwrap_or_else(|| "ещё не запущен".into());
             format!(
-                "{}\nКодировщик: {encoder}\nЦель кодера на зрителя: {target:.2} Мбит/с{adaptation}\nКадров подготовлено: {}\nВ очередь передано: {} байт\nБитрейт одного видеопотока с заголовками Campfire; не суммарный uplink. Пропуски до кодировщика не измеряются.",
+                "{}\nЗахват: {} кадров/с\nКодировщик: {encoder}\nЦель кодера на зрителя: {target:.2} Мбит/с{adaptation}\nКадров подготовлено: {}\nВ очередь передано: {} байт\nБитрейт одного видеопотока с заголовками Campfire; не суммарный uplink.",
                 self.label(),
+                self.captured_frames_per_second.load(Ordering::Relaxed),
                 self.frames.load(Ordering::Relaxed),
                 self.bytes.load(Ordering::Relaxed)
             )

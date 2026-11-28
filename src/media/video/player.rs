@@ -75,7 +75,7 @@ impl PlayerInput {
                 .queue_skipped
                 .fetch_add(skipped as u64, Ordering::Relaxed);
         }
-        needs_keyframe
+        needs_keyframe || (!keyframe && self.queue.decoder_needs_keyframe())
     }
 }
 impl Player {
@@ -133,6 +133,7 @@ impl Player {
                     decoder_ready_at.map_or(arrival, |ready: Instant| ready.max(arrival));
                 if queued_since.elapsed() > Duration::from_millis(150) {
                     counters.late_skipped.fetch_add(1, Ordering::Relaxed);
+                    receiver.set_decoder_needs_keyframe(true);
                     wait_for_keyframe = true;
                     continue;
                 }
@@ -141,6 +142,7 @@ impl Player {
                     if decoder.is_none() {
                         if !keyframe {
                             counters.keyframe_skipped.fetch_add(1, Ordering::Relaxed);
+                            receiver.set_decoder_needs_keyframe(true);
                             return Ok(None);
                         }
                         decoder = Some(RemoteDecoder::start(
@@ -168,6 +170,7 @@ impl Player {
                             .keyframe_skipped
                             .fetch_add(decoded.skipped, Ordering::Relaxed);
                         if let Some(frame) = decoded.frame {
+                            receiver.set_decoder_needs_keyframe(false);
                             for _ in 0..decoded.frames {
                                 counters
                                     .record_frame(frame.surface.width(), frame.surface.height());
@@ -185,12 +188,15 @@ impl Player {
                             if let Some(delay) = wake {
                                 notify_frame_ready(delay);
                             }
+                        } else if decoded.skipped != 0 {
+                            receiver.set_decoder_needs_keyframe(true);
                         }
                     }
                     Err(_) if stop_requested.load(Ordering::Acquire) => break,
                     Err(error) => {
                         counters.decode_errors.fetch_add(1, Ordering::Relaxed);
                         decoder.take();
+                        receiver.set_decoder_needs_keyframe(true);
                         eprintln!("video decode: {error:#}");
                         let _ = error_sender.send(
                             "Не удалось прочитать видеопоток. Ожидаем следующий ключевой кадр"
@@ -285,6 +291,17 @@ mod tests {
         std::iter::from_fn(|| input.queue.recv(Some(Duration::ZERO)).ok())
             .map(|frame| EncodedVideoPacket::parse(frame.bytes).unwrap().sequence)
             .collect()
+    }
+
+    #[test]
+    fn decoder_recovery_requests_a_keyframe_before_the_queue_overflows() {
+        let input = test_input();
+        assert!(!input.submit(packet(1, false, false)));
+        input.queue.set_decoder_needs_keyframe(true);
+        assert!(input.submit(packet(2, false, false)));
+        assert!(!input.submit(packet(3, true, true)));
+        input.queue.set_decoder_needs_keyframe(false);
+        assert!(!input.submit(packet(4, false, false)));
     }
 
     #[test]

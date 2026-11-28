@@ -293,6 +293,7 @@ pub(super) async fn run_room_service(
         audio_events,
         voice_route,
         system_audio,
+        system_audio_rejected,
         screen,
         screen_events,
         uploads,
@@ -562,7 +563,7 @@ pub(super) async fn run_room_service(
             let own_id = endpoint.id();
             move |packet| {
                 if !admission.access.is_revoked(own_id) {
-                    screen_egress.send_audio(&packet);
+                    screen_egress.send_audio(&packet, &system_audio_rejected);
                 }
             }
         },

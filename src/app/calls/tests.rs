@@ -3,7 +3,10 @@ use crate::{storage::DataPaths, ui::window_preferences::WindowPreferences};
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
 use winit::platform::windows::EventLoopBuilderExtWindows;
+#[cfg(target_os = "linux")]
+use winit::platform::x11::EventLoopBuilderExtX11;
 
 struct MutedVoiceFixture {
     app: Campfire,
@@ -22,6 +25,7 @@ impl eframe::App for MutedVoiceFixture {
     }
 }
 
+#[cfg(windows)]
 fn check_muted_join(app: &mut Campfire, unavailable_input: &str) -> Result<()> {
     app.settings.input_device = unavailable_input.into();
     app.call.muted = true;
@@ -82,6 +86,7 @@ fn check_muted_join(app: &mut Campfire, unavailable_input: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 #[test]
 #[ignore = "Requires Windows audio output and isolated native UI; invalid input, no microphone capture"]
 fn muted_voice_join_and_failed_unmute_keep_listening_without_an_input_device() -> Result<()> {
@@ -96,13 +101,15 @@ fn muted_voice_join_and_failed_unmute_keep_listening_without_an_input_device() -
 }
 
 #[test]
-#[ignore = "Requires Windows output and isolated UI; synthetic silent Opus, no microphone capture"]
+#[ignore = "Requires native audio output and isolated UI; synthetic silent Opus, no microphone capture"]
 fn voice_reaches_native_output_while_the_interface_is_not_polled() -> Result<()> {
     run_voice_fixture(|app, context| {
         use crate::media::voice_codec::{FRAME_SAMPLES, VoiceEncoder, VoiceHeader};
         use crate::networking::room::{self, Event};
+        use crate::voice_channels::VoiceChannel;
         use std::time::{Duration, Instant};
 
+        let recording = crate::voice_timing_fixture::start(&app.paths, Instant::now())?;
         let directory = app
             .paths
             .settings
@@ -128,9 +135,7 @@ fn voice_reaches_native_output_while_the_interface_is_not_polled() -> Result<()>
                     break (invite, own_id);
                 }
             };
-            source
-                .audio
-                .select_channel(Some(crate::voice_channels::VoiceChannel::General));
+            source.audio.select_channel(Some(VoiceChannel::General));
             app.call.muted = true;
             app.settings.voice_volumes.insert(source_id.clone(), 175);
             app.connect(Some(invite), None);
@@ -143,10 +148,30 @@ fn voice_reaches_native_output_while_the_interface_is_not_polled() -> Result<()>
                 std::thread::sleep(Duration::from_millis(10));
             }
             app.join_voice_channel()?;
-            // Allow route/presence setup to complete before deliberately stopping
-            // the UI pump. The actual playback assertion never polls the UI.
-            for _ in 0..30 {
+            let route_deadline = Instant::now() + Duration::from_secs(5);
+            let mut source_sees_listener = false;
+            loop {
                 app.poll_events(context);
+                while let Ok(event) = source.events.try_recv() {
+                    if let Event::Members(members) = event {
+                        source_sees_listener = members.iter().any(|member| {
+                            member.address.id.to_string() == app.room.own_id
+                                && member.presence.is_in_voice_channel(VoiceChannel::General)
+                        });
+                    }
+                }
+                if source_sees_listener
+                    && app.room.members.iter().any(|member| {
+                        member.address.id.to_string() == source_id
+                            && member.presence.is_in_voice_channel(VoiceChannel::General)
+                    })
+                {
+                    break;
+                }
+                ensure!(
+                    Instant::now() < route_deadline,
+                    "Voice routes did not converge"
+                );
                 std::thread::sleep(Duration::from_millis(10));
             }
             ensure!(app.call.audio.as_ref().unwrap().input_device_id().is_none());
@@ -161,10 +186,20 @@ fn voice_reaches_native_output_while_the_interface_is_not_polled() -> Result<()>
                 std::thread::sleep(Duration::from_millis(100));
                 Ok(())
             };
+            let reached_output = |audio: &crate::media::audio::Audio, session, volume| {
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while !audio.has_voice_playback(&source_id, session, volume) {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                true
+            };
             send_session(44114)?;
             let audio = app.call.audio.as_ref().unwrap();
             ensure!(
-                audio.has_voice_playback(&source_id, 44114, 175),
+                reached_output(audio, 44114, 175),
                 "Voice remained outside the native output while the interface was not polled"
             );
             app.settings.voice_volumes.insert(source_id.clone(), 200);
@@ -174,7 +209,7 @@ fn voice_reaches_native_output_while_the_interface_is_not_polled() -> Result<()>
             let audio = app.call.audio.as_ref().unwrap();
             send_session(44115)?;
             ensure!(
-                audio.has_voice_playback(&source_id, 44115, 200),
+                reached_output(audio, 44115, 200),
                 "Live volume change was lost"
             );
             audio
@@ -198,7 +233,7 @@ fn voice_reaches_native_output_while_the_interface_is_not_polled() -> Result<()>
             audio.voice_volume(&source_id, 35);
             send_session(44118)?;
             ensure!(
-                audio.has_voice_playback(&source_id, 44118, 35),
+                reached_output(audio, 44118, 35),
                 "Voice did not recover after deafen and peer mute"
             );
             println!(
@@ -211,12 +246,15 @@ fn voice_reaches_native_output_while_the_interface_is_not_polled() -> Result<()>
             handle.stop_and_wait()?;
         }
         source.stop_and_wait()?;
+        if let Some(recording) = recording {
+            recording.finish()?;
+        }
         result
     })
 }
 
 #[test]
-#[ignore = "Requires native Windows output; synthetic silent stream packets, no capture"]
+#[ignore = "Requires native audio output; synthetic silent stream packets, no capture"]
 fn screen_audio_reaches_native_output_while_the_interface_is_not_polled() -> Result<()> {
     run_voice_fixture(|app, context| {
         use crate::networking::room::{self, Event};
@@ -250,7 +288,14 @@ fn screen_audio_reaches_native_output_while_the_interface_is_not_polled() -> Res
                 std::thread::sleep(Duration::from_millis(10));
             }
             app.watch_stream(source_id.clone())?;
-            std::thread::sleep(Duration::from_millis(150));
+            let watched_by = Instant::now() + Duration::from_secs(3);
+            while source.video_send_pressure.feedback().viewers != 1 {
+                ensure!(
+                    Instant::now() < watched_by,
+                    "Source did not accept the watch"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
             // Only the network receiver and the native audio callback run here.
             for start in (0..96_u64).step_by(4) {
                 for sequence in [start, start + 2, start + 1, start + 3] {
@@ -266,19 +311,27 @@ fn screen_audio_reaches_native_output_while_the_interface_is_not_polled() -> Res
                 std::thread::sleep(Duration::from_millis(20));
             }
             let audio = app.call.audio.as_ref().unwrap();
-            let played = audio
-                .screen_audio_playhead(&source_id)
-                .context("No screen audio played")?;
-            ensure!(played >= 72, "Screen audio stopped at frame {played}");
+            let played_by = Instant::now() + Duration::from_secs(2);
+            let played = loop {
+                if let Some(played) = audio.screen_audio_playhead(&source_id)
+                    && played >= 72
+                {
+                    break played;
+                }
+                ensure!(
+                    Instant::now() < played_by,
+                    "Screen audio played through {:?}",
+                    audio.screen_audio_playhead(&source_id)
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            };
             app.remove_view(&source_id);
-            ensure!(
-                app.call
-                    .audio
-                    .as_ref()
-                    .unwrap()
-                    .screen_audio_playhead(&source_id)
-                    .is_none()
-            );
+            let audio = app.call.audio.as_ref().unwrap();
+            let removed_by = Instant::now() + Duration::from_secs(1);
+            while audio.screen_audio_playhead(&source_id).is_some() {
+                ensure!(Instant::now() < removed_by, "Output kept a removed stream");
+                std::thread::sleep(Duration::from_millis(5));
+            }
             println!(
                 "Screen audio played through frame {played} over QUIC without interface polling"
             );
