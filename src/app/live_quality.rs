@@ -3,12 +3,24 @@ use crate::localization::tr;
 use crate::networking::connection_status::Route;
 use crate::networking::room::VoiceLinkSample;
 use eframe::egui;
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 
 impl Campfire {
     pub(super) fn draw_live_quality(&self, interface: &mut egui::Ui) {
         interface.collapsing(tr!(connection_quality_by_member), |interface| {
             let now = Instant::now();
+            if let Some(capture) = &self.desktop_audio
+                && let Some(room) = &self.room.handle
+            {
+                interface.label(format!(
+                    "Звук твоей демонстрации · Сброшено в очереди захвата: {} · Ошибки отправки за сеанс комнаты: {}",
+                    capture.dropped_packets.load(Ordering::Relaxed),
+                    room.system_audio_rejected.load(Ordering::Relaxed)
+                ));
+            }
             if !self.room.last_presence.voice_link_samples.is_empty() {
                 interface.strong(tr!(your_voice_connection));
                 self.draw_voice_link_samples(
@@ -51,6 +63,7 @@ impl Campfire {
                         member.presence.stream_target_bps,
                         member.presence.stream_encoded_bps,
                         member.presence.stream_encoded_fps,
+                        member.presence.stream_captured_fps,
                     ));
                 }
                 if let Some(pressure) = &member.presence.stream_pressure

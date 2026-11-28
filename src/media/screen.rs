@@ -167,6 +167,7 @@ impl Sharing {
                                 frame=capture.read() => frame?,
                             };
                             let packets = if let Some(frame) = frame {
+                                counters.record_capture();
                                 anyhow::ensure!(
                                     frame.size() == source_size,
                                     "Размер источника изменился"
@@ -292,6 +293,64 @@ impl Drop for Sharing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "Requires an isolated X11 display (for example Xvfb at 640x360)"]
+    async fn linux_x11_capture_reaches_the_isolated_decoder() -> Result<()> {
+        use crate::media::video::{Player, encoder_options::EncoderMode};
+        use std::time::Duration;
+
+        crate::validate_ui_fixture_directory()?;
+        let (sender, mut packets) = tokio::sync::mpsc::channel(8);
+        let mut pending = Sharing::prepare(
+            Source::Display(None),
+            sender,
+            ShareQuality {
+                encoder: EncoderMode::Software,
+                resolution: ShareResolution::Original,
+                frames_per_second: 30,
+                minimum_bitrate_mbps: 2,
+                bitrate_limit_mbps: Some(5),
+            },
+            Arc::default(),
+            &Arc::default(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !pending.ready()? {
+            anyhow::ensure!(Instant::now() < deadline, "X11 capture did not start");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let sharing = pending.activate();
+        let player = Player::new();
+        let mut presented = 0;
+        while presented < 10
+            || sharing
+                .stats
+                .captured_frames_per_second
+                .load(Ordering::Relaxed)
+                == 0
+        {
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "Captured frames were not decoded"
+            );
+            if let Ok(error) = player.errors.try_recv() {
+                anyhow::bail!("{error}");
+            }
+            if let Ok(Some(packet)) =
+                tokio::time::timeout(Duration::from_millis(100), packets.recv()).await
+            {
+                player.submit(packet);
+            }
+            if let Some(frame) = player.take_latest() {
+                anyhow::ensure!(frame.size() == Size::new(640, 360));
+                presented += 1;
+            }
+        }
+        println!("X11 capture, H.264 encode/decode and playout passed ({presented} frames)");
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_ready_source_waits_for_activation_and_can_still_be_cancelled() {

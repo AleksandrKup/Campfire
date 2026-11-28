@@ -32,7 +32,7 @@ pub(crate) use capture::probe_tone_packets;
 pub(crate) use capture_processing::{CaptureEffects, NoiseSuppression};
 use devices::PreparedOutput;
 pub use devices::{DeviceList, devices};
-use playback::Mixer;
+use playback::{Mixer, MixerControl};
 #[cfg(test)]
 use playback::{OutputMixer, PlaybackChannel, VoicePlayback};
 
@@ -46,6 +46,8 @@ pub struct Audio {
     output: PreparedOutput,
     output_device_id: String,
     mixer: Mixer,
+    playback_control: Arc<MixerControl>,
+    screen_inputs: Mutex<HashMap<String, Arc<ScreenAudioInput>>>,
     voice_inbox: voice_inbox::VoiceInbox,
     echo_reference: Arc<echo::EchoReference>,
     pub muted: Arc<AtomicBool>,
@@ -64,20 +66,12 @@ impl Audio {
         &self,
         now: std::time::Instant,
     ) -> Option<HashMap<String, crate::media::voice_buffer::VoicePlayoutStatistics>> {
-        let voices = self.mixer.try_lock().ok()?;
-        Some(
-            voices
-                .iter()
-                .filter_map(|(peer, channel)| {
-                    let statistics = channel.voice_playback.as_ref()?.buffer.statistics(now)?;
-                    Some((peer.clone(), statistics))
-                })
-                .collect(),
-        )
+        self.playback_control.voice_statistics(now)
     }
 
     pub fn open(output_id: &str) -> Result<Self> {
         let mixer: Mixer = Arc::new(Mutex::new(HashMap::new()));
+        let playback_control = Arc::new(MixerControl::default());
         let voice_inbox = voice_inbox::VoiceInbox::default();
         let muted = Arc::new(AtomicBool::new(true));
         let deafened = Arc::new(AtomicBool::new(false));
@@ -87,6 +81,7 @@ impl Audio {
         let output = PreparedOutput::prepare(
             output_id,
             mixer.clone(),
+            playback_control.clone(),
             voice_inbox.clone(),
             deafened.clone(),
             echo_reference.clone(),
@@ -101,6 +96,8 @@ impl Audio {
             output,
             output_device_id: output_id.to_owned(),
             mixer,
+            playback_control,
+            screen_inputs: Mutex::default(),
             voice_inbox,
             echo_reference,
             muted,
@@ -153,7 +150,7 @@ impl Audio {
         self.clear_voice_playback();
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     pub(crate) fn has_voice_playback(&self, peer: &str, session: u64, volume_percent: u16) -> bool {
         self.mixer.lock().unwrap().get(peer).is_some_and(|channel| {
             channel.session == Some(session)
@@ -171,6 +168,7 @@ impl Audio {
         let replacement = PreparedOutput::prepare(
             output_id,
             self.mixer.clone(),
+            self.playback_control.clone(),
             self.voice_inbox.clone(),
             self.deafened.clone(),
             self.echo_reference.clone(),

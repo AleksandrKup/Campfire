@@ -195,6 +195,8 @@ pub struct Presence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stream_encoded_fps: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stream_captured_fps: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stream_pressure: Option<StreamPressure>,
     pub speaking: bool,
     pub system_audio: bool,

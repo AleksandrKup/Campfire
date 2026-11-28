@@ -91,6 +91,9 @@ impl CaptureClient {
             self.stats.width.store(status.width, Ordering::Relaxed);
             self.stats.height.store(status.height, Ordering::Relaxed);
             self.stats
+                .captured_frames_per_second
+                .store(status.capture_fps, Ordering::Relaxed);
+            self.stats
                 .target_bits_per_second
                 .store(status.bitrate, Ordering::Relaxed);
             self.stats
@@ -274,6 +277,7 @@ impl CaptureServer {
         }
         Ok((
             Reply::Video(CaptureStatus {
+                capture_fps: stats.capture_rate(),
                 width: stats.width.load(Ordering::Relaxed),
                 height: stats.height.load(Ordering::Relaxed),
                 bitrate: stats.target_bits_per_second.load(Ordering::Relaxed),

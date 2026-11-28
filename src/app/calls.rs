@@ -4,7 +4,7 @@ use crate::localization::tr;
 use crate::networking::room::{self, Command, Invite};
 use std::time::{Duration, Instant};
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests;
 
 pub(super) struct IncomingCall {

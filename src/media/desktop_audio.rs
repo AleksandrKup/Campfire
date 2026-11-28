@@ -16,7 +16,7 @@ use source::run;
 pub(crate) use source::{AudioApplication, audio_applications};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 
@@ -70,14 +70,17 @@ pub struct Capture {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     pub errors: mpsc::Receiver<String>,
+    pub(crate) dropped_packets: Arc<AtomicU64>,
 }
 impl Capture {
     pub fn start(source: PreparedSource, sender: tokio::sync::mpsc::Sender<Bytes>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let (error_sender, errors) = mpsc::channel();
+        let dropped_packets = Arc::new(AtomicU64::new(0));
+        let capture_drops = dropped_packets.clone();
         let thread = std::thread::spawn(move || {
-            if let Err(error) = run(source, sender, flag) {
+            if let Err(error) = run(source, sender, flag, capture_drops) {
                 eprintln!("screen audio: {error:#}");
                 let _ = error_sender.send(format!("Звук демонстрации недоступен: {error:#}"));
             }
@@ -86,6 +89,7 @@ impl Capture {
             stop,
             thread: Some(thread),
             errors,
+            dropped_packets,
         }
     }
 }
@@ -98,11 +102,28 @@ impl Drop for Capture {
     }
 }
 
+fn submit_packet(
+    sender: &tokio::sync::mpsc::Sender<Bytes>,
+    packet: Vec<u8>,
+    dropped: &AtomicU64,
+) -> bool {
+    use tokio::sync::mpsc::error::TrySendError;
+    match sender.try_send(Bytes::from(packet)) {
+        Ok(()) => true,
+        Err(TrySendError::Full(_)) => {
+            dropped.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+        Err(TrySendError::Closed(_)) => false,
+    }
+}
+
 #[cfg(windows)]
 fn run(
     source: PreparedSource,
     sender: tokio::sync::mpsc::Sender<Bytes>,
     stop: Arc<AtomicBool>,
+    dropped_packets: Arc<AtomicU64>,
 ) -> Result<()> {
     use std::collections::VecDeque;
 
@@ -154,7 +175,9 @@ fn run(
                     packet.extend_from_slice(&((sample * 32767.0) as i16).to_le_bytes());
                 }
                 sequence += 1;
-                let _ = sender.try_send(Bytes::from(packet));
+                if !submit_packet(&sender, packet, &dropped_packets) {
+                    return Ok(());
+                }
             }
             let _ = event.wait_for_event(20);
         }

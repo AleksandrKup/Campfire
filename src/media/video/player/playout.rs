@@ -5,6 +5,7 @@ use std::{
 
 // One frame of lookahead at 60 Hz, with a little room for decoder jitter.
 const LOOKAHEAD: Duration = Duration::from_millis(20);
+const PAINT_TOLERANCE: Duration = Duration::from_millis(2);
 const CLOCK_TOLERANCE: Duration = Duration::from_millis(80);
 const MAX_FRAMES: usize = 4;
 
@@ -67,9 +68,18 @@ impl<T> Playout<T> {
     }
 
     pub(super) fn take_due(&mut self, now: Instant) -> (Option<T>, usize, Option<Duration>) {
-        let due = self
+        let mut due = self
             .frames
             .partition_point(|(deadline, _)| *deadline <= now);
+        // A paint just before a deadline can be the only paint this refresh.
+        // Only take an early frame if doing so wouldn't replace a due frame.
+        if due == 0
+            && self.frames.front().is_some_and(|(deadline, _)| {
+                deadline.saturating_duration_since(now) <= PAINT_TOLERANCE
+            })
+        {
+            due = 1;
+        }
         let skipped = due.saturating_sub(1);
         let frame = if due > 0 {
             self.frames.drain(..skipped);
@@ -88,6 +98,31 @@ impl<T> Playout<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paint_just_before_the_deadline_does_not_cause_two_frames_to_collide() {
+        let start = Instant::now();
+        let mut queue = Playout::new();
+        queue.push(1, 0, start, 0);
+        assert_eq!(
+            queue
+                .take_due(start + LOOKAHEAD - Duration::from_millis(3))
+                .0,
+            None
+        );
+        assert_eq!(
+            queue
+                .take_due(start + LOOKAHEAD - Duration::from_millis(1))
+                .0,
+            Some(0)
+        );
+        queue.push(1, 16_667, start + Duration::from_millis(16), 1);
+        queue.push(1, 33_334, start + Duration::from_millis(33), 2);
+        assert_eq!(
+            queue.take_due(start + LOOKAHEAD + Duration::from_micros(33_334)),
+            (Some(2), 1, None)
+        );
+    }
 
     #[test]
     fn bounded_bursts_keep_order_and_a_stalled_ui_catches_up() {

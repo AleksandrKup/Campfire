@@ -80,6 +80,7 @@ fn notification_mute_preserves_voice_and_screen_output() {
         limiter: Default::default(),
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
+        control: Default::default(),
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
         pending_screen_batch: Default::default(),
@@ -139,6 +140,7 @@ fn output_mixer_drains_voice_buffer_in_order_and_mute_clears_it() {
         limiter: Default::default(),
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
+        control: Default::default(),
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
         pending_screen_batch: Default::default(),
@@ -194,6 +196,29 @@ fn screen_audio_datagram(session: u64, sequence: u64, sample: i16) -> bytes::Byt
 }
 
 #[test]
+fn screen_audio_resumes_from_a_short_contiguous_run_after_a_gap() {
+    use super::screen_audio::{ScreenAudioBuffer, ScreenAudioInput};
+    let input = ScreenAudioInput::new(Arc::new(AtomicBool::new(false)));
+    let mut buffer = ScreenAudioBuffer::default();
+    let mut batch = std::collections::VecDeque::new();
+    let mut samples = std::collections::VecDeque::new();
+    for sequence in (0..8).chain(12..16) {
+        input.submit(screen_audio_datagram(1, sequence, 16_384));
+    }
+    input.take(&mut batch);
+    for packet in batch.drain(..) {
+        buffer.insert(packet);
+    }
+    for _ in 0..11 {
+        buffer.fill(&mut samples);
+        assert!(!samples.is_empty());
+        samples.clear();
+    }
+    buffer.fill(&mut samples);
+    assert_eq!(samples.back(), Some(&[0.5, -0.5]));
+}
+
+#[test]
 fn screen_audio_masks_short_loss_and_reorders_packets_without_interface_polling() {
     use super::{playback::ScreenPlayback, screen_audio};
 
@@ -214,6 +239,7 @@ fn screen_audio_masks_short_loss_and_reorders_packets_without_interface_polling(
         limiter: Default::default(),
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
+        control: Default::default(),
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
         pending_screen_batch: Default::default(),
@@ -402,6 +428,7 @@ fn friends_can_be_amplified_independently_and_muted_immediately() {
         limiter: Default::default(),
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
+        control: Default::default(),
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
         pending_screen_batch: Default::default(),
@@ -554,6 +581,7 @@ fn stream_volume_is_independent_of_voice() {
         limiter: Default::default(),
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
+        control: Default::default(),
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
         pending_screen_batch: Default::default(),
@@ -597,6 +625,7 @@ fn a_loud_friend_at_two_hundred_percent_is_limited_after_mixing() {
         limiter: super::limiter::PeakLimiter::new(rate),
         enabled: Arc::new(AtomicBool::new(true)),
         mixer,
+        control: Default::default(),
         voice_inbox: Default::default(),
         pending_voice_batch: Default::default(),
         pending_screen_batch: Default::default(),

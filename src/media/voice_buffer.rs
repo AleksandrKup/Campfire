@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, time::Instant};
 use crate::media::voice_codec::FRAME_DURATION as PACKET_DURATION;
 const MIN_BUFFER_PACKETS: u32 = 2;
 const MAX_BUFFER_PACKETS: u32 = 8;
+const MAX_QUEUED_PACKETS: usize = MAX_BUFFER_PACKETS as usize + 2;
 const MAX_SEQUENCE_GAP: u64 = 128;
 
 #[cfg(test)]
@@ -123,28 +124,21 @@ impl VoiceBuffer {
         self.buffering_since.get_or_insert(arrival);
         self.packets.insert(sequence, payload);
         let target_packets = self.target_packets();
-        let maximum_packets = target_packets + 2;
+        // Preroll is a start target. The output device reads in batches, so a
+        // drop in measured network jitter must not shrink the live queue.
         // Bound sequence distance too: a single future packet after a long
         // loss burst must not cause seconds of synthesized silence.
         if let Some((&newest, _)) = self.packets.last_key_value() {
-            let oldest_allowed = newest.saturating_sub(maximum_packets as u64 - 1);
+            let oldest_allowed = newest.saturating_sub(MAX_QUEUED_PACKETS as u64 - 1);
             if self.next_sequence.is_some_and(|next| next < oldest_allowed) {
-                self.next_sequence = Some(oldest_allowed);
                 let before = self.packets.len();
                 self.packets
                     .retain(|sequence, _| *sequence >= oldest_allowed);
                 self.trimmed_packets = self
                     .trimmed_packets
                     .saturating_add((before - self.packets.len()) as u64);
+                self.next_sequence = self.packets.first_key_value().map(|(&first, _)| first);
             }
-        }
-        while self.packets.len() > maximum_packets {
-            self.packets.pop_first();
-            self.trimmed_packets = self.trimmed_packets.saturating_add(1);
-            self.next_sequence = self
-                .packets
-                .first_key_value()
-                .map(|(&sequence, _)| sequence);
         }
         // The callback may ask for a frame once per output sample while it is
         // buffering. Recompute only when insertion changes this bounded queue.
@@ -264,7 +258,7 @@ mod tests {
         assert!(play(&mut buffer, start).is_none());
         let reordered = start + PACKET_DURATION;
         buffer.insert(1, packet(0.1), reordered);
-        assert_eq!(play(&mut buffer, reordered), Some(0.1));
+        assert_eq!(play(&mut buffer, reordered), Some(0.0));
     }
     #[test]
     fn ready_preroll_is_rechecked_when_trimming_replaces_the_queued_frames() {
@@ -387,16 +381,11 @@ mod tests {
         let mut buffer = VoiceBuffer::default();
         buffer.insert(0, packet(0.1), start);
         buffer.insert(64, packet(0.5), start + Duration::from_millis(1280));
-        let mut recovered = false;
-        for offset in 0..4 {
-            let output = play(
-                &mut buffer,
-                start + Duration::from_millis(1300 + offset * 20),
-            )
-            .unwrap();
-            recovered |= output == 0.5;
-        }
-        assert!(recovered);
+        assert_eq!(
+            play(&mut buffer, start + Duration::from_millis(1300)),
+            Some(0.5)
+        );
+        assert_eq!(buffer.concealed_frames, 0);
     }
     #[test]
     fn burst_backlog_is_bounded_and_jitter_increases_rebuffer_delay() {
@@ -413,5 +402,21 @@ mod tests {
         assert!(buffer.packets.len() <= 10);
         assert!(play(&mut buffer, start + Duration::from_secs(2)).is_some());
         assert!(buffer.next_sequence.unwrap() > 980);
+    }
+
+    #[test]
+    fn low_jitter_does_not_trim_a_short_batch_before_the_output_reads_it() {
+        let start = Instant::now();
+        let mut buffer = VoiceBuffer::default();
+        for sequence in 0..6 {
+            buffer.insert(
+                sequence,
+                packet(sequence as f32),
+                start + PACKET_DURATION * sequence as u32,
+            );
+        }
+        assert_eq!(buffer.target_packets(), 2);
+        assert_eq!(buffer.trimmed_packets, 0);
+        assert_eq!(play(&mut buffer, start + PACKET_DURATION * 6), Some(0.0));
     }
 }
