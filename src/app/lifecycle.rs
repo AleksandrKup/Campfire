@@ -149,6 +149,8 @@ impl eframe::App for Campfire {
         ));
     }
     fn ui(&mut self, interface: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Select frames only for a UI pass, after processing network and chat events.
+        self.prepare_video_paint(interface.ctx());
         if interface.input(|input| {
             input.viewport().visible() == Some(false) || input.viewport().minimized == Some(true)
         }) {

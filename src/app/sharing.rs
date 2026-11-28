@@ -3,6 +3,7 @@ use crate::localization::tr;
 use crate::media::screen::{PendingSharing, ShareQuality, Sharing, Source};
 use crate::networking::room::Command;
 use bytes::Bytes;
+use eframe::egui;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{Sender, error::TrySendError};
 
@@ -200,6 +201,19 @@ impl Campfire {
             self.room
                 .pending_unwatches
                 .retain(|peer| unwatch_needs_retry(&handle.commands, peer));
+        }
+    }
+
+    pub(super) fn prepare_video_paint(&mut self, context: &egui::Context) {
+        let now = Instant::now();
+        for (id, player) in &self.players {
+            let (frame, next) = player.take_due(now);
+            if let Some(frame) = frame {
+                self.frames.insert(id.clone(), frame);
+            }
+            if let Some(delay) = next {
+                context.request_repaint_after_for(delay, egui::ViewportId::ROOT);
+            }
         }
     }
 

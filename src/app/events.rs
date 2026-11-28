@@ -68,14 +68,7 @@ impl Campfire {
                 self.status = error;
             }
         }
-        for (id, player) in &self.players {
-            let (frame, next) = player.take_due(Instant::now());
-            if let Some(frame) = frame {
-                self.frames.insert(id.clone(), frame);
-            }
-            if let Some(delay) = next {
-                context.request_repaint_after_for(delay, eframe::egui::ViewportId::ROOT);
-            }
+        for player in self.players.values() {
             while let Ok(error) = player.errors.try_recv() {
                 self.status = error;
             }
