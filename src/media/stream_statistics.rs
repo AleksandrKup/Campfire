@@ -5,6 +5,9 @@ use std::{
     },
     time::{Duration, Instant},
 };
+mod live;
+use live::{DurationAverage, PresentationHistory};
+pub(crate) use live::{RecentPresentation, SourceStages};
 
 struct RateMeter {
     started: Instant,
@@ -19,6 +22,7 @@ struct RateMeter {
     last_packet: Option<Instant>,
     frames_per_second: u64,
     bits_per_second: u64,
+    presentation: PresentationHistory,
 }
 impl Default for RateMeter {
     fn default() -> Self {
@@ -35,6 +39,7 @@ impl Default for RateMeter {
             last_packet: None,
             frames_per_second: 0,
             bits_per_second: 0,
+            presentation: PresentationHistory::default(),
         }
     }
 }
@@ -83,6 +88,10 @@ impl RateMeter {
 
     fn draw(&mut self, id: u64, now: Instant) {
         if self.last_draw.is_none_or(|(previous, _)| id > previous) {
+            if let Some((_, previous)) = self.last_draw {
+                let gap = now.saturating_duration_since(previous).as_millis() as u64;
+                self.presentation.record(now, 0, gap);
+            }
             self.last_draw = Some((id, now));
             self.draws += 1;
         }
@@ -108,8 +117,73 @@ pub struct StreamStatistics {
     meter: Mutex<RateMeter>,
     capture_meter: Mutex<RateMeter>,
     encoder: Mutex<Option<String>>,
+    capture_wait: Mutex<DurationAverage>,
+    encode: Mutex<DurationAverage>,
+    enqueue: Mutex<DurationAverage>,
+    child_stages: Mutex<Option<(Instant, SourceStages)>>,
 }
 impl StreamStatistics {
+    pub(crate) fn record_capture_wait(&self, elapsed: Duration) {
+        self.capture_wait
+            .lock()
+            .unwrap()
+            .record(elapsed, Instant::now());
+    }
+
+    pub(crate) fn record_encode_time(&self, elapsed: Duration) {
+        self.encode.lock().unwrap().record(elapsed, Instant::now());
+    }
+
+    pub(crate) fn record_enqueue_wait(&self, elapsed: Duration) {
+        self.enqueue.lock().unwrap().record(elapsed, Instant::now());
+    }
+
+    pub(crate) fn set_child_stages(&self, stages: SourceStages) {
+        *self.child_stages.lock().unwrap() = Some((Instant::now(), stages));
+    }
+
+    pub(crate) fn source_stages(&self) -> SourceStages {
+        let now = Instant::now();
+        let child = self
+            .child_stages
+            .lock()
+            .unwrap()
+            .filter(|(updated, _)| {
+                now.saturating_duration_since(*updated) <= Duration::from_secs(2)
+            })
+            .map_or_else(SourceStages::default, |(_, stages)| stages);
+        let enqueue = self.enqueue.lock().unwrap().read(now);
+        SourceStages {
+            capture_wait_us: child
+                .capture_wait_us
+                .or_else(|| self.capture_wait.lock().unwrap().read(now)),
+            encode_us: child
+                .encode_us
+                .or_else(|| self.encode.lock().unwrap().read(now)),
+            enqueue_wait_us: match (child.enqueue_wait_us, enqueue) {
+                (Some(child), Some(parent)) => Some(child.saturating_add(parent)),
+                (child, parent) => child.or(parent),
+            },
+        }
+    }
+
+    pub(crate) fn record_presentation_skip(&self, count: usize) {
+        if count != 0 {
+            let count = count as u64;
+            self.presentation_skipped
+                .fetch_add(count, Ordering::Relaxed);
+            self.meter
+                .lock()
+                .unwrap()
+                .presentation
+                .record(Instant::now(), count, 0);
+        }
+    }
+
+    pub(crate) fn recent_presentation(&self) -> RecentPresentation {
+        self.meter.lock().unwrap().presentation.read(Instant::now())
+    }
+
     pub(crate) fn viewer_rates(&self) -> (u16, u16, u16, u32) {
         let mut meter = self.meter.lock().unwrap();
         meter.record(0, 0, Instant::now());
@@ -230,9 +304,10 @@ impl StreamStatistics {
                 .encoder_name()
                 .unwrap_or_else(|| "ещё не запущен".into());
             format!(
-                "{}\nЗахват: {} кадров/с\nКодировщик: {encoder}\nЦель кодера на зрителя: {target:.2} Мбит/с{adaptation}\nКадров подготовлено: {}\nВ очередь передано: {} байт\nБитрейт одного видеопотока с заголовками Campfire; не суммарный uplink.",
+                "{}\nЗахват: {} кадров/с\n{}\nКодировщик: {encoder}\nЦель кодера на зрителя: {target:.2} Мбит/с{adaptation}\nКадров подготовлено: {}\nВ очередь передано: {} байт\nБитрейт одного видеопотока с заголовками Campfire; не суммарный uplink.",
                 self.label(),
                 self.captured_frames_per_second.load(Ordering::Relaxed),
+                self.source_stages().label(),
                 self.frames.load(Ordering::Relaxed),
                 self.bytes.load(Ordering::Relaxed)
             )
@@ -240,7 +315,7 @@ impl StreamStatistics {
             let summary = self.label();
             let meter = self.meter.lock().unwrap();
             format!(
-                "{summary}\nКадров/с · Получено {} · Декодировано {} · Отрисовано {}\nДекодировано кадров: {}\nПолучено: {} байт\nПропущено из-за заполненной очереди: {}\nУстарело в очереди: {}\nПропущено в ожидании ключевого кадра: {}\nОшибок декодирования: {}\nЗаменено до показа: {}",
+                "{summary}\nКадров/с · Получено {} · Декодировано {} · Отрисовано {}\nДекодировано кадров: {}\nПолучено: {} байт\nПропущено из-за заполненной очереди: {}\nУстарело в очереди: {}\nПропущено в ожидании ключевого кадра: {}\nОшибок декодирования: {}\nЗаменено до показа: {}\n{}",
                 meter.packet_rate,
                 meter.frames_per_second,
                 meter.draw_rate,
@@ -250,7 +325,8 @@ impl StreamStatistics {
                 self.late_skipped.load(Ordering::Relaxed),
                 self.keyframe_skipped.load(Ordering::Relaxed),
                 self.decode_errors.load(Ordering::Relaxed),
-                self.presentation_skipped.load(Ordering::Relaxed)
+                self.presentation_skipped.load(Ordering::Relaxed),
+                meter.presentation.read(Instant::now()).label()
             )
         }
     }

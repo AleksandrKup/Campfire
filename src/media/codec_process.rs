@@ -48,6 +48,7 @@ pub(crate) enum Command {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct CaptureStatus {
     pub capture_fps: u64,
+    pub stages: super::stream_statistics::SourceStages,
     pub width: u64,
     pub height: u64,
     pub bitrate: u64,

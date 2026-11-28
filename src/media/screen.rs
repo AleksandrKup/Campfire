@@ -162,12 +162,15 @@ impl Sharing {
                             .height
                             .store(encoded_size.height.into(), Ordering::Relaxed);
                         loop {
+                            let capture_started = Instant::now();
                             let frame = tokio::select! {
                                 _=stopped.changed() => return Ok(()),
                                 frame=capture.read() => frame?,
                             };
                             let packets = if let Some(frame) = frame {
+                                counters.record_capture_wait(capture_started.elapsed());
                                 counters.record_capture();
+                                let encoding_started = Instant::now();
                                 anyhow::ensure!(
                                     frame.size() == source_size,
                                     "Размер источника изменился"
@@ -216,7 +219,9 @@ impl Sharing {
                                         active_encoder.request_keyframe();
                                     }
                                 }
-                                active_encoder.encode(&frame)?
+                                let packets = active_encoder.encode(&frame)?;
+                                counters.record_encode_time(encoding_started.elapsed());
+                                packets
                             } else {
                                 let Some(mut completed) = encoder.take() else {
                                     break;
@@ -241,6 +246,7 @@ impl Sharing {
                                         .reset_samples(Instant::now(), send_pressure.feedback());
                                 }
                                 let length = packet.len();
+                                let enqueue_started = Instant::now();
                                 tokio::select! {
                                     biased;
                                     _=stopped.changed() => return Ok(()),
@@ -248,6 +254,7 @@ impl Sharing {
                                         result.context("Трансляция отключена")?;
                                     }
                                 }
+                                counters.record_enqueue_wait(enqueue_started.elapsed());
                                 counters.record_packet(length);
                                 counters.record_frame(encoded_size.width, encoded_size.height);
                             }
@@ -348,6 +355,13 @@ mod tests {
                 presented += 1;
             }
         }
+        let stages = sharing.stats.source_stages();
+        anyhow::ensure!(
+            stages.capture_wait_us.is_some()
+                && stages.encode_us.is_some()
+                && stages.enqueue_wait_us.is_some(),
+            "Capture worker timings did not reach the application"
+        );
         println!("X11 capture, H.264 encode/decode and playout passed ({presented} frames)");
         Ok(())
     }

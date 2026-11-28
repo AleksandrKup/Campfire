@@ -65,6 +65,9 @@ impl Campfire {
                         member.presence.stream_encoded_fps,
                         member.presence.stream_captured_fps,
                     ));
+                    if let Some(stages) = member.presence.stream_source_stages {
+                        interface.label(stages.label());
+                    }
                 }
                 if let Some(pressure) = &member.presence.stream_pressure
                     && member.presence.sharing
@@ -73,6 +76,9 @@ impl Campfire {
                 }
                 if let Some(player) = self.players.get(&id) {
                     interface.label(player.stats.details(false));
+                }
+                if let Some(audio) = self.call.audio.as_ref().and_then(|audio| audio.screen_audio_statistics(&id)) {
+                    interface.label(audio.label());
                 }
                 if self.media_sample_is_current(member.address.id)
                     && !member.presence.voice_link_samples.is_empty()

@@ -181,9 +181,8 @@ impl Player {
                                 Instant::now(),
                                 frame,
                             );
-                            counters.presentation_skipped.fetch_add(
-                                (decoded.frames.saturating_sub(1) + skipped) as u64,
-                                Ordering::Relaxed,
+                            counters.record_presentation_skip(
+                                decoded.frames.saturating_sub(1) + skipped,
                             );
                             if let Some(delay) = wake {
                                 notify_frame_ready(delay);
@@ -235,9 +234,7 @@ impl Player {
         now: Instant,
     ) -> (Option<Arc<DecodedVideoFrame>>, Option<Duration>) {
         let (frame, skipped, next) = self.playout.lock().unwrap().take_due(now);
-        self.stats
-            .presentation_skipped
-            .fetch_add(skipped as u64, Ordering::Relaxed);
+        self.stats.record_presentation_skip(skipped);
         (frame, next)
     }
 

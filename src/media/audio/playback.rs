@@ -315,12 +315,15 @@ impl OutputMixer {
                                 },
                             );
                         }
-                        let samples = playback
+                        let mut samples = playback
                             .decoder
                             .decode(frame.sequence, frame.payload.as_deref());
+                        let length = playback
+                            .buffer
+                            .shorten_decoded(&mut samples, frame.payload.is_some());
                         voice
                             .samples
-                            .extend(samples.into_iter().map(|value| [value; 2]));
+                            .extend(samples[..length].iter().map(|&value| [value; 2]));
                     }
                     if voice.samples.is_empty()
                         && let Some(screen) = &mut voice.screen_playback
@@ -366,9 +369,21 @@ impl OutputMixer {
             }
         }
         self.control.publish_statistics(&voices, now);
+        for channel in voices.values() {
+            if let Some(screen) = &channel.screen_playback {
+                screen.input.publish_statistics(&screen.buffer);
+            }
+        }
     }
 }
 impl Audio {
+    pub(crate) fn screen_audio_statistics(
+        &self,
+        peer: &str,
+    ) -> Option<super::ScreenAudioStatistics> {
+        self.screen_inputs.try_lock().ok()?.get(peer)?.statistics()
+    }
+
     pub fn receive_with_volume(&self, peer: String, packet: &Bytes, volume_percent: u16) {
         if self.deafened.load(Ordering::Relaxed) {
             return;

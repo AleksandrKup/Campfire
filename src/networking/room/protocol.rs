@@ -141,6 +141,10 @@ pub(crate) struct ViewerStreamSample {
     pub route: Option<crate::networking::connection_status::Route>,
     #[serde(default)]
     pub dropped: ViewerStreamDrops,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_presentation: Option<crate::media::stream_statistics::RecentPresentation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_audio_playout: Option<crate::media::audio::ScreenAudioStatistics>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -196,6 +200,8 @@ pub struct Presence {
     pub(crate) stream_encoded_fps: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stream_captured_fps: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stream_source_stages: Option<crate::media::stream_statistics::SourceStages>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stream_pressure: Option<StreamPressure>,
     pub speaking: bool,
