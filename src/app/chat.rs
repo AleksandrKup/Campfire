@@ -420,7 +420,9 @@ impl Campfire {
         }
         let mut wanted = Vec::new();
         let mut anchor_shift = 0.0;
+        let mut painted_offset = 0.0;
         let scroll = scroll_area.show_viewport(interface, |interface, viewport| {
+                painted_offset = viewport.min.y;
                 let can_reply = self.room.id.is_some() && self.room.handle.is_some();
                 let room_creator = self.is_room_creator();
                 let range = self.chat.timeline.index.as_ref().map(|index| {
@@ -660,9 +662,27 @@ impl Campfire {
                     interface.add_space(self.chat.timeline.offset(channel, index.rows(channel).len()) - self.chat.timeline.offset(channel, range.end));
                 }
             });
-        let at_bottom =
-            scroll.state.offset.y + scroll.inner_rect.height() >= scroll.content_size.y - 2.0;
-        if !at_bottom && !had_scroll_target && anchor_shift.abs() > 0.5 {
+        let bottom_offset = (scroll.content_size.y - scroll.inner_rect.height()).max(0.0);
+        let at_bottom = scroll.state.offset.y >= bottom_offset - 2.0;
+        let painted_distance_from_bottom = (painted_offset - bottom_offset).abs();
+        #[cfg(all(test, windows))]
+        {
+            self.chat.timeline.painted_distance_from_bottom = painted_distance_from_bottom;
+        }
+        let needs_bottom_reflow = !had_scroll_target
+            && (initial_scroll.is_some() || at_bottom)
+            && painted_distance_from_bottom > 1.0;
+        if needs_bottom_reflow {
+            // egui applies the bottom offset after drawing the rows. Redraw from
+            // that offset before presenting a frame laid out at the old position.
+            if (scroll.state.offset.y - bottom_offset).abs() > 1.0 {
+                self.chat.timeline.corrected_scroll = Some((channel, bottom_offset));
+            }
+            interface
+                .ctx()
+                .request_discard("Room chat bottom moved during layout");
+            interface.ctx().request_repaint();
+        } else if !at_bottom && !had_scroll_target && anchor_shift.abs() > 0.5 {
             self.chat.timeline.corrected_scroll =
                 Some((channel, (scroll.state.offset.y + anchor_shift).max(0.0)));
             interface.ctx().request_repaint();
@@ -711,6 +731,7 @@ impl Campfire {
                 .read_suspended_until
                 .is_some_and(|until| Instant::now() < until);
         if at_bottom
+            && !needs_bottom_reflow
             && !scrolling
             && self.chat.timeline.index.as_ref().is_none_or(|index| {
                 index.rows(channel).last().is_none_or(|row| {

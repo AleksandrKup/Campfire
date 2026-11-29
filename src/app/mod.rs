@@ -600,6 +600,11 @@ impl Campfire {
     ) -> Self {
         crate::localization::select(&loaded_settings.value.interface_language);
         theme::apply_theme(&creation_context.egui_ctx);
+        // The chat composer and virtualized message list can each correct
+        // their layout while opening a room. Present only the settled pass.
+        creation_context.egui_ctx.options_mut(|options| {
+            options.max_passes = std::num::NonZeroUsize::new(3).unwrap();
+        });
         theme::apply_preferences(&creation_context.egui_ctx, loaded_settings.value.appearance);
         let chat = chat::ChatState::new(paths.root.join("Media"));
         let history_storage = crate::history::HistoryStorage::new(paths.chats.clone());

@@ -16,6 +16,7 @@ const OLD_IMAGE_ID: &str = "archived-image";
 struct Fixture {
     app: Campfire,
     jumping: bool,
+    opening_frames: u8,
     old: MessageKey,
     started: Instant,
     outcome: Arc<Mutex<Option<Result<()>>>>,
@@ -28,6 +29,11 @@ impl Fixture {
             "The virtual chat did not finish the jump"
         );
         if !self.jumping {
+            let distance = self.app.chat.timeline.painted_distance_from_bottom;
+            ensure!(
+                distance <= 1.0,
+                "An opening chat frame was painted {distance:.1} points from the bottom"
+            );
             ensure!(
                 self.app
                     .chat
@@ -36,6 +42,10 @@ impl Fixture {
                     .any(|message| message.id == "239"),
                 "The latest message should already be cached when opening the chat"
             );
+            self.opening_frames += 1;
+            if self.opening_frames < 4 {
+                return Ok(false);
+            }
             self.app.chat.message_scroll_target = Some(self.old.clone());
             self.jumping = true;
             return Ok(false);
@@ -72,6 +82,9 @@ impl Fixture {
 impl eframe::App for Fixture {
     fn ui(&mut self, interface: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.draw_chat(interface);
+        if interface.ctx().will_discard() {
+            return;
+        }
         match self.advance() {
             Ok(false) => interface
                 .ctx()
@@ -147,6 +160,7 @@ fn virtual_chat_jumps_to_an_uncached_message_in_the_native_window() -> Result<()
             Ok(Box::new(Fixture {
                 app,
                 jumping: false,
+                opening_frames: 0,
                 old: MessageKey::from_parts(&author, "11"),
                 started: Instant::now(),
                 outcome: report,
