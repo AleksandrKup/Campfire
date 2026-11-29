@@ -9,9 +9,9 @@ use windows::{
         UI::{
             Shell::{
                 DefSubclassProc, ExtractIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_REALTIME,
-                NIF_TIP, NIIF_INFO, NIIF_LARGE_ICON, NIIF_NOSOUND, NIIF_USER, NIM_ADD, NIM_DELETE,
-                NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, RemoveWindowSubclass,
-                SetWindowSubclass, Shell_NotifyIconW,
+                NIF_TIP, NIIF_LARGE_ICON, NIIF_NOSOUND, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+                NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass,
+                Shell_NotifyIconW,
             },
             WindowsAndMessaging::*,
         },
@@ -212,10 +212,6 @@ impl DesktopIntegration {
         unsafe { GetForegroundWindow() == self.window }
     }
 
-    pub(crate) fn notify(&self, body: &str) -> bool {
-        self.notify_with_avatar("Campfire", body, None)
-    }
-
     pub(crate) fn notify_with_avatar(
         &self,
         title: &str,
@@ -226,15 +222,10 @@ impl DesktopIntegration {
         let icon = avatar
             .and_then(|avatar| avatar_icon(avatar).ok())
             .unwrap_or_default();
-        data.hBalloonIcon = icon;
+        data.hBalloonIcon = if icon.is_invalid() { data.hIcon } else { icon };
         data.uFlags = NIF_INFO | NIF_REALTIME;
-        data.dwInfoFlags = NIIF_NOSOUND
-            | if icon.is_invalid() {
-                NIIF_INFO
-            } else {
-                // Explorer expects a large icon when hBalloonIcon is supplied.
-                NIIF_USER | NIIF_LARGE_ICON
-            };
+        // Explorer expects a large icon when hBalloonIcon is supplied.
+        data.dwInfoFlags = NIIF_NOSOUND | NIIF_USER | NIIF_LARGE_ICON;
         notification_text(&mut data.szInfoTitle, title);
         notification_text(&mut data.szInfo, body);
         if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {

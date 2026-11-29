@@ -1,5 +1,6 @@
 {
   "messages": {
+    "mention_notification_preview": "Mentioned you: {content}",
     "friend_is_now_online": "Now online",
     "someone_is_calling_you": "Incoming call",
     "notify_when_friends_come_online": "Notify when friends come online",

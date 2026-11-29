@@ -83,6 +83,9 @@ impl Tray {
     }
 }
 
+const TRAY_ICON_SIDE: i32 = 64;
+const TRAY_ICON_RGBA: &[u8] = include_bytes!("../../assets/Campfire.rgba");
+
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
         "campfire".into()
@@ -93,13 +96,14 @@ impl ksni::Tray for Tray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let data = include_bytes!("../../assets/Campfire.rgba")
-            .chunks_exact(4)
+        let (pixels, _) = TRAY_ICON_RGBA.as_chunks::<4>();
+        let data = pixels
+            .iter()
             .flat_map(|rgba| [rgba[3], rgba[0], rgba[1], rgba[2]])
             .collect();
         vec![ksni::Icon {
-            width: 64,
-            height: 64,
+            width: TRAY_ICON_SIDE,
+            height: TRAY_ICON_SIDE,
             data,
         }]
     }
@@ -217,10 +221,6 @@ impl DesktopIntegration {
             .input(|input| input.viewport().focused.unwrap_or(false))
     }
 
-    pub(crate) fn notify(&self, body: &str) -> bool {
-        self.notify_with_avatar("Campfire", body, None)
-    }
-
     pub(crate) fn notify_with_avatar(
         &self,
         title: &str,
@@ -261,24 +261,29 @@ async fn process_notifications(
                 avatar,
             } => {
                 let actions: [&str; 0] = [];
-                let mut hints = std::collections::HashMap::from([(
-                    "suppress-sound",
-                    zbus::zvariant::Value::from(true),
-                )]);
-                if let Some(avatar) = &avatar {
-                    let width = avatar.width() as i32;
-                    let height = avatar.height() as i32;
-                    let pixels = zbus::zvariant::Structure::from((
-                        width,
-                        height,
-                        width * 4,
-                        true,
-                        8_i32,
-                        4_i32,
-                        avatar.as_raw().as_slice(),
-                    ));
-                    hints.insert("image-data", zbus::zvariant::Value::Structure(pixels));
-                }
+                let (width, height, pixels) = avatar.as_ref().map_or(
+                    (TRAY_ICON_SIDE, TRAY_ICON_SIDE, TRAY_ICON_RGBA),
+                    |avatar| {
+                        (
+                            avatar.width() as i32,
+                            avatar.height() as i32,
+                            avatar.as_raw().as_slice(),
+                        )
+                    },
+                );
+                let image_data = zbus::zvariant::Structure::from((
+                    width,
+                    height,
+                    width * 4,
+                    true,
+                    8_i32,
+                    4_i32,
+                    pixels,
+                ));
+                let hints = std::collections::HashMap::from([
+                    ("suppress-sound", zbus::zvariant::Value::from(true)),
+                    ("image-data", zbus::zvariant::Value::Structure(image_data)),
+                ]);
                 if let Ok(id) = proxy
                     .call(
                         "Notify",

@@ -34,6 +34,8 @@ pub(super) struct ChatTimeline {
     requested: Vec<MessageKey>,
     pub(super) pin_previews: Vec<MessageKey>,
     pub(super) corrected_scroll: Option<(TextChannel, f32)>,
+    #[cfg(all(test, windows))]
+    pub(super) painted_distance_from_bottom: f32,
 }
 
 struct LoadedWindow {

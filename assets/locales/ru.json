@@ -1,5 +1,6 @@
 {
   "messages": {
+    "mention_notification_preview": "Вас упомянули: {content}",
     "friend_is_now_online": "Теперь в сети",
     "someone_is_calling_you": "Вам звонят",
     "notify_when_friends_come_online": "Уведомлять, когда друзья появляются в сети",
