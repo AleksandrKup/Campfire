@@ -1,5 +1,11 @@
 {
   "messages": {
+    "friend_is_now_online": "Теперь в сети",
+    "notify_when_friends_come_online": "Уведомлять, когда друзья появляются в сети",
+    "github_check_while_running": "Проверять обновления во время работы в режиме «Интернет»",
+    "github_check_interval": "Интервал проверки",
+    "github_check_minutes": "{minutes} мин",
+    "github_update_available": "Доступен выпуск №{sequence}.",
     "a_deletion_marker_will_replace_the_message_this_action": "Вместо сообщения останется отметка об удалении. Действие нельзя отменить.",
     "a_new_invite_lasts_1_hour_and_keeps_the": "Новое приглашение действует 1 час и сохраняет первоначальный состав звонка.",
     "a_temporary_call_available_only_to_invited_contacts": "Отдельный временный звонок только для приглашённых ключей",

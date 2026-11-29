@@ -1,10 +1,14 @@
 use crate::localization::tr;
 use eframe::egui::{self, Color32};
 
-pub(crate) fn show(interface: &mut egui::Ui, status: &str) -> bool {
+pub(crate) fn frame() -> egui::Frame {
     egui::Frame::new()
         .fill(Color32::from_rgb(67, 49, 35))
         .inner_margin(8)
+}
+
+pub(crate) fn show(interface: &mut egui::Ui, status: &str) -> bool {
+    frame()
         .show(interface, |interface| {
             interface
                 .horizontal(|interface| {

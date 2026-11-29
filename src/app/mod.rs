@@ -100,6 +100,8 @@ pub(crate) struct Settings {
     vpn_adapter: Option<crate::networking::vpn_bypass::AdapterChoice>,
     #[cfg(windows)]
     check_github_updates_at_startup: bool,
+    #[cfg(windows)]
+    github_update_checks: portable_updates::BackgroundChecks,
     #[cfg(test)]
     approve_room_invites_automatically: bool,
     schema_version: u32,
@@ -177,6 +179,8 @@ impl Default for Settings {
             vpn_adapter: None,
             #[cfg(windows)]
             check_github_updates_at_startup: true,
+            #[cfg(windows)]
+            github_update_checks: Default::default(),
             #[cfg(test)]
             approve_room_invites_automatically: true,
             schema_version: SETTINGS_SCHEMA_VERSION,
@@ -497,6 +501,7 @@ pub struct Campfire {
     game_activity: crate::game_activity::Activity,
     storage_state: storage_settings::StorageState,
     desktop_notifications: crate::desktop_notifications::Notifications,
+    friend_notifications: crate::desktop_notifications::FriendNotifications,
     active_network_mode: crate::networking::mode::NetworkMode,
     active_vpn_adapter: Option<String>,
     paths: DataPaths,
@@ -698,6 +703,7 @@ impl Campfire {
             game_activity: Default::default(),
             storage_state: Default::default(),
             desktop_notifications: Default::default(),
+            friend_notifications: Default::default(),
             exiting: false,
             #[cfg(test)]
             main_ui_frames: 0,

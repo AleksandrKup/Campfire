@@ -2,7 +2,41 @@ use super::Campfire;
 use crate::localization::tr;
 use crate::{portable_update, ui::settings as settings_ui};
 use eframe::egui;
+#[cfg(windows)]
+use std::time::{Duration, Instant};
 use std::{path::Path, sync::mpsc};
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub(super) struct BackgroundChecks {
+    enabled: bool,
+    interval_minutes: u16,
+}
+
+#[cfg(windows)]
+const CHECK_INTERVALS: [u16; 5] = [5, 15, 30, 60, 120];
+
+#[cfg(windows)]
+impl Default for BackgroundChecks {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_minutes: 30,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl BackgroundChecks {
+    fn interval_minutes(self) -> u16 {
+        if CHECK_INTERVALS.contains(&self.interval_minutes) {
+            self.interval_minutes
+        } else {
+            Self::default().interval_minutes
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct PortableUpdateJob {
@@ -14,6 +48,12 @@ pub(super) struct PortableUpdateJob {
     github_result: GithubStatus,
     #[cfg(windows)]
     automatic_package: Option<std::path::PathBuf>,
+    #[cfg(windows)]
+    background_check_at: Option<Instant>,
+    #[cfg(windows)]
+    available: Option<portable_update::GithubRelease>,
+    #[cfg(windows)]
+    installing_from_notice: bool,
 }
 
 #[cfg(windows)]
@@ -33,6 +73,10 @@ enum UpdateOutcome {
     },
     #[cfg(windows)]
     GithubCurrent,
+    #[cfg(windows)]
+    BackgroundChecked(Option<portable_update::GithubRelease>),
+    #[cfg(windows)]
+    BackgroundCheckFailed,
     Cancelled,
     PublisherSaved,
     InstallerStarted,
@@ -52,6 +96,27 @@ impl PortableUpdateJob {
             && self.pending.is_none()
     }
 
+    #[cfg(windows)]
+    fn take_background_check(
+        &mut self,
+        settings: BackgroundChecks,
+        internet: bool,
+        now: Instant,
+    ) -> bool {
+        if !settings.enabled || !internet {
+            self.background_check_at = None;
+            self.available = None;
+            return false;
+        }
+        let next_check = now + Duration::from_secs(u64::from(settings.interval_minutes()) * 60);
+        let deadline = self.background_check_at.get_or_insert(next_check);
+        if now < *deadline || self.pending.is_some() {
+            return false;
+        }
+        *deadline = next_check;
+        true
+    }
+
     fn start(
         &mut self,
         context: egui::Context,
@@ -60,7 +125,6 @@ impl PortableUpdateJob {
         if self.pending.is_some() {
             return Ok(());
         }
-        self.error = None;
         let (sender, receiver) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("portable-update".into())
@@ -89,6 +153,8 @@ impl Campfire {
     #[cfg(windows)]
     fn prepare_github_update(&mut self, automatic: bool) {
         let data = self.paths.root.clone();
+        self.portable_update_job.error = None;
+        self.portable_update_job.installing_from_notice = false;
         self.portable_update_job.automatic_package = None;
         self.portable_update_job.github_result = GithubStatus::Unchecked;
         if let Err(error) = self
@@ -109,6 +175,62 @@ impl Campfire {
     }
 
     #[cfg(windows)]
+    pub(super) fn draw_update_notice(&mut self, interface: &mut egui::Ui) {
+        let job = &self.portable_update_job;
+        let Some(release) = &job.available else {
+            return;
+        };
+        let sequence = release.release.sequence;
+        let busy = job.pending.is_some();
+        let notice_install = job.installing_from_notice;
+        let clicked = crate::ui::status_banner::frame()
+            .show(interface, |interface| {
+                interface.set_width(interface.available_width());
+                interface
+                    .horizontal_wrapped(|interface| {
+                        interface.label(tr!(github_update_available, sequence = sequence));
+                        let clicked = interface
+                            .add_enabled(!busy, egui::Link::new(tr!(update_and_restart)))
+                            .clicked();
+                        if notice_install && busy {
+                            interface.spinner();
+                            interface.label(tr!(preparing_update));
+                        }
+                        if notice_install && let Some(error) = &job.error {
+                            interface.colored_label(crate::ui::theme::danger_color(), error);
+                        }
+                        clicked
+                    })
+                    .inner
+            })
+            .inner;
+        if clicked {
+            self.install_offered_update();
+        }
+    }
+
+    #[cfg(windows)]
+    fn install_offered_update(&mut self) {
+        let job = &mut self.portable_update_job;
+        let Some(release) = job.available.clone() else {
+            return;
+        };
+        let data = self.paths.root.clone();
+        job.error = None;
+        job.installing_from_notice = true;
+        job.automatic_package = None;
+        if let Err(error) = job.start(self.context.clone(), move || {
+            let manifest = portable_update::download(&data, &release)?;
+            Ok(UpdateOutcome::GithubPrepared {
+                manifest,
+                automatic: false,
+            })
+        }) {
+            job.error = Some(error.to_string());
+        }
+    }
+
+    #[cfg(windows)]
     fn draw_github_updates(&mut self, interface: &mut egui::Ui) {
         let busy = self.portable_update_job.pending.is_some();
         if interface
@@ -118,6 +240,32 @@ impl Campfire {
             )
             .changed()
         {
+            self.save_settings();
+        }
+        let previous = self.settings.github_update_checks;
+        let settings = &mut self.settings.github_update_checks;
+        interface.checkbox(&mut settings.enabled, tr!(github_check_while_running));
+        interface.add_enabled_ui(settings.enabled, |interface| {
+            interface.horizontal_wrapped(|interface| {
+                interface.label(tr!(github_check_interval));
+                egui::ComboBox::from_id_salt("github_check_interval")
+                    .selected_text(tr!(
+                        github_check_minutes,
+                        minutes = settings.interval_minutes()
+                    ))
+                    .show_ui(interface, |interface| {
+                        for minutes in CHECK_INTERVALS {
+                            interface.selectable_value(
+                                &mut settings.interval_minutes,
+                                minutes,
+                                tr!(github_check_minutes, minutes = minutes),
+                            );
+                        }
+                    });
+            });
+        });
+        if previous != *settings {
+            self.portable_update_job.background_check_at = None;
             self.save_settings();
         }
         if interface
@@ -169,6 +317,11 @@ impl Campfire {
                 .clicked()
             {
                 let data = self.paths.root.clone();
+                self.portable_update_job.error = None;
+                #[cfg(windows)]
+                {
+                    self.portable_update_job.installing_from_notice = false;
+                }
                 let result = self
                     .portable_update_job
                     .start(interface.ctx().clone(), move || {
@@ -197,10 +350,38 @@ impl Campfire {
         ) {
             self.prepare_github_update(true);
         }
+        #[cfg(windows)]
+        let internet = self.active_network_mode == crate::networking::mode::NetworkMode::Internet;
+        #[cfg(windows)]
+        if self.portable_update_job.take_background_check(
+            self.settings.github_update_checks,
+            internet,
+            Instant::now(),
+        ) && !cfg!(test)
+        {
+            let data = self.paths.root.clone();
+            let _ = self
+                .portable_update_job
+                .start(self.context.clone(), move || {
+                    Ok(match portable_update::check_latest(&data, true) {
+                        Ok(release) => UpdateOutcome::BackgroundChecked(release),
+                        Err(_) => UpdateOutcome::BackgroundCheckFailed,
+                    })
+                });
+        }
         match self.portable_update_job.poll() {
+            #[cfg(windows)]
+            Some(Ok(UpdateOutcome::BackgroundChecked(release))) => {
+                if internet && self.settings.github_update_checks.enabled {
+                    self.portable_update_job.available = release;
+                }
+            }
+            #[cfg(windows)]
+            Some(Ok(UpdateOutcome::BackgroundCheckFailed)) => {}
             #[cfg(windows)]
             Some(Ok(UpdateOutcome::GithubCurrent)) => {
                 self.portable_update_job.github_result = GithubStatus::Current;
+                self.portable_update_job.available = None;
             }
             #[cfg(windows)]
             Some(Ok(UpdateOutcome::GithubPrepared {
@@ -309,6 +490,28 @@ mod tests {
         let mut lan = PortableUpdateJob::default();
         assert!(!lan.take_startup_check(true, NetworkMode::LocalNetwork));
         assert!(!lan.take_startup_check(true, NetworkMode::Internet));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn background_checks_wait_for_the_saved_interval_and_skip_lan() -> anyhow::Result<()> {
+        let mut job = PortableUpdateJob::default();
+        let now = Instant::now();
+        let disabled = BackgroundChecks::default();
+        assert!(!job.take_background_check(disabled, true, now));
+        let enabled: BackgroundChecks =
+            serde_json::from_str(r#"{"enabled":true,"interval_minutes":5}"#)?;
+        let round_trip: BackgroundChecks = serde_json::from_slice(&serde_json::to_vec(&enabled)?)?;
+        assert_eq!(round_trip.interval_minutes(), 5);
+        assert!(!job.take_background_check(round_trip, true, now));
+        assert!(!job.take_background_check(round_trip, true, now + Duration::from_secs(299)));
+        assert!(job.take_background_check(round_trip, true, now + Duration::from_secs(300)));
+        assert!(!job.take_background_check(round_trip, false, now + Duration::from_secs(600)));
+        assert!(!job.take_background_check(round_trip, true, now + Duration::from_secs(601)));
+        assert!(job.take_background_check(round_trip, true, now + Duration::from_secs(901)));
+        let invalid: BackgroundChecks = serde_json::from_str(r#"{"interval_minutes":0}"#)?;
+        assert_eq!(invalid.interval_minutes(), 30);
         Ok(())
     }
 

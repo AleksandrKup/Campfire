@@ -195,6 +195,10 @@ impl AvatarCache {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    pub(super) fn image(&self, id: &str) -> Option<ProfileAvatar> {
+        self.entries().get(id)?.image.clone()
+    }
+
     fn has_image(&self, id: &str) -> bool {
         self.entries()
             .get(id)

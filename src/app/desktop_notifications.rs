@@ -30,6 +30,57 @@ impl Campfire {
         }
     }
 
+    pub(super) fn poll_friend_notifications(&mut self) {
+        let now = Instant::now();
+        let Some(desktop) = &self.desktop else {
+            return;
+        };
+        if !self
+            .friend_notifications
+            .begin_poll(self.settings.desktop_notifications.friends_online, now)
+        {
+            return;
+        }
+        let room_friends = crate::ui::friend_views::friends_visible_through_room(
+            &self.settings.friends,
+            &self.friend_online,
+            &self.friend_presences,
+            &self.room.members,
+            &self.room.own_id,
+        );
+        self.friend_notifications.retain(|id| {
+            self.settings
+                .friends
+                .iter()
+                .any(|friend| friend.address.id == id)
+        });
+        let silent = !self.settings.profile_presence.mode.allows_ringtone();
+        for friend in &self.settings.friends {
+            let id = friend.address.id.to_string();
+            let online = self.friend_online.get(&id) == Some(&true) || room_friends.contains(&id);
+            if self
+                .friend_notifications
+                .observe(friend.address.id, online, silent, now)
+            {
+                let name: String = friend
+                    .name
+                    .chars()
+                    .filter(|character| !character.is_control())
+                    .take(40)
+                    .collect();
+                let avatar = self
+                    .friend_avatars
+                    .images
+                    .image(&id)
+                    .and_then(|avatar| avatar.rgba());
+                if desktop.notify_with_avatar(&name, tr!(friend_is_now_online), avatar.as_ref()) {
+                    // Both notification types share the same native tray slot.
+                    self.desktop_notifications.should_dismiss(true);
+                }
+            }
+        }
+    }
+
     pub(super) fn notify_message(&mut self, message: &crate::networking::room::ChatMessage) {
         if message.is_deleted()
             || (message.text.trim().is_empty() && !message.has_files() && message.media.is_none())

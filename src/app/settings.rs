@@ -355,6 +355,10 @@ impl Campfire {
                 interface.checkbox(&mut preferences.calls, tr!(incoming_calls));
                 interface.checkbox(&mut preferences.show_content, tr!(show_names_and_text));
             });
+            interface.checkbox(
+                &mut preferences.friends_online,
+                tr!(notify_when_friends_come_online),
+            );
             interface.small(tr!(notifications_appear_when_campfire_is_out_of_focus_and));
             interface.small(tr!(
                 windows_can_hide_tray_notifications_in_its_settings_clicking
