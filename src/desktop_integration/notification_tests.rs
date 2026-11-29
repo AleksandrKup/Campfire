@@ -52,13 +52,15 @@ fn native_notification_and_callback_use_an_isolated_message_window() -> anyhow::
         "Hidden fixture must not take foreground focus"
     );
     let avatar = image::RgbaImage::from_pixel(64, 64, image::Rgba([245, 128, 32, 255]));
-    let with_avatar = desktop.notify_with_avatar("Тестовый друг", "Теперь в сети", Some(&avatar));
-    if !with_avatar {
-        let plain = desktop.notify("Синтетическая проверка уведомления Campfire");
-        anyhow::bail!(
-            "Shell rejected the avatar notification (plain notification accepted: {plain})"
-        );
-    }
+    anyhow::ensure!(
+        desktop.notify_with_avatar("Тестовый друг", "Теперь в сети", Some(&avatar)),
+        "Shell rejected the avatar notification"
+    );
+    desktop.dismiss_notification();
+    anyhow::ensure!(
+        desktop.notify_with_avatar("Campfire", "Новое сообщение в Campfire", None),
+        "Shell rejected the Campfire icon notification"
+    );
     // Inject this fixture's callback directly; no system mouse/keyboard input.
     unsafe {
         SendMessageW(

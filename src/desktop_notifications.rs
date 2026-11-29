@@ -96,15 +96,17 @@ impl Notifications {
         }
         *previous = Some(now);
         self.visible = true;
-        Some(if preferences.show_content {
-            preview
+        if preferences.show_content {
+            let preview: String = preview
                 .chars()
                 .filter(|character| !character.is_control())
                 .take(240)
-                .collect()
-        } else {
-            generic.into()
-        })
+                .collect();
+            if !preview.trim().is_empty() {
+                return Some(preview);
+            }
+        }
+        Some(generic.into())
     }
 }
 
@@ -240,6 +242,28 @@ mod tests {
         assert!(!notifications.observe(quiet, true, true, at(18)));
         assert!(notifications.observe(second, true, false, at(23)));
         assert!(!notifications.observe(quiet, true, false, at(28)));
+    }
+
+    #[test]
+    fn a_blank_sanitized_preview_uses_the_event_text() {
+        let mut notifications = Notifications::default();
+        let preferences = Preferences {
+            enabled: true,
+            show_content: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            notifications
+                .prepare(
+                    preferences,
+                    Kind::Message,
+                    background(),
+                    " \u{0000}\n",
+                    Instant::now()
+                )
+                .as_deref(),
+            Some("Новое сообщение в Campfire")
+        );
     }
 
     #[test]
