@@ -48,9 +48,11 @@ mod tests {
                 interface.set_width(interface.available_width());
                 let right = interface.max_rect().right();
                 right_aligned_row(interface, |interface| {
+                    let close = interface.small_button(tr!(close));
                     let link = interface.link("Обновить и перезапустить");
                     let label = interface.add(egui::Label::new("Доступен выпуск №32.").wrap());
-                    assert!((link.rect.right() - right).abs() <= 1.0);
+                    assert!((close.rect.right() - right).abs() <= 1.0);
+                    assert!(link.rect.right() <= close.rect.left());
                     assert!(label.rect.right() <= link.rect.left());
                 });
             });

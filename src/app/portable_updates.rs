@@ -55,6 +55,8 @@ pub(super) struct PortableUpdateJob {
     #[cfg(windows)]
     available: Option<portable_update::GithubRelease>,
     #[cfg(windows)]
+    dismissed_sequence: Option<u64>,
+    #[cfg(windows)]
     installing_from_notice: bool,
 }
 
@@ -183,19 +185,23 @@ impl Campfire {
             return;
         };
         let sequence = release.release.sequence;
+        if job.dismissed_sequence == Some(sequence) {
+            return;
+        }
         let busy = job.pending.is_some();
         let notice_install = job.installing_from_notice;
-        let clicked = status_banner::frame()
+        let (closed, update_clicked) = status_banner::frame()
             .show(interface, |interface| {
                 interface.set_width(interface.available_width());
-                let clicked = status_banner::right_aligned_row(interface, |interface| {
-                    let clicked = interface
+                let actions = status_banner::right_aligned_row(interface, |interface| {
+                    let closed = interface.small_button(tr!(close)).clicked();
+                    let update_clicked = interface
                         .add_enabled(!busy, egui::Link::new(tr!(update_and_restart)))
                         .clicked();
                     interface.add(
                         egui::Label::new(tr!(github_update_available, sequence = sequence)).wrap(),
                     );
-                    clicked
+                    (closed, update_clicked)
                 });
                 if notice_install && busy {
                     status_banner::right_aligned_row(interface, |interface| {
@@ -213,10 +219,12 @@ impl Campfire {
                         );
                     });
                 }
-                clicked
+                actions
             })
             .inner;
-        if clicked {
+        if closed {
+            self.portable_update_job.dismissed_sequence = Some(sequence);
+        } else if update_clicked {
             self.install_offered_update();
         }
     }
