@@ -19,6 +19,15 @@ impl Drop for TestWindow {
 }
 
 #[test]
+fn native_friend_avatar_creates_an_owned_icon() -> anyhow::Result<()> {
+    let avatar = image::RgbaImage::from_pixel(64, 64, image::Rgba([245, 128, 32, 255]));
+    let icon = avatar_icon(&avatar)?;
+    anyhow::ensure!(!icon.is_invalid());
+    release_balloon_icon(icon);
+    Ok(())
+}
+
+#[test]
 #[ignore = "Explicit synthetic Windows tray notification; no personal content or screen capture"]
 fn native_notification_and_callback_use_an_isolated_message_window() -> anyhow::Result<()> {
     let window = TestWindow(unsafe {
@@ -31,7 +40,7 @@ fn native_notification_and_callback_use_an_isolated_message_window() -> anyhow::
             0,
             1,
             1,
-            Some(HWND_MESSAGE),
+            None,
             None,
             None,
             None,
@@ -42,10 +51,14 @@ fn native_notification_and_callback_use_an_isolated_message_window() -> anyhow::
         !desktop.is_focused(),
         "Hidden fixture must not take foreground focus"
     );
-    anyhow::ensure!(
-        desktop.notify("Синтетическая проверка уведомления Campfire"),
-        "Shell rejected the notification request"
-    );
+    let avatar = image::RgbaImage::from_pixel(64, 64, image::Rgba([245, 128, 32, 255]));
+    let with_avatar = desktop.notify_with_avatar("Тестовый друг", "Теперь в сети", Some(&avatar));
+    if !with_avatar {
+        let plain = desktop.notify("Синтетическая проверка уведомления Campfire");
+        anyhow::bail!(
+            "Shell rejected the avatar notification (plain notification accepted: {plain})"
+        );
+    }
     // Inject this fixture's callback directly; no system mouse/keyboard input.
     unsafe {
         SendMessageW(

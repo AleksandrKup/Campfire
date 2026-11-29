@@ -173,6 +173,8 @@ impl Campfire {
                             );
                         });
                     });
+                #[cfg(windows)]
+                self.draw_update_notice(interface);
                 if !self.status.is_empty()
                     && crate::ui::status_banner::show(interface, &self.status)
                 {

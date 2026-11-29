@@ -255,7 +255,7 @@ impl Sharing {
                                     }
                                 }
                                 counters.record_enqueue_wait(enqueue_started.elapsed());
-                                counters.record_packet(length);
+                                counters.record_sent_packet(length);
                                 counters.record_frame(encoded_size.width, encoded_size.height);
                             }
                             if encoder.is_none() {

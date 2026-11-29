@@ -107,7 +107,7 @@ pub struct StreamStatistics {
     pub height: AtomicU64,
     pub(crate) target_bits_per_second: AtomicU64,
     pub(crate) bitrate_adjustment_unavailable: AtomicBool,
-    bytes: AtomicU64,
+    sent_bytes: AtomicU64,
     bits_per_second: AtomicU64,
     pub queue_skipped: AtomicU64,
     pub late_skipped: AtomicU64,
@@ -233,8 +233,11 @@ impl StreamStatistics {
         self.bits_per_second.load(Ordering::Relaxed)
     }
     pub fn record_packet(&self, length: usize) {
-        self.bytes.fetch_add(length as u64, Ordering::Relaxed);
         self.record(0, length as u64);
+    }
+    pub fn record_sent_packet(&self, length: usize) {
+        self.sent_bytes.fetch_add(length as u64, Ordering::Relaxed);
+        self.record_packet(length);
     }
     pub fn record_frame(&self, width: u32, height: u32) {
         self.width.store(width.into(), Ordering::Relaxed);
@@ -309,18 +312,17 @@ impl StreamStatistics {
                 self.captured_frames_per_second.load(Ordering::Relaxed),
                 self.source_stages().label(),
                 self.frames.load(Ordering::Relaxed),
-                self.bytes.load(Ordering::Relaxed)
+                self.sent_bytes.load(Ordering::Relaxed)
             )
         } else {
             let summary = self.label();
             let meter = self.meter.lock().unwrap();
             format!(
-                "{summary}\nКадров/с · Получено {} · Декодировано {} · Отрисовано {}\nДекодировано кадров: {}\nПолучено: {} байт\nПропущено из-за заполненной очереди: {}\nУстарело в очереди: {}\nПропущено в ожидании ключевого кадра: {}\nОшибок декодирования: {}\nЗаменено до показа: {}\n{}",
+                "{summary}\nКадров/с · Получено {} · Декодировано {} · Отрисовано {}\nДекодировано кадров: {}\nПропущено из-за заполненной очереди: {}\nУстарело в очереди: {}\nПропущено в ожидании ключевого кадра: {}\nОшибок декодирования: {}\nЗаменено до показа: {}\n{}",
                 meter.packet_rate,
                 meter.frames_per_second,
                 meter.draw_rate,
                 self.frames.load(Ordering::Relaxed),
-                self.bytes.load(Ordering::Relaxed),
                 self.queue_skipped.load(Ordering::Relaxed),
                 self.late_skipped.load(Ordering::Relaxed),
                 self.keyframe_skipped.load(Ordering::Relaxed),

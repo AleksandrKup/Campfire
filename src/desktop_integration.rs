@@ -1,5 +1,5 @@
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{path::PathBuf, sync::mpsc};
+use std::{cell::Cell, path::PathBuf, sync::mpsc};
 use windows::{
     Win32::{
         Foundation::{
@@ -9,9 +9,9 @@ use windows::{
         UI::{
             Shell::{
                 DefSubclassProc, ExtractIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_REALTIME,
-                NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-                NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass,
-                Shell_NotifyIconW,
+                NIF_TIP, NIIF_INFO, NIIF_LARGE_ICON, NIIF_NOSOUND, NIIF_USER, NIM_ADD, NIM_DELETE,
+                NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, RemoveWindowSubclass,
+                SetWindowSubclass, Shell_NotifyIconW,
             },
             WindowsAndMessaging::*,
         },
@@ -122,6 +122,7 @@ pub struct DesktopIntegration {
     window: HWND,
     state: Box<CallbackState>,
     receiver: mpsc::Receiver<DesktopAction>,
+    balloon_icon: Cell<HICON>,
 }
 impl DesktopIntegration {
     pub fn new(
@@ -179,6 +180,7 @@ impl DesktopIntegration {
             window,
             state,
             receiver,
+            balloon_icon: Cell::default(),
         };
         anyhow::ensure!(
             unsafe { Shell_NotifyIconW(NIM_ADD, &integration.state.icon_data) }.as_bool(),
@@ -211,12 +213,37 @@ impl DesktopIntegration {
     }
 
     pub(crate) fn notify(&self, body: &str) -> bool {
+        self.notify_with_avatar("Campfire", body, None)
+    }
+
+    pub(crate) fn notify_with_avatar(
+        &self,
+        title: &str,
+        body: &str,
+        avatar: Option<&image::RgbaImage>,
+    ) -> bool {
         let mut data = self.state.icon_data;
+        let icon = avatar
+            .and_then(|avatar| avatar_icon(avatar).ok())
+            .unwrap_or_default();
+        data.hBalloonIcon = icon;
         data.uFlags = NIF_INFO | NIF_REALTIME;
-        data.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-        notification_text(&mut data.szInfoTitle, "Campfire");
+        data.dwInfoFlags = NIIF_NOSOUND
+            | if icon.is_invalid() {
+                NIIF_INFO
+            } else {
+                // Explorer expects a large icon when hBalloonIcon is supplied.
+                NIIF_USER | NIIF_LARGE_ICON
+            };
+        notification_text(&mut data.szInfoTitle, title);
         notification_text(&mut data.szInfo, body);
-        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool()
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
+            release_balloon_icon(self.balloon_icon.replace(icon));
+            true
+        } else {
+            release_balloon_icon(icon);
+            false
+        }
     }
 
     pub(crate) fn dismiss_notification(&self) {
@@ -226,6 +253,48 @@ impl DesktopIntegration {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
         }
+        release_balloon_icon(self.balloon_icon.take());
+    }
+}
+
+fn release_balloon_icon(icon: HICON) {
+    if !icon.is_invalid() {
+        let _ = unsafe { DestroyIcon(icon) };
+    }
+}
+
+fn avatar_icon(avatar: &image::RgbaImage) -> windows::core::Result<HICON> {
+    let width = unsafe { GetSystemMetrics(SM_CXICON) }.clamp(16, 256) as u32;
+    let height = unsafe { GetSystemMetrics(SM_CYICON) }.clamp(16, 256) as u32;
+    let resized =
+        image::imageops::resize(avatar, width, height, image::imageops::FilterType::Triangle);
+    let mut bgra = Vec::with_capacity((width * height * 4) as usize);
+    let mask_stride = width.div_ceil(16) as usize * 2;
+    let mut mask = vec![0u8; mask_stride * height as usize];
+    for (column, row, pixel) in resized.enumerate_pixels() {
+        let [red, green, blue, alpha] = pixel.0;
+        let premultiply = |channel: u8| (u16::from(channel) * u16::from(alpha) / 255) as u8;
+        bgra.extend([
+            premultiply(blue),
+            premultiply(green),
+            premultiply(red),
+            alpha,
+        ]);
+        if alpha == 0 {
+            mask[row as usize * mask_stride + column as usize / 8] |= 0x80 >> (column % 8);
+        }
+    }
+    // Both scan-line buffers stay alive until CreateIcon copies their pixels.
+    unsafe {
+        CreateIcon(
+            None,
+            width as i32,
+            height as i32,
+            1,
+            32,
+            mask.as_ptr(),
+            bgra.as_ptr(),
+        )
     }
 }
 
@@ -249,6 +318,7 @@ impl Drop for DesktopIntegration {
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.state.icon_data);
             let _ = DestroyIcon(self.state.icon_data.hIcon);
         }
+        release_balloon_icon(self.balloon_icon.take());
     }
 }
 unsafe extern "system" fn window_callback(

@@ -24,6 +24,7 @@ pub(crate) fn friends_visible_through_room(
 ) -> HashSet<String> {
     let peers: HashSet<_> = members
         .iter()
+        .filter(|member| member.presence.profile.mode != PresenceMode::Invisible)
         .map(|member| member.address.id.to_string())
         .filter(|peer_id| peer_id != own_room_id)
         .collect();

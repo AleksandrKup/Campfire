@@ -135,7 +135,11 @@ impl ksni::Tray for Tray {
 }
 
 enum Notification {
-    Show(String),
+    Show {
+        title: String,
+        body: String,
+        avatar: Option<image::RgbaImage>,
+    },
     Dismiss,
 }
 
@@ -214,8 +218,21 @@ impl DesktopIntegration {
     }
 
     pub(crate) fn notify(&self, body: &str) -> bool {
+        self.notify_with_avatar("Campfire", body, None)
+    }
+
+    pub(crate) fn notify_with_avatar(
+        &self,
+        title: &str,
+        body: &str,
+        avatar: Option<&image::RgbaImage>,
+    ) -> bool {
         self.notifications
-            .try_send(Notification::Show(body.chars().take(512).collect()))
+            .try_send(Notification::Show {
+                title: title.into(),
+                body: body.chars().take(512).collect(),
+                avatar: avatar.cloned(),
+            })
             .is_ok()
     }
 
@@ -238,17 +255,35 @@ async fn process_notifications(
     let mut identifier = 0u32;
     while let Some(request) = incoming.recv().await {
         match request {
-            Notification::Show(body) => {
+            Notification::Show {
+                title,
+                body,
+                avatar,
+            } => {
                 let actions: [&str; 0] = [];
-                let hints = std::collections::HashMap::from([(
+                let mut hints = std::collections::HashMap::from([(
                     "suppress-sound",
                     zbus::zvariant::Value::from(true),
                 )]);
+                if let Some(avatar) = &avatar {
+                    let width = avatar.width() as i32;
+                    let height = avatar.height() as i32;
+                    let pixels = zbus::zvariant::Structure::from((
+                        width,
+                        height,
+                        width * 4,
+                        true,
+                        8_i32,
+                        4_i32,
+                        avatar.as_raw().as_slice(),
+                    ));
+                    hints.insert("image-data", zbus::zvariant::Value::Structure(pixels));
+                }
                 if let Ok(id) = proxy
                     .call(
                         "Notify",
                         &(
-                            "Campfire", identifier, "", "Campfire", body, actions, hints, -1i32,
+                            "Campfire", identifier, "", title, body, actions, hints, -1i32,
                         ),
                     )
                     .await

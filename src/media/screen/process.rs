@@ -124,7 +124,7 @@ impl CaptureClient {
                 break;
             }
             self.stats.record_enqueue_wait(enqueue_started.elapsed());
-            self.stats.record_packet(length);
+            self.stats.record_sent_packet(length);
             self.stats
                 .record_frame(status.width as u32, status.height as u32);
         }
