@@ -1,6 +1,7 @@
 use super::*;
 use raw_window_handle::{HandleError, Win32WindowHandle, WindowHandle};
 use std::num::NonZeroIsize;
+use windows::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW};
 
 struct TestWindow(HWND);
 impl HasWindowHandle for TestWindow {
@@ -18,12 +19,33 @@ impl Drop for TestWindow {
     }
 }
 
+fn icon_dimensions(icon: HICON) -> anyhow::Result<(i32, i32)> {
+    let mut info = ICONINFO::default();
+    let mut bitmap = BITMAP::default();
+    // GetIconInfo gives the caller its own copies of the color and mask bitmaps.
+    let read = unsafe {
+        GetIconInfo(icon, &mut info)?;
+        let read = GetObjectW(
+            info.hbmColor.into(),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some((&mut bitmap as *mut BITMAP).cast()),
+        );
+        let _ = DeleteObject(info.hbmColor.into());
+        let _ = DeleteObject(info.hbmMask.into());
+        read
+    };
+    anyhow::ensure!(read == std::mem::size_of::<BITMAP>() as i32);
+    Ok((bitmap.bmWidth, bitmap.bmHeight))
+}
+
 #[test]
-fn native_friend_avatar_creates_an_owned_icon() -> anyhow::Result<()> {
-    let avatar = image::RgbaImage::from_pixel(64, 64, image::Rgba([245, 128, 32, 255]));
+fn native_friend_avatar_keeps_the_cached_dimensions() -> anyhow::Result<()> {
+    let side = crate::profile_avatar::SIDE;
+    let avatar = image::RgbaImage::from_pixel(side, side, image::Rgba([245, 128, 32, 255]));
     let icon = avatar_icon(&avatar)?;
-    anyhow::ensure!(!icon.is_invalid());
+    let dimensions = icon_dimensions(icon);
     release_balloon_icon(icon);
+    assert_eq!(dimensions?, (side as i32, side as i32));
     Ok(())
 }
 
@@ -51,11 +73,17 @@ fn native_notification_and_callback_use_an_isolated_message_window() -> anyhow::
         !desktop.is_focused(),
         "Hidden fixture must not take foreground focus"
     );
-    let avatar = image::RgbaImage::from_pixel(64, 64, image::Rgba([245, 128, 32, 255]));
+    let side = crate::profile_avatar::SIDE;
+    let avatar = image::RgbaImage::from_pixel(side, side, image::Rgba([245, 128, 32, 255]));
     anyhow::ensure!(
         desktop.notify_with_avatar("Тестовый друг", "Теперь в сети", Some(&avatar)),
         "Shell rejected the avatar notification"
     );
+    assert_eq!(
+        icon_dimensions(desktop.balloon_icon.get())?,
+        (side as i32, side as i32)
+    );
+    println!("Windows accepted a notification with the original {side}×{side} avatar");
     desktop.dismiss_notification();
     anyhow::ensure!(
         desktop.notify_with_avatar("Campfire", "Новое сообщение в Campfire", None),
