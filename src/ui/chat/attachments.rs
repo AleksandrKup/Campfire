@@ -6,7 +6,7 @@ use crate::{
 };
 use eframe::egui::{self, RichText};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     path::Path,
     sync::{Arc, mpsc},
 };
@@ -44,6 +44,10 @@ fn is_image(attachment: &files::Attachment) -> bool {
     crate::media::image_preview::is_supported_name(&attachment.name)
 }
 
+fn fit_inline_image(original: egui::Vec2, max_width: f32) -> egui::Vec2 {
+    original * (max_width / original.x).min(260.0 / original.y).min(1.0)
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct ImageSource {
     attachment: files::Attachment,
@@ -68,6 +72,7 @@ pub struct RoomAttachments {
     page: usize,
     image_viewer: Option<ImageSource>,
     inline_images: TextureCache<ImageSource, 12>,
+    inline_image_sizes: HashMap<String, egui::Vec2>,
     opened_image: TextureCache<ImageSource, 1>,
     matches: Vec<usize>,
     cached_query: String,
@@ -104,9 +109,22 @@ impl RoomAttachments {
         attachment: &files::Attachment,
         outgoing: bool,
     ) {
-        let row =
-            egui::Rect::from_min_size(interface.next_widget_position(), egui::vec2(1.0, 24.0));
-        if !is_image(attachment) || !interface.is_rect_visible(row) {
+        if !is_image(attachment) {
+            return;
+        }
+        let max_width = interface.available_width().clamp(1.0, 360.0);
+        let size = self
+            .inline_image_sizes
+            .get(&attachment.id)
+            .map(|&original| fit_inline_image(original, max_width));
+        let row = egui::Rect::from_min_size(
+            interface.next_widget_position(),
+            size.unwrap_or(egui::vec2(1.0, 24.0)),
+        );
+        if !interface.is_rect_visible(row) {
+            if let Some(size) = size {
+                interface.allocate_space(size);
+            }
             return;
         }
         let source = ImageSource {
@@ -115,13 +133,14 @@ impl RoomAttachments {
         };
         match self.inline_images.get(&source) {
             Some(Some(texture)) => {
-                let width = interface.available_width().clamp(1.0, 360.0);
+                let original = *self
+                    .inline_image_sizes
+                    .entry(attachment.id.clone())
+                    .or_insert_with(|| texture.size_vec2());
                 let image = interface
                     .add(
                         egui::Image::new(texture)
-                            .fit_to_original_size(1.0)
-                            .max_size(egui::vec2(width, 260.0))
-                            .maintain_aspect_ratio(true)
+                            .fit_to_exact_size(fit_inline_image(original, max_width))
                             .sense(egui::Sense::click()),
                     )
                     .on_hover_text(tr!(open_image))
@@ -139,9 +158,14 @@ impl RoomAttachments {
                     self.image_viewer = Some(source);
                 }
             }
-            Some(None) => {}
-            None => {
-                if !self.inline_images.is_pending(&source)
+            cached => {
+                // A render texture can leave the LRU while the row still
+                // participates in the virtual timeline.
+                if let Some(size) = size {
+                    interface.allocate_space(size);
+                }
+                if cached.is_none()
+                    && !self.inline_images.is_pending(&source)
                     && let Some(path) = source.local_copy(root)
                 {
                     self.inline_images.request(interface.ctx(), source, {
@@ -253,6 +277,7 @@ impl RoomAttachments {
         self.matches.clear();
         self.cached_length = usize::MAX;
         self.inline_images.invalidate(|_| true);
+        self.inline_image_sizes.clear();
         self.image_viewer = None;
         self.opened_image.invalidate(|_| true);
         self.invalidate_messages();
@@ -270,6 +295,7 @@ impl RoomAttachments {
     }
 
     pub fn invalidate_inline_image(&mut self, attachment_id: &str) {
+        self.inline_image_sizes.remove(attachment_id);
         self.inline_images
             .invalidate(|source| source.attachment.id == attachment_id);
     }
@@ -578,6 +604,91 @@ fn read_archive_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_inline_image_keeps_its_height_outside_the_viewport_and_after_texture_eviction() {
+        use std::time::{Duration, Instant};
+
+        fn row_height(
+            context: &egui::Context,
+            attachments: &mut RoomAttachments,
+            attachment: &files::Attachment,
+            clipped: bool,
+        ) -> f32 {
+            let mut height = 0.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1920.0, 1032.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = context.run_ui(input, |interface| {
+                let start = interface.next_widget_position().y;
+                if clipped {
+                    let mut clip = interface.clip_rect();
+                    clip.min.y = start + 400.0;
+                    interface.set_clip_rect(clip);
+                }
+                attachments.show_inline_image(
+                    interface,
+                    &crate::storage::test_fixture_root(),
+                    attachment,
+                    false,
+                );
+                height = interface.next_widget_position().y - start;
+            });
+            output.textures_delta.clear();
+            height
+        }
+
+        let context = egui::Context::default();
+        let mut attachments = RoomAttachments::default();
+        let attachment = files::Attachment {
+            id: "virtual-preview-size".into(),
+            name: "inline-picture.png".into(),
+            size: 100,
+            sha256: "0".repeat(64),
+        };
+        let source = ImageSource {
+            attachment: attachment.clone(),
+            outgoing: false,
+        };
+        assert!(
+            attachments
+                .inline_images
+                .request(&context, source.clone(), || {
+                    Some(image::RgbaImage::from_pixel(
+                        1200,
+                        900,
+                        image::Rgba([245, 128, 32, 255]),
+                    ))
+                })
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while attachments.inline_images.is_pending(&source) {
+            assert!(Instant::now() < deadline);
+            attachments.poll_inline_images(&context);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let shown = row_height(&context, &mut attachments, &attachment, false);
+        assert!(shown > 250.0, "Expected a tall preview, got {shown}");
+        assert_eq!(
+            row_height(&context, &mut attachments, &attachment, true),
+            shown
+        );
+        attachments.inline_images.invalidate(|_| true);
+        assert_eq!(
+            row_height(&context, &mut attachments, &attachment, false),
+            shown
+        );
+        attachments.invalidate_inline_image(&attachment.id);
+        assert_eq!(
+            row_height(&context, &mut attachments, &attachment, false),
+            0.0
+        );
+    }
 
     #[test]
     fn archived_attachment_search_keeps_only_the_selected_page() {
