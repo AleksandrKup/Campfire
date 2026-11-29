@@ -218,10 +218,35 @@ impl DesktopIntegration {
         body: &str,
         avatar: Option<&image::RgbaImage>,
     ) -> bool {
+        if let Some(avatar) = avatar {
+            // Keep the cached pixels so the Windows notification can scale
+            // them once to its actual display size.
+            if let Ok(icon) = avatar_icon(avatar)
+                && self.show_balloon(title, body, icon)
+            {
+                return true;
+            }
+
+            // Some Shell versions require the system's large icon dimensions.
+            let width = unsafe { GetSystemMetrics(SM_CXICON) }.clamp(16, 256) as u32;
+            let height = unsafe { GetSystemMetrics(SM_CYICON) }.clamp(16, 256) as u32;
+            let resized = image::imageops::resize(
+                avatar,
+                width,
+                height,
+                image::imageops::FilterType::Lanczos3,
+            );
+            if let Ok(icon) = avatar_icon(&resized)
+                && self.show_balloon(title, body, icon)
+            {
+                return true;
+            }
+        }
+        self.show_balloon(title, body, HICON::default())
+    }
+
+    fn show_balloon(&self, title: &str, body: &str, icon: HICON) -> bool {
         let mut data = self.state.icon_data;
-        let icon = avatar
-            .and_then(|avatar| avatar_icon(avatar).ok())
-            .unwrap_or_default();
         data.hBalloonIcon = if icon.is_invalid() { data.hIcon } else { icon };
         data.uFlags = NIF_INFO | NIF_REALTIME;
         // Explorer expects a large icon when hBalloonIcon is supplied.
@@ -255,14 +280,11 @@ fn release_balloon_icon(icon: HICON) {
 }
 
 fn avatar_icon(avatar: &image::RgbaImage) -> windows::core::Result<HICON> {
-    let width = unsafe { GetSystemMetrics(SM_CXICON) }.clamp(16, 256) as u32;
-    let height = unsafe { GetSystemMetrics(SM_CYICON) }.clamp(16, 256) as u32;
-    let resized =
-        image::imageops::resize(avatar, width, height, image::imageops::FilterType::Triangle);
+    let (width, height) = avatar.dimensions();
     let mut bgra = Vec::with_capacity((width * height * 4) as usize);
     let mask_stride = width.div_ceil(16) as usize * 2;
     let mut mask = vec![0u8; mask_stride * height as usize];
-    for (column, row, pixel) in resized.enumerate_pixels() {
+    for (column, row, pixel) in avatar.enumerate_pixels() {
         let [red, green, blue, alpha] = pixel.0;
         let premultiply = |channel: u8| (u16::from(channel) * u16::from(alpha) / 255) as u8;
         bgra.extend([
