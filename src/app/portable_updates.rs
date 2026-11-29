@@ -1,5 +1,7 @@
 use super::Campfire;
 use crate::localization::tr;
+#[cfg(windows)]
+use crate::ui::status_banner;
 use crate::{portable_update, ui::settings as settings_ui};
 use eframe::egui;
 #[cfg(windows)]
@@ -183,25 +185,35 @@ impl Campfire {
         let sequence = release.release.sequence;
         let busy = job.pending.is_some();
         let notice_install = job.installing_from_notice;
-        let clicked = crate::ui::status_banner::frame()
+        let clicked = status_banner::frame()
             .show(interface, |interface| {
                 interface.set_width(interface.available_width());
-                interface
-                    .horizontal_wrapped(|interface| {
-                        interface.label(tr!(github_update_available, sequence = sequence));
-                        let clicked = interface
-                            .add_enabled(!busy, egui::Link::new(tr!(update_and_restart)))
-                            .clicked();
-                        if notice_install && busy {
-                            interface.spinner();
-                            interface.label(tr!(preparing_update));
-                        }
-                        if notice_install && let Some(error) = &job.error {
-                            interface.colored_label(crate::ui::theme::danger_color(), error);
-                        }
-                        clicked
-                    })
-                    .inner
+                let clicked = status_banner::right_aligned_row(interface, |interface| {
+                    let clicked = interface
+                        .add_enabled(!busy, egui::Link::new(tr!(update_and_restart)))
+                        .clicked();
+                    interface.add(
+                        egui::Label::new(tr!(github_update_available, sequence = sequence)).wrap(),
+                    );
+                    clicked
+                });
+                if notice_install && busy {
+                    status_banner::right_aligned_row(interface, |interface| {
+                        interface.label(tr!(preparing_update));
+                        interface.spinner();
+                    });
+                }
+                if notice_install && let Some(error) = &job.error {
+                    status_banner::right_aligned_row(interface, |interface| {
+                        interface.add(
+                            egui::Label::new(
+                                egui::RichText::new(error).color(crate::ui::theme::danger_color()),
+                            )
+                            .wrap(),
+                        );
+                    });
+                }
+                clicked
             })
             .inner;
         if clicked {

@@ -1,6 +1,7 @@
 {
   "messages": {
     "friend_is_now_online": "Теперь в сети",
+    "someone_is_calling_you": "Вам звонят",
     "notify_when_friends_come_online": "Уведомлять, когда друзья появляются в сети",
     "github_check_while_running": "Проверять обновления во время работы в режиме «Интернет»",
     "github_check_interval": "Интервал проверки",
@@ -350,7 +351,6 @@
     "incoming": "Входящая",
     "incoming_call": "Входящий вызов",
     "incoming_call_2": "Входящий звонок",
-    "incoming_call_3": "Входящий звонок: {name}",
     "incoming_call_in_campfire": "Входящий звонок в Campfire",
     "incoming_call_sound": "Звук входящего вызова",
     "incoming_calls": "Входящие звонки",

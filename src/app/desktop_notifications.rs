@@ -1,4 +1,5 @@
 use super::Campfire;
+use crate::call_states::CallTarget;
 use crate::desktop_notifications::{Delivery, Kind};
 use crate::localization::tr;
 use std::time::Instant;
@@ -54,7 +55,8 @@ impl Campfire {
                 .iter()
                 .any(|friend| friend.address.id == id)
         });
-        let silent = !self.settings.profile_presence.mode.allows_ringtone();
+        let silent = self.call.incoming_call.is_some()
+            || !self.settings.profile_presence.mode.allows_ringtone();
         for friend in &self.settings.friends {
             let id = friend.address.id.to_string();
             let online = self.friend_online.get(&id) == Some(&true) || room_friends.contains(&id);
@@ -116,9 +118,55 @@ impl Campfire {
         );
     }
 
-    pub(super) fn notify_incoming_call(&mut self, name: &str) {
-        let name: String = name.chars().take(40).collect();
-        self.notify_desktop(Kind::Call, &tr!(incoming_call_3, name = name), false, true);
+    pub(super) fn notify_incoming_call(&mut self, target: &CallTarget, name: &str) {
+        let Some(desktop) = &self.desktop else {
+            return;
+        };
+        let preferences = self.settings.desktop_notifications;
+        let Some(body) = self.desktop_notifications.prepare(
+            preferences,
+            Kind::Call,
+            Delivery {
+                focused: desktop.is_focused(),
+                do_not_disturb: !self.settings.profile_presence.mode.allows_ringtone(),
+                own_message: false,
+            },
+            tr!(someone_is_calling_you),
+            Instant::now(),
+        ) else {
+            return;
+        };
+
+        if preferences.show_content {
+            let title: String = name
+                .chars()
+                .filter(|character| !character.is_control())
+                .take(40)
+                .collect();
+            let title = if title.trim().is_empty() {
+                "Campfire"
+            } else {
+                &title
+            };
+            let avatar = match target {
+                CallTarget::Contact(id) => self.friend_avatars.images.image(id),
+                CallTarget::RoomPeer(id) => self.room.avatars.image(id).or_else(|| {
+                    self.settings
+                        .friends
+                        .iter()
+                        .find(|friend| &friend.room_peer == id)
+                        .and_then(|friend| {
+                            self.friend_avatars
+                                .images
+                                .image(&friend.address.id.to_string())
+                        })
+                }),
+            }
+            .and_then(|avatar| avatar.rgba());
+            let _ = desktop.notify_with_avatar(title, &body, avatar.as_ref());
+        } else {
+            let _ = desktop.notify(&body);
+        }
     }
 
     pub(super) fn dismiss_suppressed_notification(&mut self) {

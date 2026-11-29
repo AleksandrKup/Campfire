@@ -1,6 +1,7 @@
 {
   "messages": {
     "friend_is_now_online": "Now online",
+    "someone_is_calling_you": "Someone is calling you",
     "notify_when_friends_come_online": "Notify when friends come online",
     "github_check_while_running": "Check for updates while running in Internet mode",
     "github_check_interval": "Check interval",
@@ -350,7 +351,6 @@
     "incoming": "Incoming",
     "incoming_call": "Incoming call",
     "incoming_call_2": "Incoming call",
-    "incoming_call_3": "Incoming call: {name}",
     "incoming_call_in_campfire": "Incoming call in Campfire",
     "incoming_call_sound": "Incoming call sound",
     "incoming_calls": "Incoming calls",
