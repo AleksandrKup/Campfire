@@ -343,26 +343,34 @@ impl Campfire {
     }
 
     fn draw_notification_settings(&mut self, interface: &mut egui::Ui) {
-        settings_ui::section(interface, tr!(windows_notifications), |interface| {
+        settings_ui::section(interface, tr!(desktop_notification_settings), |interface| {
             let previous = self.settings.desktop_notifications;
             let preferences = &mut self.settings.desktop_notifications;
-            interface.checkbox(&mut preferences.enabled, tr!(show_windows_notifications));
+            interface.checkbox(
+                &mut preferences.enabled,
+                tr!(show_message_and_call_notifications),
+            );
             interface.add_enabled_ui(preferences.enabled, |interface| {
                 interface.checkbox(&mut preferences.messages, tr!(new_messages));
                 interface.add_enabled_ui(preferences.messages, |interface| {
                     interface.checkbox(&mut preferences.mentions_only, tr!(only_mentions_of_me));
                 });
                 interface.checkbox(&mut preferences.calls, tr!(incoming_calls));
-                interface.checkbox(&mut preferences.show_content, tr!(show_names_and_text));
+                interface.checkbox(
+                    &mut preferences.show_content,
+                    tr!(show_notification_previews),
+                );
             });
+            interface.small(tr!(message_and_call_notification_help));
+            #[cfg(windows)]
+            interface.small(tr!(
+                windows_can_hide_tray_notifications_in_its_settings_clicking
+            ));
+            interface.separator();
             interface.checkbox(
                 &mut preferences.friends_online,
                 tr!(notify_when_friends_come_online),
             );
-            interface.small(tr!(notifications_appear_when_campfire_is_out_of_focus_and));
-            interface.small(tr!(
-                windows_can_hide_tray_notifications_in_its_settings_clicking
-            ));
             if previous != *preferences {
                 self.settings_changed_at = Some(Instant::now());
                 if let Some(desktop) = &self.desktop {
