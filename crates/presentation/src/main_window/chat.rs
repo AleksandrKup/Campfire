@@ -13,7 +13,9 @@ use campfire_application::{
 };
 use iced::{
     Alignment, Element, Font, Length, Padding, font,
-    widget::{button, column, container, row, rule, scrollable, text, text_input, tooltip},
+    widget::{
+        button, column, container, responsive, row, rule, scrollable, text, text_input, tooltip,
+    },
 };
 use std::borrow::Cow;
 
@@ -202,24 +204,26 @@ pub(super) fn notice<'a>(status: &'a str, close: &'static str) -> Element<'a, Me
 
 fn header<'a, Workspace: RoomWorkspace, Exporter>(
     state: &'a MainWindow<Workspace, Exporter>,
+    room: &'a RoomInfo,
+    room_ready: bool,
+) -> Element<'a, Message> {
+    container(responsive(move |available| {
+        header_contents(state, room, room_ready, available.width)
+    }))
+    .height(navigation::HEADER_HEIGHT)
+    .width(Length::Fill)
+    .style(appearance::workspace)
+    .into()
+}
+
+fn header_contents<'a, Workspace: RoomWorkspace, Exporter>(
+    state: &'a MainWindow<Workspace, Exporter>,
     room: &RoomInfo,
     room_ready: bool,
+    available_width: f32,
 ) -> Element<'a, Message> {
     let copy = state.copy;
     let channel = copy.channels[channel_index(state.drafts.channel())].to_lowercase();
-    let sidebars = navigation::RAIL_WIDTH
-        + state.channels_width()
-        + navigation::DIVIDER_WIDTH
-        + super::sidebar_resize::WIDTH;
-    let side_panel_width = match state.history_search_placement() {
-        Some(super::history_search::Placement::Beside(width)) => width + navigation::DIVIDER_WIDTH,
-        Some(super::history_search::Placement::Drawer(_)) => 0.0,
-        None if state.quality_open => state.quality_width() + navigation::DIVIDER_WIDTH,
-        None if state.participants_visible => state.members_width() + super::sidebar_resize::WIDTH,
-        None => 0.0,
-    };
-    let width = state.window_width / state.settings.interface_preferences().scale.factor();
-    let available_width = width - sidebars - side_panel_width;
     let compact = available_width < 690.0;
     let accent = state.settings.theme().palette().primary;
     let participants_visible =
