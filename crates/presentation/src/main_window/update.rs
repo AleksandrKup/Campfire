@@ -724,8 +724,17 @@ pub(super) fn update<
                     let Some(event) = state.workspace.poll_contact_event() else {
                         break;
                     };
-                    state.contacts.apply(event);
                     more_contacts = remaining == 0;
+                    #[cfg(feature = "ui-fixture")]
+                    if matches!(event, campfire_application::contacts::Event::Friends(_))
+                        && state
+                            .room
+                            .as_ref()
+                            .is_some_and(|room| room.id == super::ui_fixture::CROWDED_ROOM_ID)
+                    {
+                        continue;
+                    }
+                    state.contacts.apply(event);
                 }
             }
             let previous_appearance = state.settings.interface_preferences().appearance;
