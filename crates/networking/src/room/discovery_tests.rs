@@ -338,6 +338,82 @@ pub(crate) fn three_clients_recover_after_a_temporary_admission_refusal_without_
     stop(creator);
 }
 
+pub(crate) fn creator_recovers_a_returning_guest_through_their_common_member() {
+    use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
+
+    let fixture = Fixture::new();
+    let guest_path = fixture.settings("returning-guest");
+    let creator = connect(&fixture.settings("creator"), "Creator", None);
+    let (invitation, _) = ready(&creator);
+    let common = connect(
+        &fixture.settings("common"),
+        "Common",
+        Some(invitation.clone()),
+    );
+    let (_, common_id) = ready(&common);
+    approve(&creator, &common_id);
+    members(&creator, 2);
+
+    let guest = connect(&guest_path, "Guest", Some(invitation));
+    let (old_invitation, guest_id) = ready(&guest);
+    approve(&creator, &guest_id);
+    for participant in [&creator, &common, &guest] {
+        members(participant, 3);
+    }
+    stop(guest);
+    members(&creator, 2);
+    members(&common, 2);
+
+    // Both old directions are unavailable. The returning client can reach
+    // the common member with its invitation, which carries a stale creator route.
+    let ports_path = guest_path.join("room-ports.json");
+    let ports: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&ports_path).unwrap()).unwrap();
+    let old_ipv4_port = ports["ipv4_port"].as_u64().unwrap() as u16;
+    let _old_guest_ipv4 = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, old_ipv4_port)).unwrap();
+    let _old_guest_ipv6 = ports["ipv6_port"]
+        .as_u64()
+        .map(|port| UdpSocket::bind((Ipv6Addr::UNSPECIFIED, port as u16)).unwrap());
+    std::fs::remove_file(ports_path).unwrap();
+    let stale_creator = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+
+    creator
+        .commands
+        .blocking_send(Command::CreateInvitation(
+            super::InvitationLifetime::OneHour,
+        ))
+        .unwrap();
+    let Event::InvitationUpdated(mut invitation) = event_matching(&creator, |event| {
+        matches!(event, Event::InvitationUpdated(updated)
+            if updated.validity != old_invitation.validity
+                && updated.validity.automatic_admission
+                && updated.participant_routes.iter().any(|route| route.id.to_string() == common_id))
+    }) else {
+        unreachable!()
+    };
+    invitation.host = iroh::EndpointAddr::new(invitation.host.id)
+        .with_ip_addr(stale_creator.local_addr().unwrap());
+    let guest = connect(&guest_path, "Guest on a new port", Some(invitation));
+    assert_eq!(ready(&guest).1, guest_id);
+    members(&common, 3);
+    super::admission_tests::members_with_timeout(&creator, 3, Duration::from_secs(30));
+    members(&guest, 3);
+    message(
+        &creator,
+        &guest,
+        "Creator reached the returning guest directly",
+    );
+    message(
+        &guest,
+        &creator,
+        "The recovered link carries replies directly",
+    );
+
+    stop(guest);
+    stop(common);
+    stop(creator);
+}
+
 pub(crate) fn surviving_mesh_recovers_one_dropped_edge_without_restarting_members() {
     let fixture = Fixture::new();
     let creator = connect(&fixture.settings("creator"), "Creator", None);

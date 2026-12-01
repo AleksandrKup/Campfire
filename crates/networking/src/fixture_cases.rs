@@ -548,6 +548,9 @@ pub mod room {
         pub fn three_clients_recover_after_a_temporary_admission_refusal_without_restart() {
             crate::room::discovery_tests::three_clients_recover_after_a_temporary_admission_refusal_without_restart()
         }
+        pub fn creator_recovers_a_returning_guest_through_their_common_member() {
+            crate::room::discovery_tests::creator_recovers_a_returning_guest_through_their_common_member()
+        }
         pub fn surviving_mesh_recovers_one_dropped_edge_without_restarting_members() {
             crate::room::discovery_tests::surviving_mesh_recovers_one_dropped_edge_without_restarting_members()
         }

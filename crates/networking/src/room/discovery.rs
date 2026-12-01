@@ -39,7 +39,7 @@ struct Attempt {
 
 #[derive(Clone, Copy)]
 pub(super) enum DialRoutes {
-    Confirmed,
+    ConfirmedWithFreshHints,
     Known,
     KnownWithReverseFallback,
 }
@@ -226,20 +226,21 @@ impl PeerDirectory {
             .iter()
             .map(|(key, route)| (*key, route.address.clone()))
             .collect();
-        let use_advertised = !matches!(source, DialRoutes::Confirmed);
-        if use_advertised {
-            for (key, address) in &self.advertised {
-                let mut combined = address.clone();
-                if let Some(confirmed) = routes.remove(key) {
-                    for route in confirmed.addrs {
-                        if combined.addrs.len() >= MAX_ADDRESS_HINTS {
-                            break;
-                        }
-                        combined.addrs.insert(route);
-                    }
-                }
-                routes.insert(*key, combined);
+        let known_only = matches!(source, DialRoutes::ConfirmedWithFreshHints);
+        for (key, address) in &self.advertised {
+            if known_only && !routes.contains_key(key) {
+                continue;
             }
+            let mut combined = address.clone();
+            if let Some(confirmed) = routes.remove(key) {
+                for route in confirmed.addrs {
+                    if combined.addrs.len() >= MAX_ADDRESS_HINTS {
+                        break;
+                    }
+                    combined.addrs.insert(route);
+                }
+            }
+            routes.insert(*key, combined);
         }
         let prefer_higher_key = matches!(source, DialRoutes::KnownWithReverseFallback);
         let own_id = self.own_id;
@@ -262,7 +263,7 @@ impl PeerDirectory {
             .collect();
         candidates.sort_by_key(|(key, _)| {
             (
-                use_advertised && !self.advertised.contains_key(key),
+                !self.advertised.contains_key(key),
                 self.attempts.get(key).map(|attempt| attempt.last),
             )
         });
