@@ -1641,7 +1641,8 @@ fn update<
             state.chat_web.close()
         }
         Message::MainOpened(id) if state.window == Some(id) => {
-            let attach = state.tray.attach(id).map(Message::TrayCanHide);
+            let palette = appearance::desktop_palette(state.settings.theme());
+            let attach = state.tray.attach(id, palette).map(Message::TrayCanHide);
             let overlay = update_overlay(state, Some(game_overlay::Action::MainOpened));
             #[cfg(windows)]
             let video = crate::live_video::window_handle(id)
@@ -1760,10 +1761,27 @@ fn update<
                 state.settings.report_restore_failed();
                 return Task::none();
             }
+            let previous = state.settings.interface_preferences().appearance;
             let task = state
                 .settings
                 .update(&mut state.workspace, message, state.messages.len());
-            return Task::batch([task.map(Message::Settings), state.close_when_idle()]);
+            let palette = if state.settings.interface_preferences().appearance != previous {
+                let palette = appearance::desktop_palette(state.settings.theme());
+                Task::batch(
+                    state
+                        .window
+                        .into_iter()
+                        .chain(state.stream_window.window())
+                        .map(|id| state.tray.apply_palette(id, palette)),
+                )
+            } else {
+                Task::none()
+            };
+            return Task::batch([
+                task.map(Message::Settings),
+                palette,
+                state.close_when_idle(),
+            ]);
         }
         Message::Contacts(contacts::Message::Call(contact))
             if state.contacts.is_open() && state.can_change_room() =>
@@ -1832,6 +1850,11 @@ fn update<
                 state.live_video.attach(hwnd);
             } else {
                 state.stream_window.attach(id, hwnd);
+                if state.stream_window.matches_window(id) {
+                    return state
+                        .tray
+                        .apply_palette(id, appearance::desktop_palette(state.settings.theme()));
+                }
             }
         }
         Message::ReturnToChat => {

@@ -1,5 +1,5 @@
 use campfire_application::desktop::{
-    StartupChange, TrayEvent, TrayEvents, TrayLabels, TrayPlatform,
+    DesktopPalette, StartupChange, TrayEvent, TrayEvents, TrayLabels, TrayPlatform,
 };
 use raw_window_handle::RawWindowHandle;
 use std::sync::{
@@ -26,6 +26,8 @@ struct State {
     events: mpsc::Sender<TrayEvent>,
     startup: AtomicBool,
     labels: watch::Sender<TrayLabels>,
+    #[cfg(windows)]
+    palette: watch::Sender<Option<DesktopPalette>>,
 }
 
 impl State {
@@ -49,6 +51,8 @@ impl DesktopTray {
             events: sender,
             startup: AtomicBool::new(crate::desktop_integration::startup_enabled()),
             labels: watch::Sender::new(labels),
+            #[cfg(windows)]
+            palette: watch::Sender::new(None),
         });
         Self {
             #[cfg(target_os = "linux")]
@@ -64,6 +68,16 @@ impl DesktopTray {
 }
 
 impl TrayPlatform for DesktopTray {
+    fn apply_palette(&self, window: RawWindowHandle, palette: DesktopPalette) {
+        #[cfg(windows)]
+        {
+            self.shared.palette.send_replace(Some(palette));
+            platform::apply_caption(window, palette);
+        }
+        #[cfg(target_os = "linux")]
+        let _ = (window, palette);
+    }
+
     fn attach(&self, window: RawWindowHandle) -> bool {
         #[cfg(windows)]
         {

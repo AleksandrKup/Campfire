@@ -1,10 +1,19 @@
+#[path = "windows/menu.rs"]
+mod menu;
+
 use super::{State, TrayEvent};
+use campfire_application::desktop::DesktopPalette;
 use raw_window_handle::RawWindowHandle;
 use std::{cell::Cell, os::windows::ffi::OsStrExt, sync::Arc};
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM},
+        Graphics::Dwm::{
+            DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+            DwmSetWindowAttribute,
+        },
         UI::{
+            Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
             Shell::{
                 DefSubclassProc, ExtractIconW, GetWindowSubclass, NIF_ICON, NIF_MESSAGE,
                 NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT,
@@ -21,9 +30,64 @@ const SUBCLASS_ID: usize = 0x4346_5452;
 const TRAY_MESSAGE: u32 = WM_APP + 71;
 const TRAY_ICON_ID: u32 = 0x4346;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
-const OPEN: usize = 1;
-const STARTUP: usize = 2;
-const EXIT: usize = 3;
+pub(super) fn apply_caption(handle: RawWindowHandle, palette: DesktopPalette) {
+    if let RawWindowHandle::Win32(handle) = handle {
+        set_caption(HWND(handle.hwnd.get() as *mut _), palette);
+    }
+}
+
+fn set_caption(window: HWND, palette: DesktopPalette) {
+    const SYSTEM_COLOR: COLORREF = COLORREF(u32::MAX);
+    let custom = !high_contrast();
+    let dark = i32::from(custom);
+    let caption = if custom {
+        color(palette.caption)
+    } else {
+        SYSTEM_COLOR
+    };
+    let text = if custom {
+        color(palette.text)
+    } else {
+        SYSTEM_COLOR
+    };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            window,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            size_of_val(&dark) as u32,
+        );
+        for (attribute, value) in [(DWMWA_CAPTION_COLOR, caption), (DWMWA_TEXT_COLOR, text)] {
+            let _ = DwmSetWindowAttribute(
+                window,
+                attribute,
+                (&raw const value).cast(),
+                size_of_val(&value) as u32,
+            );
+        }
+    }
+}
+
+fn color([red, green, blue]: [u8; 3]) -> COLORREF {
+    COLORREF(u32::from_le_bytes([red, green, blue, 0]))
+}
+
+fn high_contrast() -> bool {
+    let mut settings = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    (unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            settings.cbSize,
+            Some((&raw mut settings).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    })
+    .is_ok()
+        && settings.dwFlags.0 & HCF_HIGHCONTRASTON.0 != 0
+}
 
 struct Registration {
     shared: Arc<State>,
@@ -126,6 +190,24 @@ unsafe extern "system" fn callback(
         let registration = unsafe { &*registration };
         if registration.taskbar_created != 0 && message == registration.taskbar_created {
             registration.publish();
+        } else if message == WM_SETTINGCHANGE && word.0 == SPI_SETHIGHCONTRAST.0 as usize {
+            if let Some(palette) = *registration.shared.palette.borrow() {
+                set_caption(window, palette);
+            }
+        } else if matches!(message, WM_MEASUREITEM | WM_DRAWITEM) {
+            if let Some(palette) = *registration.shared.palette.borrow()
+                && let Some(result) = unsafe {
+                    menu::draw_message(
+                        window,
+                        message,
+                        parameter,
+                        registration.shared.labels(),
+                        palette,
+                    )
+                }
+            {
+                return result;
+            }
         } else if message == TRAY_MESSAGE {
             let modern = registration.version_four.get();
             let notification = u32::from(parameter.0 as u16);
@@ -137,8 +219,9 @@ unsafe extern "system" fn callback(
                     // event sender alive across that call.
                     let shared = registration.shared.clone();
                     let position = modern.then_some(word);
+                    let palette = *shared.palette.borrow();
                     if let Some(event) =
-                        show_menu(window, position, shared.startup(), shared.labels())
+                        menu::show(window, position, shared.startup(), shared.labels(), palette)
                     {
                         shared.send(event);
                     }
@@ -149,66 +232,4 @@ unsafe extern "system" fn callback(
         }
     }
     unsafe { DefSubclassProc(window, message, word, parameter) }
-}
-
-struct Menu(HMENU);
-impl Drop for Menu {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = DestroyMenu(self.0);
-        }
-    }
-}
-
-fn show_menu(
-    window: HWND,
-    position: Option<WPARAM>,
-    startup: bool,
-    labels: super::TrayLabels,
-) -> Option<TrayEvent> {
-    let wide = |label: &str| label.encode_utf16().chain([0]).collect::<Vec<_>>();
-    let open = wide(labels.open);
-    let start = wide(labels.startup);
-    let exit = wide(labels.exit);
-    unsafe {
-        let menu = Menu(CreatePopupMenu().ok()?);
-        AppendMenuW(menu.0, MF_STRING, OPEN, PCWSTR(open.as_ptr())).ok()?;
-        AppendMenuW(
-            menu.0,
-            MF_STRING | if startup { MF_CHECKED } else { MF_UNCHECKED },
-            STARTUP,
-            PCWSTR(start.as_ptr()),
-        )
-        .ok()?;
-        AppendMenuW(menu.0, MF_SEPARATOR, 0, PCWSTR::null()).ok()?;
-        AppendMenuW(menu.0, MF_STRING, EXIT, PCWSTR(exit.as_ptr())).ok()?;
-        let point = match position {
-            Some(position) if position.0 != usize::MAX && position.0 != 0xFFFF_FFFF => POINT {
-                x: i32::from(position.0 as i16),
-                y: i32::from((position.0 >> 16) as i16),
-            },
-            _ => {
-                let mut point = POINT::default();
-                GetCursorPos(&mut point).ok()?;
-                point
-            }
-        };
-        let _ = SetForegroundWindow(window);
-        let selected = TrackPopupMenu(
-            menu.0,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-            point.x,
-            point.y,
-            None,
-            window,
-            None,
-        );
-        let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
-        match selected.0 as usize {
-            OPEN => Some(TrayEvent::Show),
-            STARTUP => Some(TrayEvent::ToggleStartup),
-            EXIT => Some(TrayEvent::Exit),
-            _ => None,
-        }
-    }
 }

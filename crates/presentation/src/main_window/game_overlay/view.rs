@@ -2,7 +2,7 @@ use super::Action;
 use crate::main_window::{MainWindow, Message, appearance};
 use campfire_application::{contacts::RoomParticipant, room::VoiceChannel};
 use iced::{
-    Alignment, Color, Element, Length,
+    Alignment, Element, Length,
     widget::{Column, column, container, mouse_area, row, rule, text},
     window,
 };
@@ -19,6 +19,7 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
 ) -> Element<'_, Message> {
     let overlay = &state.overlay;
     let copy = state.copy.overlay;
+    let theme = state.settings.theme();
     let channel = state.voice.channel;
     let font_size = overlay.preferences.font_size;
     let heading = match (state.room.as_ref(), channel) {
@@ -36,7 +37,7 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
         text(heading)
             .size(font_size)
             .wrapping(text::Wrapping::None)
-            .color(Color::WHITE),
+            .color(theme.palette().text),
     )
     .width(Length::Fill)
     .height(font_size + 8.0);
@@ -48,7 +49,7 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
         ))
         .size((font_size - 2.0).max(10.0))
         .color(appearance::MUTED),
-        rule::horizontal(1)
+        rule::horizontal(1).style(move |_| appearance::rule_style(theme))
     ]
     .spacing(4);
     let mut members: Vec<_> = state
@@ -86,9 +87,9 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
                     .size(font_size)
                     .wrapping(text::Wrapping::None)
                     .color(if speaking(member) {
-                        Color::from_rgb8(100, 221, 151)
+                        appearance::ONLINE
                     } else {
-                        Color::WHITE
+                        theme.palette().text
                     }),
             ]
             .height(overlay.row_height())
@@ -111,13 +112,13 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(12)
+        .clip(true)
         .style(move |_| {
-            container::background(Color::from_rgba(
-                0.0,
-                0.0,
-                0.0,
-                f32::from(overlay.preferences.opacity_percent) / 100.0,
-            ))
+            let surface = theme.extended_palette().background.weaker.color;
+            container::background(iced::Color {
+                a: f32::from(overlay.preferences.opacity_percent) / 100.0,
+                ..surface
+            })
             .border(iced::border::rounded(10))
         })
         .into()
