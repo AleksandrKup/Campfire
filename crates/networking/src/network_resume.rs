@@ -107,7 +107,7 @@ pub(crate) mod tests {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "test-support"))]
 pub(crate) fn repeated_resume_subscriptions_release_native_handles() -> Result<()> {
     crate::validate_ui_fixture_directory()?;
     use std::time::Duration;
