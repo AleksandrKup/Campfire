@@ -5,9 +5,15 @@ param(
     [string]$TargetDirectory,
     [ValidateSet('debug', 'release')][string]$BuildProfile = 'debug',
     [string[]]$TestArguments = @(),
-    [switch]$NoWait
+    [switch]$IcedFixture,
+    [switch]$NoWait,
+    [ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$Package = 'campfire'
 )
 $ErrorActionPreference = 'Stop'
+if ($IcedFixture -and $TestArguments.Count) { throw 'The Iced fixture takes no libtest arguments' }
+if ($IcedFixture -and $Package -cne 'campfire') { throw 'The Iced fixture requires the campfire package' }
+$buildKind = if ($IcedFixture) { 'iced-fixture' } else { 'libtest' }
+$targetKind = if ($IcedFixture) { 'bin' } elseif ($Package -ceq 'campfire') { 'test' } else { 'lib' }
 $scriptProject = Split-Path -Parent $PSScriptRoot
 $projectRoot = if ($ProjectDirectory) { [IO.Path]::GetFullPath($ProjectDirectory) } else { $scriptProject }
 $commonGit = (git -C $projectRoot rev-parse --path-format=absolute --git-common-dir).Trim()
@@ -22,6 +28,10 @@ if (-not $TargetDirectory) { $TargetDirectory = Join-Path $canonicalProject 'tar
 $buildTarget = [IO.Path]::GetFullPath($TargetDirectory)
 if ($buildTarget.TrimEnd('\', '/') -eq [IO.Path]::GetPathRoot($buildTarget).TrimEnd('\', '/')) { throw 'A drive root cannot be used as Cargo target' }
 if ($buildTarget -ne [IO.Path]::GetFullPath((Join-Path $canonicalProject 'target')) -and -not (Test-Path -LiteralPath (Join-Path $buildTarget '.rustc_info.json'))) { throw 'Custom target must already be a Cargo target' }
+if ($IcedFixture) {
+    # A feature-enabled `--bin campfire` would otherwise replace the ordinary executable.
+    $buildTarget = Join-Path $buildTarget 'iced-fixture-build'
+}
 New-Item -ItemType Directory -Path $buildTarget -Force | Out-Null
 New-Item -ItemType Directory -Path $slotDirectory -Force | Out-Null
 $slotLock = [IO.File]::Open((Join-Path $slotDirectory 'runner.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
@@ -35,17 +45,29 @@ try {
     $buildLock = [IO.File]::Open((Join-Path $buildTarget 'campfire-test-build.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     $env:CAMPFIRE_TEST_RUNNER_ROOT = $runnerRoot
     $env:CAMPFIRE_TEST_PROFILE = $FixtureName
+    $metadata = cargo metadata --locked --no-deps --format-version 1
+    if ($LASTEXITCODE) { throw 'Cannot resolve the test package in the workspace' }
+    $workspace = $metadata | ConvertFrom-Json
+    $packages = @($workspace.packages | Where-Object { $_.name -ceq $Package -and $workspace.workspace_members -ccontains $_.id })
+    if ($packages.Count -ne 1) { throw "Expected one workspace package named $Package" }
+    $selectedPackage = $packages[0]
+    $targets = @($selectedPackage.targets | Where-Object { $_.kind -ccontains $targetKind -and ($IcedFixture -or $_.test) -and ($targetKind -ne 'test' -or $_.name -ceq 'slot') -and ($targetKind -ne 'bin' -or $_.name -ceq 'campfire') })
+    if ($targets.Count -ne 1) { throw "Expected one $targetKind test target in $Package" }
+    $selectedTarget = $targets[0]
     $head = (git rev-parse HEAD).Trim()
-    $stampPath = Join-Path $buildTarget 'campfire-test-source.json'
+    $stampPath = Join-Path $buildTarget "$Package-test-source.json"
     $stamp = $null
     if (Test-Path -LiteralPath $stampPath) {
         try { $stamp = Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json } catch { $stamp = $null }
     }
-    if (-not $stamp -or $stamp.project -ne $projectRoot -or $stamp.head -ne $head -or $stamp.profile -ne $BuildProfile) {
+    if (-not $stamp -or $stamp.project -ne $projectRoot -or $stamp.head -ne $head -or
+        $stamp.profile -ne $BuildProfile -or $stamp.kind -ne $buildKind) {
         . (Join-Path $PSScriptRoot 'test-runner-build.ps1')
-        Clear-CampfireTestPackage $buildTarget $BuildProfile
+        Clear-CampfireTestPackage $buildTarget $BuildProfile $Package
     }
-    $build = @('test', '--locked', '--no-run', '--message-format=json', '--target-dir', $buildTarget)
+    $build = if ($IcedFixture) { @('build', '--features', 'ui-fixture') } else { @('test', '--no-run') }
+    $build += @('--package', $Package, '--locked', '--message-format=json', '--target-dir', $buildTarget)
+    if ($targetKind -eq 'lib') { $build += '--lib' } else { $build += @("--$targetKind", $selectedTarget.name) }
     if ($BuildProfile -eq 'release') { $build += '--release' }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $messages = @(cargo @build)
@@ -54,11 +76,15 @@ try {
     $artifacts = @(
         foreach ($line in $messages) {
             $artifact = $line | ConvertFrom-Json
-            if ($artifact.reason -eq 'compiler-artifact' -and $artifact.profile.test -and $artifact.target.name -eq 'campfire' -and $artifact.executable) { $artifact.executable }
+            if ($artifact.reason -ne 'compiler-artifact' -or $artifact.package_id -cne $selectedPackage.id -or
+                $artifact.target.name -cne $selectedTarget.name -or $artifact.target.kind -cnotcontains $targetKind -or
+                -not $artifact.executable) { continue }
+            if ($IcedFixture -and -not $artifact.profile.test -and $artifact.features -contains 'ui-fixture') { $artifact.executable }
+            if (-not $IcedFixture -and $artifact.profile.test) { $artifact.executable }
         }
     )
     if ($artifacts.Count -ne 1) { throw 'Expected exactly one compiled test executable' }
-    [IO.File]::WriteAllText($stampPath, (@{project=$projectRoot;head=$head;profile=$BuildProfile} | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($stampPath, (@{project=$projectRoot;head=$head;profile=$BuildProfile;kind=$buildKind} | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
     $dataDirectory = Join-Path $slotDirectory "DataCampfire\Profiles\$FixtureName\DataCampfire"
     $settings = Join-Path $dataDirectory 'Settings'
     $diagnostics = Join-Path $settings 'Diagnostics'
@@ -71,23 +97,26 @@ try {
     if ((Get-FileHash -LiteralPath $artifacts[0] -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash) { throw 'Copied test executable checksum mismatch' }
     $buildLock.Dispose()
     $buildLock = $null
-    $listing = Start-Process -FilePath $runner -ArgumentList @('--list') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput (Join-Path $diagnostics 'tests.log') -RedirectStandardError (Join-Path $diagnostics 'tests.stderr.log')
-    if ($listing.ExitCode) { throw 'Cannot list the tests in the copied runner' }
-    if ($TestArguments -contains '--exact') {
-        $names = @($TestArguments | Where-Object { -not $_.StartsWith('--') })
-        if ($names.Count -ne 1 -or -not ((Get-Content -LiteralPath (Join-Path $diagnostics 'tests.log')) -contains "$($names[0]): test")) {
-            throw 'The selected exact test is absent from the copied executable'
+    $parameters = @{FilePath=$runner;PassThru=$true;RedirectStandardOutput=(Join-Path $diagnostics 'stdout.log');RedirectStandardError=(Join-Path $diagnostics 'stderr.log')}
+    if (-not $IcedFixture) {
+        $listing = Start-Process -FilePath $runner -ArgumentList @('--list') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput (Join-Path $diagnostics 'tests.log') -RedirectStandardError (Join-Path $diagnostics 'tests.stderr.log')
+        if ($listing.ExitCode) { throw "Cannot list the tests in the copied runner (exit 0x$($listing.ExitCode.ToString('X8')))" }
+        if ($TestArguments -contains '--exact') {
+            $names = @($TestArguments | Where-Object { -not $_.StartsWith('--') })
+            if ($names.Count -ne 1 -or -not ((Get-Content -LiteralPath (Join-Path $diagnostics 'tests.log')) -contains "$($names[0]): test")) {
+                throw 'The selected exact test is absent from the copied executable'
+            }
         }
+        $parameters.WindowStyle = 'Hidden'
+        if ($TestArguments.Count) { $parameters.ArgumentList = $TestArguments }
     }
-    $parameters = @{FilePath=$runner;WindowStyle='Hidden';PassThru=$true;RedirectStandardOutput=(Join-Path $diagnostics 'stdout.log');RedirectStandardError=(Join-Path $diagnostics 'stderr.log')}
-    if ($TestArguments.Count) { $parameters.ArgumentList = $TestArguments }
     if (-not $NoWait) { $parameters.Wait = $true }
     $process = Start-Process @parameters
     if (-not $NoWait) {
         Get-Content -LiteralPath (Join-Path $diagnostics 'stdout.log') | Write-Output
         Get-Content -LiteralPath (Join-Path $diagnostics 'stderr.log') | Write-Output
         if ($process.ExitCode) { throw "Test slot $Slot failed; see its profile Diagnostics" }
-        if ((Get-Content -LiteralPath (Join-Path $diagnostics 'stdout.log') -Raw) -match 'test result: ok\. 0 passed; 0 failed;') { throw 'No test executed; this is not a successful verification' }
+        if (-not $IcedFixture -and (Get-Content -LiteralPath (Join-Path $diagnostics 'stdout.log') -Raw) -match 'test result: ok\. 0 passed; 0 failed;') { throw 'No test executed; this is not a successful verification' }
     }
     [pscustomobject]@{Slot=$Slot;ProcessId=$process.Id;Executable=$runner;DataDirectory=$dataDirectory;BuildProfile=$BuildProfile;BuildSeconds=[Math]::Round($timer.Elapsed.TotalSeconds, 2)}
 } finally {

@@ -1,0 +1,158 @@
+//! Read-only video statistics exposed by capture and playback adapters.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoSummary {
+    pub width: u64,
+    pub height: u64,
+    pub frames_per_second: u64,
+    pub bits_per_second: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VideoDropCounts {
+    pub queue_full: u64,
+    pub late: u64,
+    pub waiting_keyframe: u64,
+    pub decode_errors: u64,
+    pub before_present: u64,
+}
+
+impl VideoDropCounts {
+    pub fn since(self, previous: Self) -> Self {
+        Self {
+            queue_full: self.queue_full.saturating_sub(previous.queue_full),
+            late: self.late.saturating_sub(previous.late),
+            waiting_keyframe: self
+                .waiting_keyframe
+                .saturating_sub(previous.waiting_keyframe),
+            decode_errors: self.decode_errors.saturating_sub(previous.decode_errors),
+            before_present: self.before_present.saturating_sub(previous.before_present),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaybackSample {
+    pub received_fps: u16,
+    pub decoded_fps: u16,
+    pub presented_fps: u16,
+    pub received_kbps: u32,
+    pub dropped: VideoDropCounts,
+    /// Absent when a remote viewer predates presentation timing reports.
+    pub recent: Option<RecentPresentation>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaybackDetails {
+    pub summary: VideoSummary,
+    pub received_fps: u64,
+    pub decoded_fps: u64,
+    pub presented_fps: u64,
+    pub frames: u64,
+    pub bytes: u64,
+    pub dropped: VideoDropCounts,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceRates {
+    pub target_bps: u64,
+    pub encoded_bps: u64,
+    pub encoded_fps: u64,
+    /// Older publishers advertise only the encoder rate.
+    pub captured_fps: Option<u64>,
+    pub stages: SourceStages,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceDetails {
+    pub summary: VideoSummary,
+    pub encoder: Option<String>,
+    pub target_bps: u64,
+    pub bitrate_adjustment_unavailable: bool,
+    pub frames: u64,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendPressureSample {
+    pub blocked_writes: u64,
+    pub delay_samples: u64,
+    pub loss_samples: u64,
+}
+
+/// Statistics can refresh an elapsed rate window without exposing mutable counters.
+pub trait VideoStatistics {
+    fn summary(&self) -> VideoSummary;
+    fn playback_drops(&self) -> VideoDropCounts;
+    fn playback_sample(&self) -> PlaybackSample;
+    fn playback_details(&self) -> PlaybackDetails;
+    fn source_rates(&self) -> SourceRates;
+    fn source_details(&self) -> SourceDetails;
+    fn encoded_fps(&self) -> u64;
+    fn encoder_name(&self) -> Option<String>;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SourceStages {
+    pub capture_wait_us: Option<u32>,
+    pub encode_us: Option<u32>,
+    pub enqueue_wait_us: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecentPresentation {
+    pub replaced: u64,
+    pub longest_gap_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ScreenAudioStatistics {
+    pub underruns: u64,
+    pub concealed_packets: u64,
+    pub current_gap_ms: u64,
+    pub last_recovery_ms: Option<u64>,
+    pub longest_recovery_ms: Option<u64>,
+    pub input_drops: u64,
+    pub late_or_repeated_packets: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaRoute {
+    Direct,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Network path measured by the viewer towards the publisher.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewerConnection {
+    pub rtt_ms: Option<u32>,
+    pub outbound_loss_basis_points: Option<u16>,
+    pub route: Option<MediaRoute>,
+}
+
+/// A bounded sample of the receiver's decoder, presentation and system audio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewerSample {
+    pub playback: PlaybackSample,
+    pub connection: ViewerConnection,
+    pub audio: Option<ScreenAudioStatistics>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewerReport {
+    pub viewer: String,
+    pub sample: ViewerSample,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VoicePlayoutStatistics {
+    pub jitter_ms: u16,
+    pub target_buffer_ms: u16,
+    pub queued_ms: u16,
+    pub late_packets: u64,
+    pub concealed_frames: u64,
+    pub trimmed_packets: u64,
+}

@@ -1,0 +1,70 @@
+use campfire_domain::chat::channels::TextChannel;
+
+fn message() -> crate::chat::ChatMessage {
+    serde_json::from_value(serde_json::json!({"id":"1".repeat(32),"author":"ab".repeat(32),"name":"Synthetic","text":"Before","timestamp":1})).unwrap()
+}
+
+pub fn legacy_history_defaults_to_general_and_unknown_channels_are_rejected() {
+    let mut message = message();
+    assert_eq!(message.channel, TextChannel::General);
+    let json = serde_json::to_value(&message).unwrap();
+    assert!(json.get("channel").is_none());
+    message.channel = TextChannel::Media;
+    let mut json = serde_json::to_value(&message).unwrap();
+    assert_eq!(json["channel"], "media");
+    assert_eq!(
+        serde_json::from_value::<crate::chat::ChatMessage>(json.clone())
+            .unwrap()
+            .channel,
+        TextChannel::Media
+    );
+    json["channel"] = serde_json::json!("unsupported-channel");
+    assert!(serde_json::from_value::<crate::chat::ChatMessage>(json).is_err());
+}
+
+pub fn reading_one_channel_does_not_clear_another_channels_unread_boundary() {
+    let general = message();
+    let mut games = message();
+    games.channel = TextChannel::Games;
+    games.id = "2".repeat(32);
+    let mut markers = campfire_domain::chat::read_markers::ReadMarkers::default();
+    markers.read_through("room", None);
+    markers.read_through(&TextChannel::Games.scope("room"), None);
+    markers.receive("room", &general, "self");
+    markers.receive(&TextChannel::Games.scope("room"), &games, "self");
+    markers.read_all("room", Some(&general));
+    let history = [general, games.clone()];
+    markers.reconcile(
+        &TextChannel::Games.scope("room"),
+        history
+            .iter()
+            .filter(|message| message.channel == TextChannel::Games),
+        "self",
+    );
+    assert_eq!(markers.count("room"), 0);
+    assert_eq!(markers.count(&TextChannel::Games.scope("room")), 1);
+    assert!(
+        markers
+            .first(&TextChannel::Games.scope("room"))
+            .unwrap()
+            .matches(&games)
+    );
+}
+
+pub fn a_revision_cannot_move_an_existing_message_to_another_channel() {
+    use crate::chat::revisions::MessageOperation;
+    let mut original = message();
+    let mut incoming = original.clone();
+    let change = crate::chat::revisions::new_message_change(
+        &original,
+        &original.author,
+        MessageOperation::Edit {
+            text: "After".into(),
+        },
+    )
+    .unwrap();
+    change.apply_to(&original.author, &mut incoming).unwrap();
+    incoming.channel = TextChannel::Games;
+    assert!(original.merge_revision(&incoming).is_err());
+    assert_eq!(original.text, "Before");
+}

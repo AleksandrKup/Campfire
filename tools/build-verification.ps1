@@ -30,7 +30,7 @@ function Assert-CampfireReleaseTag([string]$ProjectDirectory, [string]$Version, 
     $tag = "v$Version"
     $tagRevision = & git -C $ProjectDirectory rev-parse --verify "refs/tags/${tag}^{commit}" 2>$null
     if ($LASTEXITCODE -ne 0 -or $tagRevision -cne $Revision) {
-        throw "Public releases must be built from tag $tag, matching Cargo.toml"
+        throw "Public releases must be built from tag $tag, matching apps/desktop/Cargo.toml"
     }
     & git -C $ProjectDirectory merge-base --is-ancestor $Revision refs/remotes/origin/main
     if ($LASTEXITCODE -ne 0) {

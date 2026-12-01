@@ -12,7 +12,7 @@ test "$(git rev-parse HEAD)" = "$revision"
 test -z "$(git status --porcelain --untracked-files=no)"
 test "$(rustc --version | cut -d ' ' -f 2)" = "$(cat tools/rust-version.txt)"
 
-cargo build --locked --release --bin campfire
+cargo build --locked --release --package campfire --bin campfire
 target=${CARGO_TARGET_DIR:-target}/release/campfire
 ldd "$target" | tee /tmp/campfire-release-libraries
 if grep -q 'not found' /tmp/campfire-release-libraries; then

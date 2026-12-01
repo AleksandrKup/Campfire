@@ -14,7 +14,7 @@
 
 ```powershell
 $env:CARGO_BUILD_JOBS = '2'
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName recovery-phases -TestArguments @('--exact','networking::room::discovery_tests::repeated_creator_resume_reports_setup_phases','--ignored','--nocapture','--test-threads=1')
+./tools/run-local-tests.ps1 -Slot 1 -FixtureName recovery-phases -TestArguments @('--exact','networking_fixtures::room::discovery_tests::repeated_creator_resume_reports_setup_phases','--ignored','--nocapture','--test-threads=1')
 ```
 
 Сценарий повторяет 24 восстановления прежнего участника на сохранённом порту.
@@ -35,7 +35,7 @@ $env:CARGO_BUILD_JOBS = '2'
 ## Отдельный контроль транспорта и сохранённых маршрутов
 
 ```powershell
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName direct-rebind -TestArguments @('--exact','networking::room::discovery_tests::rebind_control::saved_and_current_routes_after_network_change','--ignored','--nocapture','--test-threads=1')
+./tools/run-local-tests.ps1 -Slot 1 -FixtureName direct-rebind -TestArguments @('--exact','networking_fixtures::room::discovery_tests::rebind_control::saved_and_current_routes_after_network_change','--ignored','--nocapture','--test-threads=1')
 ```
 
 Этот сценарий не запускает службу комнаты, ручной допуск или её кеш маршрутов.
@@ -60,7 +60,7 @@ UDP-портов. Снимок адреса сохраняется перед п
 ## Новая пара endpoint и уведомление создателя
 
 ```powershell
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName fresh-rebind -TestArguments @('--exact','networking::room::discovery_tests::rebind_control::fresh_pairs_compare_network_change_after_guest_rebind','--ignored','--nocapture','--test-threads=1')
+./tools/run-local-tests.ps1 -Slot 1 -FixtureName fresh-rebind -TestArguments @('--exact','networking_fixtures::room::discovery_tests::rebind_control::fresh_pairs_compare_network_change_after_guest_rebind','--ignored','--nocapture','--test-threads=1')
 ```
 
 Этот контроль повторяет условия отказа на втором ПК. В каждой из 12 пар
@@ -145,7 +145,7 @@ endpoint стенд открывает обычные UDP-сокеты на ус
 может измениться, поэтому исход комнаты и последующий контроль выводятся отдельно.
 
 ```powershell
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName room-return-tuple -TestArguments @('--exact','networking::room::discovery_tests::reverse_tuple::listener_handshake_and_post_close_udp','--ignored','--nocapture','--test-threads=1')
+./tools/run-local-tests.ps1 -Slot 1 -FixtureName room-return-tuple -TestArguments @('--exact','networking_fixtures::room::discovery_tests::reverse_tuple::listener_handshake_and_post_close_udp','--ignored','--nocapture','--test-threads=1')
 ```
 
 В этом же прогоне строка `return transmit` описывает исходящие передачи
@@ -200,7 +200,7 @@ UDP-сокет между ними. Пакеты создателя доходя
 обратно. Исходы и время контроля можно сопоставить с реальным отказом.
 
 ```powershell
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName return-loss-control -TestArguments @('--exact','networking::room::connections::transport::one_way_fixture::classify_the_handshakes_when_only_the_return_direction_is_lost','--ignored','--nocapture','--test-threads=1')
+./tools/run-local-tests.ps1 -Slot 1 -FixtureName return-loss-control -TestArguments @('--exact','networking_fixtures::room::connections::transport::one_way_fixture::classify_the_handshakes_when_only_the_return_direction_is_lost','--ignored','--nocapture','--test-threads=1')
 ```
 
 ## Адрес отклонённой отправки Windows

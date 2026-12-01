@@ -1,0 +1,75 @@
+//! Native window integration ports shared by the presentation and platform adapters.
+use crate::{
+    profile::preferences::{GlobalShortcuts, ShortcutAction, ShortcutBinding, TalkShortcut},
+    session::EventSignal,
+};
+use raw_window_handle::RawWindowHandle;
+use std::path::{Path, PathBuf};
+use std::{future::Future, pin::Pin, sync::Arc};
+
+pub mod shortcuts;
+
+#[derive(Clone, Copy, Debug)]
+pub enum TrayEvent {
+    Availability(bool),
+    Show,
+    Exit,
+    ToggleStartup,
+}
+
+pub type TrayEvents<'a> = Pin<Box<dyn Future<Output = Option<TrayEvent>> + Send + 'a>>;
+pub type StartupChange<'a> = Pin<Box<dyn Future<Output = Result<(), ()>> + Send + 'a>>;
+
+#[derive(Clone, Copy)]
+pub struct TrayLabels {
+    pub open: &'static str,
+    pub startup: &'static str,
+    pub exit: &'static str,
+    pub fixture_title: &'static str,
+}
+
+pub trait TrayPlatform: Send + Sync {
+    /// Connect to the main window and report whether its backend supports hiding.
+    fn attach(&self, window: RawWindowHandle) -> bool;
+    fn set_labels(&self, labels: TrayLabels);
+    fn next_event(&self) -> TrayEvents<'_>;
+    fn toggle_startup(&self) -> StartupChange<'_>;
+}
+
+/// Native overlay and shortcut registrations belong to the window thread.
+pub trait OverlayPlatform: Send + Sync {
+    fn event_signal(&self) -> Arc<dyn EventSignal>;
+    fn configure_shortcut(
+        &self,
+        window: RawWindowHandle,
+        preferences: &GlobalShortcuts,
+        talk: Option<TalkShortcut>,
+        labels: [&'static str; shortcuts::ACTION_COUNT],
+    ) -> ShortcutStatus;
+    fn shortcut_events(&self) -> (Vec<ShortcutAction>, ShortcutStatus);
+    /// Prepare a hidden overlay before it becomes visible. Returns the work-area height if known.
+    fn prepare(&self, window: RawWindowHandle, header_height: f32) -> Result<Option<f32>, String>;
+
+    #[cfg(windows)]
+    fn set_visibility(&self, window: RawWindowHandle, visible: bool);
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ShortcutStatus {
+    pub focused_fallback: [Option<ShortcutBinding>; ShortcutAction::ALL.len()],
+    pub errors: Vec<shortcuts::ShortcutIssue>,
+}
+
+pub trait TalkInput {
+    fn pressed(&mut self, shortcut: TalkShortcut) -> bool;
+    fn release(&mut self);
+    fn set_label(&mut self, label: &'static str);
+}
+
+pub trait DesktopUi: Send + Sync + 'static {
+    fn talk_input(&self, label: &'static str) -> Box<dyn TalkInput>;
+    fn pick_update(&self, label: &str, extension: &str) -> Option<PathBuf>;
+    fn pick_attachments(&self, title: &str) -> Vec<PathBuf>;
+    fn pick_avatar(&self, title: &str, filter: &str) -> Option<PathBuf>;
+    fn pick_backup(&self, directory: &Path, title: &str, filter: &str) -> Option<PathBuf>;
+}

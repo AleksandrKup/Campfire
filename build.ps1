@@ -69,7 +69,7 @@ try {
         $rebuilt = $true
     }
     while ($true) {
-        $buildMessages = @(cargo build --release --locked --target-dir $buildTarget --message-format=json-render-diagnostics)
+        $buildMessages = @(cargo build --package campfire --bin campfire --release --locked --target-dir $buildTarget --message-format=json-render-diagnostics)
         if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
         $applicationArtifacts = @(
             foreach ($message in $buildMessages) {

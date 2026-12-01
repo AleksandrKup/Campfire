@@ -1,0 +1,32 @@
+[package]
+name = "campfire-audio"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+campfire-application.workspace = true
+campfire-domain.workspace = true
+anyhow = "1"
+bytes.workspace = true
+cpal = "0.18.2"
+opus-codec = "0.2.0"
+rand = "0.9"
+serde.workspace = true
+serde_json = "1"
+sonora = "0.3"
+tokio = { workspace = true, features = ["sync"] }
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.27.0"
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18.2", features = ["pulseaudio"] }
+futures-executor = "0.3"
+pulseaudio = "0.3"
+rustix = { version = "1.1", features = ["event", "fs", "process"] }
+x11rb = "0.14"

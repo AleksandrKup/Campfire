@@ -33,12 +33,10 @@ jobs:
         id: rust
         run: |
           $toolchain = (Get-Content -LiteralPath tools/rust-version.txt -Raw).Trim()
-          rustup toolchain install $toolchain --profile minimal --component rustfmt clippy --no-self-update
+          rustup toolchain install $toolchain --profile minimal --component rustfmt --component clippy --no-self-update
           if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed' }
           rustup default $toolchain
           if ($LASTEXITCODE -ne 0) { throw 'Rust selection failed' }
-          rustup component add rustfmt clippy
-          if ($LASTEXITCODE -ne 0) { throw 'Rust components failed' }
           $compilerIdentity = (& rustc -vV) -join "`n"
           if ($LASTEXITCODE -ne 0) { throw 'Rust compiler identity unavailable' }
           $compilerDigest = [System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($compilerIdentity))
@@ -52,15 +50,16 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/registry/src
+            target/CACHEDIR.TAG
             target/debug/deps
             target/debug/build
             target/debug/.fingerprint
             target/release/deps
             target/release/build
             target/release/.fingerprint
-          key: deps-v2-${{ runner.os }}-${{ runner.arch }}-cargo-${{ steps.rust.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
+          key: deps-v3-${{ runner.os }}-${{ runner.arch }}-cargo-${{ steps.rust.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
           restore-keys: |
-            deps-v2-${{ runner.os }}-${{ runner.arch }}-cargo-${{ steps.rust.outputs.fingerprint }}-
+            deps-v3-${{ runner.os }}-${{ runner.arch }}-cargo-${{ steps.rust.outputs.fingerprint }}-
       - name: Rebuild Campfire from this checkout
         run: |
           cargo clean --package campfire
@@ -68,13 +67,25 @@ jobs:
           cargo clean --package campfire --release
           if ($LASTEXITCODE -ne 0) { throw 'Release package cleanup failed' }
       - name: Formatting
-        run: cargo fmt --check
+        run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests (hardware tests run manually on physical PCs)
-        run: cargo test --locked
+        run: cargo test --workspace --locked
       - name: Build portable executable
         run: ./build.ps1 -SkipInstall
+      - name: Verify the portable executable starts
+        run: |
+          $buildInfoPath = Join-Path $env:RUNNER_TEMP 'campfire-build-info.json'
+          $process = Start-Process -FilePath 'dist/Campfire.exe' -ArgumentList '--build-info' `
+            -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $buildInfoPath
+          if ($process.ExitCode -ne 0) { throw "Campfire failed to start (exit $($process.ExitCode))" }
+          $buildInfo = Get-Content -LiteralPath $buildInfoPath -Raw | ConvertFrom-Json
+          $manifest = Get-Content -LiteralPath 'dist/Campfire.manifest.json' -Raw | ConvertFrom-Json
+          if ($buildInfo.git_revision -cne $manifest.build.git_revision -or
+              $buildInfo.version -cne $manifest.build.version -or $buildInfo.modified_checkout) {
+            throw 'The portable executable reported unexpected build information'
+          }
       - name: Upload executable
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
@@ -100,6 +111,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/registry/src
+            target/CACHEDIR.TAG
             target/debug/deps
             target/debug/build
             target/debug/.fingerprint

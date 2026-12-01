@@ -164,6 +164,9 @@ pub enum SearchError {
     /// Unable to process the response
     #[error("Invalid response")]
     InvalidResponse,
+    /// A discovered device has no usable WAN service.
+    #[error("No WAN service")]
+    NoWanService,
     /// Did not receive any valid response within timeout
     #[error("No response within timeout")]
     NoResponseWithinTimeout,

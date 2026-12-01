@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="PLAYER_LANGUAGE">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' https://www.youtube.com https://s.ytimg.com; frame-src https://www.youtube-nocookie.com">
+<style>
+html, body, #player { height: 100%; width: 100%; margin: 0; border: 0; background: #101114; }
+</style>
+</head>
+<body>
+<iframe id="player" title="YouTube" allow="autoplay; encrypted-media; picture-in-picture"></iframe>
+<script>
+const frame = document.getElementById("player");
+const embed = new URL("https://www.youtube-nocookie.com/embed/VIDEO_ID");
+embed.searchParams.set("enablejsapi", "1");
+embed.searchParams.set("hl", document.documentElement.lang);
+embed.searchParams.set("autoplay", TEST_PLAYBACK ? "0" : "1");
+if (TEST_PLAYBACK) embed.searchParams.set("mute", "1");
+embed.searchParams.set("origin", location.origin);
+frame.src = embed.href;
+function unavailable(code) {
+    window.ipc.postMessage("unavailable:" + (typeof code === "number" ? code : 0));
+}
+const deadline = setTimeout(unavailable, 20000);
+function onYouTubeIframeAPIReady() {
+    new YT.Player(frame, {
+        events: {
+            onReady: (event) => {
+                clearTimeout(deadline);
+                if (TEST_PLAYBACK) {
+                    event.target.mute();
+                    event.target.playVideo();
+                }
+            },
+            onStateChange: (event) => {
+                if (TEST_PLAYBACK && event.data === YT.PlayerState.PLAYING) {
+                    window.ipc.postMessage("playing");
+                }
+            },
+            onError: (event) => { clearTimeout(deadline); unavailable(event.data); }
+        }
+    });
+}
+</script>
+<script async src="https://www.youtube.com/iframe_api" onerror="unavailable()"></script>
+</body>
+</html>

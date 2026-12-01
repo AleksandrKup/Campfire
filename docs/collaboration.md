@@ -61,7 +61,7 @@ git switch main
 git pull --ff-only
 git switch -c feature/short-task-name
 # Изменения, проверки, затем коммит конкретных файлов.
-git add src/app.rs
+git add crates/presentation/src/main_window/navigation.rs
 git commit -m "Describe the user-visible change"
 git push -u origin feature/short-task-name
 ```
@@ -134,8 +134,8 @@ Actions. Обновления одного PR отменяют его преды
 сетевые службы и удаляет эту папку.
 
 ```powershell
-./tools/run-local-tests.ps1 -Slot 1 -TestArguments @('networking::room::tests::twenty_peers_form_mesh_and_exchange_messages', '--ignored', '--exact', '--nocapture')
-./tools/run-local-tests.ps1 -Slot 1 -TestArguments @('networking::room::tests::fifty_peers_form_mesh_and_exchange_messages', '--ignored', '--exact', '--nocapture')
+./tools/run-local-tests.ps1 -Slot 1 -TestArguments @('networking_fixtures::room::tests::twenty_peers_form_mesh_and_exchange_messages', '--ignored', '--exact', '--nocapture')
+./tools/run-local-tests.ps1 -Slot 1 -TestArguments @('networking_fixtures::room::tests::fifty_peers_form_mesh_and_exchange_messages', '--ignored', '--exact', '--nocapture')
 ```
 
 Каждый сценарий должен показать один исполненный тест. Голос проверяется

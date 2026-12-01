@@ -207,6 +207,11 @@ async fn discover(
 
         let gateways = match target {
             SearchTarget::Wan => {
+                if urls.wan.is_empty() {
+                    // The device replied, but has no usable WAN control URL.
+                    last_gateway_error.get_or_insert(SearchError::NoWanService);
+                    continue;
+                }
                 // A dead sibling service should not consume the discovery budget.
                 let schema_timeout = if urls.wan.len() > 1 {
                     std::time::Duration::from_secs(2)

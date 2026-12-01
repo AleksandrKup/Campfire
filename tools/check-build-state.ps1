@@ -7,7 +7,7 @@ try {
     $status = git status --porcelain --untracked-files=no
     if ($LASTEXITCODE -ne 0 -or $status) { throw 'This check needs clean tracked files; no files were changed' }
     function Build-State([string]$Label, [bool]$ExpectedModified) {
-        $messages = @(cargo build --locked --message-format=json-render-diagnostics)
+        $messages = @(cargo build --locked --package campfire --bin campfire --message-format=json-render-diagnostics)
         if ($LASTEXITCODE -ne 0) { throw 'Incremental build failed' }
         $parsed = @($messages | ForEach-Object { $_ | ConvertFrom-Json })
         $application = @($parsed | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'campfire' -and $_.executable })

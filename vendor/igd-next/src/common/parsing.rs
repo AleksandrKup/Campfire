@@ -139,12 +139,15 @@ where
     });
 
     #[cfg(feature = "ipv6")]
-    if wan.is_empty() && ipv6_firewall_control_url.is_none() {
-        return Err(SearchError::InvalidResponse);
-    }
+    let no_service = wan.is_empty() && ipv6_firewall_control_url.is_none();
     #[cfg(not(feature = "ipv6"))]
-    if wan.is_empty() {
-        return Err(SearchError::InvalidResponse);
+    let no_service = wan.is_empty();
+    if no_service {
+        return Err(if root.name == "root" && root.get_child("device").is_some() {
+            SearchError::NoWanService
+        } else {
+            SearchError::InvalidResponse
+        });
     }
 
     Ok(DeviceUrls {

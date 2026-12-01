@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("apps/desktop/Cargo.toml", "rb"))["package"]["version"])')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           revision=$(git rev-parse HEAD)
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
@@ -63,7 +63,7 @@ jobs:
           - platform: alt-p11
             image: registry.altlinux.org/p11/alt@sha256:cbda35cda519389fff7c64d68dc35092835f9a1c12063663917cd6bcfb7390cd
           - platform: centos-stream-10
-            image: quay.io/centos/centos@sha256:a266f7ae08c4b3f5d0eaaa8a500201d40d260ecdfa81e49991fe8d27699d69e9
+            image: quay.io/centos/centos@sha256:abf577fce5826c48210096f341287db694188426dcc0f8b68a02d0d96b936d33
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
       RELEASE_BASE: ${{ matrix.image }}
@@ -91,15 +91,16 @@ jobs:
             --mount "type=bind,source=$RUNNER_TEMP/packages,target=/packages" \
             "campfire-$RELEASE_PLATFORM" bash -euc '
               if [[ "$CAMPFIRE_RELEASE_PLATFORM" == debian-13 || "$CAMPFIRE_RELEASE_PLATFORM" == ubuntu-24.04 ]]; then
-                cargo fmt --check
-                cargo clippy --all-targets --locked -- -D warnings
+                cargo fmt --all --check
+                cargo clippy --workspace --all-targets --locked -- -D warnings
+                export CARGO_PROFILE_TEST_DEBUG=0
                 CAMPFIRE_TEST_RUNNER_ROOT=/build/ui-fixtures bash tools/run-local-tests.sh --test-threads=4
               fi
               if [[ "$CAMPFIRE_RELEASE_PLATFORM" == ubuntu-24.04 ]]; then
                 CAMPFIRE_TEST_RUNNER_ROOT=/build/ui-fixtures bash tools/run-local-tests.sh --ignored --exact \
-                  networking::vpn_bypass::linux::linux_quic_and_upnp_sockets_are_bound_in_the_kernel
+                  networking_fixtures::vpn_bypass::linux::linux_quic_and_upnp_sockets_are_bound_in_the_kernel
                 CAMPFIRE_TEST_RUNNER_ROOT=/build/ui-fixtures bash tools/run-local-tests.sh --ignored --exact \
-                  networking::vpn_bypass::unavailable_physical_adapter_blocks_direct_quic
+                  networking_fixtures::vpn_bypass::unavailable_physical_adapter_blocks_direct_quic
               fi
               bash tools/linux-release/package.sh "$@"
             ' -- "$RELEASE_VERSION_TAG" "$RELEASE_REVISION" /packages
@@ -110,13 +111,16 @@ jobs:
           set -euo pipefail
           docker run --rm --platform linux/amd64 \
             --mount "type=bind,source=$RUNNER_TEMP/packages,target=/packages,readonly" \
+            --mount "type=bind,source=/etc/ssl/certs/ca-certificates.crt,target=/tmp/campfire-build-ca.pem,readonly" \
             "$RELEASE_BASE" bash -euc '
               archive="/packages/Campfire-$1-ubuntu-24.04-amd64.deb"
               test "$(dpkg-deb -f "$archive" Package)" = campfire
               test "$(dpkg-deb -f "$archive" Version)" = "${1#v}"
               test "$(dpkg-deb -f "$archive" Architecture)" = amd64
-              apt-get -qq update
-              DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends "$archive"
+              sed -i "s|http://|https://|g" /etc/apt/sources.list.d/ubuntu.sources
+              apt_options=(-o Acquire::https::CaInfo=/tmp/campfire-build-ca.pem -o Acquire::Retries=3)
+              apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any -qq update
+              DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" -qy install --no-install-recommends "$archive"
               profile=$(mktemp -d)
               chown nobody:nogroup "$profile"
               runuser -u nobody -- env HOME="$profile" XDG_DATA_HOME="$profile/data dir" campfire --build-info

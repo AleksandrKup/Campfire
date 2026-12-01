@@ -4,7 +4,7 @@
 loopback. Прогоны с публичным ретранслятором ниже относятся к прежним сборкам.
 
 ```powershell
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName direct-cadence -BuildProfile release -TestArguments @('networking::connection_status::direct_cadence::paced_direct_datagrams_report_same_pc_delivery_gaps', '--exact', '--ignored', '--nocapture')
+./tools/run-local-tests.ps1 -Slot 1 -FixtureName direct-cadence -BuildProfile release -TestArguments @('networking_fixtures::connection_status::direct_cadence::paced_direct_datagrams_report_same_pc_delivery_gaps', '--exact', '--ignored', '--nocapture')
 ```
 
 Запускать последовательно, без сборок во время измерения.

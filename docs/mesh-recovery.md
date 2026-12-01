@@ -5,7 +5,7 @@
 Выбор координатора обнаружения не даёт ему полномочий допускать новые ключи.
 
 Обычный тест
-`networking::room::discovery_tests::surviving_mesh_recovers_one_dropped_edge_without_restarting_members`
+`networking_fixtures::room::discovery_tests::surviving_mesh_recovers_one_dropped_edge_without_restarting_members`
 создаёт четыре настоящих локальных QUIC-узла, подтверждает три ключа и останавливает
 создателя. Затем тестовая команда закрывает только одну связь между двумя из
 трёх оставшихся участников. Каждый из этих двух узлов должен сначала сообщить
@@ -24,7 +24,7 @@
 замену RoomHandle и отказ чужому ключу со скопированными адресами/permit.
 
 ```powershell
-./tools/run-local-tests.ps1 -Slot 1 -FixtureName mesh-edge-recovery -TestArguments @('networking::room::discovery_tests::','--nocapture','--test-threads=1')
+./tools/run-local-tests.ps1 -Slot 1 -FixtureName mesh-edge-recovery -TestArguments @('networking_fixtures::room::discovery_tests::','--nocapture','--test-threads=1')
 ```
 
 Это проверка N02: восстановление частично разорванной сети. Она не подтверждает

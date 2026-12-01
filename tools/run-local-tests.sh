@@ -16,7 +16,21 @@ exec 9>"$slot/.runner.lock"
 flock -n 9
 build_output=$(mktemp)
 trap 'rm -f -- "$build_output"' EXIT
-cargo test --locked --no-run --bin campfire --message-format=json > "$build_output"
+if ! cargo test --locked --no-run --package campfire --test slot --message-format=json > "$build_output"; then
+    python3 - "$build_output" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as messages:
+    for line in messages:
+        message = json.loads(line)
+        if message.get("reason") == "compiler-message":
+            diagnostic = message["message"].get("rendered")
+            if diagnostic:
+                print(diagnostic, file=sys.stderr, end="")
+PYTHON
+    exit 1
+fi
 executable=$(python3 - "$build_output" <<'PYTHON'
 import json
 import sys
@@ -26,7 +40,8 @@ with open(sys.argv[1], encoding="utf-8") as messages:
         message["executable"]
         for line in messages
         if (message := json.loads(line)).get("reason") == "compiler-artifact"
-        and message["target"]["name"] == "campfire"
+        and message["target"]["kind"] == ["test"]
+        and message["target"]["name"] == "slot"
         and message["profile"]["test"]
         and message.get("executable")
     ]

@@ -7,12 +7,19 @@ target/ui-fixtures/slot-1/Campfire-test.exe
 target/ui-fixtures/slot-2/Campfire-test.exe
 ```
 
-Корень вычисляется по git-common-dir, поэтому все worktree на одном ПК используют
-те же пути. Cargo только компилирует через `test --no-run`; его EXE с меняющимся
-хешем не запускается. При смене checkout, HEAD или профиля сборки пакет campfire
-пересобирается принудительно с сохранением библиотек. Выбранный exact-тест
-проверяется в списке скопированного бинарника. Работающий слот не заменяется,
-параллельная операция того же слота блокируется файловой блокировкой.
+Корень вычисляется по `git-common-dir`, поэтому все worktree на одном ПК используют
+те же пути. Cargo компилирует тесты через `test --no-run`. Для окна Iced с
+фичей `ui-fixture` скрипт собирает EXE в `iced-fixture-build` внутри выбранного
+Cargo target. Оба слота используют этот кэш, а обычные сборки используют
+`debug` и `release` в корне Cargo target. Раннер копирует результат в выбранный
+слот и сверяет контрольную сумму. При смене checkout, HEAD, профиля или вида
+сборки он пересобирает выбранный пакет, используя кэш зависимостей. По умолчанию
+собирается интеграционная цель из `apps/desktop/tests/slot/main.rs`
+пакета `campfire`. `-Package` выбирает библиотеку workspace и
+собирает её модульные тесты. Раннер сверяет идентификатор пакета, цель Cargo и тип
+сборки перед копированием в слот. Тест, выбранный с `--exact`, проверяется по
+списку тестового бинарника. Работающий слот сохраняет
+свой EXE, параллельная операция того же слота блокируется файлом.
 
 При первом запуске пустой target или target с одними тестовыми профилями не
 очищается: Cargo сам создаёт служебную метку. Если в каталоге без CACHEDIR.TAG
@@ -21,17 +28,29 @@ target/ui-fixtures/slot-2/Campfire-test.exe
 
 ```powershell
 ./tools/run-local-tests.ps1 -Slot 1
+./tools/run-local-tests.ps1 -Slot 1 -Package campfire-domain -FixtureName library-domain
 ./tools/run-local-tests.ps1 -Slot 2 -BuildProfile release -TestArguments @('hardware_4k60', '--ignored', '--nocapture', '--test-threads=1')
-./tools/run-ui-fixture.ps1 -Slot 1 -FixtureName appearance -Scenario standard
-./tools/run-ui-fixture.ps1 -Slot 2 -FixtureName hidden-keys -Scenario global-keys -Wait
+./tools/run-ui-fixture.ps1 -Slot 1 -FixtureName appearance
+./tools/run-ui-fixture.ps1 -Slot 2 -FixtureName chats -Wait
 ```
+
+GUI-раннер открывает главное окно Iced с изолированным профилем. Для проверок
+кодеков, сети и звука по-прежнему используется `run-local-tests.ps1`.
+Сетевые сценарии собираются с `campfire-networking/test-support` и доступны
+в том же EXE под префиксом `networking_fixtures::`. Тесты совместимости чата
+и истории вызываются из этого же EXE по прежним префиксам `chat::` и
+`history::`. Сценарии выполняются в `campfire-session` и
+`campfire-infrastructure`, а каталоги им передаёт desktop-фикстура слота. Сценарии захвата и кодеков
+вызывают `campfire-media` под прежними именами `media::…`. Дочерний процесс
+открывает тот же тестовый EXE через `media::codec_process::worker_entry`.
 
 Сценарии сохраняют отдельные данные в
 `<slot>/DataCampfire/Profiles/<FixtureName>/DataCampfire`. Переносить или удалять
-прежний профиль для переключения не требуется. Выбор профиля и альтернативный
-корень runner существуют только в cfg(test); производственный EXE хранит данные
+прежний профиль для переключения не требуется. Выбор профиля и корень раннера
+доступны в `cfg(test)` и с фичей `ui-fixture`. Производственный EXE хранит данные
 непосредственно в DataCampfire рядом с собой. Имена профилей проверяются против
-выхода из каталога. UI-защита разрешает только slot-1/slot-2 под корнем сборки.
+выхода из каталога. GUI-фикстура запускается из `slot-1` или `slot-2` под корнем
+раннера и начинает цикл событий Iced в основном потоке.
 
 Для явно разрешенной пользователем настройки брандмауэра предусмотрен отдельный
 `tools/allow-test-runners.ps1 -TestRunnerRoot <absolute-root>`. Он требует прав

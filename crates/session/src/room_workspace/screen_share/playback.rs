@@ -1,0 +1,337 @@
+use super::{Session, Settings, WorkspaceVoice};
+use crate::platform::StreamPlayer;
+use bytes::Bytes;
+use campfire_application::{
+    media_statistics::{SourceRates, VideoSummary, ViewerConnection, ViewerSample},
+    screen_share::{Error, Event, Incoming, VideoPacketSink},
+    session::CommandSink,
+};
+use campfire_networking::{room::Command, session::RoomConnection, video_wire::EncodedVideoPacket};
+use std::{
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        mpsc::SyncSender,
+    },
+    time::Instant,
+};
+
+impl Session {
+    pub(super) fn watch(
+        &mut self,
+        peer: &str,
+        connection: &RoomConnection,
+        voice: &mut WorkspaceVoice,
+        settings: &Settings,
+        local: bool,
+    ) -> Result<(), Error> {
+        if self.monitors.contains_key(peer) {
+            return Ok(());
+        }
+        let peer_id = peer.parse().map_err(|_| Error::NotConnected)?;
+        let player = self.media.start_player(peer);
+        let monitor = Arc::new(Monitor::new(player.input()));
+        let sink: Arc<dyn VideoPacketSink> = monitor.clone();
+        connection
+            .screen_delivery()
+            .watch(peer, Arc::downgrade(&sink));
+        if !local
+            && let Err(error) = connection.try_send(Command::Watch {
+                peer: peer.to_owned(),
+                enabled: true,
+            })
+        {
+            connection.screen_delivery().unwatch(peer);
+            self.media.remove_frame(peer);
+            return Err(Error::Queue(error));
+        }
+        self.pending_unwatch.retain(|previous| previous != peer);
+        let config = settings.stream_volumes.get(peer);
+        let mut stream = WatchedStream {
+            peer_id,
+            player,
+            monitor,
+            reported: None,
+            source: None,
+            audio_statistics: None,
+            connection: ViewerConnection::default(),
+            previous_drops: None,
+            volume: config.map_or(100, |value| {
+                (value.volume.clamp(0.0, 2.0) * 100.0).round() as u16
+            }),
+            muted: config.is_some_and(|config| config.muted),
+            audio_attached: false,
+            local,
+        };
+        if !local {
+            stream.audio_attached =
+                match voice.watch_screen_audio(peer, stream.gain(), connection, settings) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        eprintln!("stream audio output: {error:#}");
+                        false
+                    }
+                };
+        }
+        self.monitors.insert(peer.to_owned(), stream);
+        self.next_sample = Instant::now();
+        Ok(())
+    }
+
+    pub(super) fn unwatch(
+        &mut self,
+        peer: &str,
+        connection: &RoomConnection,
+        voice: &mut WorkspaceVoice,
+    ) {
+        if let Some(stream) = self.monitors.remove(peer) {
+            connection.screen_delivery().unwatch(peer);
+            self.media.remove_frame(peer);
+            if stream.audio_attached {
+                voice.unwatch_screen_audio(peer);
+            }
+            if !stream.local
+                && connection
+                    .try_send(Command::Watch {
+                        peer: peer.to_owned(),
+                        enabled: false,
+                    })
+                    .is_err()
+            {
+                self.pending_unwatch.push(peer.to_owned());
+            }
+        }
+    }
+
+    pub(super) fn clear_monitors(
+        &mut self,
+        connection: &RoomConnection,
+        voice: &mut WorkspaceVoice,
+        mut stopped: impl FnMut(String),
+    ) {
+        while let Some(peer) = self.monitors.keys().next().cloned() {
+            self.unwatch(&peer, connection, voice);
+            stopped(peer);
+        }
+    }
+
+    pub(super) fn poll_player_errors(&self, publish: &mut impl FnMut(Event)) {
+        for stream in self.monitors.values() {
+            if let Some(error) = stream.player.take_error() {
+                eprintln!("screen player: {error}");
+                publish(Event::Failed(Error::Capture));
+            }
+        }
+    }
+
+    pub(super) fn poll_monitors(
+        &mut self,
+        connection: &RoomConnection,
+        members: &[campfire_networking::room::Member],
+        voice: &mut WorkspaceVoice,
+        publish: &mut impl FnMut(Event),
+    ) {
+        let sending = self.active.is_some();
+        let now = Instant::now();
+        self.monitors.retain(|peer, stream| {
+            let sharing = if stream.local {
+                sending
+            } else {
+                members
+                    .iter()
+                    .any(|member| member.presence.sharing && member.address.id == stream.peer_id)
+            };
+            if !sharing {
+                connection.screen_delivery().unwatch(peer);
+                self.media.remove_frame(peer);
+                if stream.audio_attached {
+                    voice.unwatch_screen_audio(peer);
+                }
+                publish(Event::MonitorStopped(peer.clone()));
+                return false;
+            }
+            let frames = stream.monitor.frames.load(Relaxed);
+            let decoded = stream.player.summary();
+            stream.source = members
+                .iter()
+                .find(|m| m.address.id == stream.peer_id)
+                .and_then(|m| m.presence.source_rates());
+            stream.audio_statistics = voice.screen_audio_statistics(peer);
+            stream.connection = self
+                .telemetry
+                .connections
+                .get(peer)
+                .map_or_else(ViewerConnection::default, |status| {
+                    status.viewer_connection(now)
+                });
+            let diagnostics = stream.diagnostics();
+            let fingerprint = (frames, decoded, stream.source, diagnostics);
+            if stream.reported != Some(fingerprint) {
+                stream.reported = Some(fingerprint);
+                publish(Event::Incoming(stream.snapshot_with_summary(
+                    peer,
+                    decoded,
+                    diagnostics,
+                )));
+            }
+            true
+        });
+    }
+}
+
+pub(super) fn is_sharing(members: &[campfire_networking::room::Member], peer: &str) -> bool {
+    peer.parse::<campfire_networking::identity::EndpointId>()
+        .is_ok_and(|peer| {
+            members
+                .iter()
+                .any(|member| member.presence.sharing && member.address.id == peer)
+        })
+}
+
+pub(super) struct WatchedStream {
+    pub(super) peer_id: campfire_networking::identity::EndpointId,
+    player: Box<dyn StreamPlayer>,
+    pub(super) monitor: Arc<Monitor>,
+    reported: Option<(u64, VideoSummary, Option<SourceRates>, ViewerSample)>,
+    source: Option<SourceRates>,
+    connection: ViewerConnection,
+    audio_statistics: Option<campfire_application::media_statistics::ScreenAudioStatistics>,
+    pub(super) previous_drops: Option<campfire_application::media_statistics::VideoDropCounts>,
+    pub(super) volume: u16,
+    pub(super) muted: bool,
+    pub(super) audio_attached: bool,
+    pub(super) local: bool,
+}
+
+impl WatchedStream {
+    pub(super) fn gain(&self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            f32::from(self.volume) / 100.0
+        }
+    }
+
+    pub(super) fn snapshot(&self, peer: &str) -> Incoming {
+        self.snapshot_with_summary(peer, self.player.summary(), self.diagnostics())
+    }
+
+    pub(super) fn diagnostics(&self) -> ViewerSample {
+        ViewerSample {
+            playback: self.player.sample(),
+            connection: self.connection,
+            audio: self.audio_statistics,
+        }
+    }
+
+    fn snapshot_with_summary(
+        &self,
+        peer: &str,
+        decoded: VideoSummary,
+        diagnostics: ViewerSample,
+    ) -> Incoming {
+        Incoming {
+            decoded,
+            diagnostics,
+            source: self.source,
+            peer: peer.to_owned(),
+            local: self.local,
+            volume: self.volume,
+            muted: self.muted,
+            audio_available: self.audio_attached,
+            frames: self.monitor.frames.load(Relaxed),
+            bytes: self.monitor.bytes.load(Relaxed),
+        }
+    }
+}
+
+pub(in super::super) struct Monitor {
+    decoder: Weak<dyn VideoPacketSink>,
+    frames: AtomicU64,
+    bytes: AtomicU64,
+    waiting: AtomicBool,
+    preview: Mutex<Option<SyncSender<Bytes>>>,
+}
+
+impl Monitor {
+    fn new(decoder: Weak<dyn VideoPacketSink>) -> Self {
+        Self {
+            decoder,
+            frames: 0.into(),
+            bytes: 0.into(),
+            waiting: false.into(),
+            preview: Mutex::new(None),
+        }
+    }
+
+    pub(super) fn request(&self, response: SyncSender<Bytes>) {
+        *self.preview.lock().unwrap() = Some(response);
+        self.waiting.store(true, Relaxed);
+    }
+
+    pub(super) fn cancel(&self) {
+        self.waiting.store(false, Relaxed);
+        self.preview.lock().unwrap().take();
+    }
+}
+
+impl VideoPacketSink for Monitor {
+    fn submit(&self, packet: Bytes) -> bool {
+        self.bytes.fetch_add(packet.len() as u64, Relaxed);
+        self.frames.fetch_add(1, Relaxed);
+        if self.waiting.load(Relaxed)
+            && EncodedVideoPacket::is_queue_keyframe(&packet)
+            && let Some(preview) = self.preview.lock().unwrap().take()
+        {
+            self.waiting.store(false, Relaxed);
+            let _ = preview.try_send(packet.clone());
+        }
+        self.decoder
+            .upgrade()
+            .is_some_and(|decoder| decoder.submit(packet))
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub(in crate::room_workspace) mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    struct Decoder(SyncSender<Bytes>);
+
+    impl VideoPacketSink for Decoder {
+        fn submit(&self, packet: Bytes) -> bool {
+            let _ = self.0.try_send(packet);
+            false
+        }
+    }
+
+    pub fn explicit_preview_and_live_decoder_share_the_same_packet_bytes() {
+        let (sender, decoded) = mpsc::sync_channel(2);
+        let decoder: Arc<dyn VideoPacketSink> = Arc::new(Decoder(sender));
+        let monitor = Monitor::new(Arc::downgrade(&decoder));
+        let packet = || {
+            EncodedVideoPacket {
+                session: 1,
+                sequence: 2,
+                timestamp: 3,
+                width: 3840,
+                height: 2160,
+                keyframe: true,
+                payload: Bytes::from_static(&[0, 0, 1, 0x65]),
+            }
+            .pack()
+            .unwrap()
+        };
+        let (response, preview) = mpsc::sync_channel(1);
+        monitor.request(response);
+        let frame = packet();
+        let pointer = frame.as_ptr();
+        assert!(!monitor.submit(frame));
+        assert_eq!(decoded.try_recv().unwrap().as_ptr(), pointer);
+        assert_eq!(preview.try_recv().unwrap().as_ptr(), pointer);
+        assert!(!monitor.waiting.load(Relaxed));
+        assert!(!monitor.submit(packet()));
+        assert_eq!(monitor.frames.load(Relaxed), 2);
+    }
+}

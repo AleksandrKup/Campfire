@@ -1,0 +1,624 @@
+use super::super::stream_window;
+use super::{MainWindow, Message, appearance};
+use crate::localization::tr;
+use campfire_application::{
+    contacts::RoomParticipant,
+    room::{
+        RoomWorkspace,
+        layout::{self, Change, TileKey, TileRef},
+    },
+};
+use iced::{
+    Alignment, Color, Element, Font, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
+    font, mouse,
+    widget::{
+        Action as CanvasAction, Column, Row, button, canvas, column, container, mouse_area,
+        responsive, row, space, stack, text, tooltip,
+    },
+    window,
+};
+
+const GAP: f32 = 8.0;
+const ASPECT_RATIO: f32 = 16.0 / 9.0;
+
+enum Tile<'a> {
+    Stream(&'a RoomParticipant),
+    Person(&'a RoomParticipant),
+}
+
+impl<'a> Tile<'a> {
+    fn key(&self) -> TileRef<'a> {
+        match self {
+            Self::Stream(member) => TileRef::Stream(&member.id),
+            Self::Person(member) => TileRef::Person(&member.id),
+        }
+    }
+
+    fn name(&self) -> &'a str {
+        match self {
+            Self::Stream(member) | Self::Person(member) => &member.name,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::main_window) enum Action {
+    Menu(TileKey),
+    Dismiss,
+    TogglePin,
+    MoveEarlier,
+    MoveLater,
+    Reset,
+    Focus,
+    FocusStream(String),
+    ShowAll,
+}
+
+fn tiles<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+) -> Vec<Tile<'_>> {
+    let mut tiles: Vec<_> = state
+        .members
+        .iter()
+        .filter(|member| stream_window::shows_stream(state, member))
+        .map(Tile::Stream)
+        .collect();
+    if !state.call_panel.streams_only {
+        let channel = state.selected_voice_channel();
+        tiles.extend(
+            state
+                .members
+                .iter()
+                .filter(|member| member.voice_channel == Some(channel))
+                .map(Tile::Person),
+        );
+    }
+    if let Some(room) = &state.room {
+        tiles.sort_by_cached_key(|tile| room.call_layout.rank(tile.key()));
+    }
+    tiles
+}
+
+pub(in crate::main_window) fn reconcile<Workspace: RoomWorkspace, Exporter>(
+    state: &mut MainWindow<Workspace, Exporter>,
+) {
+    if let Some(focused) = state.call_panel.grid.focused_stream() {
+        let visible = state.screen_share.is_watching(focused)
+            && state
+                .members
+                .iter()
+                .any(|member| stream_window::shows_stream(state, member) && member.id == focused);
+        if !visible {
+            state
+                .call_panel
+                .grid
+                .update(crate::calls::Message::ClearFocus);
+        }
+    }
+    if let Some(key) = state.call_panel.tile_menu.as_ref() {
+        let visible = state.members.iter().any(|member| match key {
+            TileKey::Stream(id) => stream_window::shows_stream(state, member) && member.id == *id,
+            TileKey::Person(id) => {
+                !state.call_panel.streams_only
+                    && member.voice_channel == Some(state.selected_voice_channel())
+                    && member.id == *id
+            }
+        });
+        if !visible {
+            state.call_panel.tile_menu = None;
+        }
+    }
+}
+
+pub(in crate::main_window) fn update<Workspace: RoomWorkspace, Exporter>(
+    state: &mut MainWindow<Workspace, Exporter>,
+    action: Action,
+) {
+    match action {
+        Action::Menu(key) => state.call_panel.tile_menu = Some(key),
+        Action::Dismiss => state.call_panel.tile_menu = None,
+        Action::ShowAll => {
+            state
+                .call_panel
+                .grid
+                .update(crate::calls::Message::ClearFocus);
+        }
+        Action::Focus => {
+            if let Some(TileKey::Stream(peer)) = state.call_panel.tile_menu.take()
+                && state.screen_share.is_watching(&peer)
+                && !state.stream_window.is_detached(&peer)
+            {
+                state
+                    .call_panel
+                    .grid
+                    .update(crate::calls::Message::ToggleFocus(peer));
+            }
+        }
+        Action::FocusStream(peer) => {
+            if state.screen_share.is_watching(&peer) && !state.stream_window.is_detached(&peer) {
+                state
+                    .call_panel
+                    .grid
+                    .update(crate::calls::Message::ToggleFocus(peer));
+            }
+        }
+        Action::TogglePin | Action::MoveEarlier | Action::MoveLater | Action::Reset => {
+            if state.call_panel.layout_pending {
+                return;
+            }
+            let Some(key) = state.call_panel.tile_menu.take() else {
+                return;
+            };
+            let Some(room) = state.room.as_ref() else {
+                return;
+            };
+            let session = room.session_id;
+            let tiles = tiles(state);
+            let Some(position) = tiles.iter().position(|tile| tile.key() == key.borrowed()) else {
+                return;
+            };
+            let change = match action {
+                Action::Reset => Change::Reset,
+                Action::TogglePin => Change::TogglePin {
+                    key,
+                    visible: tiles.iter().map(|tile| tile.key().to_owned()).collect(),
+                },
+                Action::MoveEarlier | Action::MoveLater => {
+                    let neighbour = if matches!(action, Action::MoveEarlier) {
+                        position.checked_sub(1).and_then(|index| tiles.get(index))
+                    } else {
+                        tiles.get(position + 1)
+                    };
+                    let Some(neighbour) = neighbour else { return };
+                    Change::Move {
+                        key,
+                        neighbour: neighbour.key().to_owned(),
+                        visible: tiles.iter().map(|tile| tile.key().to_owned()).collect(),
+                    }
+                }
+                _ => return,
+            };
+            state.request_call_layout(layout::Request::Room { session, change });
+        }
+    }
+}
+
+pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+) -> Option<Element<'_, Message>> {
+    let key = state.call_panel.tile_menu.as_ref()?;
+    let room = state.room.as_ref()?;
+    let tiles = tiles(state);
+    let position = tiles.iter().position(|tile| tile.key() == key.borrowed())?;
+    let tile = &tiles[position];
+    let copy = state.copy.call;
+    let pinned = room.call_layout.is_pinned(key);
+    let can_move = |candidate: &Tile<'_>| room.call_layout.is_pinned_ref(candidate.key()) == pinned;
+    let earlier = position
+        .checked_sub(1)
+        .and_then(|index| tiles.get(index))
+        .is_some_and(can_move);
+    let later = tiles.get(position + 1).is_some_and(can_move);
+    let mut controls = column![text(tile.name()).size(21)].spacing(10);
+    if let TileKey::Stream(peer) = key {
+        if let Some(statistics) = state.screen_share.playback_statistics(peer) {
+            controls = controls.push(statistics.map(Message::ScreenShare));
+        }
+        let detached = state.stream_window.is_detached(peer);
+        controls = controls.push(
+            button(if detached {
+                copy.show_stream_window
+            } else {
+                copy.open_stream_window
+            })
+            .style(appearance::quiet)
+            .on_press(Message::OpenStreamWindow(peer.clone())),
+        );
+        if !detached && state.screen_share.is_watching(peer) {
+            controls = controls.push(
+                button(copy.enlarge_stream)
+                    .style(appearance::quiet)
+                    .on_press(Message::CallStage(Action::Focus)),
+            );
+        }
+        if let Tile::Stream(member) = tile {
+            let watching = state.screen_share.is_watching(peer);
+            if watching || !member.local {
+                let label = if member.local {
+                    tr!(hide_my_stream_locally)
+                } else if watching {
+                    tr!(stop_watching)
+                } else {
+                    tr!(watch_stream)
+                };
+                controls = controls.push(button(label).style(appearance::quiet).on_press(
+                    Message::ScreenShare(super::super::screen_share::Message::Monitor(
+                        peer.clone(),
+                        !watching,
+                    )),
+                ));
+            }
+        }
+    } else if let Tile::Person(member) = tile
+        && !member.local
+    {
+        controls = controls.push(
+            button(copy.participant_voice.gain)
+                .style(appearance::quiet)
+                .on_press(Message::ParticipantVoice(
+                    super::super::participant_voice::Message::Open(
+                        member.id.clone(),
+                        member.voice_activity.gain_percent,
+                    ),
+                )),
+        );
+    }
+    controls = controls
+        .push(
+            button(if pinned {
+                copy.unpin_tile
+            } else {
+                copy.pin_tile
+            })
+            .style(appearance::quiet)
+            .on_press(Message::CallStage(Action::TogglePin)),
+        )
+        .push(
+            row![
+                button(copy.move_earlier)
+                    .style(appearance::quiet)
+                    .on_press_maybe(earlier.then_some(Message::CallStage(Action::MoveEarlier))),
+                button(copy.move_later)
+                    .style(appearance::quiet)
+                    .on_press_maybe(later.then_some(Message::CallStage(Action::MoveLater))),
+            ]
+            .spacing(8),
+        )
+        .push(
+            button(copy.reset_tiles)
+                .style(appearance::quiet)
+                .on_press_maybe(
+                    (room.call_layout != layout::CallLayout::default())
+                        .then_some(Message::CallStage(Action::Reset)),
+                ),
+        )
+        .push(
+            button(state.copy.dismiss_notice)
+                .style(appearance::accent)
+                .on_press(Message::CallStage(Action::Dismiss)),
+        );
+    Some(
+        container(controls)
+            .width(420)
+            .padding(18)
+            .style(appearance::dialog)
+            .into(),
+    )
+}
+
+pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+    preferred_grid_height: Option<f32>,
+    modal_visible: bool,
+) -> Element<'_, Message> {
+    let show_video = !cfg!(windows) || !modal_visible;
+    let stage = responsive(move |available| {
+        let mut tiles = tiles(state);
+        if let Some(focused) = state.call_panel.grid.focused_stream()
+            && let Some(position) = tiles
+                .iter()
+                .position(|tile| tile.key() == TileRef::Stream(focused))
+        {
+            let focused = tiles.swap_remove(position);
+            tiles.clear();
+            tiles.push(focused);
+        }
+        if tiles.is_empty() {
+            let title = if state.call_panel.streams_only {
+                state.copy.call.no_streams
+            } else {
+                state.copy.voice.channels[super::channel_index(state.selected_voice_channel())]
+            };
+            return container(
+                column![
+                    appearance::icon(appearance::Icon::Headphones, 24.0, appearance::MUTED),
+                    text(title).size(20).font(Font {
+                        weight: font::Weight::Semibold,
+                        ..Font::DEFAULT
+                    }),
+                ]
+                .align_x(Alignment::Center)
+                .spacing(10),
+            )
+            .center(Length::Fill)
+            .into();
+        }
+
+        let (columns, size) = fit(tiles.len(), available);
+        let mut grid = Column::with_capacity(tiles.len().div_ceil(columns))
+            .spacing(GAP)
+            .align_x(Alignment::Center);
+        for tiles in tiles.chunks(columns) {
+            let mut row = Row::with_capacity(tiles.len()).spacing(GAP);
+            for tile in tiles {
+                row = row.push(tile_view(state, tile, size, show_video));
+            }
+            grid = grid.push(row);
+        }
+        container(grid).center(Length::Fill).into()
+    });
+    container(stage)
+        .padding(GAP)
+        .width(Length::Fill)
+        .height(preferred_grid_height.map_or(Length::Fill, Length::Fixed))
+        .style(appearance::stage)
+        .into()
+}
+
+fn fit(tiles: usize, available: Size) -> (usize, Size) {
+    let mut best = (1, Size::ZERO);
+    for columns in 1..=tiles {
+        let rows = tiles.div_ceil(columns);
+        let width = (available.width - (columns - 1) as f32 * GAP) / columns as f32;
+        let height = (available.height - (rows - 1) as f32 * GAP) / rows as f32;
+        let width = width.min(height * ASPECT_RATIO);
+        if width > best.1.width {
+            best = (columns, Size::new(width, width / ASPECT_RATIO));
+        }
+    }
+    best
+}
+
+pub(super) fn divider() -> Element<'static, Message> {
+    canvas::Canvas::new(StageDivider)
+        .width(Length::Fill)
+        .height(5)
+        .into()
+}
+
+struct StageDivider;
+
+impl canvas::Program<Message> for StageDivider {
+    type State = Option<f32>;
+
+    fn update(
+        &self,
+        previous_y: &mut Self::State,
+        event: &canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<CanvasAction<Message>> {
+        match event {
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                if cursor.is_over(bounds) =>
+            {
+                *previous_y = cursor.position().map(|position| position.y);
+                Some(CanvasAction::capture())
+            }
+            canvas::Event::Mouse(mouse::Event::CursorMoved { position })
+                if previous_y.is_some() =>
+            {
+                let old_y = previous_y.replace(position.y)?;
+                Some(
+                    CanvasAction::publish(Message::CallStageResize(position.y - old_y))
+                        .and_capture(),
+                )
+            }
+            canvas::Event::Mouse(
+                mouse::Event::ButtonReleased(mouse::Button::Left) | mouse::Event::CursorLeft,
+            )
+            | canvas::Event::Window(window::Event::Unfocused) => {
+                previous_y.take().map(|_| CanvasAction::capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let separator = appearance::divider(theme);
+        let color = if state.is_some() || cursor.is_over(bounds) {
+            theme.palette().primary
+        } else {
+            appearance::MUTED.scale_alpha(0.42)
+        };
+        frame.fill_rectangle(
+            Point::new(0.0, 2.0),
+            Size::new(bounds.width, 1.0),
+            separator,
+        );
+        let handle_width = bounds.width.min(30.0);
+        frame.fill(
+            &canvas::Path::rounded_rectangle(
+                Point::new((bounds.width - handle_width) * 0.5, 1.0),
+                Size::new(handle_width, 3.0),
+                1.5.into(),
+            ),
+            color,
+        );
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if state.is_some() || cursor.is_over(bounds) {
+            mouse::Interaction::ResizingRow
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+fn tile_view<'a, Workspace, Exporter>(
+    state: &'a MainWindow<Workspace, Exporter>,
+    tile: &Tile<'a>,
+    size: Size,
+    show_video: bool,
+) -> Element<'a, Message> {
+    let (member, stream) = match *tile {
+        Tile::Stream(member) => (member, true),
+        Tile::Person(member) => (member, false),
+    };
+    let key = tile.key();
+    let pinned = state
+        .room
+        .as_ref()
+        .is_some_and(|room| room.call_layout.is_pinned_ref(key));
+    let detached = stream && state.stream_window.is_detached(&member.id);
+    let watching = stream && state.screen_share.is_watching(&member.id);
+    let painting = show_video && watching && !detached;
+    let large = size.width >= 160.0 && size.height >= 84.0;
+    let show_watch = stream
+        && !member.local
+        && !watching
+        && !detached
+        && size.width >= 180.0
+        && size.height >= 140.0;
+    let avatar_size = (size.height * 0.3).clamp(8.0, 90.0);
+    let avatar = container(appearance::avatar(
+        &member.id,
+        &member.name,
+        state.member_avatars.get(&member.id),
+        avatar_size,
+    ))
+    .center(Length::Fill);
+    let body: Element<'_, Message> = if detached {
+        container(
+            text(state.copy.call.in_stream_window)
+                .size(13)
+                .color(appearance::MUTED),
+        )
+        .center(Length::Fill)
+        .into()
+    } else if painting {
+        // Native Windows composition paints over the GUI. Reserve the chrome
+        // strips there so that it leaves the controls reachable and visible.
+        let padding = if cfg!(windows) && large {
+            Padding::ZERO.top(35).bottom(42)
+        } else {
+            Padding::ZERO
+        };
+        stack![
+            avatar,
+            container(state.live_video.tile(&member.id)).padding(padding)
+        ]
+        .into()
+    } else if show_watch {
+        column![
+            avatar,
+            container(
+                button(text(tr!(watch_stream)).size(14))
+                    .style(appearance::quiet)
+                    .on_press(Message::ScreenShare(
+                        super::super::screen_share::Message::Monitor(member.id.clone(), true)
+                    ))
+            )
+            .center_x(Length::Fill)
+            .padding(Padding::ZERO.bottom(34)),
+        ]
+        .into()
+    } else {
+        avatar.into()
+    };
+
+    let options = tooltip(
+        button(appearance::icon(
+            appearance::Icon::More,
+            17.0,
+            appearance::MUTED,
+        ))
+        .style(appearance::link)
+        .padding(4)
+        .on_press_with(move || Message::CallStage(Action::Menu(key.to_owned()))),
+        text(state.copy.call.tile_options),
+        tooltip::Position::Top,
+    );
+    let mut content =
+        mouse_area(body).on_right_press(Message::CallStage(Action::Menu(key.to_owned())));
+    if detached {
+        content = content.on_double_click(Message::OpenStreamWindow(member.id.clone()));
+    } else if watching {
+        content =
+            content.on_double_click(Message::CallStage(Action::FocusStream(member.id.clone())));
+    }
+    let mut layers = stack![content];
+    if size.height >= 24.0 && size.width >= 24.0 {
+        let name = if member.local {
+            std::borrow::Cow::Owned(tr!(you, member.name))
+        } else {
+            std::borrow::Cow::Borrowed(member.name.as_str())
+        };
+        let title = badge(text(name).wrapping(text::Wrapping::None).size(13));
+        let mut footer = row![title, space().width(Length::Fill)]
+            .spacing(4)
+            .align_y(Alignment::Center);
+        if stream && large {
+            footer = footer.push(appearance::call_icon(
+                appearance::Icon::PopOut,
+                detached,
+                if detached {
+                    state.copy.call.show_stream_window
+                } else {
+                    state.copy.call.open_stream_window
+                },
+                Some(Message::OpenStreamWindow(member.id.clone())),
+            ));
+            if size.width >= 220.0 {
+                footer = footer.push(
+                    state
+                        .screen_share
+                        .stream_audio_controls(&member.id)
+                        .map(|controls| controls.map(Message::ScreenShare)),
+                );
+            }
+        }
+        let header = row![
+            options,
+            space().width(Length::Fill),
+            stream.then(|| {
+                badge(
+                    text(if large { tr!(live) } else { "●" })
+                        .size(11)
+                        .color(appearance::DANGER),
+                )
+            }),
+        ]
+        .align_y(Alignment::Center);
+        let mut labels = column![header, space().height(Length::Fill)].spacing(4);
+        if pinned && size.width >= 120.0 && size.height >= 90.0 {
+            labels = labels.push(badge(text(state.copy.call.pinned).size(11)));
+        }
+        layers = layers.push(container(labels.push(footer)).padding(4));
+    }
+    container(layers)
+        .width(size.width)
+        .height(size.height)
+        .clip(true)
+        .style(move |theme| {
+            let mut style = appearance::stage_tile(theme);
+            if !stream && member.voice_activity.speaking {
+                style.border = style.border.color(appearance::ONLINE).width(2.0);
+            }
+            style
+        })
+        .into()
+}
+
+fn badge(label: iced::widget::Text<'_>) -> Element<'_, Message> {
+    container(label)
+        .padding([3, 8])
+        .clip(true)
+        .style(|_| appearance::rounded(Color::from_rgba8(0, 0, 0, 170.0 / 255.0), 4.0))
+        .into()
+}

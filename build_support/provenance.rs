@@ -2,61 +2,66 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{env, fs, io, path::Path, process::Command};
 
-fn git(arguments: &[&str]) -> Option<String> {
-    // An exported source archive may be placed inside an unrelated repository.
-    let root = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
+fn run_git(workspace: &Path, arguments: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .current_dir(workspace)
+        .args(arguments)
         .output()
         .ok()?;
-    if !root.status.success()
-        || fs::canonicalize(String::from_utf8_lossy(&root.stdout).trim()).ok()?
-            != fs::canonicalize(env::var_os("CARGO_MANIFEST_DIR")?).ok()?
-    {
-        return None;
-    }
-    let output = Command::new("git").args(arguments).output().ok()?;
     output
         .status
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-pub fn generate() -> Result<(), Box<dyn std::error::Error>> {
+pub fn generate(workspace: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    // An exported source archive may be placed inside an unrelated repository.
+    let in_repository = run_git(workspace, &["rev-parse", "--show-toplevel"])
+        .and_then(|directory| fs::canonicalize(directory).ok())
+        .is_some_and(|directory| directory == workspace);
+    let git = |arguments: &[&str]| {
+        if in_repository {
+            run_git(workspace, arguments)
+        } else {
+            None
+        }
+    };
     // Match the modified flag's scope without recursively watching target
     // and portable profiles inside the checkout directory.
     if let Some(paths) = git(&["ls-files", "-z"]) {
         for path in paths.split('\0').filter(|path| !path.is_empty()) {
-            println!("cargo:rerun-if-changed={path}");
+            println!("cargo:rerun-if-changed={}", workspace.join(path).display());
         }
     }
     for path in [
         "Cargo.lock",
         "Cargo.toml",
-        "build.rs",
         "build_support",
-        "src",
+        "apps/desktop",
+        "crates",
         "assets",
         ".cargo",
     ] {
-        println!("cargo:rerun-if-changed={path}");
+        println!("cargo:rerun-if-changed={}", workspace.join(path).display());
     }
     // Worktrees keep HEAD and the index outside the checkout. Watch the
     // resolved paths so committing without editing a source file refreshes it.
     for name in ["HEAD", "index", "packed-refs"] {
-        if let Some(path) = git(&["rev-parse", "--git-path", name])
-            && Path::new(&path).exists()
+        if let Some(path) = git(&["rev-parse", "--git-path", name]).map(|path| workspace.join(path))
+            && path.exists()
         {
-            println!("cargo:rerun-if-changed={path}");
+            println!("cargo:rerun-if-changed={}", path.display());
         }
     }
     if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"])
-        && let Some(path) = git(&["rev-parse", "--git-path", &reference])
-        && Path::new(&path).exists()
+        && let Some(path) =
+            git(&["rev-parse", "--git-path", &reference]).map(|path| workspace.join(path))
+        && path.exists()
     {
-        println!("cargo:rerun-if-changed={path}");
+        println!("cargo:rerun-if-changed={}", path.display());
     }
     println!("cargo:rerun-if-env-changed=RUSTC");
-    let lock = fs::read("Cargo.lock")?;
+    let lock = fs::read(workspace.join("Cargo.lock"))?;
     let parsed: toml::Value = toml::from_str(std::str::from_utf8(&lock)?)?;
     let mut packages: Vec<Value> = parsed
         .get("package")
