@@ -16,7 +16,10 @@ use iced::{
     },
     widget::{button, container, image, opaque, text, text_input, tooltip},
 };
-use std::{sync::LazyLock, time::Duration};
+use std::{
+    sync::{LazyLock, Once},
+    time::Duration,
+};
 
 pub(crate) const TEXT: Color = Color::from_rgb8(243, 245, 248);
 pub(crate) const MUTED: Color = Color::from_rgb8(181, 190, 203);
@@ -37,6 +40,30 @@ const DISABLED: Color = Color::from_rgb8(120, 126, 137);
 const WARNING: Color = Color::from_rgb8(245, 193, 117);
 pub(super) const ACCENT_INK: Color = Color::from_rgb8(22, 19, 23);
 const CONTROL_RADIUS: f32 = 8.0;
+
+pub(crate) fn configure_system_fonts() {
+    static CONFIGURE: Once = Once::new();
+    CONFIGURE.call_once(|| {
+        let preferred = if cfg!(target_os = "windows") {
+            ["Segoe UI", "Arial", "Open Sans"]
+        } else {
+            ["Ubuntu", "DejaVu Sans", "Liberation Sans"]
+        };
+        let mut fonts = iced::advanced::graphics::text::font_system()
+            .write()
+            .expect("Iced font system");
+        let database = fonts.raw().db_mut();
+        for family in preferred {
+            if database
+                .faces()
+                .any(|face| face.families.iter().any(|(name, _)| name == family))
+            {
+                database.set_sans_serif_family(family);
+                break;
+            }
+        }
+    });
+}
 
 pub(crate) fn theme(appearance: Appearance) -> Theme {
     let primary = accent_color(appearance.accent);

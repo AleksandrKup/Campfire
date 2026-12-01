@@ -206,6 +206,7 @@ pub fn run_main_window<
     activation: WindowActivation,
     icon: &[u8; 64 * 64 * 4],
 ) -> iced::Result {
+    appearance::configure_system_fonts();
     let window_icon = window::icon::from_rgba(icon.to_vec(), 64, 64).ok();
     let time_zone = jiff::tz::TimeZone::system();
     // Calls share the main window. Only explicit pop-outs and the overlay have their own windows.
