@@ -1,6 +1,6 @@
 //! Localized bindings supplied to the Iced presentation.
 
-use super::{compact_counter, settings_copy};
+use super::settings_copy;
 use campfire_application::profile::Language;
 
 /// Returns the profile editor labels in language selection order.
@@ -303,13 +303,7 @@ fn screen_share_copy() -> crate::ScreenShareCopy {
                 ms(rates.stages.enqueue_wait_us)
             )
         },
-        audio_drops: |capture, network| {
-            tr!(
-                iced_share_audio_drops,
-                compact_counter(capture),
-                compact_counter(network)
-            )
-        },
+        audio_drops: |capture, network| tr!(iced_share_audio_drops, capture, network),
         viewer_sample: |sample| {
             let p = sample.playback;
             let mut result = tr!(
@@ -322,19 +316,19 @@ fn screen_share_copy() -> crate::ScreenShareCopy {
                 result.push('\n');
                 result.push_str(&tr!(
                     iced_share_frame_gaps,
-                    compact_counter(recent.replaced),
-                    compact_counter(recent.longest_gap_ms)
+                    recent.replaced,
+                    recent.longest_gap_ms
                 ));
             }
             result.push('\n');
             result.push_str(&tr!(
                 iced_share_playback_drops,
                 p.received_kbps,
-                compact_counter(p.dropped.queue_full),
-                compact_counter(p.dropped.late),
-                compact_counter(p.dropped.waiting_keyframe),
-                compact_counter(p.dropped.decode_errors),
-                compact_counter(p.dropped.before_present)
+                p.dropped.queue_full,
+                p.dropped.late,
+                p.dropped.waiting_keyframe,
+                p.dropped.decode_errors,
+                p.dropped.before_present
             ));
             if let Some(path) = sample.connection.route {
                 use campfire_application::media_statistics::MediaRoute;
@@ -345,7 +339,7 @@ fn screen_share_copy() -> crate::ScreenShareCopy {
                 let rtt = sample
                     .connection
                     .rtt_ms
-                    .map_or_else(|| "—".to_owned(), |rtt| compact_counter(u64::from(rtt)));
+                    .map_or_else(|| "—".to_owned(), |rtt| rtt.to_string());
                 let loss = sample.connection.outbound_loss_basis_points.map_or_else(
                     || "—".to_owned(),
                     |loss| format!("{:.2}", f64::from(loss) / 100.0),
@@ -354,17 +348,18 @@ fn screen_share_copy() -> crate::ScreenShareCopy {
                 result.push_str(&tr!(iced_share_route_sample, route, rtt, loss));
             }
             if let Some(a) = sample.audio {
-                let ms = |v: Option<u64>| v.map_or_else(|| "—".to_string(), compact_counter);
+                let ms =
+                    |v: Option<u64>| v.map_or_else(|| "—".to_string(), |value| value.to_string());
                 result.push('\n');
                 result.push_str(&tr!(
                     iced_share_audio_playout,
-                    compact_counter(a.underruns),
-                    compact_counter(a.concealed_packets),
-                    compact_counter(a.current_gap_ms),
+                    a.underruns,
+                    a.concealed_packets,
+                    a.current_gap_ms,
                     ms(a.last_recovery_ms),
                     ms(a.longest_recovery_ms),
-                    compact_counter(a.input_drops),
-                    compact_counter(a.late_or_repeated_packets)
+                    a.input_drops,
+                    a.late_or_repeated_packets
                 ));
             }
             result

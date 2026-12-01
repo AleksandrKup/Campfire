@@ -1,5 +1,8 @@
 use super::{Output, RoomEvent, Session};
-use campfire_application::voice::quality::{Connection, Listener, Reception, Snapshot, Stream};
+use campfire_application::{
+    media_statistics::{SendPressureSample, VoicePlayoutStatistics},
+    voice::quality::{Connection, Listener, Reception, Snapshot, Stream},
+};
 use campfire_networking::identity::EndpointId;
 use std::{
     collections::{HashMap, HashSet},
@@ -10,7 +13,16 @@ use std::{
 pub(super) struct Report {
     last_tick: Option<Instant>,
     observed: HashMap<EndpointId, (u64, Instant)>,
+    voice: HashMap<(EndpointId, EndpointId), VoiceSample>,
+    pressure: HashMap<EndpointId, SendPressureSample>,
     last: Snapshot,
+}
+
+struct VoiceSample {
+    observed_at: Instant,
+    last_used: Instant,
+    raw: VoicePlayoutStatistics,
+    interval: VoicePlayoutStatistics,
 }
 
 impl Session {
@@ -26,20 +38,14 @@ impl Session {
         {
             return;
         }
-        report.last_tick = Some(now);
+        let previous_tick = report.last_tick.replace(now).unwrap_or(now);
+        let mut previous_pressure = std::mem::take(&mut report.pressure);
         let present: HashSet<_> = self
             .members
             .iter()
             .map(|member| member.address.id)
             .collect();
         report.observed.retain(|peer, _| present.contains(peer));
-        let reception = |(speaker, playout, rtt_ms)| {
-            present.contains(&speaker).then(|| Reception {
-                speaker: EndpointId::to_string(&speaker),
-                playout,
-                rtt_ms,
-            })
-        };
         let mut next = Snapshot::default();
         for member in &self.members {
             let id = member.address.id;
@@ -60,16 +66,18 @@ impl Session {
                     peer: peer.clone(),
                     local,
                     source,
-                    pressure,
+                    pressure: pressure.map(|current| {
+                        report.pressure.insert(id, current);
+                        let previous = previous_pressure
+                            .remove(&id)
+                            .filter(|_| now.duration_since(previous_tick) < Duration::from_secs(4))
+                            .unwrap_or(current);
+                        current.since(previous)
+                    }),
                 });
             }
-            let mut receptions: Vec<_> = if local {
-                self.sharing
-                    .voice_links()
-                    .iter()
-                    .copied()
-                    .filter_map(reception)
-                    .collect()
+            let (observed_at, samples) = if local {
+                (now, self.sharing.voice_links().to_vec())
             } else {
                 let network = self
                     .sharing
@@ -91,12 +99,38 @@ impl Session {
                 if now.duration_since(observed.1) >= Duration::from_secs(4) {
                     continue;
                 }
-                member
-                    .presence
-                    .voice_samples()
-                    .filter_map(reception)
-                    .collect()
+                (observed.1, member.presence.voice_samples().collect())
             };
+            let mut receptions = Vec::new();
+            for (speaker, raw, rtt_ms) in samples {
+                if !present.contains(&speaker) {
+                    continue;
+                }
+                let sample = report.voice.entry((id, speaker)).or_insert(VoiceSample {
+                    observed_at,
+                    last_used: now,
+                    raw,
+                    interval: raw.since(raw),
+                });
+                if sample.observed_at != observed_at {
+                    let previous = if observed_at.duration_since(sample.observed_at)
+                        < Duration::from_secs(4)
+                    {
+                        sample.raw
+                    } else {
+                        raw
+                    };
+                    sample.observed_at = observed_at;
+                    sample.raw = raw;
+                    sample.interval = raw.since(previous);
+                }
+                sample.last_used = now;
+                receptions.push(Reception {
+                    speaker: speaker.to_string(),
+                    playout: sample.interval,
+                    rtt_ms,
+                });
+            }
             if !receptions.is_empty() {
                 receptions.sort_unstable_by(|left, right| left.speaker.cmp(&right.speaker));
                 next.listeners.push(Listener {
@@ -105,6 +139,7 @@ impl Session {
                 });
             }
         }
+        report.voice.retain(|_, sample| sample.last_used == now);
         if report.last != next {
             report.last = next.clone();
             output.send(RoomEvent::VoiceQuality {

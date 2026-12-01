@@ -1,5 +1,5 @@
 use super::{MainWindow, Message, appearance};
-use crate::localization::{compact_counter, tr};
+use crate::localization::tr;
 use campfire_application::{
     media_statistics::{MediaRoute, SendPressureSample, ViewerConnection},
     room::RoomWorkspace,
@@ -15,10 +15,7 @@ pub(super) fn connection_text(network: ViewerConnection) -> String {
         _ => tr!(iced_share_route_unknown),
     };
     let delay = network.rtt_ms.map_or("—".into(), |milliseconds| {
-        tr!(
-            room_quality_ms,
-            value = compact_counter(u64::from(milliseconds))
-        )
+        tr!(room_quality_ms, value = milliseconds)
     });
     format!("{route} · {delay}")
 }
@@ -100,10 +97,9 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                 continue;
             };
             let playout = reception.playout;
-            let delay = reception.rtt_ms.map_or_else(
-                || "—".into(),
-                |milliseconds| compact_counter(u64::from(milliseconds)),
-            );
+            let delay = reception
+                .rtt_ms
+                .map_or_else(|| "—".into(), |milliseconds| milliseconds.to_string());
             body = body.push(
                 column![
                     text(tr!(
@@ -117,9 +113,9 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                     .size(13),
                     text(tr!(
                         room_quality_voice_loss,
-                        late = compact_counter(playout.late_packets),
-                        recovered = compact_counter(playout.concealed_frames),
-                        trimmed = compact_counter(playout.trimmed_packets)
+                        late = playout.late_packets,
+                        recovered = playout.concealed_frames,
+                        trimmed = playout.trimmed_packets
                     ))
                     .size(12)
                     .color(appearance::MUTED),
@@ -215,9 +211,9 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
 fn send_pressure(sample: SendPressureSample) -> Element<'static, Message> {
     text(tr!(
         room_quality_send_pressure,
-        blocked = compact_counter(sample.blocked_writes),
-        delay = compact_counter(sample.delay_samples),
-        loss = compact_counter(sample.loss_samples)
+        blocked = sample.blocked_writes,
+        delay = sample.delay_samples,
+        loss = sample.loss_samples
     ))
     .size(13)
     .into()

@@ -80,6 +80,16 @@ pub struct SendPressureSample {
     pub loss_samples: u64,
 }
 
+impl SendPressureSample {
+    pub fn since(self, previous: Self) -> Self {
+        Self {
+            blocked_writes: self.blocked_writes.saturating_sub(previous.blocked_writes),
+            delay_samples: self.delay_samples.saturating_sub(previous.delay_samples),
+            loss_samples: self.loss_samples.saturating_sub(previous.loss_samples),
+        }
+    }
+}
+
 /// Statistics can refresh an elapsed rate window without exposing mutable counters.
 pub trait VideoStatistics {
     fn summary(&self) -> VideoSummary;
@@ -115,6 +125,22 @@ pub struct ScreenAudioStatistics {
     pub longest_recovery_ms: Option<u64>,
     pub input_drops: u64,
     pub late_or_repeated_packets: u64,
+}
+
+impl ScreenAudioStatistics {
+    pub fn since(self, previous: Self) -> Self {
+        Self {
+            underruns: self.underruns.saturating_sub(previous.underruns),
+            concealed_packets: self
+                .concealed_packets
+                .saturating_sub(previous.concealed_packets),
+            input_drops: self.input_drops.saturating_sub(previous.input_drops),
+            late_or_repeated_packets: self
+                .late_or_repeated_packets
+                .saturating_sub(previous.late_or_repeated_packets),
+            ..self
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -155,4 +181,19 @@ pub struct VoicePlayoutStatistics {
     pub late_packets: u64,
     pub concealed_frames: u64,
     pub trimmed_packets: u64,
+}
+
+impl VoicePlayoutStatistics {
+    pub fn since(self, previous: Self) -> Self {
+        Self {
+            late_packets: self.late_packets.saturating_sub(previous.late_packets),
+            concealed_frames: self
+                .concealed_frames
+                .saturating_sub(previous.concealed_frames),
+            trimmed_packets: self
+                .trimmed_packets
+                .saturating_sub(previous.trimmed_packets),
+            ..self
+        }
+    }
 }

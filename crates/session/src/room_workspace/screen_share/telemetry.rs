@@ -27,8 +27,30 @@ pub(super) struct Telemetry {
     pressure: Option<SendPressureSample>,
     reports: Vec<(EndpointId, ViewerSample)>,
     voice_links: Vec<(EndpointId, VoicePlayoutStatistics, Option<u32>)>,
-    received: HashMap<EndpointId, (u64, Instant)>,
+    received: HashMap<EndpointId, ReceivedViewerSample>,
     displayed: Vec<ViewerReport>,
+}
+
+struct ReceivedViewerSample {
+    serial: u64,
+    observed_at: Instant,
+    raw: ViewerSample,
+    displayed: ViewerSample,
+}
+
+impl ReceivedViewerSample {
+    fn new(serial: u64, now: Instant, raw: ViewerSample, previous: ViewerSample) -> Self {
+        let mut displayed = raw;
+        displayed.audio = raw
+            .audio
+            .map(|audio| audio.since(previous.audio.unwrap_or(audio)));
+        Self {
+            serial,
+            observed_at: now,
+            raw,
+            displayed,
+        }
+    }
 }
 
 impl Session {
@@ -169,14 +191,19 @@ impl Session {
                 state.received.remove(&id);
                 continue;
             };
-            let seen = state.received.entry(id).or_insert((serial, now));
-            if seen.0 != serial {
-                *seen = (serial, now);
+            let seen = state
+                .received
+                .entry(id)
+                .or_insert_with(|| ReceivedViewerSample::new(serial, now, sample, sample));
+            if seen.serial != serial {
+                let fresh = now.duration_since(seen.observed_at) < Duration::from_secs(4);
+                let previous = if fresh { seen.raw } else { sample };
+                *seen = ReceivedViewerSample::new(serial, now, sample, previous);
             }
-            if now.duration_since(seen.1) < Duration::from_secs(4) {
+            if now.duration_since(seen.observed_at) < Duration::from_secs(4) {
                 reports.push(ViewerReport {
                     viewer: member.name.clone(),
-                    sample,
+                    sample: seen.displayed,
                 });
             }
         }
