@@ -6,6 +6,7 @@ use campfire_application::live_video::{NativeLayer, NativeScene, TileBounds};
 use campfire_media::NativePicture;
 use campfire_media::video::DecodedVideoFrame;
 use std::{
+    cell::Cell,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -26,13 +27,14 @@ use windows::{
 struct WindowScene {
     window: HWND,
     device: IDCompositionDevice,
-    _target: IDCompositionTarget,
+    target: IDCompositionTarget,
     root: IDCompositionVisual,
 }
 
 pub(super) struct Scene {
     frames: LiveFrames,
     window: Rc<WindowScene>,
+    visible: Cell<bool>,
 }
 
 impl Scene {
@@ -48,18 +50,36 @@ impl Scene {
             WindowScene {
                 window,
                 device,
-                _target: target,
+                target,
                 root,
             }
         };
         Ok(Self {
             frames,
             window: Rc::new(scene),
+            visible: Cell::new(true),
         })
     }
 }
 
 impl NativeScene for Scene {
+    fn set_visible(&self, visible: bool) {
+        if self.visible.get() == visible {
+            return;
+        }
+        let root = visible.then_some(&self.window.root);
+        if unsafe {
+            self.window
+                .target
+                .SetRoot(root)
+                .and_then(|()| self.window.device.Commit())
+        }
+        .is_ok()
+        {
+            self.visible.set(visible);
+        }
+    }
+
     fn layer(&self) -> Box<dyn NativeLayer> {
         Box::new(Layer {
             frames: self.frames.clone(),
@@ -335,6 +355,16 @@ pub(in crate::room_media) mod fixture_cases {
         let frames = LiveFrames::default();
         frames.publish("fixture", frame.clone());
         let scene = Scene::open(frames.clone(), window.0.0 as isize)?;
+        scene.set_visible(false);
+        ensure!(
+            !scene.visible.get(),
+            "Could not hide the native video scene"
+        );
+        scene.set_visible(true);
+        ensure!(
+            scene.visible.get(),
+            "Could not restore the native video scene"
+        );
         let mut layer = Layer {
             frames,
             window: scene.window.clone(),

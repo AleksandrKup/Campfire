@@ -57,6 +57,24 @@ impl LiveVideo {
         self.zoom.set(zoom);
     }
 
+    #[cfg(windows)]
+    pub(crate) fn set_native_visibility(&self, visible: bool) {
+        if let Some(scene) = &self.scene {
+            scene.set_visible(visible);
+        }
+    }
+
+    pub(crate) fn uses_native_composition(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.scene.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     pub(crate) fn tile<'a, M: 'a>(&'a self, peer: &'a str) -> Element<'a, M> {
         canvas::Canvas::new(Tile { video: self, peer })
             .width(Length::Fill)

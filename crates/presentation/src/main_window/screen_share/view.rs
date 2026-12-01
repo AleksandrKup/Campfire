@@ -125,10 +125,15 @@ impl Panel {
         &self,
         members: &[RoomParticipant],
         connected: bool,
+        compact: bool,
+        button_size: f32,
     ) -> Element<'_, Message> {
         let copy = self.copy;
         let sharing = self.is_sharing();
-        let mut controls = row![call_icon(
+        let icon = |kind, active, hint, action| {
+            appearance::sized_call_icon(kind, active, hint, action, button_size)
+        };
+        let mut controls = row![icon(
             if sharing {
                 Icon::StopSharing
             } else {
@@ -144,20 +149,27 @@ impl Panel {
                 }),
         ),]
         .align_y(Alignment::Center)
-        .spacing(6);
+        .spacing(if compact { 2 } else { 6 });
         if self.outgoing == Outgoing::Starting
             || self.pending_control && self.outgoing == Outgoing::Idle
         {
-            controls = controls.push(text(copy.starting).size(13).color(appearance::MUTED));
+            if !compact {
+                controls = controls.push(text(copy.starting).size(13).color(appearance::MUTED));
+            }
         } else if matches!(self.outgoing, Outgoing::Live { .. }) {
-            controls = controls.push(
-                button(text(copy.change_source).size(15))
-                    .style(appearance::link)
-                    .on_press_maybe((connected && !self.pending_control).then_some(Message::Open)),
-            );
+            let change = (connected && !self.pending_control).then_some(Message::Open);
+            controls = if compact {
+                controls.push(icon(Icon::ScreenShare, false, copy.change_source, change))
+            } else {
+                controls.push(
+                    button(text(copy.change_source).size(15))
+                        .style(appearance::link)
+                        .on_press_maybe(change),
+                )
+            };
             if let Some(local) = members.iter().find(|member| member.local) {
                 let watching = self.is_watching(&local.id);
-                controls = controls.push(call_icon(
+                controls = controls.push(icon(
                     Icon::Eye,
                     watching,
                     if watching {
@@ -169,7 +181,7 @@ impl Panel {
                 ));
             }
         }
-        controls.wrap().into()
+        controls.into()
     }
 
     pub(in crate::main_window) fn dialog<'a>(

@@ -23,6 +23,7 @@ pub trait VideoSource: Send + Sync {
 #[cfg(windows)]
 pub trait NativeScene {
     fn layer(&self) -> Box<dyn NativeLayer>;
+    fn set_visible(&self, visible: bool);
 }
 
 #[cfg(windows)]

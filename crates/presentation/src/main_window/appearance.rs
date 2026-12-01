@@ -371,6 +371,16 @@ pub(super) fn call_icon<'a, Message: Clone + 'a>(
     hint: &'a str,
     action: Option<Message>,
 ) -> Element<'a, Message> {
+    sized_call_icon(kind, active, hint, action, 34.0)
+}
+
+pub(super) fn sized_call_icon<'a, Message: Clone + 'a>(
+    kind: Icon,
+    active: bool,
+    hint: &'a str,
+    action: Option<Message>,
+    size: f32,
+) -> Element<'a, Message> {
     let color = if action.is_none() {
         DISABLED
     } else if kind == Icon::Hangup {
@@ -381,8 +391,8 @@ pub(super) fn call_icon<'a, Message: Clone + 'a>(
         TEXT
     };
     tooltip(
-        button(icon(kind, 18.0, color))
-            .padding(8)
+        button(container(icon(kind, (size - 6.0).min(18.0), color)).center(size))
+            .padding(0)
             .style(move |theme, status| match kind {
                 Icon::Hangup => danger_button(theme, status),
                 Icon::MicOff | Icon::AudioOff | Icon::StopSharing if active => {

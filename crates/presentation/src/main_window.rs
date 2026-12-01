@@ -72,6 +72,7 @@ mod timeline;
 mod ui_fixture;
 mod welcome_fire;
 mod window_geometry;
+mod workspace_layer;
 pub use call_panel::CallCopy;
 pub use chat_actions::ChatActionsCopy;
 pub use contacts::ContactsCopy;
@@ -1769,12 +1770,18 @@ fn update<
                 return Task::none();
             }
             let previous = state.settings.interface_preferences().appearance;
+            let was_open = state.settings.is_open();
             let task = state
                 .settings
                 .update(&mut state.workspace, message, state.messages.len());
             return Task::batch([
                 task.map(Message::Settings),
                 state.sync_desktop_palette(previous),
+                if was_open && !state.settings.is_open() {
+                    state.timeline.position_after_layout()
+                } else {
+                    Task::none()
+                },
                 state.close_when_idle(),
             ]);
         }
@@ -2376,7 +2383,11 @@ fn update<
             let stream_window = stream_window::sync(state);
             return Task::batch([
                 state.deliver_notification(delivery),
-                state.timeline.position_after_layout(),
+                if state.settings.is_open() {
+                    Task::none()
+                } else {
+                    state.timeline.position_after_layout()
+                },
                 state
                     .clipboard_invitation
                     .take()
@@ -2546,6 +2557,9 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
         .dialog(scale)
         .map(|dialog| dialog.map(Message::ChatWeb));
     let incoming = call_panel::incoming(state);
+    let settings_visible = state.settings.is_open() && incoming.is_none() && web.is_none();
+    #[cfg(windows)]
+    state.live_video.set_native_visibility(!settings_visible);
     let dialog = if incoming.is_some() {
         None
     } else {
@@ -2564,20 +2578,24 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
         }
         _ => None,
     };
-    let content = if fullscreen {
-        let panel = call_panel::fullscreen_view(state, modal_visible);
-        if let Some(notice) = state.screen_share.notice() {
-            column![chat::notice(notice, state.copy.dismiss_notice), panel]
-                .height(Length::Fill)
-                .into()
+    let content = (!settings_visible).then(|| {
+        if fullscreen {
+            let panel = call_panel::fullscreen_view(state, modal_visible);
+            if let Some(notice) = state.screen_share.notice() {
+                column![chat::notice(notice, state.copy.dismiss_notice), panel]
+                    .height(Length::Fill)
+                    .into()
+            } else {
+                panel
+            }
         } else {
-            panel
+            view(state, modal_visible || drawer.is_some(), placement)
         }
-    } else {
-        view(state, modal_visible || drawer.is_some(), placement)
-    };
-    let mut layers = stack![content].width(Length::Fill).height(Length::Fill);
-    if let Some(drawer) = drawer {
+    });
+    let mut layers = stack![container(workspace_layer::view(content)).style(appearance::workspace)]
+        .width(Length::Fill)
+        .height(Length::Fill);
+    if !settings_visible && let Some(drawer) = drawer {
         layers = layers.push(container(iced::widget::opaque(drawer)).align_right(Length::Fill));
     }
     if let Some(outgoing) = call_panel::outgoing(state) {
