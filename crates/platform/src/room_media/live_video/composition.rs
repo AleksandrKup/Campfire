@@ -96,12 +96,12 @@ struct Layer {
 }
 
 impl NativeLayer for Layer {
-    fn paint(&mut self, peer: &str, bounds: TileBounds, zoom: f32) {
+    fn paint(&mut self, peer: &str, bounds: TileBounds, occlusions: &[TileBounds], zoom: f32) {
         let Some(frame) = self.frames.native(peer) else {
             self.player = None;
             return;
         };
-        if let Err(error) = self.present(peer, &frame, bounds, zoom) {
+        if let Err(error) = self.present(peer, &frame, bounds, occlusions, zoom) {
             self.player = None;
             if frame.request_cpu_presentation() {
                 eprintln!("D3D11 frame presentation: {error:#}");
@@ -116,6 +116,7 @@ impl Layer {
         peer: &str,
         frame: &Arc<DecodedVideoFrame>,
         bounds: TileBounds,
+        occlusions: &[TileBounds],
         zoom: f32,
     ) -> Result<()> {
         let Some(source) = frame.surface().native() else {
@@ -130,7 +131,7 @@ impl Layer {
             self.player = Some(Player::new(self.window.clone(), peer, source)?);
         }
         if let Some(player) = &mut self.player {
-            player.position(bounds, zoom, source)?;
+            player.position(bounds, occlusions, zoom, source)?;
             player.draw(frame, source, &self.frames)?;
         }
         Ok(())
@@ -141,13 +142,79 @@ struct Player {
     window: Rc<WindowScene>,
     peer: String,
     visual: IDCompositionVisual,
+    regions: Vec<VisualRegion>,
     transform: IDCompositionScaleTransform,
     chain: IDXGISwapChain1,
     converter: VideoProcessor,
     target: VideoTarget,
     pending: Option<Submission>,
     submitted: Option<u64>,
-    placement: Option<[f32; 3]>,
+    placement: Option<Placement>,
+}
+
+struct Placement {
+    pixels: f32,
+    bounds: TileBounds,
+    occlusions: Vec<TileBounds>,
+}
+
+struct VisualRegion {
+    visual: IDCompositionVisual,
+    clip: IDCompositionRectangleClip,
+}
+
+#[derive(Clone, Copy)]
+struct Edges {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl Edges {
+    fn intersection(self, other: Self) -> Option<Self> {
+        let overlap = Self {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        };
+        (overlap.left < overlap.right && overlap.top < overlap.bottom).then_some(overlap)
+    }
+
+    fn subtract(self, mask: Self, visible: &mut Vec<Self>) {
+        let Some(overlap) = self.intersection(mask) else {
+            visible.push(self);
+            return;
+        };
+        let pieces = [
+            Self {
+                bottom: overlap.top,
+                ..self
+            },
+            Self {
+                top: overlap.bottom,
+                ..self
+            },
+            Self {
+                right: overlap.left,
+                top: overlap.top,
+                bottom: overlap.bottom,
+                ..self
+            },
+            Self {
+                left: overlap.right,
+                top: overlap.top,
+                bottom: overlap.bottom,
+                ..self
+            },
+        ];
+        visible.extend(
+            pieces
+                .into_iter()
+                .filter(|piece| piece.left < piece.right && piece.top < piece.bottom),
+        );
+    }
 }
 
 struct Submission {
@@ -185,13 +252,12 @@ impl Player {
             let target = converter.output(surface)?;
             let visual = window.device.CreateVisual()?;
             let transform = window.device.CreateScaleTransform()?;
-            visual.SetTransform(&transform)?;
-            visual.SetContent(&chain)?;
             window.root.AddVisual(&visual, true, None)?;
             Ok(Self {
                 window,
                 peer: peer.into(),
                 visual,
+                regions: Vec::new(),
                 transform,
                 chain,
                 converter,
@@ -206,27 +272,84 @@ impl Player {
     fn position(
         &mut self,
         bounds: TileBounds,
+        occlusions: &[TileBounds],
         zoom: f32,
         source: &dyn NativePicture,
     ) -> Result<()> {
         // Logical Iced coordinates include the user's UI zoom in addition to system DPI.
         let pixels = unsafe { GetDpiForWindow(self.window.window) } as f32 / 96.0 * zoom;
+        if self.placement.as_ref().is_some_and(|placement| {
+            placement.pixels == pixels
+                && placement.bounds == bounds
+                && placement.occlusions == occlusions
+        }) {
+            return Ok(());
+        }
         let fit =
             (bounds.width / source.width() as f32).min(bounds.height / source.height() as f32);
         let x = (bounds.x + (bounds.width - source.width() as f32 * fit) * 0.5) * pixels;
         let y = (bounds.y + (bounds.height - source.height() as f32 * fit) * 0.5) * pixels;
         let scale = fit * pixels;
-        if self.placement == Some([x, y, scale]) {
-            return Ok(());
+        let mut clips = vec![Edges {
+            left: 0.0,
+            top: 0.0,
+            right: source.width() as f32,
+            bottom: source.height() as f32,
+        }];
+        // The window's native plane is drawn over Iced. Each clipped visual
+        // samples the same GPU swapchain, leaving only the control bounds visible below.
+        if scale > 0.0 {
+            let mut pieces = Vec::new();
+            for mask in occlusions {
+                let area = Edges {
+                    left: ((mask.x * pixels).floor() - x) / scale,
+                    top: ((mask.y * pixels).floor() - y) / scale,
+                    right: (((mask.x + mask.width) * pixels).ceil() - x) / scale,
+                    bottom: (((mask.y + mask.height) * pixels).ceil() - y) / scale,
+                };
+                for clip in clips.drain(..) {
+                    clip.subtract(area, &mut pieces);
+                }
+                std::mem::swap(&mut clips, &mut pieces);
+            }
+        } else {
+            clips.clear();
         }
+        self.set_regions(&clips, x, y, scale)?;
+        self.placement = Some(Placement {
+            pixels,
+            bounds,
+            occlusions: occlusions.to_vec(),
+        });
+        Ok(())
+    }
+
+    fn set_regions(&mut self, clips: &[Edges], x: f32, y: f32, scale: f32) -> Result<()> {
         unsafe {
             self.transform.SetScaleX2(scale)?;
             self.transform.SetScaleY2(scale)?;
-            self.visual.SetOffsetX2(x)?;
-            self.visual.SetOffsetY2(y)?;
+            for region in self.regions.drain(clips.len().min(self.regions.len())..) {
+                self.visual.RemoveVisual(&region.visual)?;
+            }
+            while self.regions.len() < clips.len() {
+                let visual = self.window.device.CreateVisual()?;
+                let clip = self.window.device.CreateRectangleClip()?;
+                visual.SetTransform(&self.transform)?;
+                visual.SetClip(&clip)?;
+                visual.SetContent(&self.chain)?;
+                self.visual.AddVisual(&visual, true, None)?;
+                self.regions.push(VisualRegion { visual, clip });
+            }
+            for (region, area) in self.regions.iter().zip(clips) {
+                region.clip.SetLeft2(area.left)?;
+                region.clip.SetTop2(area.top)?;
+                region.clip.SetRight2(area.right)?;
+                region.clip.SetBottom2(area.bottom)?;
+                region.visual.SetOffsetX2(x)?;
+                region.visual.SetOffsetY2(y)?;
+            }
             self.window.device.Commit()?;
         }
-        self.placement = Some([x, y, scale]);
         Ok(())
     }
 
@@ -376,10 +499,20 @@ pub(in crate::room_media) mod fixture_cases {
             width: 640.0,
             height: 360.0,
         };
+        let occlusion = TileBounds {
+            x: 14.0,
+            y: 24.0,
+            width: 25.0,
+            height: 26.0,
+        };
         let deadline = Instant::now() + Duration::from_secs(4);
         loop {
-            layer.present("fixture", &frame, bounds, 1.0)?;
+            layer.present("fixture", &frame, bounds, &[occlusion], 1.0)?;
             let player = layer.player.as_ref().context("Native layer missing")?;
+            ensure!(
+                player.regions.len() == 4,
+                "Video must surround the tile controls"
+            );
             if player.pending.is_none() && unsafe { player.chain.GetLastPresentCount()? } > 0 {
                 break;
             }

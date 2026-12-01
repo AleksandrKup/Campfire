@@ -310,16 +310,20 @@ impl WorkspaceVoice {
             &settings.input_device,
             &settings.voice_volumes,
         );
-        if let Err(error) = voice::join(&mut room, channel, !self.state.muted) {
-            self.stop(connection);
+        let capture_error = voice::join(&mut room, channel, !self.state.muted).err();
+        if let Some(error) = &capture_error {
             eprintln!("voice capture: {error:#}");
-            return Err(VoiceError::InputDevice);
+            if self.state.muted || voice::join(&mut room, channel, false).is_err() {
+                self.stop(connection);
+                return Err(VoiceError::InputDevice);
+            }
+            self.state.muted = true;
         }
 
         self.state.channel = Some(channel);
         audio.allow_transmission(can_transmit(self.state, settings.push_to_talk));
         self.last_spoke = None;
-        Ok(())
+        capture_error.map_or(Ok(()), |_| Err(VoiceError::InputDevice))
     }
 
     fn set_muted(
@@ -505,8 +509,7 @@ pub(in crate::room_workspace) mod tests {
 
         let joined = VoiceState {
             channel: Some(campfire_domain::voice_channels::VoiceChannel::General),
-            muted: false,
-            deafened: false,
+            ..workspace.state()
         };
         assert!(can_transmit(joined, false));
         assert!(!can_transmit(joined, true));
@@ -572,14 +575,16 @@ impl Controller {
             channel: None,
             ..state
         };
-        match result {
-            Ok(()) => {
-                self.output.send(RoomEvent::VoiceChanged(state));
-                if let VoiceRequest::Join(channel) = request {
-                    self.remember_voice_channel(channel);
-                }
+        if result.is_ok()
+            || matches!(request, VoiceRequest::Join(channel) if state.channel == Some(channel))
+        {
+            self.output.send(RoomEvent::VoiceChanged(state));
+            if let VoiceRequest::Join(channel) = request {
+                self.remember_voice_channel(channel);
             }
-            Err(error) => self.output.send(RoomEvent::VoiceFailed { error, state }),
+        }
+        if let Err(error) = result {
+            self.output.send(RoomEvent::VoiceFailed { error, state });
         }
     }
 

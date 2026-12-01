@@ -9,6 +9,11 @@ use iced::{
 };
 use std::{sync::Arc, time::Duration};
 
+#[cfg(windows)]
+mod chrome;
+#[cfg(windows)]
+pub(crate) use chrome::Chrome;
+
 /// Owned by the Iced daemon. Native layers are owned by their canvas widget state.
 pub(crate) struct LiveVideo {
     source: Arc<dyn VideoSource>,
@@ -64,28 +69,58 @@ impl LiveVideo {
         }
     }
 
+    #[cfg(windows)]
     pub(crate) fn uses_native_composition(&self) -> bool {
-        #[cfg(windows)]
-        {
-            self.scene.is_some()
-        }
-        #[cfg(not(windows))]
-        {
-            false
-        }
+        self.scene.is_some()
     }
 
     pub(crate) fn tile<'a, M: 'a>(&'a self, peer: &'a str) -> Element<'a, M> {
-        canvas::Canvas::new(Tile { video: self, peer })
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        self.layer(
+            peer,
+            #[cfg(windows)]
+            Layer::Regular,
+        )
     }
+
+    #[cfg(windows)]
+    pub(crate) fn raster_under_chrome<'a, M: 'a>(&'a self, peer: &'a str) -> Element<'a, M> {
+        self.layer(peer, Layer::RasterUnderChrome)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn native_above_chrome<'a, M: 'a>(
+        &'a self,
+        peer: &'a str,
+        chrome: Chrome,
+    ) -> Element<'a, M> {
+        self.layer(peer, Layer::NativeAboveChrome(chrome))
+    }
+
+    fn layer<'a, M: 'a>(&'a self, peer: &'a str, #[cfg(windows)] layer: Layer) -> Element<'a, M> {
+        canvas::Canvas::new(Tile {
+            video: self,
+            peer,
+            #[cfg(windows)]
+            layer,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+}
+
+#[cfg(windows)]
+enum Layer {
+    Regular,
+    RasterUnderChrome,
+    NativeAboveChrome(Chrome),
 }
 
 struct Tile<'a> {
     video: &'a LiveVideo,
     peer: &'a str,
+    #[cfg(windows)]
+    layer: Layer,
 }
 
 #[derive(Default)]
@@ -105,6 +140,10 @@ impl<M> canvas::Program<M> for Tile<'_> {
         _: Rectangle,
         _: mouse::Cursor,
     ) -> Option<Action<M>> {
+        #[cfg(windows)]
+        if matches!(self.layer, Layer::RasterUnderChrome) {
+            return None;
+        }
         if let canvas::Event::Window(window::Event::RedrawRequested(now)) = event {
             let cadence = Duration::from_micros(16_667);
             let delay = self
@@ -127,23 +166,39 @@ impl<M> canvas::Program<M> for Tile<'_> {
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         #[cfg(windows)]
-        if let Some(scene) = &self.video.scene {
-            state
-                .layer
-                .borrow_mut()
-                .get_or_insert_with(|| scene.layer())
-                .paint(
-                    self.peer,
-                    TileBounds {
-                        x: bounds.x,
-                        y: bounds.y,
-                        width: bounds.width,
-                        height: bounds.height,
-                    },
-                    self.video.zoom.get(),
-                );
-        } else if self.video.attached {
-            self.video.source.use_raster(self.peer);
+        {
+            let paint_native = |occlusions: &[TileBounds]| {
+                if let Some(scene) = &self.video.scene {
+                    state
+                        .layer
+                        .borrow_mut()
+                        .get_or_insert_with(|| scene.layer())
+                        .paint(
+                            self.peer,
+                            TileBounds {
+                                x: bounds.x,
+                                y: bounds.y,
+                                width: bounds.width,
+                                height: bounds.height,
+                            },
+                            occlusions,
+                            self.video.zoom.get(),
+                        );
+                } else if self.video.attached {
+                    self.video.source.use_raster(self.peer);
+                }
+            };
+            match &self.layer {
+                Layer::Regular => paint_native(&[]),
+                Layer::NativeAboveChrome(chrome) => {
+                    chrome.with_bounds(paint_native);
+                    return Vec::new();
+                }
+                Layer::RasterUnderChrome => {
+                    // This widget can retain its state if native chrome becomes active.
+                    state.layer.borrow_mut().take();
+                }
+            }
         }
         let Some(frame) = self.video.source.raster(self.peer) else {
             state.raster.borrow_mut().take();
