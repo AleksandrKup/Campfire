@@ -7,7 +7,7 @@ use campfire_application::{
 };
 use iced::{
     Color, Element, Length, Task,
-    widget::{column, container, stack, text},
+    widget::{container, stack, text},
     window,
 };
 
@@ -101,7 +101,11 @@ pub(super) fn shows_stream<Rooms, Exporter>(
     state: &MainWindow<Rooms, Exporter>,
     member: &RoomParticipant,
 ) -> bool {
-    member.sharing || (member.local && state.screen_share.is_watching(&member.id))
+    if member.local {
+        state.screen_share.is_watching(&member.id)
+    } else {
+        member.sharing
+    }
 }
 
 fn available<Rooms, Exporter>(state: &MainWindow<Rooms, Exporter>, target: &Target) -> bool {
@@ -167,7 +171,7 @@ pub(super) fn sync<Rooms, Exporter>(state: &mut MainWindow<Rooms, Exporter>) -> 
 }
 
 fn show<Rooms, Exporter>(state: &mut MainWindow<Rooms, Exporter>, target: Target) -> Task<Message> {
-    state.call_window.remove_stream_focus(&target.peer);
+    state.call_panel.remove_stream_focus(&target.peer);
     state.stream_window.show(target, &state.live_video)
 }
 
@@ -204,20 +208,10 @@ pub(super) fn view<Rooms, Exporter>(
     let connecting =
         container(text(state.copy.call.stream_connecting).color(Color::WHITE)).center(Length::Fill);
     Some(
-        container(column![
-            stack![connecting, player.video.tile(&player.target.peer)].height(Length::Fill),
-            container(
-                state
-                    .screen_share
-                    .stream_controls(&player.target.peer)
-                    .map(Message::ScreenShare)
-            )
-            .center_x(Length::Fill)
-            .padding(4)
-        ])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(|_| appearance::panel(Color::BLACK))
-        .into(),
+        container(stack![connecting, player.video.tile(&player.target.peer)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| appearance::panel(Color::BLACK))
+            .into(),
     )
 }

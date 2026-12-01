@@ -288,7 +288,7 @@ pub(crate) mod video {
             video_packets_preserve_native_resolution_and_reject_bad_headers
         );
 
-        slot_case!(unit, hardware_4k60_roundtrip_benchmark, #[ignore = "Requires Windows GPU with hardware H.264 encoder and decoder"]);
+        slot_case!(unit, hardware_4k60_roundtrip_benchmark, #[ignore = "Requires a GPU with a hardware H.264 encoder"]);
 
         slot_case!(result, hardware_4k60_p2p_delivery, #[ignore = "Requires Windows GPU; streams actual 4K H.264 over two P2P nodes"]);
 

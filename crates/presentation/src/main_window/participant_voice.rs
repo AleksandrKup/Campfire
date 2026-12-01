@@ -1,4 +1,4 @@
-use super::appearance::{self, Icon, icon};
+use super::appearance;
 use campfire_application::{
     contacts::RoomParticipant,
     room::RoomWorkspace,
@@ -7,7 +7,7 @@ use campfire_application::{
 };
 use iced::{
     Element, Length,
-    widget::{button, column, container, row, slider, text, tooltip},
+    widget::{button, column, container, row, slider, text},
 };
 
 #[derive(Clone, Copy)]
@@ -41,6 +41,10 @@ struct Editor {
 }
 
 impl Panel {
+    pub(super) fn is_open(&self) -> bool {
+        self.editor.is_some()
+    }
+
     pub(super) fn close(&mut self) {
         self.editor = None;
     }
@@ -112,46 +116,6 @@ impl Panel {
                 }
             }
         }
-    }
-
-    pub(super) fn badges(
-        member: &RoomParticipant,
-        copy: ParticipantVoiceCopy,
-    ) -> Element<'_, Message> {
-        let voice = member.voice_activity;
-        let mut badges = row![].spacing(4);
-        if voice.speaking {
-            badges = badges.push(tooltip(
-                icon(Icon::Mic, 14.0, appearance::ONLINE),
-                text(copy.speaking),
-                tooltip::Position::Top,
-            ));
-        }
-        if voice.muted {
-            badges = badges.push(tooltip(
-                icon(Icon::MicOff, 14.0, appearance::MUTED),
-                text(copy.muted),
-                tooltip::Position::Top,
-            ));
-        }
-        if voice.deafened {
-            badges = badges.push(tooltip(
-                icon(Icon::AudioOff, 14.0, appearance::MUTED),
-                text(copy.deafened),
-                tooltip::Position::Top,
-            ));
-        }
-        if !member.local && member.voice_channel.is_some() {
-            badges = badges.push(tooltip(
-                button(icon(Icon::Headphones, 14.0, appearance::TEXT))
-                    .padding(2)
-                    .style(appearance::quiet)
-                    .on_press(Message::Open(member.id.clone(), voice.gain_percent)),
-                text(copy.gain),
-                tooltip::Position::Top,
-            ));
-        }
-        badges.into()
     }
 
     pub(super) fn dialog<'a>(

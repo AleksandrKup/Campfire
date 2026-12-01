@@ -2,6 +2,7 @@
 
 use crate::{
     capture_catalog::{PreviewFrame, ScreenSource, SourceList},
+    devices::GraphicsAdapter,
     media_statistics::{SourceRates, VideoSummary, ViewerReport, ViewerSample},
     session::{QueueUnavailable, SessionId},
 };
@@ -104,14 +105,40 @@ pub enum Preview {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Catalog,
+    GraphicsAdapters,
     Preview,
     Timeout,
     Capture,
+    PermissionDenied,
+    Encoder,
     Audio,
     NotConnected,
     Queue(QueueUnavailable),
     Save,
 }
+
+/// Failure while opening the source or preparing the first encoded frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CaptureFailure {
+    Source,
+    PermissionDenied,
+    Encoder,
+}
+
+/// The adapter keeps its diagnostic while the UI localizes the typed cause.
+#[derive(Debug)]
+pub struct CaptureError {
+    pub cause: CaptureFailure,
+    pub detail: String,
+}
+
+impl std::fmt::Display for CaptureError {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output.write_str(&self.detail)
+    }
+}
+
+impl std::error::Error for CaptureError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outgoing {
@@ -155,6 +182,8 @@ pub enum Event {
 pub trait Workspace {
     fn refresh_share_sources(&mut self) -> Result<(), Error>;
     fn poll_share_sources(&mut self) -> Option<Result<SourceList<ScreenSource>, Error>>;
+    fn scan_graphics_adapters(&mut self) -> Result<(), Error>;
+    fn poll_graphics_adapters(&mut self) -> Option<Result<Vec<GraphicsAdapter>, Error>>;
     fn supports_share_preview(&self, source: &ScreenSource) -> bool;
     fn request_share_preview(&mut self, preview: Preview) -> Result<(), Error>;
     fn poll_share_preview(&mut self) -> Option<Result<PreviewFrame, Error>>;

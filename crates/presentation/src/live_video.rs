@@ -1,4 +1,4 @@
-//! Renderer boundary for watched stream tiles. A redraw belongs to the call window.
+//! Renderer boundary for watched stream tiles in the main window and detached player.
 #[cfg(windows)]
 pub use campfire_application::live_video::{NativeLayer, NativeScene, TileBounds};
 pub use campfire_application::live_video::{RasterFrame, VideoSource};
@@ -51,12 +51,6 @@ impl LiveVideo {
     pub(crate) fn attach(&mut self, hwnd: Option<isize>) {
         self.scene = hwnd.and_then(|hwnd| self.source.open_scene(hwnd));
         self.attached = true;
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn detach(&mut self) {
-        self.scene = None;
-        self.attached = false;
     }
 
     #[cfg(windows)]

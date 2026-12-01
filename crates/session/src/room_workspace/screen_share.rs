@@ -123,6 +123,11 @@ impl Controller {
             }
             Request::Stop => {
                 sharing.stop();
+                sharing.last_reported = Outgoing::Idle;
+                self.output.send(RoomEvent::ScreenShare {
+                    session: identity,
+                    event: Event::Outgoing(Outgoing::Idle),
+                });
                 Ok(())
             }
             Request::StopMonitoring => {
@@ -377,9 +382,18 @@ impl Session {
                     publish(Event::Failed(Error::Timeout));
                 }
                 Readiness::Failed(error) => {
+                    use campfire_application::screen_share::{CaptureError, CaptureFailure};
                     eprintln!("screen capture: {error:#}");
+                    let cause = error
+                        .downcast_ref::<CaptureError>()
+                        .map(|error| error.cause);
+                    let error = match cause {
+                        Some(CaptureFailure::PermissionDenied) => Error::PermissionDenied,
+                        Some(CaptureFailure::Encoder) => Error::Encoder,
+                        Some(CaptureFailure::Source) | None => Error::Capture,
+                    };
                     self.pending = None;
-                    publish(Event::Failed(Error::Capture));
+                    publish(Event::Failed(error));
                 }
             }
         }

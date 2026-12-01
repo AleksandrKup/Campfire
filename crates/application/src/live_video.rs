@@ -27,7 +27,7 @@ pub trait NativeScene {
 
 #[cfg(windows)]
 pub trait NativeLayer {
-    /// Presents the newest native texture at logical call-window coordinates.
+    /// Presents the newest native texture at logical window coordinates.
     fn paint(&mut self, peer: &str, bounds: TileBounds, zoom: f32);
 }
 

@@ -90,7 +90,8 @@ crates/
     src/main_window/appearance/icons.rs  контурные иконки Campfire
     src/main_window/navigation.rs  панель комнат, список каналов и управление голосом
     src/live_video.rs     отрисовка плитки Iced через видеопорт Application
-    src/main_window/call_window/  сетка участников и выбор адресатов
+    src/main_window/call_panel.rs  панель звонка и приглашения в главном окне
+    src/main_window/call_panel/    сетка участников и выбор адресатов
     src/main_window/stream_window.rs  отдельный плеер и возврат трансляции в сетку
     src/main_window/screen_share.rs  выбор источника и управление просмотрами
     src/main_window/room_entry.rs  диалог создания и входа в комнату

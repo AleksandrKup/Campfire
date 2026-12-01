@@ -15,6 +15,12 @@ use std::sync::Weak;
 pub type AudioScan = Box<
     dyn CaptureJob<Output = campfire_application::devices::AudioDevices, Error = anyhow::Error>,
 >;
+pub type GraphicsScan = Box<
+    dyn CaptureJob<
+            Output = Vec<campfire_application::devices::GraphicsAdapter>,
+            Error = anyhow::Error,
+        >,
+>;
 pub type Listing = Box<dyn CaptureJob<Output = SourceList<ScreenSource>, Error = anyhow::Error>>;
 pub type Preview = Box<dyn CaptureJob<Output = PreviewFrame, Error = anyhow::Error>>;
 pub type AudioStart =
@@ -24,6 +30,7 @@ pub type AudioApplicationsCompletion = std::sync::mpsc::SyncSender<AudioApplicat
 
 pub trait Media: Send + Sync + 'static {
     fn scan_audio(&self) -> anyhow::Result<AudioScan>;
+    fn scan_graphics(&self) -> anyhow::Result<GraphicsScan>;
     fn list_sources(&self) -> anyhow::Result<Listing>;
     fn supports_preview(&self, source: &ScreenSource) -> bool;
     fn preview(&self, source: ScreenSource) -> anyhow::Result<Preview>;

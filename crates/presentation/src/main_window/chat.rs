@@ -68,6 +68,7 @@ impl TimelineEntry {
 pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
     state: &'a MainWindow<Workspace, Exporter>,
     room: &'a RoomInfo,
+    modal_visible: bool,
 ) -> Element<'a, Message> {
     let copy = state.copy;
     let room_ready = state.room_input_available() && state.transition.is_none();
@@ -78,8 +79,12 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
     if let Some(banner) = state.settings.update_banner() {
         center = center.push(banner.map(Message::Settings));
     }
-    if let Some(status) = &state.status {
-        center = center.push(notice(status.text(), copy.dismiss_notice));
+    if let Some(notice_text) = state.notice_text() {
+        center = center.push(notice(notice_text, copy.dismiss_notice));
+    }
+    if state.call_stage_active() {
+        let height = state.call_chat_visible().then(|| state.call_grid_height());
+        center = center.push(super::call_panel::inline(state, height, modal_visible));
     }
     if state.call_chat_visible() {
         center = center.push(
@@ -147,12 +152,6 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
     };
     let width = state.window_width / state.settings.interface_preferences().scale.factor();
     let compact = width - sidebars - participants < 660.0;
-    let voice_available = room_ready && !state.voice_pending;
-    let (voice_label, voice_action) = if state.voice.channel.is_some() {
-        (copy.call.title, Message::ShowCall)
-    } else {
-        (copy.place_call, Message::ChooseCall)
-    };
     let actions = row![
         icon_button(
             Icon::Search,
@@ -174,18 +173,10 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
             compact,
             room_ready.then_some(Message::Files(room_files::Message::List)),
         ),
-        state
-            .screen_share
-            .controls(room_ready)
-            .map(Message::ScreenShare),
-        button(text(voice_label).size(15))
+        button(text(copy.place_call).size(15))
             .padding([8, 10])
-            .style(if state.voice.channel.is_some() {
-                appearance::quiet
-            } else {
-                appearance::accent
-            })
-            .on_press_maybe(voice_available.then_some(voice_action)),
+            .style(appearance::accent)
+            .on_press_maybe(room_ready.then_some(Message::ChooseCall)),
         icon_button(
             Icon::Invite,
             appearance::MUTED,

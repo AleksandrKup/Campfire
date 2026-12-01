@@ -9,7 +9,7 @@ pub(crate) fn encoder_label(mode: EncoderMode) -> &'static str {
         #[cfg(windows)]
         EncoderMode::Hardware => "Аппаратный H.264 · Media Foundation",
         #[cfg(target_os = "linux")]
-        EncoderMode::Hardware => "Аппаратный H.264 · VA-API",
+        EncoderMode::Hardware => "Аппаратный H.264 · NVENC / VA-API",
         EncoderMode::Software => "Программный H.264 · OpenH264",
     }
 }

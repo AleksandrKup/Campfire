@@ -1,5 +1,6 @@
 use campfire_application::{
     capture_catalog::ScreenSource,
+    devices::GraphicsAdapter,
     media_statistics::VideoSummary,
     screen_share::{
         AudioApplicationId, EncoderMode, Error, Event, Incoming, Outgoing, Preferences, Preview,
@@ -15,23 +16,18 @@ mod view;
 #[derive(Clone, Copy)]
 pub struct ScreenShareCopy {
     pub title: &'static str,
-    pub source: &'static str,
     pub refresh: &'static str,
     pub listing: &'static str,
-    pub no_sources: &'static str,
     pub preview: &'static str,
     pub previewing: &'static str,
     pub start: &'static str,
     pub starting: &'static str,
     pub stop: &'static str,
-    pub close: &'static str,
-    pub quality: &'static str,
     pub change_source: &'static str,
     pub change_title: &'static str,
     pub automatic_bitrate: &'static str,
     pub bitrate_limit: fn(u32) -> String,
     pub bitrate_floor: fn(u32) -> String,
-    pub resolutions: [&'static str; 4],
     pub encoders: [&'static str; 2],
     pub audio: &'static str,
     pub audio_sources: [&'static str; 3],
@@ -56,9 +52,9 @@ pub struct ScreenShareCopy {
 #[derive(Clone, Debug)]
 pub(super) enum Message {
     Open,
-    OpenInCall,
     Close,
     Refresh,
+    ScanGraphicsAdapters,
     Select(SourceChoice),
     Rate(u32),
     Resolution(ShareResolution),
@@ -98,7 +94,7 @@ type ApplicationChoice = Choice<AudioApplicationId>;
 
 pub(super) struct Panel {
     copy: ScreenShareCopy,
-    dialog: Option<Dialog>,
+    dialog: bool,
     listing: bool,
     previewing: bool,
     local_preview_available: bool,
@@ -109,6 +105,8 @@ pub(super) struct Panel {
     audio_window: Option<SourceChoice>,
     application_audio: bool,
     scanning_audio: bool,
+    scanning_graphics: bool,
+    graphics_adapters: Option<Result<Vec<GraphicsAdapter>, Error>>,
     audio_applications: Vec<ApplicationChoice>,
     audio_application: Option<ApplicationChoice>,
     quality: ShareQuality,
@@ -123,12 +121,6 @@ pub(super) struct Panel {
     error: Option<Error>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Dialog {
-    Main,
-    Call,
-}
-
 impl Panel {
     pub(super) fn new(copy: ScreenShareCopy, preferences: Preferences) -> Self {
         Self {
@@ -137,7 +129,7 @@ impl Panel {
             manual_bitrate: preferences.quality.bitrate_limit_mbps.unwrap_or(40),
             audio_enabled: preferences.audio_enabled,
             audio_source: preferences.audio_source,
-            dialog: None,
+            dialog: false,
             listing: false,
             previewing: false,
             local_preview_available: false,
@@ -148,6 +140,8 @@ impl Panel {
             audio_window: None,
             application_audio: false,
             scanning_audio: false,
+            scanning_graphics: false,
+            graphics_adapters: None,
             audio_applications: Vec::new(),
             audio_application: None,
             outgoing: Outgoing::Idle,
@@ -164,17 +158,28 @@ impl Panel {
     }
 
     pub(super) fn needs_poll(&self) -> bool {
-        self.dialog.is_some() && (self.listing || self.previewing || self.scanning_audio)
+        self.dialog
+            && (self.listing || self.previewing || self.scanning_audio || self.scanning_graphics)
     }
 
     pub(super) fn dialog_open(&self) -> bool {
-        self.dialog == Some(Dialog::Main)
+        self.dialog
+    }
+
+    pub(super) fn notice(&self) -> Option<&'static str> {
+        self.error.filter(|_| !self.dialog).map(self.copy.error)
+    }
+
+    pub(super) fn dismiss_notice(&mut self) {
+        if !self.dialog {
+            self.error = None;
+        }
     }
 
     pub(super) fn reset(&mut self) {
         self.previewing = false;
         self.preview = None;
-        self.dialog = None;
+        self.dialog = false;
         self.listing = false;
         self.scanning_audio = false;
         self.audio_application = None;
@@ -188,6 +193,12 @@ impl Panel {
     }
 
     pub(super) fn poll(&mut self, workspace: &mut impl Workspace) {
+        if self.scanning_graphics
+            && let Some(result) = workspace.poll_graphics_adapters()
+        {
+            self.scanning_graphics = false;
+            self.graphics_adapters = Some(result);
+        }
         if self.scanning_audio
             && let Some(result) = workspace.poll_share_audio_applications()
         {
@@ -285,21 +296,26 @@ impl Panel {
         let Some(session) = session else { return };
         self.error = None;
         let result = match message {
-            Message::Open | Message::OpenInCall | Message::Refresh => {
+            Message::Open | Message::Refresh => {
                 self.application_audio = workspace.uses_audio_application_list();
-                self.dialog = match message {
-                    Message::Open => Some(Dialog::Main),
-                    Message::OpenInCall => Some(Dialog::Call),
-                    _ => self.dialog,
-                };
+                if matches!(message, Message::Open) {
+                    self.dialog = true;
+                }
                 self.ensure_audio_applications(workspace);
                 workspace
                     .refresh_share_sources()
                     .map(|()| self.listing = true)
             }
+            Message::ScanGraphicsAdapters => {
+                match workspace.scan_graphics_adapters() {
+                    Ok(()) => self.scanning_graphics = true,
+                    Err(error) => self.graphics_adapters = Some(Err(error)),
+                }
+                Ok(())
+            }
             Message::Close => {
                 self.stop_preview(workspace);
-                self.dialog = None;
+                self.dialog = false;
                 Ok(())
             }
             Message::Select(source) => {
@@ -390,7 +406,10 @@ impl Panel {
                                 .map(|choice| choice.value),
                         }),
                     )
-                    .map(|()| self.pending_control = true)
+                    .map(|()| {
+                        self.pending_control = true;
+                        self.dialog = false;
+                    })
             }
             Message::Stop => workspace
                 .screen_share(session, Request::Stop)
@@ -442,8 +461,8 @@ impl Panel {
         session: Option<SessionId>,
         workspace: &mut impl Workspace,
     ) {
-        if self.dialog == Some(Dialog::Call) {
-            self.dialog = None;
+        if self.dialog {
+            self.dialog = false;
             self.stop_preview(workspace);
         }
         if let Some(session) = session

@@ -268,6 +268,44 @@ pub(super) fn icon_button<'a, Message: Clone + 'a>(
     .into()
 }
 
+pub(super) fn call_icon<'a, Message: Clone + 'a>(
+    kind: Icon,
+    active: bool,
+    hint: &'a str,
+    action: Option<Message>,
+) -> Element<'a, Message> {
+    let color = if action.is_none() {
+        DISABLED
+    } else if active {
+        DANGER
+    } else {
+        TEXT
+    };
+    tooltip(
+        button(icon(kind, 22.0, color))
+            .padding(6)
+            .style(move |theme, status| {
+                let fill = if active && status != button::Status::Disabled {
+                    Some(Color::from_rgb8(73, 36, 40))
+                } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                    Some(theme.extended_palette().background.weak.color)
+                } else {
+                    None
+                };
+                let mut style = button_style(fill, color);
+                style.border = border::rounded(7);
+                style
+            })
+            .on_press_maybe(action),
+        text(hint).size(13),
+        tooltip::Position::Top,
+    )
+    .gap(4)
+    .delay(Duration::from_millis(450))
+    .style(|theme| card(theme, 6.0))
+    .into()
+}
+
 pub(super) fn brand<'a, Message: 'a>() -> Element<'a, Message> {
     static LOGO: LazyLock<image::Handle> = LazyLock::new(|| {
         const PIXELS: &[u8; 64 * 64 * 4] = include_bytes!(concat!(

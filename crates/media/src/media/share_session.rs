@@ -38,6 +38,6 @@ impl CapturePreparation for PendingSharing {
 
 impl CaptureStatus for Sharing {
     fn take_capture_error(&self) -> Option<String> {
-        self.errors.try_recv().ok()
+        self.errors.try_recv().ok().map(|error| error.detail)
     }
 }

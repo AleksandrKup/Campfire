@@ -216,8 +216,13 @@ impl Client {
                 data,
             )?;
             let (reply, data) = channel::receive(&mut self.output)?;
-            if let Reply::Error(message) = reply {
-                anyhow::bail!("{message}")
+            if let Reply::Error { capture, detail } = reply {
+                return Err(match capture {
+                    Some(cause) => {
+                        campfire_application::screen_share::CaptureError { cause, detail }.into()
+                    }
+                    None => anyhow::Error::msg(detail),
+                });
             }
             Ok((reply, data))
         })();

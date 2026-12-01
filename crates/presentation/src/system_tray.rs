@@ -64,6 +64,10 @@ impl Visibility {
         false
     }
 
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
     pub fn restored(&mut self) -> bool {
         std::mem::take(&mut self.hidden)
     }

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "target": "x86_64-unknown-linux-gnu",
-  "cargo_lock_sha256": "dfa0d1006182817e1d756b22eec8d709fc014ea2584faf8499699a4519f6057a",
+  "cargo_lock_sha256": "cee6d8101e41f957f8d7c1dc27fd3fad15c066613fa3a05d356c94f472606f6d",
   "scope": "Resolved Linux default-feature dependencies including build and dev tools; packaged notices for registry packages and local networking patches",
   "packages": [
     {
@@ -2298,6 +2298,30 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "91585c36e4fb9ab4ca0d3dfac5d66d3c0c62cc51f640a0e1196542daf2267eae",
+          "kind": "packaged"
+        }
+      ],
+      "reference_license_ids": [
+        "MIT",
+        "Apache-2.0"
+      ]
+    },
+    {
+      "name": "cudarc",
+      "version": "0.19.10",
+      "license_expression": "MIT OR Apache-2.0",
+      "declared_authors": [
+        "Chelsea Lowman <clowman1993@gmail.com>"
+      ],
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "kind": "packaged"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
           "kind": "packaged"
         }
       ],
@@ -6382,6 +6406,22 @@
       "reference_license_ids": []
     },
     {
+      "name": "libloading",
+      "version": "0.9.1",
+      "license_expression": "ISC",
+      "declared_authors": [
+        "Simonas Kazlauskas <libloading@kazlauskas.me>"
+      ],
+      "notices": [
+        {
+          "path": "LICENSE",
+          "sha256": "b29f8b01452350c20dd1af16ef83b598fea3053578ccc1c7a0ef40e57be2620f",
+          "kind": "packaged"
+        }
+      ],
+      "reference_license_ids": []
+    },
+    {
       "name": "libm",
       "version": "0.2.16",
       "license_expression": "MIT",
@@ -7240,6 +7280,22 @@
       "reference_license_ids": [
         "MIT",
         "Apache-2.0"
+      ]
+    },
+    {
+      "name": "moq-nvenc",
+      "version": "0.1.2",
+      "license_expression": "MIT",
+      "declared_authors": [],
+      "notices": [
+        {
+          "path": "LICENSE",
+          "sha256": "87d61835ab75b4f60950b3d5ae3ca1ab7876e435ea13eed7b3919885bed8e7d2",
+          "kind": "packaged"
+        }
+      ],
+      "reference_license_ids": [
+        "MIT"
       ]
     },
     {
@@ -16030,6 +16086,10 @@
     {
       "sha256": "8764a597675778ddfd4e25f81b08a05dbcf089ac05662df7613fe67f150e3aa2",
       "text": "Copyright (c) 2014 Chris Wong\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.\n"
+    },
+    {
+      "sha256": "87d61835ab75b4f60950b3d5ae3ca1ab7876e435ea13eed7b3919885bed8e7d2",
+      "text": "Copyright 2023 Viliam Vadocz\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n"
     },
     {
       "sha256": "87d9feb9238c6bd8e0024fc4733b06cff036f89f36d93b7df1c8a0549bbb7a5b",

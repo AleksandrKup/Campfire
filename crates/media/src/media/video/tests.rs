@@ -31,6 +31,7 @@ pub fn hardware_4k60_roundtrip_benchmark() {
     }
     let surface = moq_video::Surface::I420(I420::new(size, pixels).unwrap());
     let mut encoder = VideoEncoder::new(3840, 2160, 60, 40_000_000).unwrap();
+    let backend = encoder.backend_name().to_owned();
     let mut decoder = VideoDecoder::new();
     let start = Instant::now();
     let mut decoded = 0;
@@ -53,7 +54,7 @@ pub fn hardware_4k60_roundtrip_benchmark() {
         }
     }
     eprintln!(
-        "4K60: {packets} packets, {decoded} decoded in {:.3}s = {:.1} fps",
+        "4K60 ({backend}): {packets} packets, {decoded} decoded in {:.3}s = {:.1} fps",
         start.elapsed().as_secs_f64(),
         decoded as f64 / start.elapsed().as_secs_f64()
     );

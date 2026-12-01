@@ -32,6 +32,10 @@ impl platform::Media for DesktopMedia {
         Ok(Box::new(DesktopDeviceCatalog.scan_audio()?))
     }
 
+    fn scan_graphics(&self) -> anyhow::Result<platform::GraphicsScan> {
+        Ok(Box::new(DesktopDeviceCatalog.scan_graphics()?))
+    }
+
     fn list_sources(&self) -> anyhow::Result<platform::Listing> {
         Ok(Box::new(DesktopCaptureCatalog.list_sources()?))
     }

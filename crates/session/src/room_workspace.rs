@@ -932,6 +932,13 @@ impl Controller {
                         .filter(|_| !session.private_call)
                         .cloned()
                         .unwrap_or_default(),
+                    selected_voice_channel: self
+                        .settings
+                        .selected_voice_channels
+                        .get(&id)
+                        .filter(|_| !session.private_call)
+                        .copied()
+                        .unwrap_or_default(),
                     title: invite.name,
                     invitation: if session.publish_invitation {
                         None

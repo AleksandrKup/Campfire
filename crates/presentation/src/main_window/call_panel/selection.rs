@@ -1,13 +1,14 @@
 use super::{CallCopy, MainWindow, Message, appearance};
+use crate::localization::tr;
 use campfire_application::{
     calls::Request,
     contacts::ContactId,
-    room::{RoomWorkspace, VoiceChannel, VoiceRequest},
+    room::{RoomWorkspace, VoiceRequest},
     session::SessionId,
 };
 use iced::{
-    Element, Length,
-    widget::{Column, button, checkbox, column, container, row, scrollable, text},
+    Alignment, Element, Length,
+    widget::{Column, button, checkbox, column, container, row, scrollable, space, text, tooltip},
 };
 use std::collections::BTreeSet;
 
@@ -67,6 +68,13 @@ fn candidates<Workspace, Exporter>(state: &MainWindow<Workspace, Exporter>) -> V
                 }),
         );
     }
+    candidates.sort_by_cached_key(|candidate| {
+        (
+            matches!(candidate.recipient, Recipient::Contact(_)),
+            candidate.name.to_lowercase(),
+            candidate.recipient.clone(),
+        )
+    });
     candidates
 }
 
@@ -74,7 +82,7 @@ pub(in crate::main_window) fn open<Workspace, Exporter>(
     state: &mut MainWindow<Workspace, Exporter>,
 ) {
     if let Some(room) = &state.room {
-        state.call_window.selection = Some(Selection {
+        state.call_panel.selection = Some(Selection {
             session: room.session_id,
             recipients: BTreeSet::new(),
         });
@@ -85,7 +93,7 @@ pub(in crate::main_window) fn update<Workspace: RoomWorkspace, Exporter>(
     state: &mut MainWindow<Workspace, Exporter>,
     action: Action,
 ) {
-    let Some(mut selection) = state.call_window.selection.take() else {
+    let Some(mut selection) = state.call_panel.selection.take() else {
         return;
     };
     let Some(room) = state
@@ -117,7 +125,7 @@ pub(in crate::main_window) fn update<Workspace: RoomWorkspace, Exporter>(
             }
         }
         Action::Ring => {
-            let channel = state.voice.channel.unwrap_or(VoiceChannel::General);
+            let channel = state.selected_voice_channel();
             if candidates.is_empty() {
                 match state.workspace.voice(VoiceRequest::Join(channel)) {
                     Ok(()) => state.voice_pending = true,
@@ -146,7 +154,7 @@ pub(in crate::main_window) fn update<Workspace: RoomWorkspace, Exporter>(
                 }
             }
             if peers.is_empty() && contacts.is_empty() {
-                state.call_window.selection = Some(selection);
+                state.call_panel.selection = Some(selection);
                 return;
             }
             state.request_call(Request::RingRoom {
@@ -164,7 +172,7 @@ pub(in crate::main_window) fn update<Workspace: RoomWorkspace, Exporter>(
             }
         }
     }
-    state.call_window.selection = Some(selection);
+    state.call_panel.selection = Some(selection);
 }
 
 fn private_contacts(
@@ -183,7 +191,7 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
     copy: CallCopy,
 ) -> Option<Element<'_, Message>> {
-    let selection = state.call_window.selection.as_ref()?;
+    let selection = state.call_panel.selection.as_ref()?;
     let room = state
         .room
         .as_ref()
@@ -222,36 +230,59 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
         .on_press_maybe(
             (selected > 0 || candidates.is_empty()).then_some(Message::CallSelection(Action::Ring))
         ),
-        button(copy.private_call)
-            .style(appearance::quiet)
-            .on_press_maybe(allow_private.then_some(Message::CallSelection(Action::Private))),
-        button(state.copy.cancel)
-            .style(appearance::quiet)
-            .on_press(Message::CallSelection(Action::Close)),
+        tooltip(
+            button(tr!(start_private_call_with_selected))
+                .style(appearance::quiet)
+                .on_press_maybe(allow_private.then_some(Message::CallSelection(Action::Private))),
+            text(tr!(
+                a_temporary_call_available_only_to_the_selected_confirmed
+            ))
+            .size(13),
+            tooltip::Position::Top,
+        ),
     ]
-    .spacing(8);
-    let body = column![
-        text(copy.choose).size(23),
-        text(&room.title),
-        text(copy.selection_hint).color(appearance::MUTED)
-    ]
-    .push(
+    .spacing(8)
+    .width(Length::Fill)
+    .wrap();
+    let mut body = column![
         row![
-            button(copy.select_all)
-                .style(appearance::quiet)
-                .on_press(Message::CallSelection(Action::SelectAll)),
-            button(copy.clear)
-                .style(appearance::quiet)
-                .on_press(Message::CallSelection(Action::Clear))
+            text(copy.choose).size(20),
+            space().width(Length::Fill),
+            appearance::icon_button(
+                appearance::Icon::Close,
+                appearance::MUTED,
+                state.copy.cancel,
+                Some(Message::CallSelection(Action::Close)),
+            )
         ]
-        .spacing(8),
-    )
-    .push(container(scrollable(entries).height(Length::Shrink)).max_height(250))
-    .push(controls)
-    .spacing(12);
+        .align_y(Alignment::Center),
+        text(tr!(room, room.title)),
+        text(copy.selection_hint).color(appearance::MUTED)
+    ];
+    if candidates.is_empty() {
+        body = body.push(text(tr!(there_is_no_one_to_call_members_are_already)));
+    }
+    body = body
+        .push(
+            row![
+                button(copy.select_all)
+                    .style(appearance::quiet)
+                    .on_press_maybe(
+                        (!candidates.is_empty())
+                            .then_some(Message::CallSelection(Action::SelectAll))
+                    ),
+                button(copy.clear).style(appearance::quiet).on_press_maybe(
+                    (selected > 0).then_some(Message::CallSelection(Action::Clear))
+                )
+            ]
+            .spacing(8),
+        )
+        .push(container(scrollable(entries).height(Length::Shrink)).max_height(250))
+        .push(controls)
+        .spacing(12);
     Some(
         container(body)
-            .width(520)
+            .width(420)
             .padding(18)
             .style(appearance::dialog)
             .into(),

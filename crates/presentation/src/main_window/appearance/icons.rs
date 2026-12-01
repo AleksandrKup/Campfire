@@ -24,6 +24,13 @@ pub(in crate::main_window) enum Icon {
     Pin,
     Attachment,
     Emoji,
+    Back,
+    Eye,
+    Hangup,
+    Fullscreen,
+    PopOut,
+    Speaker,
+    SpeakerMuted,
 }
 
 pub(in crate::main_window) fn icon<'a, Message: 'a>(
@@ -216,6 +223,74 @@ impl IconDrawing {
                     frame.fill(&Path::circle(Point::new(x, -2.0), 1.1), self.color);
                 }
                 line(frame, &[(-4.0, 2.0), (-2.0, 4.0), (2.0, 4.0), (4.0, 2.0)]);
+            }
+            Icon::Back => line(frame, &[(5.0, -7.0), (-3.0, 0.0), (5.0, 7.0)]),
+            Icon::Eye => {
+                line(
+                    frame,
+                    &[
+                        (-10.0, 0.0),
+                        (-5.0, -4.5),
+                        (5.0, -4.5),
+                        (10.0, 0.0),
+                        (5.0, 4.5),
+                        (-5.0, 4.5),
+                        (-10.0, 0.0),
+                    ],
+                );
+                frame.fill(&Path::circle(Point::ORIGIN, 2.3), self.color);
+            }
+            Icon::Hangup => {
+                let handset = Path::new(|path| {
+                    path.move_to(Point::new(-9.0, 4.0));
+                    path.line_to(Point::new(-8.0, 0.0));
+                    path.quadratic_curve_to(Point::new(0.0, -6.0), Point::new(8.0, 0.0));
+                    path.line_to(Point::new(9.0, 4.0));
+                });
+                frame.stroke(&handset, stroke.with_width(4.0));
+            }
+            Icon::Fullscreen => {
+                for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    line(
+                        frame,
+                        &[(x * 4.0, y * 9.0), (x * 9.0, y * 9.0), (x * 9.0, y * 4.0)],
+                    );
+                }
+            }
+            Icon::PopOut => {
+                line(
+                    frame,
+                    &[
+                        (-2.0, -7.0),
+                        (-8.0, -7.0),
+                        (-8.0, 8.0),
+                        (7.0, 8.0),
+                        (7.0, 2.0),
+                    ],
+                );
+                line(frame, &[(-2.0, 2.0), (8.0, -8.0)]);
+                line(frame, &[(2.0, -8.0), (8.0, -8.0), (8.0, -2.0)]);
+            }
+            Icon::Speaker | Icon::SpeakerMuted => {
+                line(
+                    frame,
+                    &[
+                        (-9.0, -3.0),
+                        (-5.0, -3.0),
+                        (0.0, -7.0),
+                        (0.0, 7.0),
+                        (-5.0, 3.0),
+                        (-9.0, 3.0),
+                        (-9.0, -3.0),
+                    ],
+                );
+                if matches!(self.kind, Icon::SpeakerMuted) {
+                    line(frame, &[(3.0, -3.0), (9.0, 3.0)]);
+                    line(frame, &[(9.0, -3.0), (3.0, 3.0)]);
+                } else {
+                    line(frame, &[(3.0, -3.0), (5.0, -2.0), (5.0, 2.0), (3.0, 3.0)]);
+                    line(frame, &[(6.0, -6.0), (10.0, -3.0), (10.0, 3.0), (6.0, 6.0)]);
+                }
             }
         }
         if matches!(self.kind, Icon::MicOff | Icon::AudioOff) {

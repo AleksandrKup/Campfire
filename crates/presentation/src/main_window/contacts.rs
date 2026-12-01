@@ -205,6 +205,11 @@ impl Panel {
             .filter(|friend| self.is_online(&friend.id))
     }
 
+    pub(super) fn close_page(&mut self) {
+        self.open = false;
+        self.removal = None;
+    }
+
     pub(super) fn is_open(&self) -> bool {
         self.open
     }

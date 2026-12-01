@@ -4,6 +4,7 @@ use crate::media::video::{
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
+use campfire_application::screen_share::{CaptureError, CaptureFailure};
 use campfire_networking::video_wire::VideoSendPressure;
 use moq_video::Size;
 use std::sync::{Arc, atomic::Ordering, mpsc};
@@ -79,7 +80,7 @@ pub struct Sharing {
     process: Option<crate::media::codec_process::Control>,
     stop: watch::Sender<bool>,
     task: Option<CodecTask<VideoEncoder>>,
-    pub errors: mpsc::Receiver<String>,
+    pub errors: mpsc::Receiver<CaptureError>,
     pub(in crate::media) stats: Arc<StreamStatistics>,
 }
 
@@ -91,21 +92,53 @@ pub struct PendingSharing {
 
 impl PendingSharing {
     pub fn ready(&mut self) -> Result<bool> {
-        if let Ok(error) = self.sharing.errors.try_recv() {
-            anyhow::bail!("{error}");
-        }
         match self.ready.try_recv() {
             Ok(()) => Ok(true),
             Err(oneshot::error::TryRecvError::Empty) => Ok(false),
-            Err(oneshot::error::TryRecvError::Closed) => {
-                anyhow::bail!("Не удалось подготовить источник трансляции")
-            }
+            Err(oneshot::error::TryRecvError::Closed) => match self.sharing.errors.try_recv() {
+                Ok(error) => Err(error.into()),
+                // The activation sender can drop as the worker unwinds, before
+                // it publishes the capture error.
+                Err(mpsc::TryRecvError::Empty) => Ok(false),
+                Err(mpsc::TryRecvError::Disconnected) => Err(CaptureError {
+                    cause: CaptureFailure::Source,
+                    detail: "capture worker exited before activation".into(),
+                }
+                .into()),
+            },
         }
     }
 
     pub fn activate(self) -> Sharing {
         let _ = self.activate.send(());
         self.sharing
+    }
+}
+
+fn capture_failure(error: anyhow::Error) -> CaptureError {
+    error
+        .downcast::<CaptureError>()
+        .unwrap_or_else(|error| CaptureError {
+            cause: CaptureFailure::Source,
+            detail: format!("{error:#}"),
+        })
+}
+
+fn source_failure(error: moq_video::Error) -> CaptureError {
+    CaptureError {
+        cause: if matches!(error, moq_video::Error::PermissionDenied(_)) {
+            CaptureFailure::PermissionDenied
+        } else {
+            CaptureFailure::Source
+        },
+        detail: error.to_string(),
+    }
+}
+
+fn encoder_failure(error: anyhow::Error) -> CaptureError {
+    CaptureError {
+        cause: CaptureFailure::Encoder,
+        detail: format!("{error:#}"),
     }
 }
 
@@ -170,7 +203,7 @@ impl Sharing {
                     loop {
                         let mut capture = tokio::select! {
                             _=stopped.changed() => return Ok(()),
-                            capture=moq_video::capture::open(&config) => capture?,
+                            capture=moq_video::capture::open(&config) => capture.map_err(source_failure)?,
                         };
                         let source_size = Size::new(capture.width(), capture.height());
                         validate_dimensions(source_size.width, source_size.height)?;
@@ -185,7 +218,7 @@ impl Sharing {
                             let capture_started = Instant::now();
                             let frame = tokio::select! {
                                 _=stopped.changed() => return Ok(()),
-                                frame=capture.read() => frame?,
+                                frame=capture.read() => frame.map_err(source_failure)?,
                             };
                             let packets = if let Some(frame) = frame {
                                 counters.record_capture_wait(capture_started.elapsed());
@@ -213,7 +246,7 @@ impl Sharing {
                                             bitrate,
                                             quality.encoder,
                                             idle,
-                                        )?;
+                                        ).map_err(encoder_failure)?;
                                         counters.set_encoder(prepared.backend_name());
                                         encoder.insert(prepared)
                                     }
@@ -233,20 +266,20 @@ impl Sharing {
                                                 idle,
                                             )
                                         },
-                                    )?;
+                                    ).map_err(encoder_failure)?;
                                     if feedback.keyframe_request != keyframe_request {
                                         keyframe_request = feedback.keyframe_request;
                                         active_encoder.request_keyframe();
                                     }
                                 }
-                                let packets = active_encoder.encode(&frame)?;
+                                let packets = active_encoder.encode(&frame).map_err(encoder_failure)?;
                                 counters.record_encode_time(encoding_started.elapsed());
                                 packets
                             } else {
                                 let Some(mut completed) = encoder.take() else {
                                     break;
                                 };
-                                let packets = completed.drain_packets()?;
+                                let packets = completed.drain_packets().map_err(encoder_failure)?;
                                 if completed.is_reusable() {
                                     idle.store(completed);
                                 }
@@ -289,7 +322,7 @@ impl Sharing {
             if let Err(error) = result {
                 idle.clear();
                 eprintln!("capture: {error:#}");
-                let _ = error_sender.send(format!("{error:#}"));
+                let _ = error_sender.send(capture_failure(error));
             } else if let Some(encoder) = encoder {
                 encoder.park(idle);
             }

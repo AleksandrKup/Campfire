@@ -49,6 +49,7 @@ pub struct RoomInfo {
     pub can_manage_shared_pins: bool,
     pub private_call: bool,
     pub call_layout: layout::CallLayout,
+    pub selected_voice_channel: VoiceChannel,
     pub title: String,
     pub invitation: Option<String>,
 }

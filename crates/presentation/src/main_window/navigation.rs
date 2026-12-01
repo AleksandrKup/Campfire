@@ -220,7 +220,7 @@ fn channels<Workspace: RoomWorkspace, Exporter>(
     let available = state.room_input_available() && state.transition.is_none();
     let mut channels = column![text(state.copy.channel_list).size(12).color(MUTED)].spacing(3);
     for channel in TextChannel::ALL {
-        let active = channel == state.drafts.channel();
+        let active = !state.call_panel.voice_page && channel == state.drafts.channel();
         let color = if active { TEXT } else { MUTED };
         channels = channels.push(channel_button(
             container(text("#").size(16).color(color))
@@ -233,12 +233,13 @@ fn channels<Workspace: RoomWorkspace, Exporter>(
     }
     let accent = state.settings.theme().palette().primary;
     for (channel, label) in VoiceChannel::ALL.into_iter().zip(state.copy.voice.channels) {
-        let active = state.voice.channel == Some(channel);
+        let active = state.voice.channel == Some(channel)
+            || (state.call_panel.voice_page && state.selected_voice_channel() == channel);
         channels = channels.push(channel_button(
             appearance::icon(Icon::Headphones, 17.0, if active { accent } else { MUTED }),
             label,
             active,
-            (available && !state.voice_pending && !active)
+            (available && !state.voice_pending)
                 .then_some(Message::Voice(VoiceRequest::Join(channel))),
         ));
     }

@@ -31,7 +31,7 @@ impl Sharing {
             if let Err(error) = client.run(source, quality, &mut stopped)
                 && !*stopped.borrow()
             {
-                let _ = report_error.send(format!("{error:#}"));
+                let _ = report_error.send(capture_failure(error));
             }
         });
         PendingSharing {
@@ -249,28 +249,28 @@ impl CaptureServer {
         {
             self.active = self.pending.take().map(PendingSharing::activate);
         }
-        let stats = if let Some(active) = &self.active {
-            if let Ok(error) = active.errors.try_recv() {
-                anyhow::bail!("{error}")
+        let sharing = self
+            .active
+            .as_ref()
+            .or_else(|| self.pending.as_ref().map(|pending| &pending.sharing))
+            .context("Источник захвата закрыт")?;
+        if let Ok(error) = sharing.errors.try_recv() {
+            return Err(error.into());
+        }
+        let packet = match self.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_millis(40), self.packets.recv()).await
+        }) {
+            Ok(Some(packet)) => packet,
+            Err(_) => Bytes::new(),
+            Ok(None) => {
+                // The capture might have failed while waiting for its next packet.
+                if let Ok(error) = sharing.errors.try_recv() {
+                    return Err(error.into());
+                }
+                anyhow::bail!("Захват завершён");
             }
-            &active.stats
-        } else {
-            &self
-                .pending
-                .as_ref()
-                .context("Источник захвата закрыт")?
-                .sharing
-                .stats
         };
-        let packet = self
-            .runtime
-            .block_on(async {
-                tokio::time::timeout(Duration::from_millis(40), self.packets.recv()).await
-            })
-            .ok()
-            .map(|packet| packet.context("Захват завершён"))
-            .transpose()?
-            .unwrap_or_default();
+        let stats = &sharing.stats;
         #[cfg(windows)]
         if let Some(window) = &self.window {
             window.check_open()?;

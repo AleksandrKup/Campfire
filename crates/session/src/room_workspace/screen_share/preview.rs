@@ -1,8 +1,11 @@
 use super::{Controller, DesktopRoomWorkspace, Intent, Monitor};
-use crate::platform::{AudioApplicationsResult, Catalog, Media, Preview as LocalPreview};
+use crate::platform::{
+    AudioApplicationsResult, Catalog, GraphicsScan, Media, Preview as LocalPreview,
+};
 use bytes::Bytes;
 use campfire_application::{
     capture_catalog::{CaptureSources, PreviewFrame, ScreenSource, SourceList},
+    devices::GraphicsAdapter,
     screen_share::{AudioApplicationId, Error, Preview, Request, Workspace},
     session::{CommandSink, SessionId},
 };
@@ -22,6 +25,7 @@ type PreviewCapture = LocalPreview;
 
 pub(in super::super) struct Requests {
     sources: CaptureSources<Catalog>,
+    graphics: Option<GraphicsScan>,
     preview: Option<Receiver<PreviewResult>>,
     applications: Option<Receiver<AudioApplicationsResult>>,
 }
@@ -30,6 +34,7 @@ impl Requests {
     pub(in super::super) fn new(media: Arc<dyn Media>) -> Self {
         Self {
             sources: CaptureSources::new(Catalog(media)),
+            graphics: None,
             preview: None,
             applications: None,
         }
@@ -51,6 +56,17 @@ impl Workspace for DesktopRoomWorkspace {
                 Error::Catalog
             })
         })
+    }
+
+    fn scan_graphics_adapters(&mut self) -> Result<(), Error> {
+        self.sharing.graphics = Some(self.media.scan_graphics().map_err(graphics_error)?);
+        Ok(())
+    }
+
+    fn poll_graphics_adapters(&mut self) -> Option<Result<Vec<GraphicsAdapter>, Error>> {
+        let result = self.sharing.graphics.as_ref()?.poll().transpose()?;
+        self.sharing.graphics = None;
+        Some(result.map_err(graphics_error))
     }
 
     fn supports_share_preview(&self, source: &ScreenSource) -> bool {
@@ -107,6 +123,11 @@ impl Workspace for DesktopRoomWorkspace {
         self.queue(Intent::ScreenShare(session, request))
             .map_err(Error::Queue)
     }
+}
+
+fn graphics_error(error: anyhow::Error) -> Error {
+    eprintln!("graphics adapters: {error:#}");
+    Error::GraphicsAdapters
 }
 
 pub(in super::super) enum PreviewJob {

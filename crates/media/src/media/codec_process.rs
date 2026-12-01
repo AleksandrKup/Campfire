@@ -4,6 +4,7 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
+use campfire_application::screen_share::{CaptureError, CaptureFailure};
 use campfire_networking::video_wire::VideoEgressFeedback;
 use moq_video::{Color, I420, Size, Surface};
 use serde::{Deserialize, Serialize};
@@ -94,7 +95,10 @@ pub(crate) enum Reply {
         frames: usize,
         skipped: u64,
     },
-    Error(String),
+    Error {
+        capture: Option<CaptureFailure>,
+        detail: String,
+    },
 }
 
 fn wire_color(color: Option<Color>) -> Option<u8> {
@@ -283,7 +287,12 @@ fn serve_requests(mut input: impl Read, mut output: impl Write) -> Result<()> {
             Err(error) => {
                 channel::send(
                     &mut output,
-                    &Reply::Error(format!("{error:#}").chars().take(900).collect()),
+                    &Reply::Error {
+                        capture: error
+                            .downcast_ref::<CaptureError>()
+                            .map(|error| error.cause),
+                        detail: format!("{error:#}").chars().take(900).collect(),
+                    },
                     &[],
                 )?;
                 return Err(error);

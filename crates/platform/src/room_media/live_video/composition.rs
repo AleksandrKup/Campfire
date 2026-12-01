@@ -1,4 +1,4 @@
-//! Present decoder textures inside the Iced call window without a CPU readback.
+//! Present decoder textures inside Iced windows without a CPU readback.
 use super::LiveFrames;
 use super::d3d11_video::{VideoProcessor, VideoTarget};
 use anyhow::{Result, ensure};
@@ -38,7 +38,7 @@ pub(super) struct Scene {
 impl Scene {
     pub(super) fn open(frames: LiveFrames, hwnd: isize) -> Result<Self> {
         let window = HWND(hwnd as _);
-        // The handle comes from the open Iced call window on its event thread.
+        // The handle comes from an open Iced window on its event thread.
         let scene = unsafe {
             let device: IDCompositionDevice = DCompositionCreateDevice2(None)?;
             let target = device.CreateTargetForHwnd(window, true)?;
