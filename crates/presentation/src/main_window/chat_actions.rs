@@ -61,6 +61,7 @@ pub(super) enum Message {
         pinned: bool,
     },
     LoadPins(PinScope),
+    Jump(MessageTarget, campfire_application::room::TextChannel),
     Submit,
     Cancel,
     ClearReply,
@@ -182,6 +183,7 @@ impl State {
                 self.dialog = None;
                 return None;
             }
+            Message::Jump(..) => return None,
             Message::Pin {
                 scope,
                 target,
@@ -379,6 +381,16 @@ impl State {
                         column![text((copy.error)(&ChatActionError::Unavailable))]
                     };
                     let mut entry = row![preview.width(Length::Fill)].spacing(8);
+                    if let Some(message) = &pin.message {
+                        entry =
+                            entry.push(
+                                button(crate::localization::tr!(timeline_jump))
+                                    .style(appearance::quiet)
+                                    .on_press_maybe(can_act.then(|| {
+                                        Message::Jump(pin.target.clone(), message.channel)
+                                    })),
+                            );
+                    }
                     if !shared || self.can_manage_shared_pins {
                         let unpin = button(if shared {
                             copy.unpin_for_room

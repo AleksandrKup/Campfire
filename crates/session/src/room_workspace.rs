@@ -54,6 +54,7 @@ mod retention;
 pub mod screen_share;
 #[cfg(feature = "test-support")]
 mod tests;
+mod timeline;
 mod updates;
 mod voice;
 use voice::WorkspaceVoice;
@@ -150,6 +151,7 @@ enum Intent {
         Option<MessageTarget>,
     ),
     ChatAction(ChatAction),
+    ReadTimeline(campfire_application::chat::timeline::Request),
     Reaction(ReactionRequest),
     Files(FileRequest),
     Voice(VoiceRequest),
@@ -334,6 +336,13 @@ impl RoomWorkspace for DesktopRoomWorkspace {
         self.queue(Intent::ManageRoom(session, request))
     }
 
+    fn read_timeline(
+        &mut self,
+        request: campfire_application::chat::timeline::Request,
+    ) -> Result<(), QueueUnavailable> {
+        self.queue(Intent::ReadTimeline(request))
+    }
+
     fn files(&mut self, request: FileRequest) -> Result<(), FileError> {
         self.queue(Intent::Files(request)).map_err(FileError::Queue)
     }
@@ -436,6 +445,7 @@ struct Controller {
 
 struct Session {
     policy: management::Policy,
+    timeline: timeline::Reads,
     connection: RoomConnection,
     name: Option<String>,
     private_call: bool,
@@ -517,6 +527,7 @@ impl Controller {
                     self.output.send(event);
                 }
                 Ok(Intent::ChatAction(action)) => self.apply_chat_action(action),
+                Ok(Intent::ReadTimeline(request)) => self.read_timeline(request),
                 Ok(Intent::Reaction(request)) => self.react(request),
                 Ok(Intent::Files(request)) => self.apply_file_request(request),
                 Ok(Intent::Voice(request)) => {
@@ -583,6 +594,7 @@ impl Controller {
             }
             self.poll_contacts();
             self.poll_room();
+            self.poll_timeline();
             let level = self
                 .room
                 .as_ref()
@@ -673,6 +685,7 @@ impl Controller {
             invite: None,
             mapping_pending: false,
             policy: Default::default(),
+            timeline: Default::default(),
             room: None,
             terminal_failure: None,
             own_id: String::new(),

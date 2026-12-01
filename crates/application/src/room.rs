@@ -162,6 +162,10 @@ pub enum RoomEvent {
     },
     /// Insert or replace a message by its authenticated author and message ID.
     Message(RoomMessage),
+    Timeline {
+        request: crate::chat::timeline::Request,
+        result: Result<crate::chat::timeline::Window, crate::chat::timeline::Error>,
+    },
     SendAccepted,
     SendFailed(RoomError),
     ChatAction(Result<ChatActionResult, ChatActionError>),
@@ -227,6 +231,10 @@ pub trait RoomWorkspace: crate::diagnostics::Workspace {
 
     /// A completed action is delivered as `RoomEvent::ChatAction`.
     fn chat_action(&mut self, action: ChatAction) -> Result<(), ChatActionError>;
+    fn read_timeline(
+        &mut self,
+        request: crate::chat::timeline::Request,
+    ) -> Result<(), QueueUnavailable>;
 
     /// Queue a reaction for the authenticated local actor of the open room.
     fn react(&mut self, request: ReactionRequest) -> Result<(), ReactionError>;

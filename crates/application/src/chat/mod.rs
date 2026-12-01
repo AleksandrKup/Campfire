@@ -9,6 +9,7 @@ pub mod media;
 pub mod room_actions;
 pub mod room_files;
 pub mod room_reactions;
+pub mod timeline;
 pub mod web;
 
 use campfire_domain::chat::media::ChatMedia;

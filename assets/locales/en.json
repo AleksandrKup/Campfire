@@ -839,7 +839,10 @@
     "room_policy_permission": "This action is unavailable with your room permissions.",
     "room_policy_invalid_key": "Enter another member’s valid public key.",
     "room_policy_unavailable": "The invitation is unavailable.",
-    "room_policy_queue": "The room is busy. Try again."
+    "room_policy_queue": "The room is busy. Try again.",
+    "timeline_jump": "Jump to message",
+    "timeline_unavailable": "Could not open this part of the chat history.",
+    "timeline_latest": "Jump to latest messages"
   },
   "name": "English"
 }

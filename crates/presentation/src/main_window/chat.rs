@@ -13,7 +13,7 @@ use campfire_application::{
 };
 use iced::{
     Alignment, Element, Font, Length, Padding, font,
-    widget::{Id, button, column, container, row, rule, scrollable, text, text_input, tooltip},
+    widget::{button, column, container, row, rule, scrollable, text, text_input, tooltip},
 };
 use std::borrow::Cow;
 
@@ -113,6 +113,16 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
             .width(Length::Fill)
             .height(Length::Fill),
         );
+        if state.timeline.browsing_archive() {
+            center = center.push(
+                button(crate::localization::tr!(timeline_latest))
+                    .style(appearance::quiet)
+                    .on_press(Message::TimelineLatest),
+            );
+        }
+        if state.timeline.failed {
+            center = center.push(error_notice(crate::localization::tr!(timeline_unavailable)));
+        }
         if let Some(error) = state.chat_actions.error() {
             center = center.push(error_notice((copy.chat_actions.error)(error)));
         }
@@ -313,7 +323,8 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
 ) -> Element<'_, Message> {
     let selected = state.drafts.channel();
     let mut messages = state
-        .messages
+        .timeline
+        .rows(&state.messages)
         .iter()
         .filter(|entry| {
             let message = &entry.message;
@@ -341,11 +352,19 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
         );
     }
     for entry in messages {
-        entries = entries.push(timeline_entry(state, entry, room_ready, density));
+        let id = super::timeline::row_id(
+            &campfire_application::chat::room_actions::MessageTarget::from(&entry.message),
+        );
+        entries = entries.push(
+            container(timeline_entry(state, entry, room_ready, density))
+                .id(id)
+                .width(Length::Fill),
+        );
     }
     scrollable(conversation(entries))
         .style(appearance::fields::scrollable)
-        .id(Id::new("chat"))
+        .id(super::timeline::scroll_id())
+        .on_scroll(Message::TimelineScroll)
         .anchor_bottom()
         .width(Length::Fill)
         .height(Length::Fill)
@@ -381,7 +400,8 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
         .width(Length::Fill);
     if let Some(target) = &message.reply_to {
         let original = state
-            .messages
+            .timeline
+            .rows(&state.messages)
             .iter()
             .map(|entry| &entry.message)
             .find(|original| target.matches(original));

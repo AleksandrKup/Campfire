@@ -63,6 +63,7 @@ mod settings;
 mod sidebar_resize;
 mod stream_window;
 mod talk_input;
+mod timeline;
 mod window_geometry;
 pub use call_panel::CallCopy;
 pub use chat_actions::ChatActionsCopy;
@@ -239,6 +240,8 @@ pub fn run_main_window<
                 room: None,
                 chat_web: chat_web::Panel::new(setup.chat_web),
                 messages: VecDeque::new(),
+                timeline: timeline::Timeline::default(),
+                pending_jump: None,
                 members: Vec::new(),
                 member_avatars: HashMap::new(),
                 account_avatar: setup.local_avatar.map(appearance::DisplayAvatar::from),
@@ -332,6 +335,8 @@ struct MainWindow<Workspace, Exporter> {
     room: Option<RoomInfo>,
     chat_web: chat_web::Panel,
     messages: VecDeque<chat::TimelineEntry>,
+    timeline: timeline::Timeline,
+    pending_jump: Option<timeline::Jump>,
     members: Vec<RoomParticipant>,
     member_avatars: HashMap<String, appearance::DisplayAvatar>,
     account_avatar: Option<appearance::DisplayAvatar>,
@@ -472,6 +477,38 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         let maximum =
             (width - navigation::RAIL_WIDTH - self.channels_width() - 355.0).clamp(160.0, 360.0);
         f32::from(self.preferred_layout().members).min(maximum)
+    }
+
+    fn select_channel(&mut self, channel: TextChannel) {
+        self.call_panel.voice_page = false;
+        if self.drafts.channel() != channel {
+            self.timeline.clear();
+            self.chat_actions.clear_reply();
+            self.chat_media.clear_selection();
+            self.chat_mentions.close();
+            self.drafts.select(channel);
+            if let Some(room) = &self.room {
+                self.files.set_destination(Some(FileDestination {
+                    room_id: room.id.clone(),
+                    session_id: room.session_id,
+                    channel,
+                }));
+            }
+        }
+    }
+
+    fn go_to_message(&mut self, jump: timeline::Jump) {
+        if self.room.as_ref().is_some_and(|room| room.id == jump.room) {
+            self.select_channel(jump.channel);
+            timeline::jump(self, jump.target, jump.channel);
+        } else if self.can_change_room() && self.saved.iter().any(|room| room.id == jump.room) {
+            self.open(RoomRequest::Saved(jump.room.clone()));
+            if self.transition == Some(RoomTransition::Opening) {
+                self.pending_jump = Some(jump);
+            }
+        } else {
+            self.status = Some(crate::localization::tr!(timeline_unavailable).into());
+        }
     }
 
     fn room_input_available(&self) -> bool {
@@ -684,6 +721,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 history,
                 drafts,
             } => {
+                self.timeline.clear();
                 self.room_management = room_management::Panel::default();
                 self.chat_media.reset();
                 self.chat_mentions.close();
@@ -720,6 +758,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 self.room = Some(room);
                 self.transition = None;
                 self.status = None;
+                if let Some(jump) = self.pending_jump.take() {
+                    self.go_to_message(jump);
+                }
             }
             RoomEvent::Invitation(invitation) => {
                 if let Some(room) = &mut self.room {
@@ -735,6 +776,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     })
                 {
                     for entry in &mut self.messages {
+                        entry.refresh_mentions(&members);
+                    }
+                    for entry in self.timeline.rows_mut() {
                         entry.refresh_mentions(&members);
                     }
                 }
@@ -768,9 +812,16 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     self.files.deleted(&message);
                 }
                 self.chat_actions.message_changed(&message);
-                if let Some(previous) = self.messages.iter_mut().find(|entry| {
+                let previous = self.messages.iter_mut().find(|entry| {
                     entry.message.author_id == message.author_id && entry.message.id == message.id
-                }) {
+                });
+                self.timeline.apply_live(
+                    &message,
+                    &self.time_zone,
+                    &self.members,
+                    previous.is_none(),
+                );
+                if let Some(previous) = previous {
                     previous.replace(message, &self.time_zone, &self.members);
                 } else {
                     if self.messages.len() == MAX_VISIBLE_MESSAGES {
@@ -783,6 +834,10 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     ));
                 }
             }
+            RoomEvent::Timeline { request, result } => {
+                self.timeline
+                    .apply(request, result, &self.time_zone, &self.members);
+            }
             RoomEvent::NetworkSettings(event) => self.settings.apply_network(event),
             RoomEvent::NotificationsChanged(event) => {
                 self.settings.apply_notifications(event);
@@ -793,6 +848,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             RoomEvent::HistoryRetention(event) => {
                 if let RetentionEvent::ArchiveChanged { room_id } = &event {
                     self.history_search.archive_changed(room_id);
+                    if self.room.as_ref().is_some_and(|room| &room.id == room_id) {
+                        self.timeline.clear();
+                    }
                 }
                 self.settings.apply_retention(event);
             }
@@ -870,6 +928,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 self.status = Status::notice(status, self.copy.room_status)
             }
             RoomEvent::OpenFailed(error) => {
+                self.pending_jump = None;
                 self.transition = None;
                 self.show_open_error(error);
             }
@@ -938,6 +997,14 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             RoomEvent::SharedPins(pins) => self.chat_actions.shared_pins_changed(pins),
             RoomEvent::Reactions(update) => {
                 if let Some(message) = self
+                    .timeline
+                    .rows_mut()
+                    .map(|entry| &mut entry.message)
+                    .find(|message| update.target.matches(message))
+                {
+                    message.reactions = update.summary.clone();
+                }
+                if let Some(message) = self
                     .messages
                     .iter_mut()
                     .map(|entry| &mut entry.message)
@@ -971,6 +1038,8 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     }
 
     fn clear_room(&mut self) {
+        self.pending_jump = None;
+        self.timeline.clear();
         self.room_management = room_management::Panel::default();
         self.room = None;
         self.history_search.room_changed(None);
@@ -1129,6 +1198,9 @@ enum Message {
     Library(campfire_application::room::library::Request),
     Leave,
     Channel(TextChannel),
+    TimelineScroll(iced::widget::scrollable::Viewport),
+    TimelinePosition(u64, Option<f32>),
+    TimelineLatest,
     Draft(String),
     Send,
     CopyInvitation,
@@ -1196,6 +1268,8 @@ impl Message {
                 | Self::CallStageResize(..)
                 | Self::WindowResized(..)
                 | Self::WindowFocused(..)
+                | Self::TimelineScroll(..)
+                | Self::TimelinePosition(..)
                 | Self::Activation(_)
                 | Self::MainOpened(_)
                 | Self::Tray(_)
@@ -1686,11 +1760,24 @@ fn update<
         Message::DismissHistory(id) if state.window == Some(id) && state.room_input_available() => {
             state.history_search.close();
         }
+        Message::HistorySearch(history_search::Message::Jump(jump))
+            if state.history_search.is_open() && state.can_change_room() =>
+        {
+            state.history_search.close();
+            state.go_to_message(jump);
+        }
         Message::HistorySearch(message) if state.history_search.is_open() => {
             return state
                 .history_search
                 .update(message)
                 .map(Message::HistorySearch);
+        }
+        Message::ChatActions(chat_actions::Message::Jump(target, channel))
+            if state.transition.is_none() && !state.chat_actions.is_busy() =>
+        {
+            state.chat_actions.update(chat_actions::Message::Cancel);
+            state.select_channel(channel);
+            timeline::jump(state, target, channel);
         }
         Message::ChatActions(message)
             if state.panels_are_closed()
@@ -1790,25 +1877,23 @@ fn update<
             state.request_voice(request);
         }
         Message::Channel(channel) if state.room_input_available() && !state.sending => {
-            state.call_panel.voice_page = false;
-            if state.drafts.channel() != channel {
-                state.chat_actions.clear_reply();
-                state.chat_media.clear_selection();
-                state.chat_mentions.close();
-                state.drafts.select(channel);
-                if let Some(room) = &state.room {
-                    state.files.set_destination(Some(FileDestination {
-                        room_id: room.id.clone(),
-                        session_id: room.session_id,
-                        channel,
-                    }));
-                }
-            }
+            state.select_channel(channel);
             // An end-anchored Iced scrollable measures offsets from the bottom.
             return iced::widget::operation::snap_to(
                 Id::new("chat"),
                 iced::widget::operation::RelativeOffset::START,
             );
+        }
+        Message::TimelineLatest => {
+            state.timeline.clear();
+            return iced::widget::operation::snap_to(
+                timeline::scroll_id(),
+                iced::widget::operation::RelativeOffset::START,
+            );
+        }
+        Message::TimelineScroll(viewport) => timeline::on_scroll(state, viewport),
+        Message::TimelinePosition(ticket, offset) => {
+            return state.timeline.position_set(ticket, offset);
         }
         Message::Draft(draft)
             if state.room_input_available() && !state.sending && state.transition.is_none() =>
@@ -2027,6 +2112,7 @@ fn update<
             let stream_window = stream_window::sync(state);
             return Task::batch([
                 state.deliver_notification(delivery),
+                state.timeline.position_after_layout(),
                 state
                     .clipboard_invitation
                     .take()

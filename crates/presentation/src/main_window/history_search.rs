@@ -85,6 +85,7 @@ pub(super) enum Message {
     Web(chat_web::Action),
     Back,
     Context,
+    Jump(super::timeline::Jump),
 }
 
 struct Selection {
@@ -560,6 +561,13 @@ impl Panel {
                     .on_press_maybe(
                         (!self.busy && selected.context.is_none()).then_some(Message::Context)
                     ),
+                button(text(crate::localization::tr!(timeline_jump)).size(13))
+                    .style(appearance::quiet)
+                    .on_press_maybe((!self.busy).then(|| Message::Jump(super::timeline::Jump {
+                        room: hit.room_id.clone(),
+                        channel: hit.channel,
+                        target: hit.target.clone(),
+                    }))),
             ]
             .spacing(8)
             .wrap(),
