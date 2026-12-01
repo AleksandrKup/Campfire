@@ -7,10 +7,10 @@ use campfire_application::{
     screen_share::{EncoderMode, Outgoing, ScreenAudioSelection, ShareResolution},
 };
 use iced::{
-    Alignment, Element, Font, Length, Size, border, font,
+    Alignment, Element, Font, Length, Size, font,
     widget::{
         Column, button, checkbox, column, container, image, pick_list, radio, responsive, row,
-        scrollable, slider, text,
+        rule, scrollable, slider, text,
     },
 };
 
@@ -68,6 +68,7 @@ impl Panel {
                     slider(0..=200, volume, move |value| {
                         Message::EditVolume(target.clone(), value)
                     })
+                    .style(appearance::fields::slider)
                     .on_release(Message::SaveVolume(peer.to_owned()))
                     .width(Length::Fixed(56.0)),
                     text((copy.volume)(volume)).size(13),
@@ -115,7 +116,7 @@ impl Panel {
         } else if matches!(self.outgoing, Outgoing::Live { .. }) {
             controls = controls.push(
                 button(text(copy.change_source).size(15))
-                    .style(appearance::quiet)
+                    .style(appearance::link)
                     .on_press_maybe((connected && !self.pending_control).then_some(Message::Open)),
             );
             if let Some(local) = members.iter().find(|member| member.local) {
@@ -132,7 +133,7 @@ impl Panel {
                 ));
             }
         }
-        controls.into()
+        controls.wrap().into()
     }
 
     pub(in crate::main_window) fn dialog<'a>(
@@ -167,10 +168,16 @@ impl Panel {
         let body_height = (available.height - 158.0).clamp(120.0, 540.0);
         let mut body = self.source_options(available.height);
         if self.selected.is_some() {
-            body = body.push(self.quality_options()).push(self.audio_options());
+            body = body
+                .push(rule::horizontal(1).style(appearance::rule_style))
+                .push(self.quality_options(width))
+                .push(rule::horizontal(1).style(appearance::rule_style))
+                .push(self.audio_options());
         }
         if let Some(details) = self.stream_details(members) {
-            body = body.push(details);
+            body = body
+                .push(rule::horizontal(1).style(appearance::rule_style))
+                .push(details);
         }
         if let Some(error) = self.error {
             body = body.push(text((copy.error)(error)).color(appearance::DANGER));
@@ -190,13 +197,10 @@ impl Panel {
                     self.audio_window.is_some()
                 });
         let mut footer = row![
-            button(if replacing {
-                copy.change_source
-            } else {
-                copy.start
-            })
-            .style(appearance::accent)
-            .on_press_maybe(can_start.then_some(Message::Start)),
+            button(tr!(cancel))
+                .padding([8, 12])
+                .style(appearance::link)
+                .on_press(Message::Close),
         ]
         .spacing(8);
         if self.local_preview_available {
@@ -206,6 +210,7 @@ impl Panel {
                 } else {
                     copy.preview
                 })
+                .padding([8, 12])
                 .style(appearance::quiet)
                 .on_press_maybe(
                     (!self.listing
@@ -217,31 +222,40 @@ impl Panel {
             );
         }
         footer = footer.push(
-            button(tr!(cancel))
-                .style(appearance::quiet)
-                .on_press(Message::Close),
+            button(if replacing {
+                copy.change_source
+            } else {
+                copy.start
+            })
+            .padding([8, 12])
+            .style(appearance::accent)
+            .on_press_maybe(can_start.then_some(Message::Start)),
         );
 
         container(column![
             container(text(title).size(22).font(Font {
                 weight: font::Weight::Semibold,
-                ..Font::default()
+                ..Font::DEFAULT
             }))
-            .padding([14, 22])
-            .width(Length::Fill)
-            .style(|theme| appearance::surface(theme).border(border::rounded(border::top(16)))),
+            .padding([16, 22])
+            .width(Length::Fill),
+            rule::horizontal(1).style(appearance::rule_style),
             container(
-                container(scrollable(body).height(Length::Shrink).width(Length::Fill))
-                    .max_height(body_height)
+                container(
+                    scrollable(body.spacing(14))
+                        .spacing(8)
+                        .style(appearance::fields::scrollable)
+                        .height(Length::Shrink)
+                        .width(Length::Fill)
+                )
+                .max_height(body_height)
             )
             .padding([16, 22])
             .width(Length::Fill),
-            container(footer.wrap())
+            rule::horizontal(1).style(appearance::rule_style),
+            container(footer.wrap().align_x(Alignment::End))
                 .padding([12, 22])
-                .width(Length::Fill)
-                .style(
-                    |theme| appearance::surface(theme).border(border::rounded(border::bottom(16)))
-                ),
+                .align_right(Length::Fill)
         ])
         .width(width)
         .style(appearance::dialog)
@@ -249,7 +263,7 @@ impl Panel {
     }
 
     fn source_options(&self, window_height: f32) -> Column<'_, Message> {
-        let mut body = column![text(tr!(what_do_you_want_to_share))].spacing(10);
+        let mut body = column![field_label(tr!(what_do_you_want_to_share))];
         if self.listing {
             body = body.push(text(tr!(finding_screens_and_windows)));
         } else if self.sources.is_empty() {
@@ -268,11 +282,10 @@ impl Panel {
             body = body.push(text(tr!(iced_share_portal_source)).color(appearance::MUTED));
         } else {
             body = body.push(
-                container(
-                    pick_list(&self.sources[..], self.selected.as_ref(), Message::Select)
-                        .width(Length::Fill),
-                )
-                .max_width(430),
+                pick_list(&self.sources[..], self.selected.as_ref(), Message::Select)
+                    .style(appearance::fields::pick_list)
+                    .menu_style(appearance::fields::pick_menu)
+                    .width(Length::Fill),
             );
         }
         if self.previewing {
@@ -290,7 +303,7 @@ impl Panel {
         body
     }
 
-    fn quality_options(&self) -> Element<'_, Message> {
+    fn quality_options(&self, dialog_width: f32) -> Element<'_, Message> {
         let copy = self.copy;
         let resolutions = ShareResolution::OPTIONS.map(|value| Choice {
             name: match value.maximum_size() {
@@ -323,21 +336,36 @@ impl Panel {
             .iter()
             .find(|choice| choice.value == self.quality.encoder)
             .cloned();
-        let mut body = column![
-            text(tr!(stream_resolution)),
+        let resolution_field = column![
+            field_label(tr!(stream_resolution)),
             pick_list(
                 resolutions,
                 resolution,
                 |choice: Choice<ShareResolution>| Message::Resolution(choice.value)
             )
-            .width(180),
-            text(tr!(encoder)),
+            .style(appearance::fields::pick_list)
+            .menu_style(appearance::fields::pick_menu)
+            .width(Length::Fill),
+        ]
+        .spacing(6)
+        .width(Length::Fill);
+        let encoder_field = column![
+            field_label(tr!(encoder)),
             pick_list(encoders, encoder, |choice: Choice<EncoderMode>| {
                 Message::Encoder(choice.value)
-            }),
+            })
+            .style(appearance::fields::pick_list)
+            .menu_style(appearance::fields::pick_menu)
+            .width(Length::Fill),
         ]
-        .padding(iced::Padding::ZERO.top(10))
-        .spacing(8);
+        .spacing(6)
+        .width(Length::Fill);
+        let format_fields: Element<'_, Message> = if dialog_width >= 540.0 {
+            row![resolution_field, encoder_field].spacing(12).into()
+        } else {
+            column![resolution_field, encoder_field].spacing(10).into()
+        };
+        let mut body = column![format_fields].spacing(10);
 
         #[cfg(windows)]
         let encoder_help = tr!(windows_selects_the_hardware_encoder_software_encoding_uses_the);
@@ -347,7 +375,7 @@ impl Panel {
             .push(text(encoder_help).size(13).color(appearance::MUTED))
             .push(
                 button(tr!(show_graphics_adapters))
-                    .style(appearance::quiet)
+                    .style(appearance::link)
                     .on_press_maybe(
                         (!self.scanning_graphics).then_some(Message::ScanGraphicsAdapters),
                     ),
@@ -394,7 +422,7 @@ impl Panel {
         }
 
         body = body
-            .push(text(tr!(frame_rate)))
+            .push(field_label(tr!(frame_rate)))
             .push(selectors(
                 [30, 60],
                 [tr!(message_30_fps), tr!(message_60_fps)],
@@ -403,6 +431,7 @@ impl Panel {
             ))
             .push(
                 checkbox(self.quality.bitrate_limit_mbps.is_none())
+                    .style(appearance::fields::checkbox)
                     .label(copy.automatic_bitrate)
                     .on_toggle(Message::AutomaticBitrate),
             );
@@ -411,7 +440,9 @@ impl Panel {
         if let Some(limit) = self.quality.bitrate_limit_mbps {
             body = body.push(
                 row![
-                    slider(floor.max(5)..=100, limit, Message::BitrateLimit).width(160),
+                    slider(floor.max(5)..=100, limit, Message::BitrateLimit)
+                        .style(appearance::fields::slider)
+                        .width(160),
                     text((copy.bitrate_limit)(limit)),
                 ]
                 .spacing(8)
@@ -425,6 +456,7 @@ impl Panel {
                     floor,
                     Message::BitrateFloor
                 )
+                .style(appearance::fields::slider)
                 .width(160),
                 text((copy.bitrate_floor)(floor)),
             ]
@@ -443,6 +475,7 @@ impl Panel {
         let copy = self.copy;
         let mut body = column![
             checkbox(self.audio_enabled)
+                .style(appearance::fields::checkbox)
                 .label(tr!(share_stream_audio))
                 .on_toggle(Message::Audio),
         ]
@@ -463,12 +496,10 @@ impl Panel {
             } else {
                 label
             };
-            body = body.push(radio(
-                label,
-                value,
-                Some(self.audio_source),
-                Message::AudioSource,
-            ));
+            body = body.push(
+                radio(label, value, Some(self.audio_source), Message::AudioSource)
+                    .style(appearance::fields::radio),
+            );
         }
         if self.audio_source == ScreenAudioSelection::OtherWindow {
             if self.application_audio {
@@ -594,6 +625,13 @@ impl Panel {
     }
 }
 
+fn field_label(label: &'static str) -> iced::widget::Text<'static> {
+    text(label).size(14).font(Font {
+        weight: font::Weight::Semibold,
+        ..Font::DEFAULT
+    })
+}
+
 fn options_list<'a, Value: Clone + PartialEq + 'a>(
     options: &'a [Choice<Value>],
     selected: Option<&Choice<Value>>,
@@ -612,9 +650,13 @@ fn options_list<'a, Value: Clone + PartialEq + 'a>(
                 .on_press_maybe((!selected).then(|| on_selected(choice.clone()))),
         );
     }
-    container(scrollable(rows).height(Length::Shrink))
-        .max_height(90)
-        .into()
+    container(
+        scrollable(rows)
+            .style(appearance::fields::scrollable)
+            .height(Length::Shrink),
+    )
+    .max_height(90)
+    .into()
 }
 
 fn selectors<'a, Value: Copy + PartialEq>(

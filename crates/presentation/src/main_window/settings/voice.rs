@@ -1,3 +1,4 @@
+use super::super::appearance;
 use campfire_application::{
     devices::{AudioDevice, AudioDevices},
     voice::settings::{
@@ -296,6 +297,7 @@ impl Panel {
             } else {
                 copy.refresh
             })
+            .style(appearance::quiet)
             .on_press_maybe((!self.scanning && editable).then_some(Message::Refresh)),
         ]
         .spacing(12);
@@ -307,6 +309,7 @@ impl Panel {
                 } else {
                     copy.check
                 })
+                .style(appearance::quiet)
                 .on_press_maybe(
                     (!self.in_voice && (editable || self.monitor.is_some()))
                         .then_some(Message::ToggleMonitor),
@@ -336,9 +339,19 @@ impl Panel {
             None
         };
         if let Some(level) = level {
-            form = form
-                .push(text(copy.level))
-                .push(progress_bar(0.0..=100.0, f32::from(level.percent)));
+            form = form.push(text(copy.level)).push(
+                progress_bar(0.0..=100.0, f32::from(level.percent))
+                    .girth(10)
+                    .style(|theme: &iced::Theme| progress_bar::Style {
+                        background: appearance::input(theme).into(),
+                        bar: appearance::accent(theme, button::Status::Active)
+                            .background
+                            .unwrap_or_else(|| theme.palette().primary.into()),
+                        border: iced::border::rounded(5)
+                            .width(1)
+                            .color(appearance::divider(theme)),
+                    }),
+            );
             if level.limiting {
                 form = form.push(text(copy.limiting));
             }
@@ -353,8 +366,10 @@ impl Panel {
                 processing.gain_percent,
                 Message::Gain,
             )
+            .style(appearance::fields::slider)
             .into(),
             checkbox(processing.echo_cancellation)
+                .style(appearance::fields::checkbox)
                 .label(copy.echo)
                 .on_toggle_maybe(editable.then_some(Message::Echo))
                 .into(),
@@ -364,15 +379,19 @@ impl Panel {
                 selected_noise,
                 |choice: NoiseChoice| Message::Noise(choice.value),
             )
+            .style(appearance::fields::pick_list)
+            .menu_style(appearance::fields::pick_menu)
             .width(Length::Fill)
             .into(),
             checkbox(processing.effects.automatic_gain)
+                .style(appearance::fields::checkbox)
                 .label(copy.automatic_gain)
                 .on_toggle_maybe(editable.then_some(Message::AutomaticGain))
                 .into(),
         ]);
         form = form.push(
             checkbox(self.draft.push_to_talk)
+                .style(appearance::fields::checkbox)
                 .label(copy.push_to_talk)
                 .on_toggle_maybe(editable.then_some(Message::PushToTalk)),
         );
@@ -384,20 +403,25 @@ impl Panel {
                 .find(|item| item.code == binding.virtual_key);
             form = form
                 .push(text(copy.talk_key))
-                .push(pick_list(
-                    self.talk_keys.as_slice(),
-                    selected,
-                    |item: TalkKey| Message::TalkKey(item.code),
-                ))
+                .push(
+                    pick_list(self.talk_keys.as_slice(), selected, |item: TalkKey| {
+                        Message::TalkKey(item.code)
+                    })
+                    .style(appearance::fields::pick_list)
+                    .menu_style(appearance::fields::pick_menu),
+                )
                 .push(
                     iced::widget::row![
                         checkbox(binding.control)
+                            .style(appearance::fields::checkbox)
                             .label("Ctrl")
                             .on_toggle(Message::TalkCtrl),
                         checkbox(binding.alt)
+                            .style(appearance::fields::checkbox)
                             .label("Alt")
                             .on_toggle(Message::TalkAlt),
                         checkbox(binding.shift)
+                            .style(appearance::fields::checkbox)
                             .label("Shift")
                             .on_toggle(Message::TalkShift),
                     ]
@@ -407,14 +431,18 @@ impl Panel {
                     "{} · {} ms",
                     copy.release, binding.release_delay_milliseconds
                 )))
-                .push(slider(
-                    0..=500,
-                    binding.release_delay_milliseconds,
-                    Message::TalkDelay,
-                ));
+                .push(
+                    slider(
+                        0..=500,
+                        binding.release_delay_milliseconds,
+                        Message::TalkDelay,
+                    )
+                    .style(appearance::fields::slider),
+                );
         } else {
             form = form.push(
                 checkbox(processing.activation.enabled)
+                    .style(appearance::fields::checkbox)
                     .label(copy.activation)
                     .on_toggle_maybe(editable.then_some(Message::Activation)),
             );
@@ -430,6 +458,7 @@ impl Panel {
                         processing.activation.threshold_decibels,
                         Message::Threshold,
                     )
+                    .style(appearance::fields::slider)
                     .into(),
                     text(format!(
                         "{} · {} ms",
@@ -441,12 +470,14 @@ impl Panel {
                         processing.activation.release_milliseconds,
                         Message::Release,
                     )
+                    .style(appearance::fields::slider)
                     .into(),
                 ]);
             }
         }
         form = form.push(
             button(if saving { copy.saving } else { copy.save })
+                .style(appearance::accent)
                 .on_press_maybe((editable && self.draft != self.saved).then_some(Message::Save)),
         );
         let feedback = match self.save_status {
@@ -499,6 +530,8 @@ fn device_picker<'a>(
         choices.iter().find(|device| device.id == selected),
         move |selected: DeviceChoice| on_select(selected.id),
     )
+    .style(appearance::fields::pick_list)
+    .menu_style(appearance::fields::pick_menu)
     .placeholder(selected)
     .width(Length::Fill)
     .into()

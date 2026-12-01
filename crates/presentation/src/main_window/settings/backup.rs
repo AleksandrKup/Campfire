@@ -1,3 +1,4 @@
+use super::super::appearance;
 use campfire_application::profile::backup::{
     Error, Event, Passphrase, Preview, Request, Workspace,
 };
@@ -263,12 +264,15 @@ impl Panel {
             } else {
                 copy.create
             })
+            .style(appearance::accent)
             .on_press_maybe((enabled && self.can_export()).then_some(Message::Export)),
         );
         if self.exported {
-            controls = controls
-                .push(text(copy.exported))
-                .push(button(copy.reveal).on_press_maybe(enabled.then_some(Message::Reveal)));
+            controls = controls.push(text(copy.exported)).push(
+                button(copy.reveal)
+                    .style(appearance::quiet)
+                    .on_press_maybe(enabled.then_some(Message::Reveal)),
+            );
         }
         controls = controls
             .push(rule::horizontal(1))
@@ -293,15 +297,21 @@ impl Panel {
                     } else {
                         copy.confirm
                     })
+                    .style(appearance::danger_button)
                     .on_press_maybe(enabled.then_some(Message::ConfirmRestore)),
-                    button(copy.cancel).on_press_maybe(enabled.then_some(Message::CancelRestore)),
+                    button(copy.cancel)
+                        .style(appearance::quiet)
+                        .on_press_maybe(enabled.then_some(Message::CancelRestore)),
                 ]
                 .spacing(8)
                 .into(),
             ]);
         } else {
-            controls =
-                controls.push(button(copy.choose).on_press_maybe(enabled.then_some(Message::Pick)));
+            controls = controls.push(
+                button(copy.choose)
+                    .style(appearance::quiet)
+                    .on_press_maybe(enabled.then_some(Message::Pick)),
+            );
             if let Some(filename) = &self.selected {
                 controls = controls
                     .push(text(filename))
@@ -318,6 +328,7 @@ impl Panel {
                         } else {
                             copy.verify
                         })
+                        .style(appearance::accent)
                         .on_press_maybe(
                             (enabled && self.restore_password.supports_inspection())
                                 .then_some(Message::Verify),
@@ -348,6 +359,7 @@ fn password_field<'a>(
     enabled: bool,
 ) -> Element<'a, Message> {
     text_input(placeholder, passphrase.as_str())
+        .style(appearance::fields::text_input)
         .secure(true)
         .on_input_maybe(enabled.then_some(move |value| changed(Passphrase::from_input(value))))
         .width(Length::Fill)

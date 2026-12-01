@@ -28,6 +28,10 @@ if (-not $TargetDirectory) { $TargetDirectory = Join-Path $canonicalProject 'tar
 $buildTarget = [IO.Path]::GetFullPath($TargetDirectory)
 if ($buildTarget.TrimEnd('\', '/') -eq [IO.Path]::GetPathRoot($buildTarget).TrimEnd('\', '/')) { throw 'A drive root cannot be used as Cargo target' }
 if ($buildTarget -ne [IO.Path]::GetFullPath((Join-Path $canonicalProject 'target')) -and -not (Test-Path -LiteralPath (Join-Path $buildTarget '.rustc_info.json'))) { throw 'Custom target must already be a Cargo target' }
+if ($IcedFixture) {
+    # A feature-enabled `--bin campfire` would otherwise replace the ordinary executable.
+    $buildTarget = Join-Path $buildTarget 'iced-fixture-build'
+}
 New-Item -ItemType Directory -Path $buildTarget -Force | Out-Null
 New-Item -ItemType Directory -Path $slotDirectory -Force | Out-Null
 $slotLock = [IO.File]::Open((Join-Path $slotDirectory 'runner.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)

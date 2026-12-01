@@ -26,6 +26,7 @@ pub(in crate::main_window) enum Icon {
     Emoji,
     Back,
     Eye,
+    Phone,
     Hangup,
     Fullscreen,
     PopOut,
@@ -239,6 +240,20 @@ impl IconDrawing {
                     ],
                 );
                 frame.fill(&Path::circle(Point::ORIGIN, 2.3), self.color);
+            }
+            Icon::Phone => {
+                let handset = Path::new(|path| {
+                    path.move_to(Point::new(-6.0, -8.0));
+                    path.quadratic_curve_to(Point::new(-10.0, -7.0), Point::new(-7.5, -1.0));
+                    path.quadratic_curve_to(Point::new(-4.0, 5.5), Point::new(2.0, 8.0));
+                    path.quadratic_curve_to(Point::new(7.0, 10.0), Point::new(8.0, 5.0));
+                    path.line_to(Point::new(4.0, 2.0));
+                    path.line_to(Point::new(1.5, 4.0));
+                    path.quadratic_curve_to(Point::new(-2.0, 2.0), Point::new(-4.0, -1.5));
+                    path.line_to(Point::new(-2.0, -4.0));
+                    path.close();
+                });
+                frame.stroke(&handset, stroke);
             }
             Icon::Hangup => {
                 let handset = Path::new(|path| {

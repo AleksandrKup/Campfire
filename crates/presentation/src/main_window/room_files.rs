@@ -447,12 +447,14 @@ impl State {
                         )
                         .width(Length::Fill),
                         button(copy.remove)
+                            .style(appearance::quiet)
                             .on_press_maybe(editable.then_some(Message::Remove(index))),
                     ]
                     .spacing(7),
                 );
             }
             let caption = text_editor(&selection.caption)
+                .style(appearance::fields::text_editor)
                 .placeholder(copy.caption)
                 .height(90);
             let caption = if editable {
@@ -463,7 +465,9 @@ impl State {
             let mut dialog = column![
                 text(copy.title).size(21),
                 text(format!("{room_title} / #{channel_label}")),
-                scrollable(paths).height(140),
+                scrollable(paths)
+                    .style(appearance::fields::scrollable)
+                    .height(140),
                 caption,
             ]
             .spacing(10)
@@ -478,14 +482,16 @@ impl State {
                 container(
                     dialog.push(
                         row![
-                            button(copy.attach).on_press_maybe(
+                            button(copy.attach).style(appearance::quiet).on_press_maybe(
                                 (editable && self.picker.is_none()).then_some(Message::Pick)
                             ),
-                            button(copy.send).on_press_maybe(
+                            button(copy.send).style(appearance::accent).on_press_maybe(
                                 (editable && self.picker.is_none() && !selection.paths.is_empty())
                                     .then_some(Message::Send)
                             ),
-                            button(copy.cancel).on_press_maybe(editable.then_some(Message::Close)),
+                            button(copy.cancel)
+                                .style(appearance::quiet)
+                                .on_press_maybe(editable.then_some(Message::Close)),
                         ]
                         .spacing(8),
                     ),
@@ -501,9 +507,12 @@ impl State {
             text(copy.room_files).size(21),
             row![
                 text_input(copy.query, &catalog.query)
+                    .style(appearance::fields::text_input)
                     .on_input(Message::Query)
                     .on_submit_maybe(ready.then_some(Message::Find)),
-                button(copy.find).on_press_maybe(ready.then_some(Message::Find)),
+                button(copy.find)
+                    .style(appearance::accent)
+                    .on_press_maybe(ready.then_some(Message::Find)),
             ]
             .spacing(8),
         ]
@@ -529,24 +538,39 @@ impl State {
             if page.entries.is_empty() {
                 entries = entries.push(text(copy.no_files));
             }
-            panel = panel.push(scrollable(entries).height(275)).push(
-                row![
-                    button(copy.previous)
-                        .on_press_maybe((ready && page.number > 0).then_some(Message::Previous)),
-                    text(format!("{} / {}", page.number + 1, page.pages)),
-                    button(copy.next).on_press_maybe(
-                        (ready && page.number + 1 < page.pages).then_some(Message::Next)
-                    ),
-                ]
-                .align_y(Alignment::Center)
-                .spacing(8),
-            );
+            panel = panel
+                .push(
+                    scrollable(entries)
+                        .style(appearance::fields::scrollable)
+                        .height(275),
+                )
+                .push(
+                    row![
+                        button(copy.previous)
+                            .style(appearance::quiet)
+                            .on_press_maybe(
+                                (ready && page.number > 0).then_some(Message::Previous)
+                            ),
+                        text(format!("{} / {}", page.number + 1, page.pages)),
+                        button(copy.next).style(appearance::quiet).on_press_maybe(
+                            (ready && page.number + 1 < page.pages).then_some(Message::Next)
+                        ),
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(8),
+                );
         }
         Some(
-            container(panel.push(button(copy.close).on_press(Message::Close)))
-                .padding(20)
-                .style(appearance::dialog)
-                .into(),
+            container(
+                panel.push(
+                    button(copy.close)
+                        .style(appearance::quiet)
+                        .on_press(Message::Close),
+                ),
+            )
+            .padding(20)
+            .style(appearance::dialog)
+            .into(),
         )
     }
 
@@ -613,7 +637,7 @@ impl State {
             let name: Element<'a, Message> =
                 if let Some((view_id, source)) = preview.as_ref().filter(|_| local) {
                     button(text(&file.name))
-                        .style(button::text)
+                        .style(appearance::link)
                         .padding(0)
                         .on_press(Message::Image(images::Action::Expand(
                             *view_id,
@@ -650,19 +674,22 @@ impl State {
                 if tracked.is_some_and(|entry| entry.operation == FileOperation::Download)
                     && status != Some(FileStatus::Saving)
                 {
-                    file_row = file_row.push(button(copy.cancel).on_press_maybe(
-                        enabled.then_some(Message::File(target, FileOperation::Cancel)),
-                    ));
+                    file_row =
+                        file_row.push(button(copy.cancel).style(appearance::quiet).on_press_maybe(
+                            enabled.then_some(Message::File(target, FileOperation::Cancel)),
+                        ));
                 }
             } else if local {
                 if !own {
-                    file_row = file_row.push(button(copy.verify).on_press_maybe(
-                        enabled.then_some(Message::File(target.clone(), FileOperation::Verify)),
-                    ));
+                    file_row =
+                        file_row.push(button(copy.verify).style(appearance::quiet).on_press_maybe(
+                            enabled.then_some(Message::File(target.clone(), FileOperation::Verify)),
+                        ));
                 }
-                file_row = file_row.push(button(copy.reveal).on_press_maybe(
-                    enabled.then_some(Message::File(target, FileOperation::Reveal)),
-                ));
+                file_row =
+                    file_row.push(button(copy.reveal).style(appearance::quiet).on_press_maybe(
+                        enabled.then_some(Message::File(target, FileOperation::Reveal)),
+                    ));
             } else {
                 let label = if matches!(
                     status,
@@ -672,7 +699,7 @@ impl State {
                 } else {
                     copy.download
                 };
-                file_row = file_row.push(button(label).on_press_maybe(
+                file_row = file_row.push(button(label).style(appearance::quiet).on_press_maybe(
                     enabled.then_some(Message::File(target, FileOperation::Download)),
                 ));
             }

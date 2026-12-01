@@ -744,7 +744,7 @@ fn history_search_copy() -> crate::HistorySearchCopy {
         all_rooms: tr!(search_all_rooms),
         close: tr!(close),
         query: tr!(message_text_or_file_name),
-        submit: tr!(refresh),
+        submit: tr!(search_history),
         filters: tr!(filters),
         author: tr!(author_name_or_id),
         from: tr!(from),
@@ -797,6 +797,7 @@ fn room_workspace_error(error: &campfire_application::room::RoomError) -> String
         RoomError::NotConnected => tr!(join_a_room_first).into(),
         RoomError::EmptyMessage => tr!(message).into(),
         RoomError::MessageTooLong => tr!(message_too_long_shorten_it_or_send_it_as).into(),
+        RoomError::InvalidMedia => tr!(could_not_open_image).into(),
         RoomError::ReplyUnavailable => tr!(could_not_select_the_original_message).into(),
         RoomError::AccessRevoked => tr!(the_room_owner_revoked_access_for_this_key).into(),
         RoomError::ConnectionFailed(cause) => super::room_notice::connection(

@@ -7,9 +7,9 @@ use campfire_application::{
     },
 };
 use iced::{
-    Alignment, Color, Element, Length, Padding,
+    Alignment, Element, Font, Length, Padding, font,
     widget::{
-        Column, button, checkbox, column, container, mouse_area, row, rule, scrollable, space, text,
+        Column, button, checkbox, column, container, mouse_area, row, scrollable, space, text,
     },
 };
 
@@ -203,21 +203,16 @@ pub(super) fn inline<Workspace: RoomWorkspace, Exporter>(
     preferred_grid_height: Option<f32>,
     modal_visible: bool,
 ) -> Element<'_, Message> {
-    let chat = checkbox(state.overlay.show_call_chat)
-        .label(state.copy.overlay.show_call_chat)
-        .on_toggle(|_| Message::Overlay(super::game_overlay::Action::ToggleChat));
-    let controls = toolbar(state, false);
     let stage = column![
         stage::view(state, preferred_grid_height, modal_visible),
-        container(controls)
+        container(toolbar_dock(state, false))
             .center_x(Length::Fill)
-            .padding([4.0, 8.0]),
+            .padding(Padding::from([0.0, 10.0]).bottom(6.0)),
     ];
     let mut pane = column![
-        container(chat).padding([2.0, 8.0]),
         container(stage)
             .width(Length::Fill)
-            .style(|_| appearance::panel(stage::BACKGROUND))
+            .style(appearance::stage)
     ];
     if preferred_grid_height.is_some() {
         pane = pane.push(stage::divider());
@@ -230,17 +225,13 @@ pub(super) fn fullscreen_view<Workspace: RoomWorkspace, Exporter>(
     modal_visible: bool,
 ) -> Element<'_, Message> {
     let controls: Element<'_, Message> = if state.call_panel.toolbar_visible() || modal_visible {
-        let panel = container(toolbar(state, true))
-            .max_width(720)
-            .padding(10)
-            .style(|_| appearance::rounded(Color::from_rgba8(0, 0, 0, 225.0 / 255.0), 10.0));
         container(
-            mouse_area(panel)
+            mouse_area(toolbar_dock(state, true))
                 .on_enter(Message::CallGridPointer(true))
                 .on_exit(Message::CallGridPointer(false)),
         )
         .center_x(Length::Fill)
-        .padding([0, 12])
+        .padding(Padding::from([0.0, 12.0]).top(6.0))
         .into()
     } else {
         space().height(54).into()
@@ -249,7 +240,18 @@ pub(super) fn fullscreen_view<Workspace: RoomWorkspace, Exporter>(
         .padding(Padding::ZERO.bottom(14))
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(|_| appearance::panel(Color::BLACK))
+        .style(appearance::stage)
+        .into()
+}
+
+fn toolbar_dock<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+    fullscreen: bool,
+) -> Element<'_, Message> {
+    container(toolbar(state, fullscreen))
+        .max_width(800)
+        .padding([7, 10])
+        .style(|theme| appearance::surface(theme).border(iced::border::rounded(12)))
         .into()
 }
 
@@ -264,7 +266,7 @@ fn toolbar<Workspace: RoomWorkspace, Exporter>(
     let voice = state.voice;
     let connected = state.room.is_some() && state.transition.is_none();
     let available = voice.channel.is_some() && !state.voice_pending;
-    let mut controls = row![].spacing(6).align_y(Alignment::Center);
+    let mut controls = row![].spacing(4).align_y(Alignment::Center);
     if fullscreen {
         controls = controls.push(call_icon(
             Icon::Back,
@@ -275,13 +277,17 @@ fn toolbar<Workspace: RoomWorkspace, Exporter>(
     }
     controls = controls
         .push(call_icon(
-            Icon::Mic,
+            if voice.muted { Icon::MicOff } else { Icon::Mic },
             voice.muted,
             tr!(toggle_microphone),
             available.then_some(Message::CallVoice(VoiceRequest::SetMuted(!voice.muted))),
         ))
         .push(call_icon(
-            Icon::Headphones,
+            if voice.deafened {
+                Icon::AudioOff
+            } else {
+                Icon::Headphones
+            },
             voice.deafened,
             tr!(toggle_all_sound),
             available.then_some(Message::CallVoice(VoiceRequest::SetDeafened(
@@ -303,8 +309,8 @@ fn toolbar<Workspace: RoomWorkspace, Exporter>(
         ));
     } else {
         controls = controls.push(
-            button(text(copy.join_voice).size(15))
-                .style(appearance::quiet)
+            button(text(copy.join_voice).size(14))
+                .style(appearance::accent)
                 .on_press_maybe(
                     (connected && !state.voice_pending).then_some(Message::Voice(
                         VoiceRequest::Join(state.selected_voice_channel()),
@@ -313,20 +319,35 @@ fn toolbar<Workspace: RoomWorkspace, Exporter>(
         );
     }
 
-    controls
-        .push(container(rule::vertical(1)).height(24))
+    let mut view_options = row![].spacing(10).align_y(Alignment::Center);
+    if !fullscreen {
+        view_options = view_options.push(
+            checkbox(state.overlay.show_call_chat)
+                .label(state.copy.overlay.show_call_chat)
+                .size(16)
+                .text_size(13)
+                .spacing(6)
+                .on_toggle(|_| Message::Overlay(super::game_overlay::Action::ToggleChat))
+                .style(appearance::fields::checkbox),
+        );
+    }
+    let view_options = view_options
         .push(
-            button(text(state.copy.overlay.overlay).size(15))
+            button(text(state.copy.overlay.overlay).size(13))
                 .style(if state.overlay.preferences.enabled {
-                    appearance::selected
+                    appearance::selected_tab
                 } else {
-                    appearance::quiet
+                    appearance::link
                 })
                 .on_press(Message::Overlay(super::game_overlay::Action::Toggle)),
         )
         .push(
             checkbox(state.call_panel.streams_only)
                 .label(copy.streams_only)
+                .size(16)
+                .text_size(13)
+                .spacing(6)
+                .style(appearance::fields::checkbox)
                 .on_toggle_maybe(
                     (!state.call_panel.layout_pending).then_some(Message::CallStreamsOnly),
                 ),
@@ -342,13 +363,20 @@ fn toolbar<Workspace: RoomWorkspace, Exporter>(
             Some(Message::CallFullscreen),
         ))
         .push(state.call_panel.grid.focused_stream().map(|_| {
-            button(text(copy.show_all).size(15))
-                .style(appearance::quiet)
+            button(text(copy.show_all).size(13))
+                .style(appearance::link)
                 .on_press(Message::CallStage(stage::Action::ShowAll))
-        }))
-        .wrap()
-        .align_x(Alignment::Center)
-        .into()
+        }));
+
+    row![
+        controls.wrap().align_x(Alignment::Center),
+        view_options.wrap().align_x(Alignment::Center),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .wrap()
+    .align_x(Alignment::Center)
+    .into()
 }
 
 pub(super) fn dialog<Workspace: RoomWorkspace, Exporter>(
@@ -380,10 +408,16 @@ pub(super) fn incoming<Workspace, Exporter>(
     };
     let channel = state.copy.voice.channels[channel_index(call.channel)];
     let mut details = column![
-        text(copy.incoming).size(17).width(Length::Fill),
-        appearance::avatar(&call.name, &call.name, None, 72.0),
-        text(&call.name).size(23),
-        text((copy.invitation_details)(room, channel)).align_x(Alignment::Center),
+        text(copy.incoming).size(14).color(appearance::MUTED),
+        appearance::avatar(&call.name, &call.name, None, 64.0),
+        text(&call.name).size(24).font(Font {
+            weight: font::Weight::Semibold,
+            ..Font::DEFAULT
+        }),
+        text((copy.invitation_details)(room, channel))
+            .size(14)
+            .color(appearance::MUTED)
+            .align_x(Alignment::Center),
     ]
     .align_x(Alignment::Center)
     .spacing(10);
@@ -393,17 +427,19 @@ pub(super) fn incoming<Workspace, Exporter>(
     details = details.push(
         container(
             row![
-                button(copy.accept)
-                    .style(button::success)
-                    .on_press(Message::Call(Request::Answer {
-                        invitation: call.invitation,
-                        accept: true,
-                    })),
                 button(copy.decline)
-                    .style(button::danger)
+                    .padding([8, 14])
+                    .style(appearance::danger)
                     .on_press(Message::Call(Request::Answer {
                         invitation: call.invitation,
                         accept: false,
+                    })),
+                button(copy.accept)
+                    .padding([8, 14])
+                    .style(appearance::success)
+                    .on_press(Message::Call(Request::Answer {
+                        invitation: call.invitation,
+                        accept: true,
                     })),
             ]
             .spacing(8),
@@ -413,7 +449,7 @@ pub(super) fn incoming<Workspace, Exporter>(
     Some(
         container(details)
             .width(380)
-            .padding(16)
+            .padding(24)
             .style(appearance::dialog)
             .into(),
     )
@@ -446,16 +482,30 @@ pub(super) fn outgoing<Workspace, Exporter>(
                 CallPhase::Unreachable => appearance::DANGER,
                 _ => appearance::TEXT,
             };
-            calls = calls.push(column![
-                text(&call.name),
-                text((copy.phase)(call.phase)).color(color),
-                button(text(label).size(13))
-                    .style(appearance::quiet)
-                    .on_press(Message::Call(request)),
-                rule::horizontal(1),
-            ]);
+            calls = calls.push(
+                row![
+                    column![
+                        text(&call.name),
+                        text((copy.phase)(call.phase)).size(13).color(color)
+                    ]
+                    .spacing(3)
+                    .width(Length::Fill),
+                    button(text(label).size(13))
+                        .style(appearance::link)
+                        .on_press(Message::Call(request)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
         }
-        body = body.push(container(scrollable(calls).height(Length::Shrink)).max_height(280));
+        body = body.push(
+            container(
+                scrollable(calls)
+                    .style(appearance::fields::scrollable)
+                    .height(Length::Shrink),
+            )
+            .max_height(280),
+        );
     }
     let card = container(body)
         .padding(12)

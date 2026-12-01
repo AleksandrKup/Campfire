@@ -212,6 +212,7 @@ impl Panel {
             .push(text(copy.copies_hint).size(13).color(appearance::MUTED))
             .push(
                 text_input(copy.search, &self.query)
+                    .style(appearance::fields::text_input)
                     .on_input(Message::Search)
                     .padding(8),
             );

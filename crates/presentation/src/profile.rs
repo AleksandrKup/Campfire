@@ -1,7 +1,7 @@
-use crate::{WindowActivation, WindowActivationEvent};
-use campfire_application::profile::{Language, Preferences, Store};
-use iced::widget::{Id, button, column, container, row, text, text_input};
-use iced::{Element, Task, window};
+use crate::{WindowActivation, WindowActivationEvent, main_window::appearance};
+use campfire_application::profile::{Language, Preferences, Store, preferences::Appearance};
+use iced::widget::{Id, button, column, container, row, scrollable, text, text_input};
+use iced::{Alignment, Element, Length, Task, window};
 
 const NAME_FIELD_ID: &str = "profile-name";
 
@@ -22,12 +22,14 @@ pub fn run_profile_editor<Repository>(
     initial: Preferences,
     store: Repository,
     copy: [ProfileCopy; 2],
+    saved_appearance: Appearance,
     notice: Option<String>,
     activation: WindowActivation,
 ) -> iced::Result
 where
     Repository: Store + Clone + Send + 'static,
 {
+    let theme = appearance::theme(saved_appearance);
     iced::application(
         move || Desktop {
             model: Model::new(initial.clone(), copy, notice.clone()),
@@ -38,6 +40,7 @@ where
         desktop_view,
     )
     .title(|desktop: &Desktop<Repository>| desktop.model.form.copy().title.to_owned())
+    .theme(move |_: &Desktop<Repository>| theme.clone())
     .window(window::Settings {
         size: iced::Size::new(520.0, 320.0),
         min_size: Some(iced::Size::new(440.0, 290.0)),
@@ -167,16 +170,30 @@ impl Form {
         let save = self.can_save().then_some(FormMessage::Save);
         let name_input = text_input(copy.name_placeholder, &self.draft.name)
             .id(Id::new(NAME_FIELD_ID))
+            .style(appearance::fields::text_input)
+            .padding([8, 10])
             .on_input_maybe(editable.then_some(FormMessage::NameChanged))
             .on_submit_maybe(save.clone());
         let languages = row([
             button("Русский")
+                .style(if self.draft.language == Language::Russian {
+                    appearance::selected_tab
+                } else {
+                    appearance::quiet
+                })
+                .padding([6, 10])
                 .on_press_maybe(
                     (editable && self.draft.language != Language::Russian)
                         .then_some(FormMessage::LanguageSelected(Language::Russian)),
                 )
                 .into(),
             button("English")
+                .style(if self.draft.language == Language::English {
+                    appearance::selected_tab
+                } else {
+                    appearance::quiet
+                })
+                .padding([6, 10])
                 .on_press_maybe(
                     (editable && self.draft.language != Language::English)
                         .then_some(FormMessage::LanguageSelected(Language::English)),
@@ -184,21 +201,31 @@ impl Form {
                 .into(),
         ])
         .spacing(8);
-        let mut form = column![
-            text(copy.title).size(25),
+        let mut actions = row![
+            button(copy.save)
+                .style(appearance::accent)
+                .padding([8, 14])
+                .on_press_maybe(save)
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        match self.status {
+            Status::Saved => actions = actions.push(text(copy.saved).color(appearance::ONLINE)),
+            Status::SaveFailed => {
+                actions = actions.push(text(copy.save_failed).color(appearance::DANGER));
+            }
+            _ => {}
+        }
+        column![
+            text(copy.title).size(24),
             text(copy.name),
             name_input,
             text(copy.language),
             languages,
-            button(copy.save).on_press_maybe(save),
+            actions,
         ]
-        .spacing(12);
-        match self.status {
-            Status::Saved => form = form.push(text(copy.saved)),
-            Status::SaveFailed => form = form.push(text(copy.save_failed)),
-            _ => {}
-        }
-        form.into()
+        .spacing(8)
+        .into()
     }
 }
 
@@ -286,7 +313,17 @@ fn desktop_view<Repository>(desktop: &Desktop<Repository>) -> Element<'_, Messag
     if let Some(notice) = &state.notice {
         form = form.push(text(notice));
     }
-    container(form).padding(24).into()
+    container(
+        container(scrollable(form).style(appearance::fields::scrollable))
+            .width(Length::Fill)
+            .max_width(432)
+            .padding(16)
+            .style(appearance::dialog),
+    )
+    .padding(12)
+    .center(Length::Fill)
+    .style(appearance::workspace)
+    .into()
 }
 
 #[cfg(test)]

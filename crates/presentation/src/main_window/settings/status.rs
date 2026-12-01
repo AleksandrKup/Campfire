@@ -113,8 +113,11 @@ impl Panel {
             text(copy.title).size(17),
             pick_list(choices, Some(selected), |choice| Message::ModeChanged(
                 choice.0
-            )),
+            ))
+            .style(appearance::fields::pick_list)
+            .menu_style(appearance::fields::pick_menu),
             text_input(copy.custom, &self.draft.text)
+                .style(appearance::fields::text_input)
                 .on_input_maybe((!self.saving).then_some(Message::TextChanged)),
             button(copy.save).style(appearance::accent).on_press_maybe(
                 (!self.saving && self.draft != self.saved).then_some(Message::Save)

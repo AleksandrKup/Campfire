@@ -7,8 +7,10 @@ use campfire_application::{
     session::SessionId,
 };
 use iced::{
-    Alignment, Element, Length,
-    widget::{Column, button, checkbox, column, container, row, scrollable, space, text, tooltip},
+    Alignment, Element, Font, Length, font,
+    widget::{
+        Column, button, checkbox, column, container, row, rule, scrollable, space, text, tooltip,
+    },
 };
 use std::collections::BTreeSet;
 
@@ -212,6 +214,7 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
         entries = entries.push(
             checkbox(selection.recipients.contains(recipient))
                 .label(format!("{name} · {location}"))
+                .style(appearance::fields::checkbox)
                 .on_toggle({
                     let recipient = recipient.clone();
                     move |checked| {
@@ -220,18 +223,11 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
                 }),
         );
     }
-    let controls = row![
-        button(text(if candidates.is_empty() {
-            copy.join_voice.into()
-        } else {
-            (copy.ring_selected)(selected)
-        }))
-        .style(appearance::accent)
-        .on_press_maybe(
-            (selected > 0 || candidates.is_empty()).then_some(Message::CallSelection(Action::Ring))
-        ),
-        tooltip(
+    let mut controls = row![].spacing(8).width(Length::Fill);
+    if !candidates.is_empty() {
+        controls = controls.push(tooltip(
             button(tr!(start_private_call_with_selected))
+                .padding([8, 12])
                 .style(appearance::quiet)
                 .on_press_maybe(allow_private.then_some(Message::CallSelection(Action::Private))),
             text(tr!(
@@ -239,14 +235,30 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
             ))
             .size(13),
             tooltip::Position::Top,
-        ),
-    ]
-    .spacing(8)
-    .width(Length::Fill)
-    .wrap();
+        ));
+    }
+    let controls = controls
+        .push(
+            button(text(if candidates.is_empty() {
+                copy.join_voice.into()
+            } else {
+                (copy.ring_selected)(selected)
+            }))
+            .padding([8, 12])
+            .style(appearance::accent)
+            .on_press_maybe(
+                (selected > 0 || candidates.is_empty())
+                    .then_some(Message::CallSelection(Action::Ring)),
+            ),
+        )
+        .wrap()
+        .align_x(Alignment::End);
     let mut body = column![
         row![
-            text(copy.choose).size(20),
+            text(copy.choose).size(22).font(Font {
+                weight: font::Weight::Semibold,
+                ..Font::DEFAULT
+            }),
             space().width(Length::Fill),
             appearance::icon_button(
                 appearance::Icon::Close,
@@ -256,34 +268,41 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
             )
         ]
         .align_y(Alignment::Center),
-        text(tr!(room, room.title)),
-        text(copy.selection_hint).color(appearance::MUTED)
+        text(tr!(room, room.title)).size(14),
+        text(copy.selection_hint).size(14).color(appearance::MUTED)
     ];
     if candidates.is_empty() {
-        body = body.push(text(tr!(there_is_no_one_to_call_members_are_already)));
+        body = body.push(text(tr!(there_is_no_one_to_call_members_are_already)).size(14));
+    } else {
+        body = body
+            .push(
+                row![
+                    button(copy.select_all)
+                        .style(appearance::link)
+                        .on_press(Message::CallSelection(Action::SelectAll)),
+                    button(copy.clear).style(appearance::link).on_press_maybe(
+                        (selected > 0).then_some(Message::CallSelection(Action::Clear))
+                    )
+                ]
+                .spacing(8),
+            )
+            .push(
+                container(
+                    scrollable(entries)
+                        .style(appearance::fields::scrollable)
+                        .height(Length::Shrink),
+                )
+                .max_height(250),
+            );
     }
     body = body
-        .push(
-            row![
-                button(copy.select_all)
-                    .style(appearance::quiet)
-                    .on_press_maybe(
-                        (!candidates.is_empty())
-                            .then_some(Message::CallSelection(Action::SelectAll))
-                    ),
-                button(copy.clear).style(appearance::quiet).on_press_maybe(
-                    (selected > 0).then_some(Message::CallSelection(Action::Clear))
-                )
-            ]
-            .spacing(8),
-        )
-        .push(container(scrollable(entries).height(Length::Shrink)).max_height(250))
+        .push(rule::horizontal(1).style(appearance::rule_style))
         .push(controls)
         .spacing(12);
     Some(
         container(body)
-            .width(420)
-            .padding(18)
+            .width(480)
+            .padding(20)
             .style(appearance::dialog)
             .into(),
     )

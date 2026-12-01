@@ -2,7 +2,8 @@
 
 | Зависимость | Ответственность |
 | --- | --- |
-| Iced 0.14 | TEA-рантайм обычной сборки и редактора профиля. Включены tiny-skia, исполнитель, X11 и Wayland. |
+| Iced 0.14 | TEA-рантайм обычной сборки и редактора профиля. На Linux включает wgpu и резервный tiny-skia для X11 и Wayland, на Windows используется tiny-skia. |
+| wgpu 27 | Linux-зависимость Presentation, включает Vulkan и OpenGL для рендерера Iced. Campfire работает с графикой через виджеты Iced. |
 | Wry, WebView2 и WebKitGTK 4.1 | Нативный плеер YouTube в Platform. Пакет Linux указывает системные библиотеки WebKitGTK. |
 | pulldown-cmark и url | Presentation разбирает оформление сообщений, Application проверяет HTTP(S)-адреса и распознаёт ссылки на видео YouTube. |
 | Iroh и Tokio | P2P-транспорт, асинхронное I/O и очереди акторов `campfire-networking`. |

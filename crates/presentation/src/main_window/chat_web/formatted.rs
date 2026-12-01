@@ -1,4 +1,4 @@
-use super::{Action, Panel};
+use super::{Action, Panel, appearance};
 use crate::localization::tr;
 use campfire_application::chat::web::{VideoId, WebLink};
 use iced::{
@@ -346,7 +346,7 @@ impl Formatted {
         fallback: Cow<'a, str>,
     ) -> Element<'a, Action> {
         if self.blocks.is_empty() {
-            return text(fallback).size(15).into();
+            return text(fallback).size(15).line_height(1.42).into();
         }
         let mut content = column![].spacing(4).width(Length::Fill);
         for block in &self.blocks {
@@ -354,6 +354,7 @@ impl Formatted {
                 RenderBlock::Paragraph(spans) => content.push(
                     rich_text(spans.as_slice())
                         .size(15)
+                        .line_height(1.42)
                         .on_link_click(Action::OpenLink),
                 ),
                 RenderBlock::Code(language, code) => content.push(
@@ -361,14 +362,16 @@ impl Formatted {
                         column![
                             row![
                                 text(language).size(12).width(Length::Fill),
-                                button(tr!(copy_code)).on_press_with(|| Action::Copy(code.clone()))
+                                button(tr!(copy_code))
+                                    .style(appearance::quiet)
+                                    .on_press_with(|| Action::Copy(code.clone()))
                             ],
                             text(code).font(Font::MONOSPACE).size(14)
                         ]
                         .spacing(4),
                     )
                     .padding(8)
-                    .style(container::bordered_box),
+                    .style(|theme| appearance::card(theme, 8.0)),
                 ),
             }
         }

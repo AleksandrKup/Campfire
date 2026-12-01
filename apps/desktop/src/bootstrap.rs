@@ -107,6 +107,7 @@ fn run_iced_profile(paths: storage::DataPaths) -> anyhow::Result<()> {
         loaded.value.identity_preferences(),
         profile_settings::JsonProfileStore(paths.settings),
         profile_copy(),
+        loaded.value.appearance,
         loaded.notice,
         iced_activation(None),
     )
@@ -154,6 +155,9 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         campfire_infrastructure::attachments::LocalAttachments::new(paths.files.clone());
     let setup = MainWindowSetup {
         attachment_images: Arc::new(attachment_files.clone()),
+        chat_media: Box::new(campfire_infrastructure::chat_media::PortableLibrary::new(
+            paths.root.join("Media"),
+        )),
         chat_web: Arc::new(campfire_platform::chat_web::DesktopChatWeb::new(
             paths.root.clone(),
         )),

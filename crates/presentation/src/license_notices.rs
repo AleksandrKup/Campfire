@@ -1,5 +1,6 @@
 //! Read-only browser for the bundled license catalog.
 
+use crate::main_window::appearance::{self, fields};
 use campfire_application::{
     build_information::{ExportError, Report, ReportExporter},
     license_notices::{Catalog, Origin},
@@ -192,21 +193,29 @@ impl Page {
                 button(text(format!("{} {}", package.name, package.version)))
                     .width(Length::Fill)
                     .style(if self.package == Some(index) {
-                        button::primary
+                        appearance::selected_tab
                     } else {
-                        button::secondary
+                        appearance::quiet
                     })
                     .on_press(Message::Select(index)),
             );
         }
         let pages = self.page_count(catalog);
         let list = column![
-            text_input(copy.search, &self.query).on_input(Message::Search),
-            scrollable(packages).height(Length::Fill),
+            text_input(copy.search, &self.query)
+                .style(fields::text_input)
+                .on_input(Message::Search),
+            scrollable(packages)
+                .style(fields::scrollable)
+                .height(Length::Fill),
             row![
-                button(copy.previous).on_press_maybe((self.page > 0).then_some(Message::Previous)),
+                button(copy.previous)
+                    .style(appearance::quiet)
+                    .on_press_maybe((self.page > 0).then_some(Message::Previous)),
                 text(format!("{} / {pages}", self.page + 1)),
-                button(copy.next).on_press_maybe((self.page + 1 < pages).then_some(Message::Next)),
+                button(copy.next)
+                    .style(appearance::quiet)
+                    .on_press_maybe((self.page + 1 < pages).then_some(Message::Next)),
             ]
             .spacing(6),
         ]
@@ -216,13 +225,17 @@ impl Page {
             row![
                 text(copy.title).size(24),
                 space::horizontal(),
-                button(copy.close).on_press(Message::Close)
+                button(copy.close)
+                    .style(appearance::quiet)
+                    .on_press(Message::Close)
             ]
             .spacing(8),
             row![list, self.details(catalog)]
                 .spacing(16)
                 .height(Length::Fill),
-            button(copy.save).on_press_maybe((!self.is_saving()).then_some(Message::Save)),
+            button(copy.save)
+                .style(appearance::accent)
+                .on_press_maybe((!self.is_saving()).then_some(Message::Save)),
         ]
         .spacing(12);
         match &self.export {
@@ -231,7 +244,9 @@ impl Page {
                     .push(text(copy.saved))
                     .push(text(path.to_string_lossy()))
             }
-            Export::Failed => content = content.push(text(copy.save_failed)),
+            Export::Failed => {
+                content = content.push(text(copy.save_failed).color(appearance::DANGER));
+            }
             _ => {}
         }
         container(content)
@@ -262,15 +277,27 @@ impl Page {
                 Origin::Packaged => copy.packaged,
                 Origin::Upstream => copy.upstream,
             };
+            let document = Document::Notice(index);
             documents = documents.push(
                 button(text(format!("{label} · {}", notice.path)))
-                    .on_press(Message::Document(Document::Notice(index))),
+                    .style(if self.document == Some(document) {
+                        appearance::selected_tab
+                    } else {
+                        appearance::quiet
+                    })
+                    .on_press(Message::Document(document)),
             );
         }
         for (index, identifier) in package.reference_license_ids.iter().enumerate() {
+            let document = Document::Reference(index);
             documents = documents.push(
                 button(text(format!("{} · {identifier}", copy.reference)))
-                    .on_press(Message::Document(Document::Reference(index))),
+                    .style(if self.document == Some(document) {
+                        appearance::selected_tab
+                    } else {
+                        appearance::quiet
+                    })
+                    .on_press(Message::Document(document)),
             );
         }
         details = details.push(documents.wrap());
@@ -279,10 +306,15 @@ impl Page {
                 details = details.push(text(origin));
             }
             details = details
-                .push(button(copy.copy).on_press(Message::Copy))
+                .push(
+                    button(copy.copy)
+                        .style(appearance::quiet)
+                        .on_press(Message::Copy),
+                )
                 .push(text(body).font(Font::MONOSPACE).size(14));
         }
         scrollable(details)
+            .style(fields::scrollable)
             .width(Length::Fill)
             .height(Length::Fill)
             .into()

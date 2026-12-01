@@ -249,9 +249,22 @@ impl Panel {
                     .height(Length::Fill),
             );
         }
-        layers = layers.push(container(text("▶").size(30)).center(Length::Fill));
+        layers = layers.push(
+            container(container(text("▶").size(25)).center(48).style(|theme| {
+                let face = appearance::accent(theme, button::Status::Active);
+                container::Style {
+                    text_color: Some(face.text_color),
+                    background: face.background,
+                    border: face.border,
+                    shadow: face.shadow,
+                    ..container::Style::default()
+                }
+            }))
+            .center(Length::Fill),
+        );
         let launch = tooltip(
             button(layers.width(Length::Fill).height(174))
+                .style(appearance::quiet)
                 .padding(0)
                 .on_press(Action::Play(id)),
             text(tr!(play_video_in_chat)),
@@ -285,7 +298,7 @@ impl Panel {
             container(body)
                 .max_width(322)
                 .padding(6)
-                .style(container::bordered_box),
+                .style(|theme| appearance::card(theme, 8.0)),
         )
         .key(id)
         .on_show(move |_| Action::Visible(id))
@@ -303,7 +316,7 @@ impl Panel {
             row![
                 text(title).size(19).width(Length::Fill),
                 tooltip(
-                    button("×").on_press(Action::Close),
+                    button("×").style(appearance::quiet).on_press(Action::Close),
                     text(tr!(close)),
                     tooltip::Position::Left
                 )

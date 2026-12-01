@@ -538,26 +538,7 @@ fn send(
 
 pub(super) fn reveal(path: &Path) -> std::io::Result<()> {
     let parent = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
-    #[cfg(windows)]
-    {
-        std::process::Command::new("explorer.exe")
-            .arg(parent)
-            .spawn()?;
-        Ok(())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let result = std::process::Command::new("xdg-open")
-            .arg(parent)
-            .status()?;
-        if result.success() {
-            Ok(())
-        } else {
-            Err(std::io::Error::other(
-                "could not open the attachment directory",
-            ))
-        }
-    }
+    campfire_infrastructure::platform_files::open_directory(parent)
 }
 
 fn archive_page(

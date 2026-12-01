@@ -7,7 +7,7 @@ use campfire_application::profile::{
 };
 use iced::{
     Alignment, Element,
-    widget::{button, column, image, row, text},
+    widget::{button, column, row, text},
 };
 
 /// Localized controls and feedback of the avatar editor.
@@ -94,7 +94,7 @@ impl Panel {
     pub(super) fn view(
         &self,
         name: &str,
-        avatar: Option<&image::Handle>,
+        avatar: Option<&appearance::DisplayAvatar>,
         copy: AvatarCopy,
     ) -> Element<'static, Message> {
         let editable = !self.is_busy();

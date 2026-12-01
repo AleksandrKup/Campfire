@@ -133,6 +133,7 @@ impl Panel {
             ]
             .spacing(8),
             slider(0..=MAX_PEER_GAIN_PERCENT, editor.percent, Message::Edit)
+                .style(appearance::fields::slider)
                 .on_release(Message::Save),
         ]
         .spacing(13);

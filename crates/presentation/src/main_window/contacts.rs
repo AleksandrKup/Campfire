@@ -90,7 +90,7 @@ pub(super) enum Message {
 pub(super) struct Panel {
     open: bool,
     friends: Vec<Friend>,
-    avatars: std::collections::HashMap<String, iced::widget::image::Handle>,
+    avatars: std::collections::HashMap<String, appearance::DisplayAvatar>,
     online: HashSet<ContactId>,
     unread: HashSet<ContactId>,
     conversation: Option<Conversation>,
@@ -191,7 +191,7 @@ impl Conversation {
 }
 
 impl Panel {
-    pub(super) fn room_avatar(&self, peer: &str) -> Option<&iced::widget::image::Handle> {
+    pub(super) fn room_avatar(&self, peer: &str) -> Option<&appearance::DisplayAvatar> {
         self.avatars.get(peer)
     }
 
@@ -364,8 +364,8 @@ impl Panel {
                         let avatar = friend.avatar.take()?;
                         let handle = previous
                             .remove(&friend.room_peer)
-                            .filter(|image| super::same_avatar(image, &avatar))
-                            .unwrap_or_else(|| super::avatar_image(avatar));
+                            .filter(|image| image.same_source(&avatar))
+                            .unwrap_or_else(|| avatar.into());
                         Some((friend.room_peer.clone(), handle))
                     })
                     .collect();
@@ -505,9 +505,9 @@ impl Panel {
                 .spacing(3),
             )
             .style(if highlighted {
-                button::primary
+                appearance::selected
             } else {
-                button::secondary
+                appearance::quiet
             })
             .on_press_maybe((enabled && !selected).then_some(Message::Select(friend.id)))
             .width(Length::Fill);
@@ -529,10 +529,13 @@ impl Panel {
                 friends = friends.push(
                     row![
                         text(&friend.name),
-                        button(copy.unblock).on_press_maybe(
-                            (!self.managing && self.removal.is_none())
-                                .then_some(Message::Manage(ManagementRequest::Unblock(friend.id)))
-                        ),
+                        button(copy.unblock)
+                            .style(appearance::quiet)
+                            .on_press_maybe(
+                                (!self.managing && self.removal.is_none()).then_some(
+                                    Message::Manage(ManagementRequest::Unblock(friend.id))
+                                )
+                            ),
                     ]
                     .spacing(6)
                     .align_y(iced::Alignment::Center),
@@ -546,13 +549,18 @@ impl Panel {
             button(missed_label)
                 .style(appearance::quiet)
                 .on_press(Message::MissedCalls),
-            button(copy.close).on_press(Message::Close)
+            button(copy.close)
+                .style(appearance::quiet)
+                .on_press(Message::Close)
         ]
         .align_y(iced::Alignment::Center);
         let mut page = column![
             header,
             row![
-                scrollable(friends).width(300).height(Length::Fill),
+                scrollable(friends)
+                    .style(appearance::fields::scrollable)
+                    .width(300)
+                    .height(Length::Fill),
                 container(self.conversation_view(copy, web))
                     .width(Length::Fill)
                     .height(Length::Fill),
@@ -609,31 +617,45 @@ impl Panel {
                     .push(text(&request.contact_key).size(13))
                     .push(
                         row![
-                            button(copy.accept).on_press_maybe(
-                                (enabled && request.peer_available).then(|| Message::Manage(
-                                    ManagementRequest::Accept(request.id.clone())
-                                ))
-                            ),
-                            button(copy.decline).on_press_maybe(enabled.then(|| Message::Manage(
-                                ManagementRequest::Decline(request.id.clone())
-                            ))),
+                            button(copy.accept)
+                                .style(appearance::accent)
+                                .on_press_maybe((enabled && request.peer_available).then(|| {
+                                    Message::Manage(ManagementRequest::Accept(request.id.clone()))
+                                })),
+                            button(copy.decline)
+                                .style(appearance::danger)
+                                .on_press_maybe(enabled.then(|| Message::Manage(
+                                    ManagementRequest::Decline(request.id.clone())
+                                ))),
                         ]
                         .spacing(6),
                     );
             } else {
-                entry = entry.push(button(copy.cancel_request).on_press_maybe(
-                    enabled.then(|| Message::Manage(ManagementRequest::Cancel(request.id.clone()))),
-                ));
+                entry = entry.push(
+                    button(copy.cancel_request)
+                        .style(appearance::quiet)
+                        .on_press_maybe(enabled.then(|| {
+                            Message::Manage(ManagementRequest::Cancel(request.id.clone()))
+                        })),
+                );
             }
             if !request.peer_available {
                 entry = entry.push(text(copy.waiting_for_room).size(13));
                 if request.room_name.is_some() && !request.in_original_room {
-                    entry = entry.push(button(copy.open_room).on_press_maybe(
-                        enabled.then(|| Message::OpenRoom(request.room_id.clone())),
-                    ));
+                    entry = entry.push(
+                        button(copy.open_room)
+                            .style(appearance::quiet)
+                            .on_press_maybe(
+                                enabled.then(|| Message::OpenRoom(request.room_id.clone())),
+                            ),
+                    );
                 }
             }
-            requests = requests.push(container(entry).padding(10).style(container::bordered_box));
+            requests = requests.push(
+                container(entry)
+                    .padding(10)
+                    .style(|theme| appearance::card(theme, 8.0)),
+            );
         }
         requests.into()
     }
@@ -657,18 +679,18 @@ impl Panel {
             row![
                 text(name).size(22),
                 row![
-                    button(copy.remove_friend).on_press_maybe((!self.managing).then_some(
-                        Message::ConfirmRemoval {
+                    button(copy.remove_friend)
+                        .style(appearance::danger)
+                        .on_press_maybe((!self.managing).then_some(Message::ConfirmRemoval {
                             contact: conversation.contact,
                             block: false,
-                        }
-                    )),
-                    button(copy.block).on_press_maybe((!self.managing).then_some(
-                        Message::ConfirmRemoval {
+                        })),
+                    button(copy.block).style(appearance::danger).on_press_maybe(
+                        (!self.managing).then_some(Message::ConfirmRemoval {
                             contact: conversation.contact,
                             block: true,
-                        }
-                    )),
+                        })
+                    ),
                 ]
                 .spacing(6)
                 .width(Length::Fill)
@@ -694,20 +716,28 @@ impl Panel {
                             text(hint),
                             text(copy.preservation_hint),
                             row![
-                                button(action).on_press(Message::ApplyRemoval),
-                                button(copy.cancel).on_press(Message::CancelRemoval)
+                                button(action)
+                                    .style(appearance::danger)
+                                    .on_press(Message::ApplyRemoval),
+                                button(copy.cancel)
+                                    .style(appearance::quiet)
+                                    .on_press(Message::CancelRemoval)
                             ]
                             .spacing(6),
                         ]
                         .spacing(10),
                     )
                     .padding(14)
-                    .style(container::bordered_box),
+                    .style(|theme| appearance::card(theme, 8.0)),
                 )
                 .into();
         }
         if conversation.read_failed {
-            page = page.push(button(copy.retry).on_press(Message::Reload(conversation.contact)));
+            page = page.push(
+                button(copy.retry)
+                    .style(appearance::quiet)
+                    .on_press(Message::Reload(conversation.contact)),
+            );
         }
         let review_end = conversation
             .entries
@@ -740,7 +770,7 @@ impl Panel {
                 history = history.push(
                     row![
                         text(copy.awaiting_delivery).size(14),
-                        button(copy.retry).on_press_maybe(
+                        button(copy.retry).style(appearance::quiet).on_press_maybe(
                             (!conversation.busy()).then_some(Message::Retry(review_start + index))
                         ),
                     ]
@@ -752,14 +782,18 @@ impl Panel {
         if review_start > 0 || conversation.page > 0 {
             page = page.push(
                 row![
-                    button(copy.older).on_press_maybe((review_start > 0).then_some(Message::Older)),
+                    button(copy.older)
+                        .style(appearance::quiet)
+                        .on_press_maybe((review_start > 0).then_some(Message::Older)),
                     button(copy.newer)
+                        .style(appearance::quiet)
                         .on_press_maybe((conversation.page > 0).then_some(Message::Newer)),
                 ]
                 .spacing(8),
             );
         }
         let mut draft = text_editor(&conversation.draft)
+            .style(appearance::fields::text_editor)
             .placeholder(copy.draft)
             .height(88)
             .key_binding(|press| {
@@ -775,18 +809,24 @@ impl Panel {
             page = page.push(text(copy.message_too_long));
         }
         let ready = !conversation.busy() && conversation.draft_state == DraftState::Ready;
-        page.push(scrollable(history).anchor_bottom().height(Length::Fill))
-            .push(draft)
-            .push(
-                button(if conversation.sending.is_some() {
-                    copy.sending
-                } else {
-                    copy.send
-                })
-                .on_press_maybe(ready.then_some(Message::Send)),
-            )
-            .height(Length::Fill)
-            .into()
+        page.push(
+            scrollable(history)
+                .style(appearance::fields::scrollable)
+                .anchor_bottom()
+                .height(Length::Fill),
+        )
+        .push(draft)
+        .push(
+            button(if conversation.sending.is_some() {
+                copy.sending
+            } else {
+                copy.send
+            })
+            .style(appearance::accent)
+            .on_press_maybe(ready.then_some(Message::Send)),
+        )
+        .height(Length::Fill)
+        .into()
     }
 }
 

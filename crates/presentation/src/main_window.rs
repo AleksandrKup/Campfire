@@ -26,7 +26,7 @@ use iced::{
     Element, Length, Subscription, Task, clipboard,
     futures::stream,
     time,
-    widget::{Id, button, column, container, image, row, stack, text},
+    widget::{Id, button, column, container, row, stack, text},
     window,
 };
 use std::{
@@ -37,10 +37,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod appearance;
+pub(crate) mod appearance;
 mod call_panel;
 mod chat;
 mod chat_actions;
+mod chat_media;
 mod chat_web;
 mod contacts;
 mod game_overlay;
@@ -126,6 +127,7 @@ pub struct MainWindowCopy {
 
 pub struct MainWindowSetup {
     pub attachment_images: Arc<dyn campfire_application::chat::room_files::AttachmentImages>,
+    pub chat_media: Box<dyn campfire_application::chat::media::Library>,
     pub chat_web: Arc<dyn campfire_application::chat::web::ChatWeb>,
     pub tray: Arc<dyn TrayPlatform>,
     pub overlay: campfire_application::profile::preferences::OverlayPreferences,
@@ -208,7 +210,7 @@ pub fn run_main_window<
                 messages: VecDeque::new(),
                 members: Vec::new(),
                 member_avatars: HashMap::new(),
-                account_avatar: setup.local_avatar.map(avatar_image),
+                account_avatar: setup.local_avatar.map(appearance::DisplayAvatar::from),
                 time_zone: time_zone.clone(),
                 saved: setup.saved,
                 drafts: room_drafts::Drafts::default(),
@@ -216,6 +218,8 @@ pub fn run_main_window<
                 reactions: reactions::Controls::default(),
                 files: room_files::State::default(),
                 attachment_images: setup.attachment_images,
+                chat_media: chat_media::Panel::default(),
+                media_library: setup.chat_media,
                 hovering_files: None,
                 contacts: contacts::Panel::default(),
                 history_search: history_search::Panel::new(setup.history_search),
@@ -286,8 +290,8 @@ struct MainWindow<Workspace, Exporter> {
     chat_web: chat_web::Panel,
     messages: VecDeque<chat::TimelineEntry>,
     members: Vec<RoomParticipant>,
-    member_avatars: HashMap<String, image::Handle>,
-    account_avatar: Option<image::Handle>,
+    member_avatars: HashMap<String, appearance::DisplayAvatar>,
+    account_avatar: Option<appearance::DisplayAvatar>,
     time_zone: jiff::tz::TimeZone,
     saved: Vec<SavedRoom>,
     drafts: room_drafts::Drafts,
@@ -296,6 +300,8 @@ struct MainWindow<Workspace, Exporter> {
     files: room_files::State,
     hovering_files: Option<window::Id>,
     attachment_images: Arc<dyn campfire_application::chat::room_files::AttachmentImages>,
+    chat_media: chat_media::Panel,
+    media_library: Box<dyn campfire_application::chat::media::Library>,
     contacts: contacts::Panel,
     history_search: history_search::Panel,
     room_entry: room_entry::Dialog,
@@ -403,10 +409,41 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     }
 
     fn panels_are_closed(&self) -> bool {
-        !self.settings.is_open()
-            && !self.contacts.is_open()
-            && !self.history_search.is_open()
-            && !self.screen_share.dialog_open()
+        !self.settings.is_open() && !self.contacts.is_open() && !self.screen_share.dialog_open()
+    }
+
+    fn history_search_placement(&self) -> Option<history_search::Placement> {
+        self.history_search.is_open().then(|| {
+            let width = self.window_width / self.settings.interface_preferences().scale.factor();
+            history_search::Placement::for_workspace(
+                width
+                    - navigation::RAIL_WIDTH
+                    - navigation::SIDEBAR_WIDTH
+                    - 2.0 * navigation::DIVIDER_WIDTH,
+            )
+        })
+    }
+
+    fn open_history(&mut self, all_rooms: bool) -> Task<Message> {
+        let scope = if all_rooms {
+            Scope::All(
+                self.saved
+                    .iter()
+                    .map(|room| SearchRoom {
+                        id: room.id.clone(),
+                        name: room.title.clone(),
+                    })
+                    .collect(),
+            )
+        } else if let Some(room) = &self.room {
+            Scope::Room(SearchRoom {
+                id: room.id.clone(),
+                name: room.title.clone(),
+            })
+        } else {
+            return Task::none();
+        };
+        self.history_search.open(scope).map(Message::HistorySearch)
     }
 
     fn request_call(&mut self, request: CallRequest) -> bool {
@@ -508,6 +545,8 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 history,
                 drafts,
             } => {
+                self.chat_media.reset();
+                self.history_search.room_changed(Some(&room.id));
                 if room.private_call {
                     room.title = self.copy.call.private_call.into();
                 } else if let Some(saved) = self.saved.iter_mut().find(|saved| saved.id == room.id)
@@ -558,14 +597,14 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     if let Some(avatar) = member.avatar.take() {
                         let image = previous
                             .remove(&member.id)
-                            .filter(|image| same_avatar(image, &avatar))
+                            .filter(|image| image.same_source(&avatar))
                             .or_else(|| {
                                 self.account_avatar
                                     .as_ref()
-                                    .filter(|image| same_avatar(image, &avatar))
+                                    .filter(|image| image.same_source(&avatar))
                                     .cloned()
                             })
-                            .unwrap_or_else(|| avatar_image(avatar));
+                            .unwrap_or_else(|| avatar.into());
                         images.insert(member.id.clone(), image);
                     }
                 }
@@ -707,7 +746,6 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                             room.selected_voice_channel = channel;
                         }
                         self.contacts.close_page();
-                        let _ = self.history_search.update(history_search::Message::Close);
                     } else {
                         self.call_panel.reset_stage();
                     }
@@ -764,6 +802,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             RoomEvent::SendAccepted => {
                 self.drafts.edit(String::new());
                 self.chat_actions.clear_reply();
+                self.chat_media.clear_selection();
                 self.sending = false;
             }
             RoomEvent::SendFailed(error) => {
@@ -782,9 +821,11 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
 
     fn clear_room(&mut self) {
         self.room = None;
+        self.history_search.room_changed(None);
         self.members.clear();
         self.member_avatars.clear();
         self.messages.clear();
+        self.chat_media.reset();
         self.chat_actions = chat_actions::State::default();
         self.reactions = reactions::Controls::default();
         self.files.set_destination(None);
@@ -883,31 +924,24 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         }
     }
 
-    fn can_send(&self) -> bool {
+    fn can_edit_composer(&self) -> bool {
         self.room_input_available()
             && self.call_chat_visible()
             && self.room.is_some()
             && self.transition.is_none()
             && !self.sending
-            && !self.drafts.text().trim().is_empty()
     }
-}
 
-fn avatar_image(avatar: Avatar) -> image::Handle {
-    image::Handle::from_rgba(
-        avatar.width,
-        avatar.height,
-        bytes::Bytes::from_owner(avatar.rgba),
-    )
-}
-
-fn same_avatar(image: &image::Handle, avatar: &Avatar) -> bool {
-    matches!(image, image::Handle::Rgba { pixels, .. } if pixels.as_ptr() == avatar.rgba.as_ptr())
+    fn can_send(&self) -> bool {
+        self.can_edit_composer()
+            && (!self.drafts.text().trim().is_empty() || self.chat_media.has_selection())
+    }
 }
 
 #[derive(Clone, Debug)]
 enum Message {
     ChatWeb(chat_web::Action),
+    ChatMedia(chat_media::Message),
     Overlay(game_overlay::Action),
     ShortcutKey(window::Id, iced::keyboard::Event),
     TalkInput(
@@ -929,6 +963,8 @@ enum Message {
     OpenHistory {
         all_rooms: bool,
     },
+    FindInRoom(window::Id),
+    DismissHistory(window::Id),
     HistorySearch(history_search::Message),
     OpenSaved(usize),
     Leave,
@@ -1080,6 +1116,20 @@ fn subscriptions<Workspace, Exporter>(
                 key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                 ..
             }) => Some(Message::CallEscape(id)),
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key,
+                physical_key,
+                modifiers,
+                repeat: false,
+                ..
+            }) if modifiers.control()
+                && !modifiers.alt()
+                && !modifiers.shift()
+                && (physical_key == iced::keyboard::key::Code::KeyF
+                    || matches!(&key, iced::keyboard::Key::Character(name) if name.eq_ignore_ascii_case("f"))) =>
+            {
+                Some(Message::FindInRoom(id))
+            }
             _ => None,
         }),
         window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
@@ -1103,8 +1153,6 @@ fn subscriptions<Workspace, Exporter>(
             settings::shortcuts().map(Message::Settings)
         } else if state.contacts.is_open() {
             contacts::shortcuts().map(Message::Contacts)
-        } else if state.history_search.is_open() {
-            history_search::shortcuts().map(Message::HistorySearch)
         } else if state.room_entry.is_open() {
             room_entry::shortcuts().map(Message::RoomEntry)
         } else if state.chat_actions.dialog_open() {
@@ -1113,6 +1161,8 @@ fn subscriptions<Workspace, Exporter>(
             room_files::shortcuts().map(Message::Files)
         } else if state.menu.is_some() {
             navigation::shortcuts()
+        } else if state.history_search.is_open() && !state.chat_media.is_open() && !fullscreen {
+            history_search::dismiss_shortcut().map(Message::DismissHistory)
         } else {
             Subscription::none()
         },
@@ -1370,7 +1420,10 @@ fn update<
             if state.room_input_available() && state.call_panel.grid.is_fullscreen() {
                 return state.call_fullscreen(crate::calls::Message::ExitFullscreen);
             }
-            if state.room_input_available() {
+            if state.chat_media.close() {
+                return Task::none();
+            }
+            if state.room_input_available() && !state.history_search.is_open() {
                 state
                     .call_panel
                     .grid
@@ -1394,26 +1447,17 @@ fn update<
                 .map(Message::Contacts);
         }
         Message::OpenHistory { all_rooms } if state.room_input_available() => {
-            let scope = if all_rooms {
-                Scope::All(
-                    state
-                        .saved
-                        .iter()
-                        .map(|room| SearchRoom {
-                            id: room.id.clone(),
-                            name: room.title.clone(),
-                        })
-                        .collect(),
-                )
-            } else if let Some(room) = &state.room {
-                Scope::Room(SearchRoom {
-                    id: room.id.clone(),
-                    name: room.title.clone(),
-                })
-            } else {
-                return Task::none();
-            };
-            return state.history_search.open(scope).map(Message::HistorySearch);
+            return state.open_history(all_rooms);
+        }
+        Message::FindInRoom(id)
+            if state.window == Some(id)
+                && !state.call_panel.grid.is_fullscreen()
+                && state.room_input_available() =>
+        {
+            return state.open_history(false);
+        }
+        Message::DismissHistory(id) if state.window == Some(id) && state.room_input_available() => {
+            state.history_search.close();
         }
         Message::HistorySearch(message) if state.history_search.is_open() => {
             return state
@@ -1499,6 +1543,7 @@ fn update<
             state.call_panel.voice_page = false;
             if state.drafts.channel() != channel {
                 state.chat_actions.clear_reply();
+                state.chat_media.clear_selection();
                 state.drafts.select(channel);
                 if let Some(room) = &state.room {
                     state.files.set_destination(Some(FileDestination {
@@ -1519,11 +1564,30 @@ fn update<
         {
             state.drafts.edit(draft);
         }
+        Message::ChatMedia(message) => {
+            let editable = state.can_edit_composer();
+            let session = state.room.as_ref().map(|room| room.session_id);
+            let (work, emoji) =
+                state
+                    .chat_media
+                    .update(message, state.media_library.as_ref(), session, editable);
+            if let Some(emoji) = emoji
+                && state.drafts.text().len() + emoji.len()
+                    <= campfire_application::chat::media::MAX_CHAT_MESSAGE_BYTES
+            {
+                let mut text = String::with_capacity(state.drafts.text().len() + emoji.len());
+                text.push_str(state.drafts.text());
+                text.push_str(emoji);
+                state.drafts.edit(text);
+            }
+            return work.map(Message::ChatMedia);
+        }
         Message::Send if state.can_send() => {
             let message = state.drafts.text().to_owned();
             match state.workspace.send(
                 state.drafts.channel(),
                 message,
+                state.chat_media.selected(),
                 state.chat_actions.reply_target(),
             ) {
                 Ok(()) => state.sending = true,
@@ -1545,7 +1609,12 @@ fn update<
         }
         Message::DismissMenu => state.menu = None,
         Message::ToggleParticipants if state.room_input_available() => {
-            state.participants_visible = !state.participants_visible;
+            if state.history_search.is_open() {
+                state.history_search.close();
+                state.participants_visible = true;
+            } else {
+                state.participants_visible = !state.participants_visible;
+            }
         }
         Message::DismissStatus if state.screen_share.notice().is_some() => {
             state.screen_share.dismiss_notice();
@@ -1559,7 +1628,7 @@ fn update<
             }
             let mut delivery = None;
             if let Some(avatar) = state.settings.poll_avatar(&mut state.workspace) {
-                state.account_avatar = avatar.map(avatar_image);
+                state.account_avatar = avatar.map(appearance::DisplayAvatar::from);
             }
             if state.settings.poll_backup(&mut state.workspace)
                 || state.settings.restore_is_scheduled()
@@ -1811,7 +1880,19 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
         web.or_else(|| main_dialog(state))
     };
     let modal_visible = incoming.is_some() || dialog.is_some() || state.hovering_files.is_some();
-    let content = if state.call_panel.grid.is_fullscreen() {
+    let fullscreen = state.call_panel.grid.is_fullscreen();
+    let placement = if !fullscreen && !state.contacts.is_open() {
+        state.history_search_placement()
+    } else {
+        None
+    };
+    let drawer = match placement {
+        Some(history_search::Placement::Drawer(width)) => {
+            state.history_search.pane(state.copy.history_search, width)
+        }
+        _ => None,
+    };
+    let content = if fullscreen {
         let panel = call_panel::fullscreen_view(state, modal_visible);
         if let Some(notice) = state.screen_share.notice() {
             column![chat::notice(notice, state.copy.dismiss_notice), panel]
@@ -1821,9 +1902,12 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
             panel
         }
     } else {
-        view(state, modal_visible)
+        view(state, modal_visible || drawer.is_some(), placement)
     };
     let mut layers = stack![content].width(Length::Fill).height(Length::Fill);
+    if let Some(drawer) = drawer {
+        layers = layers.push(container(iced::widget::opaque(drawer)).align_right(Length::Fill));
+    }
     if let Some(outgoing) = call_panel::outgoing(state) {
         layers = layers.push(outgoing);
     }
@@ -1840,6 +1924,7 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
 fn view<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
     modal_visible: bool,
+    search_placement: Option<history_search::Placement>,
 ) -> Element<'_, Message> {
     let copy = state.copy;
     if state.contacts.is_open() {
@@ -1860,9 +1945,6 @@ fn view<Workspace: RoomWorkspace, Exporter>(
             page
         };
     }
-    if let Some(panel) = state.history_search.view(copy.history_search) {
-        return panel.map(Message::HistorySearch);
-    }
     let content = match (&state.room, state.transition) {
         (_, Some(RoomTransition::Opening)) if !state.room_entry.is_open() => empty_workspace(
             state,
@@ -1879,7 +1961,7 @@ fn view<Workspace: RoomWorkspace, Exporter>(
         (Some(room), _) => chat::view(state, room, modal_visible),
         (None, _) => empty_workspace(state, text(copy.choose_room).size(19).into()),
     };
-    row![
+    let mut workspace = row![
         navigation::room_rail(state),
         navigation::separator(),
         navigation::sidebar(state),
@@ -1887,8 +1969,14 @@ fn view<Workspace: RoomWorkspace, Exporter>(
         content,
     ]
     .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    .height(Length::Fill);
+    // Appending a pane leaves the timeline and its scroll state in the same widget slot.
+    if let Some(history_search::Placement::Beside(width)) = search_placement
+        && let Some(search) = state.history_search.pane(copy.history_search, width)
+    {
+        workspace = workspace.push(search);
+    }
+    workspace.into()
 }
 
 fn main_dialog<Workspace: RoomWorkspace, Exporter>(
@@ -1945,9 +2033,7 @@ fn empty_workspace<'a, Workspace, Exporter>(
     if let Some(status) = &state.status {
         body = body.push(chat::notice(status.text(), state.copy.dismiss_notice));
     }
-    container(body.push(container(content).center(Length::Fill).padding(20)))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(appearance::chat)
+    container(body.push(container(content).center(Length::Fill).padding(24)))
+        .style(appearance::workspace)
         .into()
 }

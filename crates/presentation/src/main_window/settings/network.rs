@@ -137,7 +137,9 @@ impl Panel {
             .width(Length::Fill)
             .spacing(12);
 
-        let mut bypass = checkbox(self.draft.bypass_vpn).label(copy.bypass);
+        let mut bypass = checkbox(self.draft.bypass_vpn)
+            .style(appearance::fields::checkbox)
+            .label(copy.bypass);
         if !self.saving {
             bypass = bypass.on_toggle(Message::Bypass);
         }
@@ -154,6 +156,8 @@ impl Panel {
                             self.draft.adapter.as_ref(),
                             Message::Adapter,
                         )
+                        .style(appearance::fields::pick_list)
+                        .menu_style(appearance::fields::pick_menu)
                         .placeholder(copy.adapter_hint)
                         .width(Length::Fill),
                     );
@@ -247,6 +251,7 @@ impl Panel {
             None => {}
         }
         scrollable(container(page).padding(20))
+            .style(appearance::fields::scrollable)
             .height(Length::Fill)
             .into()
     }

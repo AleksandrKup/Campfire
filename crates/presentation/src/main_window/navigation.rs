@@ -4,15 +4,18 @@ use super::{MainWindow, Message, appearance, channel_index, contacts, room_entry
 use appearance::{Icon, MUTED, ONLINE, TEXT};
 use campfire_application::room::{RoomWorkspace, TextChannel, VoiceChannel, VoiceRequest};
 use iced::{
-    Alignment, Color, Element, Length, Subscription, border,
+    Alignment, Color, Element, Font, Length, Subscription, font,
     keyboard::{Event, Key, key::Named},
-    widget::{Space, button, column, container, row, scrollable, text, text::Wrapping, tooltip},
+    widget::{
+        Space, button, column, container, row, rule, scrollable, text, text::Wrapping, tooltip,
+    },
 };
 use std::time::Duration;
 
-pub(super) const RAIL_WIDTH: f32 = 63.0;
-pub(super) const SIDEBAR_WIDTH: f32 = 249.0;
+pub(super) const RAIL_WIDTH: f32 = 64.0;
+pub(super) const SIDEBAR_WIDTH: f32 = 240.0;
 pub(super) const DIVIDER_WIDTH: f32 = 1.0;
+pub(super) const HEADER_HEIGHT: f32 = 58.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Menu {
@@ -52,30 +55,25 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
             || "?".into(),
             |character| character.to_uppercase().collect::<String>(),
         );
-        let tile = button(container(text(initial).size(19)).center(46))
-            .padding(0)
-            .style(move |theme: &iced::Theme, status| {
-                if selected {
-                    let accent = theme.extended_palette().primary.base;
-                    button::Style {
-                        background: Some(accent.color.into()),
-                        text_color: accent.text,
-                        border: border::rounded(12),
-                        ..button::Style::default()
-                    }
-                } else {
-                    button::Style {
-                        border: border::rounded(12),
-                        ..appearance::quiet(theme, status)
-                    }
-                }
-            })
-            .on_press_maybe((available && !selected).then_some(Message::OpenSaved(index)));
+        let tile = button(
+            container(text(initial).size(17).font(Font {
+                weight: font::Weight::Semibold,
+                ..Font::DEFAULT
+            }))
+            .center(40),
+        )
+        .padding(0)
+        .style(if selected {
+            appearance::navigation_selection
+        } else {
+            appearance::quiet
+        })
+        .on_press_maybe((available && !selected).then_some(Message::OpenSaved(index)));
         rooms = rooms.push(
             tooltip(tile, text(&room.title).size(13), tooltip::Position::Right)
                 .delay(Duration::from_millis(350))
-                .gap(5)
-                .style(|theme| appearance::card(theme, 6.0)),
+                .gap(6)
+                .style(|theme| appearance::card(theme, 8.0)),
         );
     }
     rooms = rooms.push(appearance::icon_button(
@@ -84,23 +82,25 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
         state.copy.room_entry.add_room,
         available.then_some(Message::RoomEntry(room_entry::Message::Open)),
     ));
-    container(
-        column![
-            appearance::brand(),
-            container(Space::new())
-                .width(46)
-                .height(1)
-                .style(|theme| appearance::panel(appearance::divider(theme))),
-            scrollable(rooms).width(Length::Fill).height(Length::Fill),
-        ]
-        .align_x(Alignment::Center)
-        .spacing(10)
-        .padding([13, 8]),
-    )
-    .width(RAIL_WIDTH)
-    .height(Length::Fill)
-    .style(appearance::rail)
-    .into()
+    let controls = column![
+        container(appearance::brand())
+            .center_x(Length::Fill)
+            .center_y(HEADER_HEIGHT),
+        rule::horizontal(1).style(appearance::rule_style),
+        container(
+            scrollable(rooms)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(appearance::fields::scrollable)
+        )
+        .padding([12, 8])
+        .height(Length::Fill),
+    ];
+    container(controls)
+        .width(RAIL_WIDTH)
+        .height(Length::Fill)
+        .style(appearance::rail)
+        .into()
 }
 
 pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
@@ -114,11 +114,19 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
         0 => text(copy.contacts.friends).size(15),
         count => text(format!("{} · {count}", copy.contacts.friends)).size(15),
     };
-    let mut main = column![
+    let header = container(
         row![
-            container(text(title).size(16))
-                .center_x(Length::Fill)
-                .clip(true),
+            container(
+                text(title)
+                    .size(16)
+                    .font(Font {
+                        weight: font::Weight::Semibold,
+                        ..Font::DEFAULT
+                    })
+                    .wrapping(Wrapping::None)
+            )
+            .width(Length::Fill)
+            .clip(true),
             appearance::icon_button(
                 Icon::More,
                 MUTED,
@@ -126,10 +134,13 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
                 (input && room.is_some()).then_some(Message::ToggleMenu(Menu::Room)),
             ),
         ]
-        .height(55)
+        .spacing(4)
         .align_y(Alignment::Center),
-    ]
-    .width(Length::Fill);
+    )
+    .padding([0, 16])
+    .width(Length::Fill)
+    .center_y(HEADER_HEIGHT);
+    let mut main = column![].width(Length::Fill);
     if state.menu == Some(Menu::Room)
         && let Some(room) = room
     {
@@ -161,13 +172,13 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
             navigation_item(
                 Icon::Search,
                 text(copy.history_search.all_rooms)
-                    .size(14)
+                    .size(13)
                     .wrapping(Wrapping::None),
                 input.then_some(Message::OpenHistory { all_rooms: true }),
             ),
         ]
         .spacing(2)
-        .padding(iced::Padding::new(0.0).top(8).bottom(16)),
+        .padding(iced::Padding::new(0.0).bottom(18)),
     );
     let channels = if room.is_some() {
         channels(state)
@@ -176,14 +187,20 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
     };
     main = main.push(
         scrollable(channels)
+            .style(appearance::fields::scrollable)
             .height(Length::Fill)
             .width(Length::Fill),
     );
-    main = main.push(account(state));
-    container(main)
+    let controls = column![
+        header,
+        rule::horizontal(1).style(appearance::rule_style),
+        container(main).padding(12).height(Length::Fill),
+        rule::horizontal(1).style(appearance::rule_style),
+        account(state),
+    ];
+    container(controls)
         .width(SIDEBAR_WIDTH)
         .height(Length::Fill)
-        .padding(iced::Padding::new(12.0).top(2))
         .style(appearance::sidebar)
         .into()
 }
@@ -192,7 +209,7 @@ fn menu_item(label: &'static str, action: Option<Message>) -> Element<'static, M
     button(text(label).size(14))
         .padding([8, 10])
         .width(Length::Fill)
-        .style(appearance::quiet)
+        .style(appearance::link)
         .on_press_maybe(action)
         .into()
 }
@@ -203,13 +220,13 @@ fn navigation_item<'a>(
     action: Option<Message>,
 ) -> Element<'a, Message> {
     button(
-        row![appearance::icon(kind, 19.0, MUTED), label]
+        row![appearance::icon(kind, 18.0, MUTED), label]
             .align_y(Alignment::Center)
             .spacing(9),
     )
     .width(Length::Fill)
-    .padding([8, 9])
-    .style(appearance::muted)
+    .padding([8, 8])
+    .style(appearance::link)
     .on_press_maybe(action)
     .into()
 }
@@ -218,20 +235,34 @@ fn channels<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
 ) -> iced::widget::Column<'_, Message> {
     let available = state.room_input_available() && state.transition.is_none();
-    let mut channels = column![text(state.copy.channel_list).size(12).color(MUTED)].spacing(3);
+    let mut channels = column![
+        container(
+            text(state.copy.channel_list)
+                .size(12)
+                .font(Font {
+                    weight: font::Weight::Semibold,
+                    ..Font::DEFAULT
+                })
+                .color(MUTED)
+        )
+        .padding([4, 8])
+    ]
+    .spacing(2);
+    let accent = state.settings.theme().palette().primary;
     for channel in TextChannel::ALL {
         let active = !state.call_panel.voice_page && channel == state.drafts.channel();
-        let color = if active { TEXT } else { MUTED };
+        let color = if active { accent } else { MUTED };
         channels = channels.push(channel_button(
-            container(text("#").size(16).color(color))
+            container(text("#").size(15).color(color))
                 .center_x(17)
                 .into(),
             state.copy.channels[channel_index(channel)],
             active,
+            accent,
             (available && !state.sending && !active).then_some(Message::Channel(channel)),
         ));
     }
-    let accent = state.settings.theme().palette().primary;
+    channels = channels.push(Space::new().height(5));
     for (channel, label) in VoiceChannel::ALL.into_iter().zip(state.copy.voice.channels) {
         let active = state.voice.channel == Some(channel)
             || (state.call_panel.voice_page && state.selected_voice_channel() == channel);
@@ -239,6 +270,7 @@ fn channels<Workspace: RoomWorkspace, Exporter>(
             appearance::icon(Icon::Headphones, 17.0, if active { accent } else { MUTED }),
             label,
             active,
+            accent,
             (available && !state.voice_pending)
                 .then_some(Message::Voice(VoiceRequest::Join(channel))),
         ));
@@ -250,19 +282,30 @@ fn channel_button(
     symbol: Element<'static, Message>,
     label: &'static str,
     active: bool,
+    accent: Color,
     action: Option<Message>,
 ) -> Element<'static, Message> {
     button(
-        row![symbol, text(label).size(15)]
-            .spacing(8)
-            .align_y(Alignment::Center),
+        row![
+            container(Space::new())
+                .width(3)
+                .height(16)
+                .style(move |_| appearance::rounded(
+                    if active { accent } else { Color::TRANSPARENT },
+                    1.5
+                )),
+            symbol,
+            text(label).size(14)
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding([8, 9])
+    .padding([7, 6])
     .style(if active {
-        appearance::selected
+        appearance::navigation_selection
     } else {
-        appearance::muted
+        appearance::link
     })
     .on_press_maybe(action)
     .into()
@@ -316,21 +359,26 @@ fn account<Workspace: RoomWorkspace, Exporter>(
             row![
                 appearance::avatar(name, name, state.account_avatar.as_ref(), 32.0),
                 column![
-                    text(name).size(15),
+                    text(name)
+                        .size(14)
+                        .font(Font {
+                            weight: font::Weight::Semibold,
+                            ..Font::DEFAULT
+                        })
+                        .wrapping(Wrapping::None),
                     text(state.settings.profile_status()).size(12).color(ONLINE)
                 ]
                 .spacing(4),
             ]
-            .spacing(12)
+            .spacing(10)
             .align_y(Alignment::Center),
             controls,
         ]
         .spacing(8),
     )
-    .padding([9, 12])
+    .padding([12, 16])
     .width(Length::Fill)
     .clip(true)
-    .style(|theme| appearance::card(theme, 13.0))
     .into()
 }
 

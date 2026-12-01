@@ -144,7 +144,9 @@ impl Panel {
         let enabled = !self.saving;
         let desktop_enabled = enabled && desktop.enabled;
         let toggle = |label, value, setting, editable: bool| {
-            let control = checkbox(value).label(label);
+            let control = checkbox(value)
+                .style(appearance::fields::checkbox)
+                .label(label);
             if editable {
                 control.on_toggle(move |value| Message::Toggle(setting, value))
             } else {
@@ -194,7 +196,8 @@ impl Panel {
                 enabled
             ),
             text(format!("{} · {}%", copy.volume, sounds.volume_percent)),
-            slider(0..=100, sounds.volume_percent, Message::SetVolume),
+            slider(0..=100, sounds.volume_percent, Message::SetVolume)
+                .style(appearance::fields::slider),
             row![
                 button(copy.preview_participant)
                     .style(appearance::quiet)
@@ -230,6 +233,7 @@ impl Panel {
             );
         }
         scrollable(container(body).padding(20))
+            .style(appearance::fields::scrollable)
             .height(Length::Fill)
             .into()
     }

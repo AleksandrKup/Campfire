@@ -3,6 +3,7 @@
 use crate::{
     chat::MediaPreview,
     chat::drafts::RoomDraftSnapshot,
+    chat::media::ChatMedia,
     chat::room_actions::{ChatAction, ChatActionError, ChatActionResult, MessageTarget},
     chat::room_files::{FileError, FileEvent, FileInfo, FileRequest},
     chat::room_reactions::{ReactionError, ReactionRequest, ReactionSummary, ReactionUpdate},
@@ -61,6 +62,8 @@ pub struct RoomMessage {
     pub author: String,
     pub text: String,
     pub media: Option<MediaPreview>,
+    /// The original packed PNG for a visible, on-demand inline image.
+    pub media_payload: Option<Arc<ChatMedia>>,
     /// The original message timestamp in Unix seconds.
     pub timestamp: u64,
     pub channel: TextChannel,
@@ -111,6 +114,7 @@ pub enum RoomError {
     NotConnected,
     EmptyMessage,
     MessageTooLong,
+    InvalidMedia,
     ReplyUnavailable,
     AccessRevoked,
     ConnectionFailed(notice::ConnectionCause),
@@ -203,6 +207,7 @@ pub trait RoomWorkspace {
         &mut self,
         channel: TextChannel,
         text: String,
+        media: Option<Arc<ChatMedia>>,
         reply_to: Option<MessageTarget>,
     ) -> Result<(), RoomError>;
 

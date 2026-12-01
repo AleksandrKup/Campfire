@@ -2,12 +2,12 @@
 
 use super::super::appearance;
 use campfire_application::profile::preferences::{
-    AccentChoice, ChatDensity, InterfacePreferences, InterfaceScale, ThemeChoice,
+    AccentChoice, Appearance, ChatDensity, InterfacePreferences, InterfaceScale, ThemeChoice,
 };
 use iced::{
-    Element, Length, Subscription, Theme, event,
+    Alignment, Color, Element, Length, Subscription, Theme, border, event,
     keyboard::{Event, Key},
-    widget::{button, checkbox, column, row, text},
+    widget::{button, checkbox, column, container, row, space, text},
 };
 
 /// Localized labels for the theme, scale and density settings.
@@ -118,19 +118,32 @@ impl Editor {
         let preferences = self.preferences();
         let editable = !self.is_saving();
         let themes = options(
-            ThemeChoice::ALL.into_iter().zip(copy.themes),
+            ThemeChoice::ALL
+                .into_iter()
+                .zip(copy.themes)
+                .map(|(theme, label)| {
+                    let color = appearance::workspace_color(Appearance {
+                        theme,
+                        ..preferences.appearance
+                    });
+                    (theme, swatch(color, label))
+                }),
             preferences.appearance.theme,
             editable,
             Message::Theme,
         );
         let accents = options(
-            AccentChoice::ALL.into_iter().zip(copy.accents),
+            AccentChoice::ALL
+                .into_iter()
+                .zip(copy.accents)
+                .map(|(accent, label)| (accent, swatch(appearance::accent_color(accent), label))),
             preferences.appearance.accent,
             editable,
             Message::Accent,
         );
         let scales = options(
-            InterfaceScale::PRESETS.map(|scale| (scale, format!("{}%", scale.percent()))),
+            InterfaceScale::PRESETS
+                .map(|scale| (scale, text(format!("{}%", scale.percent())).size(14).into())),
             preferences.scale,
             editable,
             Message::Scale,
@@ -138,26 +151,51 @@ impl Editor {
         let density = options(
             [ChatDensity::Comfortable, ChatDensity::Compact]
                 .into_iter()
-                .zip(copy.densities),
+                .zip(copy.densities)
+                .map(|(density, label)| (density, text(label).size(14).into())),
             preferences.chat_density,
             editable,
             Message::Density,
         );
         let mut form = column![
-            text(copy.title).size(25),
-            column![text(copy.theme), themes].spacing(5),
-            column![text(copy.accent), accents].spacing(5),
-            column![text(copy.scale), scales, hint(copy.scale_hint)].spacing(5),
-            column![text(copy.density), density, hint(copy.density_hint)].spacing(5),
-            column![
-                checkbox(preferences.close_to_tray)
-                    .label(copy.close_to_tray)
-                    .on_toggle_maybe((editable && tray_available).then_some(Message::CloseToTray)),
-                hint(copy.close_to_tray_hint),
-            ]
-            .spacing(5),
+            text(copy.title).size(24),
+            group(
+                column![
+                    text(copy.theme).size(14),
+                    themes,
+                    text(copy.accent).size(14),
+                    accents
+                ]
+                .spacing(9)
+                .into()
+            ),
+            group(
+                column![
+                    text(copy.scale).size(14),
+                    scales,
+                    hint(copy.scale_hint),
+                    text(copy.density).size(14),
+                    density,
+                    hint(copy.density_hint),
+                ]
+                .spacing(9)
+                .into()
+            ),
+            group(
+                column![
+                    checkbox(preferences.close_to_tray)
+                        .label(copy.close_to_tray)
+                        .style(appearance::fields::checkbox)
+                        .on_toggle_maybe(
+                            (editable && tray_available).then_some(Message::CloseToTray)
+                        ),
+                    hint(copy.close_to_tray_hint),
+                ]
+                .spacing(6)
+                .into()
+            ),
         ]
-        .spacing(16)
+        .spacing(12)
         .width(Length::Fill);
         if self.save_failed {
             form = form.push(text(copy.save_failed).color(appearance::DANGER));
@@ -196,29 +234,49 @@ fn hint(label: &str) -> iced::widget::Text<'_> {
     text(label).size(13).color(appearance::MUTED)
 }
 
-fn options<T, Label>(
-    options: impl IntoIterator<Item = (T, Label)>,
+fn group(content: Element<'_, Message>) -> Element<'_, Message> {
+    container(content)
+        .width(Length::Fill)
+        .padding(12)
+        .style(|theme| appearance::card(theme, 10.0))
+        .into()
+}
+
+fn swatch(color: Color, label: &'static str) -> Element<'static, Message> {
+    row![
+        container(space().width(13).height(13)).style(move |_| {
+            container::Style::default().background(color).border(
+                border::rounded(4)
+                    .width(1)
+                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.26)),
+            )
+        }),
+        text(label).size(14),
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn options<T: Copy + PartialEq>(
+    options: impl IntoIterator<Item = (T, Element<'static, Message>)>,
     current: T,
     editable: bool,
     on_change: fn(T) -> Message,
-) -> Element<'static, Message>
-where
-    T: Copy + PartialEq,
-    Label: iced::widget::text::IntoFragment<'static>,
-{
+) -> Element<'static, Message> {
     row(options.into_iter().map(|(value, label)| {
         let is_selected = value == current;
-        button(text(label).size(15))
+        button(label)
             .padding([7, 10])
             .style(if is_selected {
-                appearance::selected
+                appearance::selected_tab
             } else {
                 appearance::quiet
             })
             .on_press_maybe((editable && !is_selected).then(|| on_change(value)))
             .into()
     }))
-    .spacing(4)
+    .spacing(6)
     .wrap()
     .into()
 }

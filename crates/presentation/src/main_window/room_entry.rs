@@ -158,6 +158,7 @@ impl Dialog {
                 column![
                     text(copy.room_name),
                     text_input(copy.room_name_example, &self.title)
+                        .style(appearance::fields::text_input)
                         .id(Id::new(FIELD_ID))
                         .padding(10)
                         .on_input_maybe(editing.then_some(Message::Title))
@@ -170,6 +171,7 @@ impl Dialog {
             ),
             Tab::Join => {
                 let field = text_editor(&self.invitation)
+                    .style(appearance::fields::text_editor)
                     .id(Id::new(FIELD_ID))
                     .placeholder(copy.invite)
                     .height(86)

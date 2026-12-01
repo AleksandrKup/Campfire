@@ -41,9 +41,9 @@ use campfire_application::{
     voice::settings::{Preferences as VoicePreferences, Workspace as VoiceWorkspace},
 };
 use iced::{
-    Element, Length, Subscription, Task, Theme,
+    Alignment, Element, Length, Subscription, Task, Theme,
     keyboard::{Event, Key, key::Named},
-    widget::{button, column, container, image, row, rule, scrollable, space, text},
+    widget::{button, column, container, row, rule, scrollable, space, text},
 };
 
 #[derive(Clone, Copy)]
@@ -341,7 +341,7 @@ impl<Exporter> Panels<Exporter> {
 
     pub(super) fn view<'a>(
         &'a self,
-        account_avatar: Option<&image::Handle>,
+        account_avatar: Option<&appearance::DisplayAvatar>,
         overlay: &'a super::game_overlay::Panel,
         overlay_copy: super::OverlayCopy,
         tray_available: bool,
@@ -351,14 +351,14 @@ impl<Exporter> Panels<Exporter> {
         let navigation = Screen::ALL
             .into_iter()
             .filter(|screen| *screen != Screen::Updates || self.updates.available())
-            .fold(column![].spacing(5), |tabs, item| {
+            .fold(column![].spacing(4), |tabs, item| {
                 tabs.push(
                     button(text(item.label(copy)).size(14))
-                        .padding([12, 10])
+                        .padding([8, 12])
                         .style(if item == screen {
-                            appearance::selected_tab
+                            appearance::navigation_selection
                         } else {
-                            appearance::muted
+                            appearance::link
                         })
                         .width(Length::Fill)
                         .on_press_maybe(
@@ -381,6 +381,7 @@ impl<Exporter> Panels<Exporter> {
                 .spacing(16)
                 .padding(20),
             )
+            .style(appearance::fields::scrollable)
             .height(Length::Fill)
             .into(),
             Screen::Interface => scrollable(
@@ -394,10 +395,12 @@ impl<Exporter> Panels<Exporter> {
                 .spacing(16)
                 .padding(20),
             )
+            .style(appearance::fields::scrollable)
             .height(Length::Fill)
             .into(),
             Screen::Voice => {
                 scrollable(container(self.voice.view().map(Message::Voice)).padding(20))
+                    .style(appearance::fields::scrollable)
                     .height(Length::Fill)
                     .into()
             }
@@ -411,9 +414,15 @@ impl<Exporter> Panels<Exporter> {
                 .spacing(16)
                 .padding(20),
             )
+            .style(appearance::fields::scrollable)
             .height(Length::Fill)
             .into(),
-            Screen::Backup => self.backup.view().map(Message::Backup),
+            Screen::Backup => {
+                scrollable(container(self.backup.view().map(Message::Backup)).padding(20))
+                    .style(appearance::fields::scrollable)
+                    .height(Length::Fill)
+                    .into()
+            }
             Screen::Network => self.network.view(copy.network).map(Message::Network),
             Screen::Notifications => self
                 .notifications
@@ -427,32 +436,51 @@ impl<Exporter> Panels<Exporter> {
 
         Some(
             container(column![
-                container(text(copy.title).size(22))
-                    .padding([14, 22])
-                    .width(Length::Fill)
-                    .style(|theme| {
-                        appearance::surface(theme)
-                            .border(iced::border::rounded(iced::border::top(16)))
-                    }),
+                container(
+                    row![
+                        appearance::icon(
+                            appearance::Icon::Settings,
+                            22.0,
+                            self.theme().palette().primary
+                        ),
+                        text(copy.title).size(20).font(iced::Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..iced::Font::DEFAULT
+                        }),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center)
+                )
+                .padding([16, 24])
+                .width(Length::Fill)
+                .style(|theme| {
+                    appearance::surface(theme).border(iced::border::rounded(iced::border::top(16)))
+                }),
+                rule::horizontal(1).style(appearance::rule_style),
                 row![
-                    container(scrollable(navigation).height(Length::Fill))
-                        .width(166)
-                        .height(Length::Fill)
-                        .padding(12)
-                        .style(appearance::sidebar),
-                    rule::vertical(1),
+                    container(
+                        scrollable(navigation)
+                            .style(appearance::fields::scrollable)
+                            .height(Length::Fill)
+                    )
+                    .padding(12)
+                    .width(192)
+                    .height(Length::Fill)
+                    .style(appearance::sidebar),
+                    rule::vertical(1).style(appearance::rule_style),
                     container(body).width(Length::Fill).height(Length::Fill),
                 ]
                 .height(Length::Fill),
+                rule::horizontal(1).style(appearance::rule_style),
                 container(row![
                     space::horizontal(),
                     button(copy.done)
-                        .padding([7, 16])
+                        .padding([8, 16])
                         .style(appearance::accent)
                         .on_press_maybe((!self.backup.is_restoring()).then_some(Message::Close)),
                 ])
                 .width(Length::Fill)
-                .padding([12, 22])
+                .padding([12, 24])
                 .style(|theme| {
                     appearance::surface(theme)
                         .border(iced::border::rounded(iced::border::bottom(16)))

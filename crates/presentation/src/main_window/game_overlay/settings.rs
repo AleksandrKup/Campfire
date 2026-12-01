@@ -1,5 +1,8 @@
 use super::{Action, OverlayCopy, Panel};
-use crate::main_window::{appearance, settings::Message};
+use crate::main_window::{
+    appearance::{self, fields},
+    settings::Message,
+};
 use campfire_application::profile::preferences::{ShortcutAction, ShortcutBinding, ShortcutEntry};
 use iced::{
     Alignment, Element,
@@ -12,6 +15,7 @@ impl Panel {
         let mut body = column![
             text(copy.overlay).size(18),
             checkbox(preferences.enabled)
+                .style(fields::checkbox)
                 .label(copy.enabled)
                 .on_toggle(|enabled| Message::Overlay(Action::Enabled(enabled))),
             numeric(
@@ -34,12 +38,15 @@ impl Panel {
                 } else {
                     copy.preview
                 })
+                .style(appearance::accent)
                 .on_press(Message::Overlay(if self.preview {
                     Action::Done
                 } else {
                     Action::Preview
                 })),
-                button(copy.reset_position).on_press(Message::Overlay(Action::ResetPosition)),
+                button(copy.reset_position)
+                    .style(appearance::quiet)
+                    .on_press(Message::Overlay(Action::ResetPosition)),
             ]
             .spacing(8),
             rule::horizontal(1),
@@ -61,7 +68,11 @@ impl Panel {
                 keys.clone(),
             ));
         }
-        body = body.push(button(copy.retry).on_press(Message::Overlay(Action::RetryShortcut)));
+        body = body.push(
+            button(copy.retry)
+                .style(appearance::quiet)
+                .on_press(Message::Overlay(Action::RetryShortcut)),
+        );
         for error in &self.shortcut_status.errors {
             body = body.push(text((copy.shortcut_issue)(&copy, error)).color(appearance::DANGER));
         }
@@ -69,7 +80,9 @@ impl Panel {
             body = body.push(
                 row![
                     text(copy.save_error),
-                    button(copy.retry).on_press(Message::Overlay(Action::RetrySave))
+                    button(copy.retry)
+                        .style(appearance::quiet)
+                        .on_press(Message::Overlay(Action::RetrySave))
                 ]
                 .spacing(8),
             );
@@ -99,6 +112,7 @@ fn shortcut_editor(
     };
     row![
         checkbox(shortcut.enabled)
+            .style(fields::checkbox)
             .label(label)
             .width(235)
             .on_toggle(move |enabled| {
@@ -111,12 +125,15 @@ fn shortcut_editor(
                 ))
             }),
         checkbox(binding.control)
+            .style(fields::checkbox)
             .label("Ctrl")
             .on_toggle(move |control| change_binding(ShortcutBinding { control, ..binding })),
         checkbox(binding.alt)
+            .style(fields::checkbox)
             .label("Alt")
             .on_toggle(move |alt| change_binding(ShortcutBinding { alt, ..binding })),
         checkbox(binding.shift)
+            .style(fields::checkbox)
             .label("Shift")
             .on_toggle(move |shift| change_binding(ShortcutBinding { shift, ..binding })),
         pick_list(keys, Some(KeyChoice(binding.virtual_key)), move |key| {
@@ -124,7 +141,9 @@ fn shortcut_editor(
                 virtual_key: key.0,
                 ..binding
             })
-        }),
+        })
+        .style(fields::pick_list)
+        .menu_style(fields::pick_menu),
     ]
     .align_y(Alignment::Center)
     .spacing(10)
@@ -139,7 +158,7 @@ fn numeric(
 ) -> Element<'_, Message> {
     row![
         text(label).width(170),
-        slider(range, value, move |value| Message::Overlay(action(value))),
+        slider(range, value, move |value| Message::Overlay(action(value))).style(fields::slider),
         text(value.to_string()).width(32)
     ]
     .align_y(Alignment::Center)

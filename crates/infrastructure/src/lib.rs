@@ -2,6 +2,7 @@
 
 pub mod attachment_preview;
 pub mod attachments;
+pub mod chat_media;
 pub mod game_activity;
 pub mod history;
 mod identifiers;

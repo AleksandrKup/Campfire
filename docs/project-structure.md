@@ -86,8 +86,11 @@ crates/
   presentation/           окна Iced, состояние сетки звонка
     src/localization/     подписи Iced, системных диалогов и ошибок на языке профиля
     src/main_window.rs    навигация и маршрутизация сообщений главного окна
-    src/main_window/appearance.rs  палитра, стили и изображения главного окна
+    src/main_window/appearance.rs  палитры и общие стили кнопок и панелей
+    src/main_window/appearance/avatar.rs  круглые аватары и переиспользование изображений
+    src/main_window/appearance/fields.rs  стили полей, списков и переключателей Iced
     src/main_window/appearance/icons.rs  контурные иконки Campfire
+    src/main_window/chat_media/  выбор эмодзи и стикеров, кэш изображений ленты
     src/main_window/navigation.rs  панель комнат, список каналов и управление голосом
     src/live_video.rs     отрисовка плитки Iced через видеопорт Application
     src/main_window/call_panel.rs  панель звонка и приглашения в главном окне
@@ -107,7 +110,7 @@ crates/
     src/main_window/room_files.rs  подтверждение отправки, каталог и операции над вложениями
     src/main_window/room_drafts.rs  черновик и выбранный канал текущей комнаты
     src/main_window/contacts.rs  список друзей, заявки, блокировки и личная переписка
-    src/main_window/history_search.rs  поиск в архиве, фильтры и контекст
+    src/main_window/history_search.rs  боковая панель поиска в архиве, фильтры и контекст
     src/license_notices.rs  поиск, просмотр и экспорт каталога лицензий
     src/profile.rs        общая форма имени и языка и автономный редактор
     src/build_information.rs  сведения о сборке, страницы зависимостей и экспорт

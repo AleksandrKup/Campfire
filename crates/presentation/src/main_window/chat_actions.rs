@@ -310,6 +310,7 @@ impl State {
         let mut content = match dialog {
             Dialog::Edit { content, .. } => {
                 let mut editor = text_editor(content)
+                    .style(appearance::fields::text_editor)
                     .height(160)
                     .padding(8)
                     .key_binding(|press| {
@@ -383,7 +384,8 @@ impl State {
                             copy.unpin_for_room
                         } else {
                             copy.unpin
-                        });
+                        })
+                        .style(appearance::quiet);
                         entry = entry.push(if can_act {
                             unpin.on_press_with(move || Message::Pin {
                                 scope: *scope,
@@ -425,11 +427,17 @@ impl State {
                 if shared {
                     content = content.push(text(copy.shared_hint));
                 }
-                content.push(scrollable(entries).height(240)).push(
-                    button(copy.close)
-                        .style(appearance::accent)
-                        .on_press_maybe(cancel),
-                )
+                content
+                    .push(
+                        scrollable(entries)
+                            .style(appearance::fields::scrollable)
+                            .height(240),
+                    )
+                    .push(
+                        button(copy.close)
+                            .style(appearance::accent)
+                            .on_press_maybe(cancel),
+                    )
             }
         };
         if let Some(error) = &self.error {
@@ -454,7 +462,7 @@ pub(super) fn inline_actions<'a>(
 ) -> Element<'a, Message> {
     let enabled = enabled && !state.pending;
     let mut reply = button(text(copy.reply).size(14))
-        .style(appearance::muted)
+        .style(appearance::link)
         .padding([1, 5]);
     let mut more = button(appearance::icon(Icon::More, 16.0, appearance::MUTED))
         .style(
@@ -465,7 +473,7 @@ pub(super) fn inline_actions<'a>(
             {
                 appearance::selected
             } else {
-                appearance::muted
+                appearance::link
             },
         )
         .padding([1, 4]);

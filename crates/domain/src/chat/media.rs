@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
-const MAX_IMAGE_BYTES: usize = 96 * 1024;
+pub const MAX_IMAGE_BYTES: usize = 96 * 1024;
 const MAX_ENCODED_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
-const MAX_NAME_CHARACTERS: usize = 48;
+pub const MAX_NAME_CHARACTERS: usize = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -11,14 +12,34 @@ pub enum MediaKind {
     Sticker,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMedia {
     kind: MediaKind,
     name: String,
     png: String,
 }
 
+impl fmt::Debug for ChatMedia {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ChatMedia")
+            .field("kind", &self.kind)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ChatMedia {
+    /// Construct message media from PNG data encoded by a validated adapter.
+    pub fn from_encoded_png(kind: MediaKind, name: String, png: String) -> Option<Self> {
+        let media = Self { kind, name, png };
+        media.has_valid_metadata().then_some(media)
+    }
+
+    pub fn encoded_png(&self) -> &str {
+        &self.png
+    }
+
     pub fn kind(&self) -> MediaKind {
         self.kind
     }

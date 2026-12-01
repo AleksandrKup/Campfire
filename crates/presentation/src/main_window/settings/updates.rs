@@ -93,6 +93,7 @@ impl Panel {
             let prefs = state.preferences;
             body = body.push(
                 checkbox(prefs.startup)
+                    .style(appearance::fields::checkbox)
                     .label(tr!(update_automatically_at_startup_in_internet_mode))
                     .on_toggle(move |enabled| {
                         let mut p = prefs;
@@ -102,6 +103,7 @@ impl Panel {
             );
             body = body.push(
                 checkbox(prefs.background.enabled)
+                    .style(appearance::fields::checkbox)
                     .label(tr!(github_check_while_running))
                     .on_toggle(move |enabled| {
                         let mut p = prefs;
@@ -122,6 +124,8 @@ impl Panel {
                                 Request::Save(p)
                             }
                         )
+                        .style(appearance::fields::pick_list)
+                        .menu_style(appearance::fields::pick_menu)
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -156,6 +160,8 @@ impl Panel {
         if state.status != Status::Idle || self.rejected {
             body = body.push(text(self.status(state.status)));
         }
-        scrollable(container(body).padding(20)).into()
+        scrollable(container(body).padding(20))
+            .style(appearance::fields::scrollable)
+            .into()
     }
 }

@@ -13,6 +13,7 @@ use crate::{
 use campfire_application::{
     calls as call_workspace,
     chat::drafts::RoomDraftSnapshot,
+    chat::media::ChatMedia,
     chat::room_actions::{ChatAction, ChatActionError, ChatActionResult, MessageTarget, PinScope},
     chat::room_files::{FileError, FileRequest},
     chat::room_reactions::{ReactionError, ReactionRequest, ReactionSummary},
@@ -124,7 +125,12 @@ enum Intent {
         room_id: String,
         drafts: RoomDraftSnapshot,
     },
-    Send(TextChannel, String, Option<MessageTarget>),
+    Send(
+        TextChannel,
+        String,
+        Option<Arc<ChatMedia>>,
+        Option<MessageTarget>,
+    ),
     ChatAction(ChatAction),
     Reaction(ReactionRequest),
     Files(FileRequest),
@@ -298,9 +304,10 @@ impl RoomWorkspace for DesktopRoomWorkspace {
         &mut self,
         channel: TextChannel,
         text: String,
+        media: Option<Arc<ChatMedia>>,
         reply_to: Option<MessageTarget>,
     ) -> Result<(), RoomError> {
-        self.queue(Intent::Send(channel, text, reply_to))
+        self.queue(Intent::Send(channel, text, media, reply_to))
             .map_err(RoomError::Queue)
     }
 
@@ -453,8 +460,8 @@ impl Controller {
                     self.remember_drafts(room_id, drafts);
                     self.persist_drafts();
                 }
-                Ok(Intent::Send(channel, text, reply_to)) => {
-                    let event = match self.send(channel, text, reply_to) {
+                Ok(Intent::Send(channel, text, media, reply_to)) => {
+                    let event = match self.send(channel, text, media, reply_to) {
                         Ok(()) => RoomEvent::SendAccepted,
                         Err(error) => RoomEvent::SendFailed(error),
                     };
@@ -657,14 +664,21 @@ impl Controller {
         &self,
         channel: TextChannel,
         mut text: String,
+        media: Option<Arc<ChatMedia>>,
         reply_to: Option<MessageTarget>,
     ) -> Result<(), RoomError> {
         let Some(session) = self.room.as_ref().filter(|session| session.room.is_some()) else {
             return Err(RoomError::NotConnected);
         };
         text.truncate(text.trim_end().len());
-        if text.is_empty() {
+        if text.is_empty() && media.is_none() {
             return Err(RoomError::EmptyMessage);
+        }
+        if media
+            .as_ref()
+            .is_some_and(|media| !media.has_valid_metadata())
+        {
+            return Err(RoomError::InvalidMedia);
         }
         if text.len() > MAX_CHAT_MESSAGE_BYTES {
             return Err(RoomError::MessageTooLong);
@@ -686,7 +700,7 @@ impl Controller {
             .try_send(Command::Text {
                 channel,
                 text,
-                media: None,
+                media: media.map(Arc::unwrap_or_clone),
                 reply_to,
             })
             .map_err(RoomError::Queue)
@@ -1300,6 +1314,7 @@ fn message_view(message: ChatMessage, own_id: &str, reactions: ReactionSummary) 
         author: message.name,
         text: if deleted { String::new() } else { message.text },
         media: message.media.as_ref().map(Into::into),
+        media_payload: message.media.map(Arc::new),
         timestamp: message.timestamp,
         channel: message.channel,
     }

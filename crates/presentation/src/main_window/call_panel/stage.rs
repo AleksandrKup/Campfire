@@ -9,7 +9,8 @@ use campfire_application::{
     },
 };
 use iced::{
-    Alignment, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme, mouse,
+    Alignment, Color, Element, Font, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
+    font, mouse,
     widget::{
         Action as CanvasAction, Column, Row, button, canvas, column, container, mouse_area,
         responsive, row, space, stack, text, tooltip,
@@ -17,8 +18,6 @@ use iced::{
     window,
 };
 
-pub(super) const BACKGROUND: Color = Color::from_rgb8(5, 5, 7);
-const TILE: Color = Color::from_rgb8(37, 39, 46);
 const GAP: f32 = 8.0;
 const ASPECT_RATIO: f32 = 16.0 / 9.0;
 
@@ -315,25 +314,23 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             tiles.push(focused);
         }
         if tiles.is_empty() {
+            let title = if state.call_panel.streams_only {
+                state.copy.call.no_streams
+            } else {
+                state.copy.voice.channels[super::channel_index(state.selected_voice_channel())]
+            };
             return container(
                 column![
-                    space().height((available.height * 0.27).max(8.0)),
-                    text(if state.call_panel.streams_only {
-                        state.copy.call.no_streams
-                    } else {
-                        state.copy.voice.channels
-                            [super::channel_index(state.selected_voice_channel())]
-                    })
-                    .size(21),
-                    text(tr!(chat_play_and_share_your_screen_with_friends))
-                        .color(appearance::MUTED)
-                        .align_x(Alignment::Center),
+                    appearance::icon(appearance::Icon::Headphones, 24.0, appearance::MUTED),
+                    text(title).size(20).font(Font {
+                        weight: font::Weight::Semibold,
+                        ..Font::DEFAULT
+                    }),
                 ]
                 .align_x(Alignment::Center)
-                .spacing(2),
+                .spacing(10),
             )
-            .width(Length::Fill)
-            .height(Length::Fill)
+            .center(Length::Fill)
             .into();
         }
 
@@ -354,7 +351,7 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         .padding(GAP)
         .width(Length::Fill)
         .height(preferred_grid_height.map_or(Length::Fill, Length::Fixed))
-        .style(|_| appearance::panel(BACKGROUND))
+        .style(appearance::stage)
         .into()
 }
 
@@ -426,12 +423,26 @@ impl canvas::Program<Message> for StageDivider {
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let separator = appearance::divider(theme);
         let color = if state.is_some() || cursor.is_over(bounds) {
             theme.palette().primary
         } else {
-            appearance::divider(theme)
+            appearance::MUTED.scale_alpha(0.42)
         };
-        frame.fill_rectangle(Point::new(0.0, 2.0), Size::new(bounds.width, 1.0), color);
+        frame.fill_rectangle(
+            Point::new(0.0, 2.0),
+            Size::new(bounds.width, 1.0),
+            separator,
+        );
+        let handle_width = bounds.width.min(30.0);
+        frame.fill(
+            &canvas::Path::rounded_rectangle(
+                Point::new((bounds.width - handle_width) * 0.5, 1.0),
+                Size::new(handle_width, 3.0),
+                1.5.into(),
+            ),
+            color,
+        );
         vec![frame.into_geometry()]
     }
 
@@ -527,8 +538,8 @@ fn tile_view<'a, Workspace, Exporter>(
             17.0,
             appearance::MUTED,
         ))
-        .style(appearance::quiet)
-        .padding(3)
+        .style(appearance::link)
+        .padding(4)
         .on_press_with(move || Message::CallStage(Action::Menu(key.to_owned()))),
         text(state.copy.call.tile_options),
         tooltip::Position::Top,
@@ -575,11 +586,13 @@ fn tile_view<'a, Workspace, Exporter>(
         let header = row![
             options,
             space().width(Length::Fill),
-            stream.then(
-                || container(text(if large { tr!(live) } else { "●" }).size(11))
-                    .padding([2, 6])
-                    .style(|_| appearance::rounded(appearance::DANGER, 4.0).color(Color::BLACK))
-            ),
+            stream.then(|| {
+                badge(
+                    text(if large { tr!(live) } else { "●" })
+                        .size(11)
+                        .color(appearance::DANGER),
+                )
+            }),
         ]
         .align_y(Alignment::Center);
         let mut labels = column![header, space().height(Length::Fill)].spacing(4);
@@ -592,8 +605,8 @@ fn tile_view<'a, Workspace, Exporter>(
         .width(size.width)
         .height(size.height)
         .clip(true)
-        .style(move |_| {
-            let mut style = appearance::rounded(TILE, 7.0);
+        .style(move |theme| {
+            let mut style = appearance::stage_tile(theme);
             if !stream && member.voice_activity.speaking {
                 style.border = style.border.color(appearance::ONLINE).width(2.0);
             }

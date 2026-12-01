@@ -1,7 +1,10 @@
-//! The Campfire palette and controls shared by the main window.
+//! Shared Iced palettes and styles for the desktop interface.
 
+mod avatar;
+pub(crate) mod fields;
 mod icons;
 
+pub(super) use avatar::{DisplayAvatar, avatar};
 pub(super) use icons::{Icon, icon};
 
 use campfire_application::profile::preferences::{AccentChoice, Appearance, ThemeChoice};
@@ -15,99 +18,116 @@ use iced::{
 };
 use std::{sync::LazyLock, time::Duration};
 
-pub(super) const TEXT: Color = Color::from_rgb8(243, 245, 248);
-pub(super) const MUTED: Color = Color::from_rgb8(181, 190, 203);
-pub(super) const ONLINE: Color = Color::from_rgb8(132, 199, 168);
-pub(super) const DANGER: Color = Color::from_rgb8(255, 136, 128);
-pub(super) const NOTICE: Color = Color::from_rgb8(67, 49, 35);
+pub(crate) const TEXT: Color = Color::from_rgb8(241, 242, 245);
+pub(crate) const MUTED: Color = Color::from_rgb8(172, 178, 189);
+pub(crate) const ONLINE: Color = Color::from_rgb8(129, 215, 164);
+pub(crate) const DANGER: Color = Color::from_rgb8(255, 154, 162);
 
-const DISABLED: Color = Color::from_rgb8(117, 124, 135);
-const ACCENT_INK: Color = Color::from_rgb8(13, 15, 18);
+const DISABLED: Color = Color::from_rgb8(120, 126, 137);
+const WARNING: Color = Color::from_rgb8(245, 193, 117);
+pub(super) const ACCENT_INK: Color = Color::from_rgb8(22, 19, 23);
+const CONTROL_RADIUS: f32 = 8.0;
 
-pub(super) fn theme(appearance: Appearance) -> Theme {
-    let colors = match appearance.theme {
-        ThemeChoice::Classic => Surfaces {
-            chat: Color::from_rgb8(25, 27, 32),
-            rail: ACCENT_INK,
-            sidebar: Color::from_rgb8(18, 20, 24),
-            card: Color::from_rgb8(34, 37, 43),
-            input: Color::from_rgb8(43, 47, 55),
-            border: Color::from_rgb8(75, 81, 93),
-            hovered: Color::from_rgb8(59, 66, 79),
-        },
-        ThemeChoice::Black => Surfaces {
-            chat: Color::BLACK,
-            rail: Color::from_rgb8(3, 3, 4),
-            sidebar: Color::from_rgb8(6, 6, 8),
-            card: Color::from_rgb8(18, 18, 22),
-            input: Color::from_rgb8(26, 26, 31),
-            border: Color::from_rgb8(75, 77, 86),
-            hovered: Color::from_rgb8(39, 39, 46),
-        },
-        ThemeChoice::Slate => Surfaces {
-            chat: Color::from_rgb8(34, 40, 48),
-            rail: Color::from_rgb8(20, 26, 34),
-            sidebar: Color::from_rgb8(26, 32, 40),
-            card: Color::from_rgb8(44, 51, 60),
-            input: Color::from_rgb8(55, 63, 74),
-            border: Color::from_rgb8(90, 100, 112),
-            hovered: Color::from_rgb8(64, 72, 84),
-        },
-    };
-    let primary = match appearance.accent {
-        AccentChoice::Campfire => Color::from_rgb8(255, 191, 119),
-        AccentChoice::Blue => Color::from_rgb8(143, 196, 255),
-        AccentChoice::Purple => Color::from_rgb8(181, 170, 255),
-        AccentChoice::Green => ONLINE,
-        AccentChoice::Pink => Color::from_rgb8(255, 168, 206),
-    };
-    let selection = if appearance == Appearance::default() {
-        Color::from_rgb8(54, 47, 45)
-    } else {
-        let blend = |surface, accent| (surface * 7.0 + accent) / 8.0;
-        Color::from_rgb(
-            blend(colors.card.r, primary.r),
-            blend(colors.card.g, primary.g),
-            blend(colors.card.b, primary.b),
-        )
-    };
+pub(crate) fn theme(appearance: Appearance) -> Theme {
+    let primary = accent_color(appearance.accent);
+    let colors = surfaces(appearance.theme, primary);
     Theme::custom_with_fn(
         "Campfire",
         Palette {
-            background: colors.chat,
+            background: colors.workspace,
             text: TEXT,
             primary,
             success: ONLINE,
-            warning: primary,
+            warning: WARNING,
             danger: DANGER,
         },
         move |palette| {
             let mut extended = Extended::generate(palette);
-            // Use the same palette slots for themed Campfire and standard Iced widgets.
             extended.background.weakest = Pair::new(colors.rail, TEXT);
             extended.background.weaker = Pair::new(colors.sidebar, TEXT);
-            extended.background.weak = Pair::new(colors.card, TEXT);
+            extended.background.weak = Pair::new(colors.raised, TEXT);
             extended.background.neutral = Pair::new(colors.input, TEXT);
-            extended.background.strong = Pair::new(colors.border, TEXT);
+            extended.background.strong = Pair::new(colors.divider, TEXT);
             extended.background.stronger = Pair::new(colors.hovered, TEXT);
             extended.primary.base = Pair {
                 color: primary,
                 text: ACCENT_INK,
             };
-            extended.primary.weak = Pair::new(selection, TEXT);
-            extended.primary.strong = Pair::new(mix(primary, Color::WHITE, 0.22), ACCENT_INK);
+            extended.primary.weak = Pair::new(mix(colors.sidebar, primary, 0.064), TEXT);
+            extended.primary.strong = Pair::new(mix(primary, Color::WHITE, 0.14), ACCENT_INK);
             extended
         },
     )
 }
 
+pub(crate) fn accent_color(accent: AccentChoice) -> Color {
+    match accent {
+        AccentChoice::Campfire => Color::from_rgb8(255, 168, 120),
+        AccentChoice::Blue => Color::from_rgb8(147, 191, 255),
+        AccentChoice::Purple => Color::from_rgb8(200, 171, 253),
+        AccentChoice::Green => Color::from_rgb8(142, 219, 166),
+        AccentChoice::Pink => Color::from_rgb8(246, 169, 206),
+    }
+}
+
+pub(crate) fn workspace_color(appearance: Appearance) -> Color {
+    surfaces(appearance.theme, accent_color(appearance.accent)).workspace
+}
+
+fn surfaces(theme: ThemeChoice, accent: Color) -> Surfaces {
+    let base = match theme {
+        ThemeChoice::Classic => Surfaces {
+            workspace: Color::from_rgb8(27, 27, 30),
+            rail: Color::from_rgb8(16, 16, 19),
+            sidebar: Color::from_rgb8(22, 22, 25),
+            raised: Color::from_rgb8(34, 34, 38),
+            input: Color::from_rgb8(38, 38, 43),
+            divider: Color::from_rgb8(49, 49, 56),
+            hovered: Color::from_rgb8(48, 47, 54),
+        },
+        ThemeChoice::Black => Surfaces {
+            workspace: Color::from_rgb8(18, 18, 20),
+            rail: Color::from_rgb8(9, 9, 11),
+            sidebar: Color::from_rgb8(13, 13, 15),
+            raised: Color::from_rgb8(26, 26, 29),
+            input: Color::from_rgb8(32, 32, 35),
+            divider: Color::from_rgb8(40, 40, 44),
+            hovered: Color::from_rgb8(38, 38, 42),
+        },
+        ThemeChoice::Slate => Surfaces {
+            workspace: Color::from_rgb8(27, 32, 42),
+            rail: Color::from_rgb8(15, 18, 26),
+            sidebar: Color::from_rgb8(21, 25, 34),
+            raised: Color::from_rgb8(34, 40, 53),
+            input: Color::from_rgb8(38, 45, 59),
+            divider: Color::from_rgb8(49, 58, 74),
+            hovered: Color::from_rgb8(47, 56, 73),
+        },
+    };
+    let strength = match theme {
+        ThemeChoice::Classic => 0.024,
+        ThemeChoice::Black => 0.008,
+        ThemeChoice::Slate => 0.022,
+    };
+    let tint = |surface| mix(surface, accent, strength);
+    Surfaces {
+        workspace: tint(base.workspace),
+        rail: tint(base.rail),
+        sidebar: tint(base.sidebar),
+        raised: tint(base.raised),
+        input: tint(base.input),
+        divider: tint(base.divider),
+        hovered: tint(base.hovered),
+    }
+}
+
 struct Surfaces {
-    chat: Color,
+    workspace: Color,
     rail: Color,
     sidebar: Color,
-    card: Color,
+    raised: Color,
     input: Color,
-    border: Color,
+    divider: Color,
     hovered: Color,
 }
 
@@ -119,7 +139,7 @@ pub(super) fn rounded(color: Color, radius: f32) -> container::Style {
     panel(color).border(border::rounded(radius))
 }
 
-pub(super) fn chat(theme: &Theme) -> container::Style {
+pub(crate) fn workspace(theme: &Theme) -> container::Style {
     panel(theme.palette().background)
 }
 
@@ -127,27 +147,39 @@ pub(super) fn rail(theme: &Theme) -> container::Style {
     panel(theme.extended_palette().background.weakest.color)
 }
 
-pub(super) fn sidebar(theme: &Theme) -> container::Style {
+pub(crate) fn sidebar(theme: &Theme) -> container::Style {
     panel(theme.extended_palette().background.weaker.color)
 }
 
-pub(super) fn surface(theme: &Theme) -> container::Style {
+pub(crate) fn surface(theme: &Theme) -> container::Style {
     panel(theme.extended_palette().background.weak.color)
 }
 
-pub(super) fn card(theme: &Theme, radius: f32) -> container::Style {
-    surface(theme).border(border::rounded(radius))
+pub(crate) fn card(theme: &Theme, radius: f32) -> container::Style {
+    surface(theme).border(border::rounded(radius).width(1).color(divider(theme)))
 }
 
-pub(super) fn dialog(theme: &Theme) -> container::Style {
-    chat(theme).border(border::rounded(16).width(1).color(divider(theme)))
+pub(crate) fn dialog(theme: &Theme) -> container::Style {
+    surface(theme).border(border::rounded(16).width(1).color(divider(theme)))
+}
+
+pub(super) fn composer_well(theme: &Theme) -> container::Style {
+    panel(input(theme)).border(border::rounded(12).width(1).color(divider(theme)))
+}
+
+pub(super) fn stage(theme: &Theme) -> container::Style {
+    rail(theme)
+}
+
+pub(super) fn stage_tile(theme: &Theme) -> container::Style {
+    rounded(theme.extended_palette().background.weaker.color, 12.0)
 }
 
 pub(super) fn notice_frame<'a, Message: 'a>(content: Element<'a, Message>) -> Element<'a, Message> {
     container(content)
         .width(Length::Fill)
         .padding([3, 10])
-        .style(|_| panel(NOTICE))
+        .style(|theme| panel(mix(theme.palette().background, WARNING, 0.032)))
         .into()
 }
 
@@ -156,7 +188,7 @@ pub(super) fn modal_overlay<'a, Message: 'a>(dialog: Element<'a, Message>) -> El
         container(dialog)
             .padding(16)
             .center(Length::Fill)
-            .style(|_| container::background(Color::from_rgba8(0, 0, 0, 156.0 / 255.0))),
+            .style(|_| container::background(Color::BLACK.scale_alpha(0.64))),
     )
 }
 
@@ -168,82 +200,120 @@ pub(super) fn divider(theme: &Theme) -> Color {
     theme.extended_palette().background.strong.color
 }
 
-pub(super) fn quiet(theme: &Theme, status: button::Status) -> button::Style {
-    understated(theme, status, TEXT)
+pub(crate) fn rule_style(theme: &Theme) -> iced::widget::rule::Style {
+    iced::widget::rule::Style {
+        color: divider(theme),
+        ..iced::widget::rule::default(theme)
+    }
+}
+
+pub(crate) fn quiet(theme: &Theme, status: button::Status) -> button::Style {
+    button_face(theme, status, input(theme), TEXT)
 }
 
 pub(super) fn muted(theme: &Theme, status: button::Status) -> button::Style {
-    understated(theme, status, MUTED)
+    button_face(theme, status, input(theme), MUTED)
 }
 
-pub(super) fn danger(theme: &Theme, status: button::Status) -> button::Style {
-    understated(theme, status, DANGER)
+pub(crate) fn danger(theme: &Theme, status: button::Status) -> button::Style {
+    button_face(theme, status, mix(input(theme), DANGER, 0.035), DANGER)
 }
 
-fn understated(theme: &Theme, status: button::Status, foreground: Color) -> button::Style {
-    let (background, foreground) = match status {
-        button::Status::Active => (None, foreground),
-        button::Status::Hovered => (Some(input(theme)), TEXT),
-        button::Status::Pressed => (
-            Some(theme.extended_palette().background.stronger.color),
-            TEXT,
-        ),
-        button::Status::Disabled => (None, DISABLED),
+fn button_face(
+    theme: &Theme,
+    status: button::Status,
+    base: Color,
+    foreground: Color,
+) -> button::Style {
+    let (background, text_color) = match status {
+        button::Status::Active => (base, foreground),
+        button::Status::Hovered => (mix(base, Color::WHITE, 0.028), foreground),
+        button::Status::Pressed => (mix(base, Color::BLACK, 0.24), foreground),
+        button::Status::Disabled => (theme.extended_palette().background.weak.color, DISABLED),
     };
-    button_style(background, foreground)
+    button::Style {
+        background: Some(background.into()),
+        text_color,
+        border: border::rounded(CONTROL_RADIUS),
+        ..button::Style::default()
+    }
 }
 
-pub(super) fn selected(theme: &Theme, status: button::Status) -> button::Style {
+pub(crate) fn link(theme: &Theme, status: button::Status) -> button::Style {
     let background = match status {
-        button::Status::Hovered | button::Status::Pressed => {
-            theme.extended_palette().background.stronger.color
-        }
-        button::Status::Active | button::Status::Disabled => {
-            theme.extended_palette().primary.weak.color
-        }
+        button::Status::Hovered => Some(theme.extended_palette().background.stronger.color.into()),
+        button::Status::Pressed => Some(input(theme).into()),
+        _ => None,
     };
-    button_style(Some(background), TEXT)
+    button::Style {
+        background,
+        text_color: match status {
+            button::Status::Active => MUTED,
+            button::Status::Disabled => DISABLED,
+            _ => TEXT,
+        },
+        border: border::rounded(CONTROL_RADIUS),
+        ..button::Style::default()
+    }
 }
 
-pub(super) fn selected_tab(theme: &Theme, status: button::Status) -> button::Style {
+pub(crate) fn selected(theme: &Theme, status: button::Status) -> button::Style {
+    let base = theme.extended_palette().primary.weak.color;
+    // A chosen option can be disabled because pressing it again is a no-op.
+    button_face(theme, status_for_selection(status), base, TEXT)
+}
+
+fn status_for_selection(status: button::Status) -> button::Status {
+    if status == button::Status::Disabled {
+        button::Status::Active
+    } else {
+        status
+    }
+}
+
+pub(super) use selected as navigation_selection;
+
+pub(crate) fn selected_tab(theme: &Theme, status: button::Status) -> button::Style {
     button::Style {
         text_color: theme.palette().primary,
         ..selected(theme, status)
     }
 }
 
-pub(super) fn accent(theme: &Theme, status: button::Status) -> button::Style {
-    let primary = theme.extended_palette().primary;
-    let color = match status {
-        button::Status::Active | button::Status::Pressed => primary.base,
-        button::Status::Hovered => primary.strong,
-        button::Status::Disabled => return button_style(Some(input(theme)), DISABLED),
-    };
-    button_style(Some(color.color), color.text)
+pub(crate) fn accent(theme: &Theme, status: button::Status) -> button::Style {
+    button_face(theme, status, theme.palette().primary, ACCENT_INK)
 }
 
-fn button_style(background: Option<Color>, text_color: Color) -> button::Style {
-    button::Style {
-        background: background.map(Into::into),
-        text_color,
-        border: border::rounded(9),
-        ..button::Style::default()
-    }
+pub(super) fn toolbar_accent(theme: &Theme, status: button::Status) -> button::Style {
+    let palette = theme.extended_palette();
+    let base = mix(
+        palette.background.weak.color,
+        palette.primary.weak.color,
+        0.5,
+    );
+    button_face(theme, status, base, palette.primary.base.color)
+}
+
+pub(crate) fn success(theme: &Theme, status: button::Status) -> button::Style {
+    button_face(theme, status, ONLINE, ACCENT_INK)
+}
+
+pub(crate) fn danger_button(theme: &Theme, status: button::Status) -> button::Style {
+    button_face(theme, status, DANGER, ACCENT_INK)
 }
 
 pub(super) fn composer_input(theme: &Theme, status: text_input::Status) -> text_input::Style {
-    let foreground = if status == text_input::Status::Disabled {
-        DISABLED
-    } else {
-        TEXT
-    };
     text_input::Style {
         background: Color::TRANSPARENT.into(),
         border: border::rounded(0),
         icon: MUTED,
         placeholder: MUTED,
-        value: foreground,
-        selection: theme.extended_palette().background.stronger.color,
+        value: if status == text_input::Status::Disabled {
+            DISABLED
+        } else {
+            TEXT
+        },
+        selection: mix(input(theme), theme.palette().primary, 0.25),
     }
 }
 
@@ -255,16 +325,16 @@ pub(super) fn icon_button<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     let color = if action.is_some() { color } else { DISABLED };
     tooltip(
-        button(icon(kind, 22.0, color))
-            .style(muted)
-            .padding(6)
+        button(icon(kind, 18.0, color))
+            .style(link)
+            .padding(8)
             .on_press_maybe(action),
         text(hint).size(13),
         tooltip::Position::Bottom,
     )
     .gap(4)
     .delay(Duration::from_millis(450))
-    .style(|theme| card(theme, 6.0))
+    .style(|theme| card(theme, 8.0))
     .into()
 }
 
@@ -276,25 +346,23 @@ pub(super) fn call_icon<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     let color = if action.is_none() {
         DISABLED
-    } else if active {
+    } else if kind == Icon::Hangup {
+        ACCENT_INK
+    } else if active && matches!(kind, Icon::MicOff | Icon::AudioOff | Icon::StopSharing) {
         DANGER
     } else {
         TEXT
     };
     tooltip(
-        button(icon(kind, 22.0, color))
-            .padding(6)
-            .style(move |theme, status| {
-                let fill = if active && status != button::Status::Disabled {
-                    Some(Color::from_rgb8(73, 36, 40))
-                } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                    Some(theme.extended_palette().background.weak.color)
-                } else {
-                    None
-                };
-                let mut style = button_style(fill, color);
-                style.border = border::rounded(7);
-                style
+        button(icon(kind, 18.0, color))
+            .padding(8)
+            .style(move |theme, status| match kind {
+                Icon::Hangup => danger_button(theme, status),
+                Icon::MicOff | Icon::AudioOff | Icon::StopSharing if active => {
+                    danger(theme, status)
+                }
+                _ if active => selected(theme, status),
+                _ => link(theme, status),
             })
             .on_press_maybe(action),
         text(hint).size(13),
@@ -302,7 +370,7 @@ pub(super) fn call_icon<'a, Message: Clone + 'a>(
     )
     .gap(4)
     .delay(Duration::from_millis(450))
-    .style(|theme| card(theme, 6.0))
+    .style(|theme| card(theme, 8.0))
     .into()
 }
 
@@ -314,42 +382,5 @@ pub(super) fn brand<'a, Message: 'a>() -> Element<'a, Message> {
         ));
         image::Handle::from_rgba(64, 64, PIXELS.as_slice())
     });
-    image(LOGO.clone()).width(44).height(44).into()
-}
-
-pub(super) fn avatar<'a, Message: 'a>(
-    id: &str,
-    label: &str,
-    image_handle: Option<&image::Handle>,
-    size: f32,
-) -> Element<'a, Message> {
-    if let Some(handle) = image_handle {
-        return image(handle.clone())
-            .width(size)
-            .height(size)
-            .border_radius(size / 2.0)
-            .into();
-    }
-
-    const COLORS: [Color; 5] = [
-        Color::from_rgb8(104, 82, 132),
-        Color::from_rgb8(64, 112, 117),
-        Color::from_rgb8(132, 91, 63),
-        Color::from_rgb8(71, 93, 143),
-        Color::from_rgb8(130, 72, 88),
-    ];
-    let hash = id.bytes().fold(0u32, |hash, byte| {
-        hash.wrapping_mul(31).wrapping_add(u32::from(byte))
-    });
-    let color = COLORS[hash as usize % COLORS.len()];
-    let initial = label
-        .chars()
-        .next()
-        .unwrap_or('?')
-        .to_uppercase()
-        .collect::<String>();
-    container(text(initial).size(size * 0.44))
-        .center(size)
-        .style(move |_| rounded(color, size / 2.0))
-        .into()
+    image(LOGO.clone()).width(40).height(40).into()
 }

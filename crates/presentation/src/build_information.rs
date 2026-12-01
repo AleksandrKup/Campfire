@@ -1,5 +1,6 @@
 //! Build information panel within the Iced desktop window.
 
+use crate::main_window::appearance::{self, fields};
 use campfire_application::build_information::{
     BuildInformation, BuildPackage, ExportError, Report, ReportExporter,
 };
@@ -113,7 +114,9 @@ impl Page {
             row![
                 text(copy.title).size(24),
                 space::horizontal(),
-                button(copy.close).on_press(Message::Close),
+                button(copy.close)
+                    .style(appearance::quiet)
+                    .on_press(Message::Close),
             ]
             .align_y(iced::Alignment::Center),
             text(format!("Campfire {}", information.version)).size(20),
@@ -132,8 +135,12 @@ impl Page {
         }
         content = content.push(
             row![
-                button(copy.dependencies).on_press(Message::ToggleDependencies),
-                button(copy.save).on_press_maybe((!self.is_saving()).then_some(Message::Export)),
+                button(copy.dependencies)
+                    .style(appearance::quiet)
+                    .on_press(Message::ToggleDependencies),
+                button(copy.save)
+                    .style(appearance::accent)
+                    .on_press_maybe((!self.is_saving()).then_some(Message::Export)),
             ]
             .spacing(8),
         );
@@ -143,7 +150,9 @@ impl Page {
                     .push(text(copy.saved))
                     .push(text(path.to_string_lossy()));
             }
-            ExportState::Failed => content = content.push(text(copy.save_failed)),
+            ExportState::Failed => {
+                content = content.push(text(copy.save_failed).color(appearance::DANGER));
+            }
             _ => {}
         }
         if let Some(page) = self.package_page {
@@ -180,14 +189,18 @@ impl Page {
             text(self.copy.inventory_scope),
             row![
                 button(self.copy.previous)
+                    .style(appearance::quiet)
                     .on_press_maybe((page > 0).then_some(Message::PreviousPage)),
                 text(format!("{} / {}", page + 1, pages.max(1))),
                 button(self.copy.next)
+                    .style(appearance::quiet)
                     .on_press_maybe((page + 1 < pages).then_some(Message::NextPage)),
             ]
             .spacing(8)
             .align_y(iced::Alignment::Center),
-            scrollable(rows).height(Length::Fill),
+            scrollable(rows)
+                .style(fields::scrollable)
+                .height(Length::Fill),
         ]
         .spacing(8)
         .into()

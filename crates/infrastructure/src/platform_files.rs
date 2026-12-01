@@ -1,6 +1,24 @@
 use std::{fs::Metadata, io, path::Path};
 
 #[cfg(windows)]
+pub fn open_directory(path: &Path) -> io::Result<()> {
+    std::process::Command::new("explorer.exe")
+        .arg(path)
+        .spawn()?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub fn open_directory(path: &Path) -> io::Result<()> {
+    let result = std::process::Command::new("xdg-open").arg(path).status()?;
+    if result.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("could not open the directory"))
+    }
+}
+
+#[cfg(windows)]
 pub fn is_redirected(metadata: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
