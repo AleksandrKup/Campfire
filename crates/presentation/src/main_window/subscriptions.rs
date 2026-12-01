@@ -77,7 +77,7 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
         settings::zoom_shortcuts().map(Message::Settings),
         state.activation.subscription().map(Message::Activation),
         state.tray.subscription().map(Message::Tray),
-        iced::event::listen_with(|event, _, id| match event {
+        iced::event::listen_with(|event, status, id| match event {
             iced::Event::Window(window::Event::Rescaled(scale)) => {
                 Some(Message::ChatWeb(chat_web::Action::OwnerScale(id, scale)))
             }
@@ -88,7 +88,7 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
             iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                 key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                 ..
-            }) => Some(Message::CallEscape(id)),
+            }) if status == iced::event::Status::Ignored => Some(Message::CallEscape(id)),
             event => local_shortcuts::listen(event, id),
         }),
         window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),

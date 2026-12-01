@@ -841,6 +841,9 @@ pub(super) fn update<
         Message::WindowFocused(id, focused)
             if state.window == Some(id) || state.stream_window.matches_window(id) =>
         {
+            if !focused && state.window == Some(id) {
+                call_panel::stage::update(state, call_panel::stage::Action::Dismiss);
+            }
             state.focused = focused;
             if focused {
                 if state.window == Some(id) {
@@ -854,6 +857,7 @@ pub(super) fn update<
             }
         }
         Message::WindowResized(id, size) if state.window == Some(id) => {
+            call_panel::stage::update(state, call_panel::stage::Action::Dismiss);
             let scale = state.settings.interface_preferences().scale.factor();
             state.window_width = size.width * scale;
             state.window_height = size.height * scale;
@@ -862,6 +866,7 @@ pub(super) fn update<
             return state.stream_window.close();
         }
         Message::CloseRequested(id) if state.window == Some(id) => {
+            call_panel::stage::update(state, call_panel::stage::Action::Dismiss);
             state.chat_web.close();
             state.settings.cancel_microphone_check();
             if state.close_request.is_none()

@@ -80,6 +80,7 @@ pub(super) struct Panel {
     pub(super) streams_only: bool,
     pub(super) layout_pending: bool,
     pub(super) tile_menu: Option<TileKey>,
+    pub(super) tile_menu_anchor: iced::Point,
     pub(super) tile_menu_statistics: bool,
     pub(super) missed_open: bool,
     pub(super) missed: Option<Vec<MissedCall>>,
@@ -408,7 +409,7 @@ pub(super) fn dialog<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
 ) -> Option<Element<'_, Message>> {
     let copy = state.copy.call;
-    selection::view(state, copy).or_else(|| stage::menu(state))
+    selection::view(state, copy)
 }
 
 pub(super) fn incoming<Workspace, Exporter>(

@@ -40,6 +40,7 @@ const DISABLED: Color = Color::from_rgb8(120, 126, 137);
 const WARNING: Color = Color::from_rgb8(245, 193, 117);
 pub(super) const ACCENT_INK: Color = Color::from_rgb8(22, 19, 23);
 const CONTROL_RADIUS: f32 = 8.0;
+pub(crate) const DIALOG_RADIUS: f32 = 16.0;
 
 pub(crate) fn configure_system_fonts() {
     static CONFIGURE: Once = Once::new();
@@ -204,7 +205,11 @@ pub(crate) fn card(theme: &Theme, radius: f32) -> container::Style {
 }
 
 pub(crate) fn dialog(theme: &Theme) -> container::Style {
-    surface(theme).border(border::rounded(16).width(1).color(divider(theme)))
+    surface(theme).border(
+        border::rounded(DIALOG_RADIUS)
+            .width(1)
+            .color(divider(theme)),
+    )
 }
 
 pub(super) fn composer_well(theme: &Theme) -> container::Style {
