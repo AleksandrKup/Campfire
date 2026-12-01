@@ -13,10 +13,8 @@ use campfire_application::{
     history::archive::ArchiveReadError,
 };
 use iced::{
-    Alignment, Element, Font, Length, Subscription, Task, font,
-    keyboard::{Event, Key, key::Named},
+    Alignment, Element, Font, Length, Task, font,
     widget::{Id, button, column, container, row, rule, scrollable, text, text_input},
-    window,
 };
 
 const QUERY_ID: &str = "archive-search-query";
@@ -580,15 +578,4 @@ fn limit_input(mut value: String, characters: usize) -> String {
         value.truncate(index);
     }
     value
-}
-
-pub(super) fn dismiss_shortcut() -> Subscription<window::Id> {
-    iced::event::listen_with(|event, _, window| match event {
-        iced::Event::Keyboard(Event::KeyPressed {
-            key: Key::Named(Named::Escape),
-            repeat: false,
-            ..
-        }) => Some(window),
-        _ => None,
-    })
 }

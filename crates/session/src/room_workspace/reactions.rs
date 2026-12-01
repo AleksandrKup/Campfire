@@ -1,10 +1,7 @@
 use super::{Controller, Output, Session, message_view};
-use crate::{
-    chat::{
-        ChatMessage, MessageKey,
-        reactions::{ReactionChange, ReactionEmoji, apply_and_save, valid_reaction_author},
-    },
-    history::HistoryService,
+use crate::chat::{
+    ChatMessage, MessageKey,
+    reactions::{ReactionChange, ReactionEmoji, apply_and_save, valid_reaction_author},
 };
 use campfire_application::{
     chat::{
@@ -15,7 +12,7 @@ use campfire_application::{
     },
     room::{RoomEvent, RoomMessage},
 };
-use campfire_networking::room::Command;
+use campfire_networking::{history::HistoryService, room::Command};
 
 impl Controller {
     pub(super) fn react(&self, request: ReactionRequest) {

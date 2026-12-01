@@ -364,14 +364,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             return Task::none();
         };
         let show = if self.tray_visibility.restored() {
-            window::set_mode(
-                id,
-                if self.call_panel.grid.is_fullscreen() {
-                    window::Mode::Fullscreen
-                } else {
-                    window::Mode::Windowed
-                },
-            )
+            self.apply_main_mode(self.call_panel.grid.is_fullscreen())
         } else {
             Task::none()
         };
@@ -580,12 +573,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 }));
                 self.members.clear();
                 self.member_avatars.clear();
-                self.voice.channel = None;
-                self.voice_pending = false;
-                self.call_panel.selection = None;
-                self.call_panel.reset_stage();
-                self.screen_share.reset();
-                self.participant_voice.close();
+                self.reset_room_call_state();
                 self.room_entry.dismiss();
                 self.room = Some(room);
                 self.transition = None;
@@ -852,6 +840,10 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         self.reactions = reactions::Controls::default();
         self.files.set_destination(None);
         self.sending = false;
+        self.reset_room_call_state();
+    }
+
+    fn reset_room_call_state(&mut self) {
         self.voice.channel = None;
         self.voice_pending = false;
         self.call_panel.selection = None;
@@ -1173,29 +1165,38 @@ fn subscriptions<Workspace, Exporter>(
         {
             Subscription::none()
         } else if state.settings.is_open() {
-            settings::shortcuts().map(Message::Settings)
+            dismiss_shortcut().map(|_| Message::Settings(settings::Message::Close))
         } else if state.contacts.is_open() {
-            contacts::shortcuts().map(Message::Contacts)
+            dismiss_shortcut().map(|_| Message::Contacts(contacts::Message::Close))
         } else if state.room_entry.is_open() {
-            room_entry::shortcuts().map(Message::RoomEntry)
+            dismiss_shortcut().map(|_| Message::RoomEntry(room_entry::Message::Cancel))
         } else if state.chat_actions.dialog_open() {
-            chat_actions::shortcuts().map(Message::ChatActions)
+            dismiss_shortcut().map(|_| Message::ChatActions(chat_actions::Message::Cancel))
         } else if state.files.dialog_open() {
-            room_files::shortcuts().map(Message::Files)
+            dismiss_shortcut().map(|_| Message::Files(room_files::Message::Close))
         } else if state.menu.is_some() {
-            navigation::shortcuts()
+            dismiss_shortcut().map(|_| Message::DismissMenu)
         } else if state.chat_mentions.is_open() {
             chat_mentions::shortcuts().map(Message::ChatMentions)
-        } else if state.history_search.is_open()
-            && !state.chat_media.is_open()
-            && !state.chat_mentions.is_open()
-            && !fullscreen
-        {
-            history_search::dismiss_shortcut().map(Message::DismissHistory)
+        } else if state.history_search.is_open() && !state.chat_media.is_open() && !fullscreen {
+            dismiss_shortcut().map(Message::DismissHistory)
         } else {
             Subscription::none()
         },
     ])
+}
+
+fn dismiss_shortcut() -> Subscription<window::Id> {
+    use iced::keyboard::{Event, Key, key::Named};
+
+    iced::event::listen_with(|event, _, id| match event {
+        iced::Event::Keyboard(Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            repeat: false,
+            ..
+        }) => Some(id),
+        _ => None,
+    })
 }
 
 fn update<

@@ -1,4 +1,5 @@
 use bytes::Bytes;
+use campfire_application::media_statistics::VoicePlayoutStatistics;
 use std::{collections::BTreeMap, time::Instant};
 
 use crate::voice_codec::FRAME_DURATION as PACKET_DURATION;
@@ -12,7 +13,6 @@ mod compaction;
 #[cfg(feature = "test-support")]
 mod replay;
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
 pub mod test_support;
 
 /// Bounded playout queue for 20 ms Opus voice packets. Arrival jitter
@@ -33,8 +33,6 @@ pub(crate) struct VoiceBuffer {
     trimmed_packets: u64,
     compaction: compaction::Compaction,
 }
-
-pub use campfire_application::media_statistics::VoicePlayoutStatistics;
 
 pub(crate) struct Playout {
     pub(crate) sequence: u64,

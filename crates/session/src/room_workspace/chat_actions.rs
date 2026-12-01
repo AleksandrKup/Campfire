@@ -4,7 +4,6 @@ use crate::{
         ChatMessage, MessageKey,
         revisions::{MessageChange, MessageOperation},
     },
-    history::{HistoryService, SaveEvent},
     profile_settings::Settings,
 };
 use campfire_application::{
@@ -16,7 +15,10 @@ use campfire_application::{
     session::QueueUnavailable,
 };
 use campfire_infrastructure::storage::{JsonSaveOutcome, save_json_with_outcome};
-use campfire_networking::room::Command;
+use campfire_networking::{
+    history::{HistoryService, SaveEvent},
+    room::Command,
+};
 use std::{
     collections::{HashMap, VecDeque},
     path::Path,

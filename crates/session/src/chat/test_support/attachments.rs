@@ -26,9 +26,10 @@ pub fn legacy_single_files_and_grouped_history_keep_all_metadata(settings: &Path
     assert!(restored.valid_files());
     let mut grouped = message();
     grouped.attachments = vec![file(1), file(2), file(3)];
-    let root = settings
-        .join("Diagnostics")
-        .join(format!("batch-history-{}", crate::identifiers::random_id()));
+    let root = settings.join("Diagnostics").join(format!(
+        "batch-history-{}",
+        campfire_infrastructure::random_id()
+    ));
     std::fs::create_dir_all(&root).unwrap();
     let history = campfire_networking::history::new_storage(root);
     let room = "b".repeat(64);

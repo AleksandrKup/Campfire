@@ -11,6 +11,7 @@ test-support = [
     "dep:iroh-base",
     "dep:image",
     "dep:n0-watcher",
+    "dep:rustix",
     "dep:socket2",
     "dep:tracing",
     "dep:tracing-subscriber",
@@ -41,11 +42,10 @@ socket2 = { version = "0.6", features = ["all"], optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs", "net"] }
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"], optional = true }
-zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Diagnostics_ProcessSnapshotting"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock", "Win32_System_IO"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1", features = ["event", "fs", "process", "time"] }
+rustix = { version = "1.1", features = ["time"], optional = true }

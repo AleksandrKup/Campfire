@@ -3,7 +3,7 @@
 use super::{RoomStatusCopy, Status, appearance};
 use campfire_application::room::RoomRequest;
 use iced::{
-    Element, Subscription, Task, Theme,
+    Element, Task, Theme,
     keyboard::{Key, key::Named},
     widget::{Id, button, column, container, row, text, text_editor, text_input},
 };
@@ -229,15 +229,4 @@ impl Dialog {
 
 pub(super) fn focus<ParentMessage: 'static>() -> Task<ParentMessage> {
     iced::widget::operation::focus(Id::new(FIELD_ID))
-}
-
-pub(super) fn shortcuts() -> Subscription<Message> {
-    iced::event::listen_with(|event, _, _| match event {
-        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: Key::Named(Named::Escape),
-            repeat: false,
-            ..
-        }) => Some(Message::Cancel),
-        _ => None,
-    })
 }

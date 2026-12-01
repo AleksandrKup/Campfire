@@ -15,7 +15,6 @@ use campfire_application::{
 };
 use iced::{
     Alignment, Element, Length, Subscription,
-    keyboard::{Event, Key, key::Named},
     widget::{button, column, container, row, scrollable, text, text_editor, text_input},
 };
 use std::{collections::HashMap, path::PathBuf};
@@ -728,17 +727,6 @@ pub(super) fn size(bytes: u64) -> String {
         || format!("{bytes} B"),
         |(unit, label)| format!("{:.1} {label}", bytes as f64 / *unit as f64),
     )
-}
-
-pub(super) fn shortcuts() -> Subscription<Message> {
-    iced::event::listen_with(|event, _, _| match event {
-        iced::Event::Keyboard(Event::KeyPressed {
-            key: Key::Named(Named::Escape),
-            repeat: false,
-            ..
-        }) => Some(Message::Close),
-        _ => None,
-    })
 }
 
 pub(super) fn file_drop() -> Subscription<super::Message> {

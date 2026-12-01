@@ -54,7 +54,7 @@ impl Controller {
             Request::Send { contact, text } => {
                 let message = Message::new(
                     &text,
-                    crate::identifiers::random_id(),
+                    campfire_infrastructure::random_id(),
                     crate::clock::timestamp(),
                 );
                 self.send_direct(contact, message.map_err(|_| Error::InvalidMessage));

@@ -43,8 +43,7 @@ use campfire_application::{
 };
 use iced::{
     Alignment, Element, Length, Subscription, Task, Theme,
-    keyboard::{Event, Key, key::Named},
-    widget::{button, column, container, row, rule, scrollable, space, text},
+    widget::{Scrollable, button, column, container, row, rule, scrollable, space, text},
 };
 
 #[derive(Clone, Copy)]
@@ -376,7 +375,7 @@ impl<Exporter> Panels<Exporter> {
                 )
             });
         let body = match screen {
-            Screen::Profile => scrollable(
+            Screen::Profile => settings_scroll(
                 column![
                     self.profile.view().map(Message::Profile),
                     rule::horizontal(1),
@@ -389,10 +388,8 @@ impl<Exporter> Panels<Exporter> {
                 .spacing(16)
                 .padding(20),
             )
-            .style(appearance::fields::scrollable)
-            .height(Length::Fill)
             .into(),
-            Screen::Interface => scrollable(
+            Screen::Interface => settings_scroll(
                 column![
                     self.interface
                         .view(copy.interface, tray_available)
@@ -403,17 +400,12 @@ impl<Exporter> Panels<Exporter> {
                 .spacing(16)
                 .padding(20),
             )
-            .style(appearance::fields::scrollable)
-            .height(Length::Fill)
             .into(),
             Screen::Voice => {
-                scrollable(container(self.voice.view().map(Message::Voice)).padding(20))
-                    .style(appearance::fields::scrollable)
-                    .height(Length::Fill)
-                    .into()
+                settings_scroll(container(self.voice.view().map(Message::Voice)).padding(20)).into()
             }
             Screen::Updates => self.updates.view().map(Message::Updates),
-            Screen::Storage => scrollable(
+            Screen::Storage => settings_scroll(
                 column![
                     self.retention.view(copy.retention).map(Message::Retention),
                     rule::horizontal(1),
@@ -422,13 +414,9 @@ impl<Exporter> Panels<Exporter> {
                 .spacing(16)
                 .padding(20),
             )
-            .style(appearance::fields::scrollable)
-            .height(Length::Fill)
             .into(),
             Screen::Backup => {
-                scrollable(container(self.backup.view().map(Message::Backup)).padding(20))
-                    .style(appearance::fields::scrollable)
-                    .height(Length::Fill)
+                settings_scroll(container(self.backup.view().map(Message::Backup)).padding(20))
                     .into()
             }
             Screen::Network => self.network.view(copy.network).map(Message::Network),
@@ -467,15 +455,11 @@ impl<Exporter> Panels<Exporter> {
                 }),
                 rule::horizontal(1).style(appearance::rule_style),
                 row![
-                    container(
-                        scrollable(navigation)
-                            .style(appearance::fields::scrollable)
-                            .height(Length::Fill)
-                    )
-                    .padding(12)
-                    .width(192)
-                    .height(Length::Fill)
-                    .style(appearance::sidebar),
+                    container(settings_scroll(navigation))
+                        .padding(12)
+                        .width(192)
+                        .height(Length::Fill)
+                        .style(appearance::sidebar),
                     rule::vertical(1).style(appearance::rule_style),
                     container(body).width(Length::Fill).height(Length::Fill),
                 ]
@@ -651,7 +635,7 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
         self.storage.dismiss_confirmation();
         self.screen = Some(screen);
         match screen {
-            Screen::Profile => self.open_profile(),
+            Screen::Profile => profile::focus(),
             Screen::Voice => {
                 self.voice.open(workspace);
                 Task::none()
@@ -669,17 +653,12 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
     }
 }
 
-pub(super) fn zoom_shortcuts() -> Subscription<Message> {
-    interface::zoom_shortcuts().map(Message::Interface)
+fn settings_scroll<'a>(content: impl Into<Element<'a, Message>>) -> Scrollable<'a, Message> {
+    scrollable(content)
+        .style(appearance::fields::scrollable)
+        .height(Length::Fill)
 }
 
-pub(super) fn shortcuts() -> Subscription<Message> {
-    iced::event::listen_with(|event, _, _| match event {
-        iced::Event::Keyboard(Event::KeyPressed {
-            key: Key::Named(Named::Escape),
-            repeat: false,
-            ..
-        }) => Some(Message::Close),
-        _ => None,
-    })
+pub(super) fn zoom_shortcuts() -> Subscription<Message> {
+    interface::zoom_shortcuts().map(Message::Interface)
 }

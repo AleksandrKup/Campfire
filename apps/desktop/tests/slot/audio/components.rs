@@ -9,7 +9,7 @@ mod voice_codec {
 
 mod voice_buffer {
     mod tests {
-        use campfire_audio::voice_buffer::test_support;
+        use campfire_audio::test_support::voice_buffer as test_support;
 
         #[test]
         fn a_backlog_drains_toward_forty_ms_without_losing_a_packet() {
@@ -73,7 +73,7 @@ mod voice_buffer {
     }
 
     mod replay {
-        use campfire_audio::voice_buffer::test_support;
+        use campfire_audio::test_support::voice_buffer as test_support;
 
         #[test]
         fn same_arrivals_preserve_steady_playback_and_resume_a_contiguous_burst_sooner() {

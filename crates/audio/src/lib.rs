@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use bytes::Bytes;
+use campfire_application::media_statistics::VoicePlayoutStatistics;
 use campfire_application::voice::{
     AudioOutput, AudioPacketSender, InputActivity,
     settings::{CaptureEffects, InputProcessing, MAX_MICROPHONE_GAIN_PERCENT, VoiceActivation},
@@ -26,7 +27,7 @@ mod playback;
 mod screen_audio;
 pub mod sounds;
 mod voice_activation;
-pub mod voice_buffer;
+mod voice_buffer;
 pub mod voice_codec;
 mod voice_inbox;
 mod voice_output;
@@ -44,11 +45,11 @@ mod audio_tests;
 #[doc(hidden)]
 pub mod test_support {
     pub use super::audio_tests::*;
-    #[cfg(windows)]
-    pub use super::capture::probe_tone_packets;
+    pub use super::capture::test_support::*;
     pub use super::capture_processing::test_support as capture_processing;
     pub use super::limiter::test_support as limiter;
     pub use super::voice_activation::test_support as voice_activation;
+    pub use super::voice_buffer::test_support as voice_buffer;
     pub use super::voice_inbox::test_support as voice_inbox;
     pub use super::voice_output::test_support as voice_output;
     pub use super::voice_resampler::test_support as voice_resampler;
@@ -134,7 +135,7 @@ impl Audio {
     pub fn voice_playout_statistics(
         &self,
         now: std::time::Instant,
-    ) -> Option<HashMap<String, crate::voice_buffer::VoicePlayoutStatistics>> {
+    ) -> Option<HashMap<String, VoicePlayoutStatistics>> {
         self.playback_control.voice_statistics(now)
     }
 

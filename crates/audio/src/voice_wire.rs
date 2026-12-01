@@ -4,10 +4,10 @@ use campfire_domain::voice_channels::{VoiceChannel, VoicePacketRoute};
 use std::num::NonZeroU64;
 
 const VOICE_MAGIC: &[u8; 4] = b"CFO1";
-pub const VOICE_HEADER_BYTES: usize = 20;
+pub(super) const VOICE_HEADER_BYTES: usize = 20;
 // At 128 kbit/s, 20 ms averages 320 bytes. Leave room for VBR peaks
 // while keeping a frame and its routing header in one QUIC datagram.
-pub const MAX_VOICE_PAYLOAD_BYTES: usize = 512;
+pub(super) const MAX_VOICE_PAYLOAD_BYTES: usize = 512;
 
 const ROUTED_VOICE_MAGIC: &[u8; 4] = b"CFVC";
 const ROUTED_VOICE_VERSION: u8 = 1;
@@ -34,7 +34,7 @@ impl VoiceHeader {
         })
     }
 
-    pub fn encode(self) -> [u8; VOICE_HEADER_BYTES] {
+    pub(super) fn encode(self) -> [u8; VOICE_HEADER_BYTES] {
         let mut header = [0; VOICE_HEADER_BYTES];
         header[..4].copy_from_slice(VOICE_MAGIC);
         header[4..12].copy_from_slice(&self.session.to_be_bytes());

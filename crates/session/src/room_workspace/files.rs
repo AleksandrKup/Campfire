@@ -1,12 +1,9 @@
 //! Desktop adapter for the attachment picker, archive, and room file transfers.
 mod automatic_images;
-use campfire_networking::{files, room::Command};
+use campfire_networking::{files, history::RoomArchive, room::Command};
 
 use super::{Controller, Output, Session};
-use crate::{
-    chat::{ChatMessage, MAX_CHAT_MESSAGE_BYTES, MessageKey, attachments::Attachment},
-    history::DesktopHistory,
-};
+use crate::chat::{ChatMessage, MAX_CHAT_MESSAGE_BYTES, MessageKey, attachments::Attachment};
 use campfire_application::{
     chat::{
         attachment_offer::{AttachmentOffer, AttachmentOutbox},
@@ -423,7 +420,7 @@ impl Session {
     fn file_operation(
         &mut self,
         attachment_files: &impl LocalCopies,
-        history: &dyn DesktopHistory,
+        history: &dyn RoomArchive,
         destination: &Destination,
         ticket: SessionId,
         target: &FileTarget,
@@ -496,7 +493,7 @@ impl Session {
     fn locate_attachment(
         &self,
         attachment_files: &impl LocalCopies,
-        history: &dyn DesktopHistory,
+        history: &dyn RoomArchive,
         room_id: &str,
         target: &FileTarget,
     ) -> Result<(Attachment, Option<PathBuf>, bool), FileError> {
@@ -553,7 +550,7 @@ pub(super) fn reveal(path: &Path) -> std::io::Result<()> {
 }
 
 fn archive_page(
-    history: &dyn DesktopHistory,
+    history: &dyn RoomArchive,
     room: &str,
     own_id: &str,
     query: &str,

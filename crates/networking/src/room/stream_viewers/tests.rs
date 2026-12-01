@@ -64,7 +64,7 @@ pub(crate) fn viewer_lists_follow_each_publisher_and_clear_on_unwatch_disconnect
     };
     let voice_sample = crate::room::VoiceLinkSample {
         speaker: alice_id,
-        playout: campfire_audio::voice_buffer::VoicePlayoutStatistics {
+        playout: campfire_application::media_statistics::VoicePlayoutStatistics {
             jitter_ms: 5,
             target_buffer_ms: 60,
             queued_ms: 40,

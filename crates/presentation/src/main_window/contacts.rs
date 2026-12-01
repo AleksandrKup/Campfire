@@ -7,7 +7,7 @@ use campfire_application::contacts::{
     Request, Workspace,
 };
 use iced::{
-    Element, Length, Subscription, Task,
+    Element, Length, Task,
     keyboard::{Key, key::Named},
     widget::{button, column, container, row, scrollable, space, text, text_editor},
 };
@@ -828,15 +828,4 @@ impl Panel {
         .height(Length::Fill)
         .into()
     }
-}
-
-pub(super) fn shortcuts() -> Subscription<Message> {
-    iced::event::listen_with(|event, _, _| match event {
-        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: Key::Named(Named::Escape),
-            repeat: false,
-            ..
-        }) => Some(Message::Close),
-        _ => None,
-    })
 }

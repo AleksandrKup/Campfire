@@ -20,7 +20,7 @@ use super::playback::{Mixer, MixerControl, OutputMixer};
 mod linux;
 
 pub(super) struct PreparedOutput {
-    pub(super) stream: Stream,
+    stream: Stream,
     pub(super) enabled: Arc<AtomicBool>,
 }
 impl PreparedOutput {

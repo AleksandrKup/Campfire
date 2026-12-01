@@ -146,7 +146,7 @@ fn create_peers(root: &Path, platform: Platform) -> Result<(Peer, Peer, RoomInfo
         }),
         "PULSE_SERVER must point to a nonexistent absolute socket path"
     );
-    let root = root.join(crate::identifiers::random_id());
+    let root = root.join(campfire_infrastructure::random_id());
     let mut host = Peer::start(&root.join("host"), "Call host", platform.clone())?;
     let mut guest = Peer::start(&root.join("guest"), "Call guest", platform.clone())?;
     host.workspace

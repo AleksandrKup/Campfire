@@ -190,7 +190,7 @@ impl Controller {
         }
         let invitation = session.invite.clone().filter(|_| !friends.is_empty());
         if let Some(session) = self.room.as_ref().filter(|_| !selected.is_empty()) {
-            let call_id = crate::identifiers::random_id();
+            let call_id = campfire_infrastructure::random_id();
             session
                 .connection
                 .commands()
@@ -788,7 +788,7 @@ impl Controller {
     ) {
         for (id, name) in recipients {
             let target = CallTarget::Contact(id.clone());
-            let call_id = crate::identifiers::random_id();
+            let call_id = campfire_infrastructure::random_id();
             if self.calls.outgoing.start(
                 target.clone(),
                 name,

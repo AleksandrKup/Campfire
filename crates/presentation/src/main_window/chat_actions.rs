@@ -10,8 +10,8 @@ use campfire_application::{
     session::QueueUnavailable,
 };
 use iced::{
-    Element, Length, Subscription,
-    keyboard::{Event, Key, key::Named},
+    Element, Length,
+    keyboard::{Key, key::Named},
     widget::{button, column, container, row, scrollable, text, text_editor},
 };
 use std::{
@@ -583,15 +583,4 @@ pub(super) fn reply_quote<'a, ParentMessage: 'a>(
         quote = quote.push(text((copy.error)(&ChatActionError::Unavailable)).size(12));
     }
     quote.into()
-}
-
-pub(super) fn shortcuts() -> Subscription<Message> {
-    iced::event::listen_with(|event, _, _| match event {
-        iced::Event::Keyboard(Event::KeyPressed {
-            key: Key::Named(Named::Escape),
-            repeat: false,
-            ..
-        }) => Some(Message::Cancel),
-        _ => None,
-    })
 }

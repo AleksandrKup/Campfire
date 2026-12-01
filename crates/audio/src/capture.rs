@@ -1,40 +1,37 @@
 use super::{Audio, AudioPacketSender, CaptureEffects, capture_processing::CaptureProcessing};
-#[cfg(all(feature = "test-support", windows))]
-use crate::voice_codec::SAMPLE_RATE as VOICE_SAMPLE_RATE;
 use crate::{
     voice_activation::{ActivationGate, VoiceActivation},
     voice_codec::{self, FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET},
 };
 use anyhow::{Context, Result};
-#[cfg(all(feature = "test-support", windows))]
-use bytes::Bytes;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
 };
-#[cfg(all(feature = "test-support", windows))]
-use tokio::sync::mpsc;
+
+#[cfg(feature = "test-support")]
+pub(super) mod test_support;
 
 pub(super) struct MicrophonePacketizer {
-    pub(super) resampler: super::voice_resampler::VoiceResampler,
-    pub(super) channels: usize,
-    pub(super) pending: Vec<i16>,
-    pub(super) sequence: u64,
-    pub(super) session: u64,
-    pub(super) encoder: voice_codec::VoiceEncoder,
-    pub(super) sender: Box<dyn AudioPacketSender>,
-    pub(super) muted: Arc<AtomicBool>,
-    pub(super) deafened: Arc<AtomicBool>,
-    pub(super) level: Arc<AtomicU32>,
-    pub(super) input_gain: Arc<AtomicU32>,
-    pub(super) voice_activation: Arc<AtomicU32>,
-    pub(super) activation_gate: ActivationGate,
-    pub(super) consecutive_active_frames: u8,
-    pub(super) speech_activity: Arc<AtomicBool>,
-    pub(super) input_clipped: Arc<AtomicBool>,
-    pub(super) capture_effects: Arc<AtomicU8>,
-    pub(super) processing: CaptureProcessing,
-    pub(super) limiter: super::limiter::PeakLimiter,
+    resampler: super::voice_resampler::VoiceResampler,
+    channels: usize,
+    pending: Vec<i16>,
+    sequence: u64,
+    session: u64,
+    encoder: voice_codec::VoiceEncoder,
+    sender: Box<dyn AudioPacketSender>,
+    muted: Arc<AtomicBool>,
+    deafened: Arc<AtomicBool>,
+    level: Arc<AtomicU32>,
+    input_gain: Arc<AtomicU32>,
+    voice_activation: Arc<AtomicU32>,
+    activation_gate: ActivationGate,
+    consecutive_active_frames: u8,
+    speech_activity: Arc<AtomicBool>,
+    input_clipped: Arc<AtomicBool>,
+    capture_effects: Arc<AtomicU8>,
+    processing: CaptureProcessing,
+    limiter: super::limiter::PeakLimiter,
 }
 impl MicrophonePacketizer {
     pub(super) fn new(
@@ -154,43 +151,4 @@ fn has_voice_level(samples: &[i16]) -> bool {
         });
     let count = samples.len() as f64;
     squared_sum / count - (sum / count).powi(2) >= 0.012_f64.powi(2)
-}
-
-#[cfg(all(feature = "test-support", windows))]
-pub fn probe_tone_packets() -> Vec<Bytes> {
-    let (sender, mut receiver) = mpsc::channel(128);
-    let mut capture = MicrophonePacketizer {
-        resampler: super::voice_resampler::VoiceResampler::new(VOICE_SAMPLE_RATE),
-        channels: 1,
-        pending: Vec::new(),
-        sequence: 0,
-        session: rand::random(),
-        encoder: voice_codec::VoiceEncoder::new().unwrap(),
-        sender: Box::new(move |packet| sender.try_send(packet).is_ok()),
-        muted: Arc::new(AtomicBool::new(false)),
-        deafened: Arc::new(AtomicBool::new(false)),
-        level: Arc::new(AtomicU32::new(0)),
-        input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
-        voice_activation: Arc::new(AtomicU32::new(VoiceActivation::default().encode())),
-        activation_gate: ActivationGate::default(),
-        consecutive_active_frames: 0,
-        speech_activity: Arc::new(AtomicBool::new(false)),
-        input_clipped: Arc::new(AtomicBool::new(false)),
-        capture_effects: Arc::new(AtomicU8::default()),
-        processing: CaptureProcessing::new(Default::default(), CaptureEffects::default()),
-        limiter: Default::default(),
-    };
-    let samples: Vec<f32> = (0..VOICE_SAMPLE_RATE * 2)
-        .map(|sample_index| {
-            (std::f32::consts::TAU * 997.0 * sample_index as f32 / VOICE_SAMPLE_RATE as f32).sin()
-                * 0.05
-        })
-        .collect();
-    capture.packetize_input(&samples, 0, |sample| sample);
-    let mut packets = Vec::new();
-    while let Ok(packet) = receiver.try_recv() {
-        packets.push(packet);
-    }
-    assert_eq!(packets.len(), 100);
-    packets
 }

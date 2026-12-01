@@ -4,8 +4,7 @@ use super::{MainWindow, Message, appearance, channel_index, contacts, room_entry
 use appearance::{Icon, MUTED, ONLINE, TEXT};
 use campfire_application::room::{RoomWorkspace, TextChannel, VoiceChannel, VoiceRequest};
 use iced::{
-    Alignment, Color, Element, Font, Length, Subscription, font,
-    keyboard::{Event, Key, key::Named},
+    Alignment, Color, Element, Font, Length, font,
     widget::{
         Space, button, column, container, row, rule, scrollable, text, text::Wrapping, tooltip,
     },
@@ -20,17 +19,6 @@ pub(super) const HEADER_HEIGHT: f32 = 58.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Menu {
     Room,
-}
-
-pub(super) fn shortcuts() -> Subscription<Message> {
-    iced::event::listen_with(|event, _, _| match event {
-        iced::Event::Keyboard(Event::KeyPressed {
-            key: Key::Named(Named::Escape),
-            repeat: false,
-            ..
-        }) => Some(Message::DismissMenu),
-        _ => None,
-    })
 }
 
 pub(super) fn separator<'a>() -> Element<'a, Message> {

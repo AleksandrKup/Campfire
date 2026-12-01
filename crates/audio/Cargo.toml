@@ -28,5 +28,5 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Thre
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
 futures-executor = "0.3"
 pulseaudio = "0.3"
-rustix = { version = "1.1", features = ["event", "fs", "process", "time"] }
+rustix = { version = "1.1", features = ["event", "fs", "process"] }
 x11rb = "0.14"

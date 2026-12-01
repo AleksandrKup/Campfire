@@ -79,7 +79,7 @@ pub mod test_support {
     fn change(enabled: bool) -> ReactionChange {
         ReactionChange {
             target: serde_json::from_value(
-                serde_json::json!({"author":identity(1),"id":crate::identifiers::random_id()}),
+                serde_json::json!({"author":identity(1),"id":campfire_infrastructure::random_id()}),
             )
             .unwrap(),
             emoji: ReactionEmoji::Fire,
@@ -132,7 +132,7 @@ pub mod test_support {
         use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
         let directory = root.to_path_buf().join(format!(
             "reaction-retry-{}",
-            crate::identifiers::random_id()
+            campfire_infrastructure::random_id()
         ));
         std::fs::create_dir_all(&directory).unwrap();
         let storage =

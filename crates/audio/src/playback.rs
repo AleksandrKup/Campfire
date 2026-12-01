@@ -1,5 +1,6 @@
 use crate::voice_codec::{self, SAMPLE_RATE as VOICE_SAMPLE_RATE};
 use bytes::Bytes;
+use campfire_application::media_statistics::VoicePlayoutStatistics;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -119,7 +120,7 @@ impl PlaybackChannel {
     }
 }
 pub(super) type Mixer = Arc<Mutex<HashMap<String, PlaybackChannel>>>;
-type VoiceStatistics = HashMap<String, crate::voice_buffer::VoicePlayoutStatistics>;
+type VoiceStatistics = HashMap<String, VoicePlayoutStatistics>;
 
 #[derive(Default)]
 pub(super) struct MixerControl {

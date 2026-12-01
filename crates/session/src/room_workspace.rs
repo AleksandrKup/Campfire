@@ -6,7 +6,6 @@ use crate::{
         ChatMessage, MAX_CHAT_MESSAGE_BYTES, MessageKey, replies::ReplyReference,
         revisions::MessageChange,
     },
-    history::{HistoryService, Index},
     profile_settings::{self, SavedRoom, Settings},
     storage::DataPaths,
 };
@@ -29,6 +28,7 @@ use campfire_application::{
 };
 use campfire_networking::{
     contacts as contacts_actor,
+    history::{HistoryService, Index},
     room::{Command, Event, InvitationLifetime, Invite, Presence, RoomStorage},
 };
 

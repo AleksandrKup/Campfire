@@ -24,7 +24,7 @@ pub fn room_entry_receives_the_invitation_error_and_the_final_shared_socket_fail
     root: &Path,
     platform: Platform,
 ) -> anyhow::Result<()> {
-    let fixture = root.join(crate::identifiers::random_id());
+    let fixture = root.join(campfire_infrastructure::random_id());
     let paths = DataPaths::in_directory(&fixture)?;
     let port_file = paths.settings.join("room-ports.json");
     std::fs::write(&port_file, b"broken")?;
@@ -98,7 +98,7 @@ pub async fn diagnostics_export_keeps_live_counts_and_omits_profile_details(
     root: &Path,
     platform: Platform,
 ) -> anyhow::Result<()> {
-    let fixture = root.join(crate::identifiers::random_id());
+    let fixture = root.join(campfire_infrastructure::random_id());
     let paths = DataPaths::in_directory(&fixture)?;
     let settings_dir = paths.settings.clone();
     let history = campfire_networking::history::start(paths.chats.clone());
