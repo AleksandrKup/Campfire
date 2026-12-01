@@ -160,27 +160,28 @@ impl<M> canvas::Program<M> for Tile<'_> {
     ) -> Vec<canvas::Geometry> {
         #[cfg(windows)]
         {
-            let paint_native = |occlusions: &[TileBounds]| {
-                if let Some(scene) = &self.video.scene {
-                    state
-                        .layer
-                        .borrow_mut()
-                        .get_or_insert_with(|| scene.layer())
-                        .paint(
-                            self.peer,
-                            TileBounds {
-                                x: bounds.x,
-                                y: bounds.y,
-                                width: bounds.width,
-                                height: bounds.height,
-                            },
-                            occlusions,
-                            self.video.zoom.get(),
-                        );
-                } else if self.video.attached {
-                    self.video.source.use_raster(self.peer);
-                }
-            };
+            let paint_native =
+                |occlusions: &[campfire_application::live_video::TileOcclusion]| {
+                    if let Some(scene) = &self.video.scene {
+                        state
+                            .layer
+                            .borrow_mut()
+                            .get_or_insert_with(|| scene.layer())
+                            .paint(
+                                self.peer,
+                                TileBounds {
+                                    x: bounds.x,
+                                    y: bounds.y,
+                                    width: bounds.width,
+                                    height: bounds.height,
+                                },
+                                occlusions,
+                                self.video.zoom.get(),
+                            );
+                    } else if self.video.attached {
+                        self.video.source.use_raster(self.peer);
+                    }
+                };
             match &self.layer {
                 Layer::Regular => paint_native(&[]),
                 Layer::NativeAboveChrome(chrome) => {

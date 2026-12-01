@@ -44,7 +44,7 @@ use campfire_application::{
     voice::settings::{Preferences as VoicePreferences, Workspace as VoiceWorkspace},
 };
 use iced::{
-    Alignment, Element, Length, Subscription, Task, Theme,
+    Alignment, Element, Font, Length, Subscription, Task, Theme, font,
     widget::{Scrollable, button, column, container, row, rule, scrollable, space, text},
 };
 
@@ -400,14 +400,22 @@ impl<Exporter> Panels<Exporter> {
                     .filter(|item| *item != Screen::Updates || self.updates.available())
                     .fold(
                         column![
-                            container(text(title).size(12).color(appearance::MUTED))
-                                .padding([0, 8])
+                            container(
+                                text(title.to_uppercase())
+                                    .size(12)
+                                    .font(Font {
+                                        weight: font::Weight::Semibold,
+                                        ..Font::DEFAULT
+                                    })
+                                    .color(appearance::MUTED)
+                            )
+                            .padding(iced::Padding::new(0.0).left(8).bottom(4))
                         ]
                         .spacing(2),
                         |tabs, item| {
                             tabs.push(
                                 button(text(item.label(copy)).size(14))
-                                    .padding([6, 8])
+                                    .padding([6, 12])
                                     .style(if item == screen {
                                         appearance::navigation_selection
                                     } else {
@@ -517,11 +525,13 @@ impl<Exporter> Panels<Exporter> {
                 }),
                 rule::horizontal(1).style(appearance::rule_style),
                 row![
-                    container(settings_scroll(navigation))
-                        .padding(12)
-                        .width(184)
-                        .height(Length::Fill)
-                        .style(appearance::sidebar),
+                    container(settings_scroll(navigation).direction(
+                        scrollable::Direction::Vertical(appearance::fields::sidebar_scrollbar(),)
+                    ))
+                    .padding(12)
+                    .width(184)
+                    .height(Length::Fill)
+                    .style(appearance::sidebar),
                     rule::vertical(1).style(appearance::rule_style),
                     container(body).width(Length::Fill).height(Length::Fill),
                 ]

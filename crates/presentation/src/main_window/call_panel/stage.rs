@@ -697,15 +697,30 @@ fn tile_view<'a, Workspace, Exporter>(
                 },
                 Some(Message::OpenStreamWindow(member.id.clone())),
             );
-            footer = footer.push(cover(
+            let controls_background = Color::from_rgba8(0, 0, 0, 0.5);
+            #[cfg(windows)]
+            let controls_background = if chrome.is_some() {
+                Color::BLACK
+            } else {
+                controls_background
+            };
+            let controls: Element<'_, Message> = container(
                 row![
                     pop_out,
                     audio.map(|controls| controls.map(Message::ScreenShare))
                 ]
                 .spacing(4)
-                .align_y(Alignment::Center)
-                .into(),
-            ));
+                .align_y(Alignment::Center),
+            )
+            .style(move |_| appearance::rounded(controls_background, 9.0))
+            .into();
+            #[cfg(windows)]
+            let controls = if let Some(chrome) = &chrome {
+                chrome.cover_rounded(controls, 9.0)
+            } else {
+                controls
+            };
+            footer = footer.push(controls);
         }
         let header = row![
             cover(options.into()),
