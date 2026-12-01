@@ -216,7 +216,11 @@ pub(super) fn inline<Workspace: RoomWorkspace, Exporter>(
             .style(appearance::stage)
     ];
     if preferred_grid_height.is_some() {
-        pane = pane.push(stage::divider());
+        pane = if modal_visible {
+            pane.push(space().height(stage::DIVIDER_HEIGHT))
+        } else {
+            pane.push(stage::divider())
+        };
     }
     pane.width(Length::Fill).into()
 }

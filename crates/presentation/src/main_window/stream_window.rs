@@ -30,6 +30,10 @@ struct Player {
 }
 
 impl Panel {
+    pub(super) fn window(&self) -> Option<window::Id> {
+        self.player.as_ref().map(|player| player.id)
+    }
+
     pub(super) fn matches_window(&self, id: window::Id) -> bool {
         self.player.as_ref().is_some_and(|player| player.id == id)
     }

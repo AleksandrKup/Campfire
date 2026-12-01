@@ -30,7 +30,7 @@ pub struct NetworkCopy {
     pub private_ip: fn(&str) -> String,
     pub private_port: fn(u16) -> String,
     pub public_ip: fn(&str) -> String,
-    pub public_port: fn(u16) -> String,
+    pub public_port: fn(&str) -> String,
     pub refresh: &'static str,
     pub save: &'static str,
     pub wait: &'static str,
@@ -217,9 +217,28 @@ impl Panel {
                 } else {
                     local.ip().to_string()
                 };
-                page = page
-                    .push(text((copy.private_ip)(&private_ip)))
-                    .push(text((copy.private_port)(local.port())));
+                let (public_ip, public_port) = match &self.route.mapping {
+                    Some(Mapping::Active(external)) => {
+                        (external.ip().to_string(), external.port().to_string())
+                    }
+                    _ => ("—".into(), "—".into()),
+                };
+                let external = column![
+                    text((copy.public_ip)(&public_ip)).wrapping(text::Wrapping::WordOrGlyph),
+                    text((copy.public_port)(&public_port)).wrapping(text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(4);
+                let internal = column![
+                    text((copy.private_ip)(&private_ip)).wrapping(text::Wrapping::WordOrGlyph),
+                    text((copy.private_port)(local.port())).wrapping(text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(4);
+                page = page.push(
+                    row![external, internal]
+                        .spacing(24)
+                        .wrap()
+                        .vertical_spacing(10),
+                );
             }
             LocalEndpoint::Failed(reason) => {
                 page = page.push(text((copy.binding_failure)(reason)).color(appearance::DANGER));
@@ -231,11 +250,7 @@ impl Panel {
             }
         }
         match &self.route.mapping {
-            Some(Mapping::Active(external)) => {
-                page = page
-                    .push(text((copy.public_ip)(&external.ip().to_string())))
-                    .push(text((copy.public_port)(external.port())));
-            }
+            Some(Mapping::Active(_)) => {}
             Some(Mapping::Waiting) => page = page.push(text(copy.mapping_pending)),
             Some(Mapping::Unavailable(reason)) => {
                 page = page.push(

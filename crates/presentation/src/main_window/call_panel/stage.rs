@@ -376,10 +376,12 @@ fn fit(tiles: usize, available: Size) -> (usize, Size) {
     best
 }
 
+pub(super) const DIVIDER_HEIGHT: f32 = 5.0;
+
 pub(super) fn divider() -> Element<'static, Message> {
     canvas::Canvas::new(StageDivider)
         .width(Length::Fill)
-        .height(5)
+        .height(DIVIDER_HEIGHT)
         .into()
 }
 

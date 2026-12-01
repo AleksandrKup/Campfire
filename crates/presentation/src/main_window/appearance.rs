@@ -70,6 +70,23 @@ pub(crate) fn theme(appearance: Appearance) -> Theme {
     )
 }
 
+pub(crate) fn desktop_palette(theme: &Theme) -> campfire_application::desktop::DesktopPalette {
+    let backgrounds = theme.extended_palette().background;
+    let rgb = |color: Color| {
+        let [red, green, blue, _] = color.into_rgba8();
+        [red, green, blue]
+    };
+    campfire_application::desktop::DesktopPalette {
+        caption: rgb(backgrounds.weaker.color),
+        menu: rgb(backgrounds.weak.color),
+        hover: rgb(backgrounds.stronger.color),
+        divider: rgb(backgrounds.strong.color),
+        text: rgb(theme.palette().text),
+        accent: rgb(theme.palette().primary),
+        danger: rgb(theme.palette().danger),
+    }
+}
+
 pub(crate) fn accent_color(accent: AccentChoice) -> Color {
     match accent {
         AccentChoice::Campfire => Color::from_rgb8(255, 168, 120),

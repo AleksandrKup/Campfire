@@ -29,7 +29,20 @@ pub struct TrayLabels {
     pub fixture_title: &'static str,
 }
 
+/// Colors resolved by the presentation layer for the native window and tray.
+#[derive(Clone, Copy)]
+pub struct DesktopPalette {
+    pub caption: [u8; 3],
+    pub menu: [u8; 3],
+    pub hover: [u8; 3],
+    pub divider: [u8; 3],
+    pub text: [u8; 3],
+    pub accent: [u8; 3],
+    pub danger: [u8; 3],
+}
+
 pub trait TrayPlatform: Send + Sync {
+    fn apply_palette(&self, window: RawWindowHandle, palette: DesktopPalette);
     /// Connect to the main window and report whether its backend supports hiding.
     fn attach(&self, window: RawWindowHandle) -> bool;
     fn set_labels(&self, labels: TrayLabels);

@@ -1,5 +1,5 @@
 //! Tray events are independent of the main window's visibility and redraws.
-use campfire_application::desktop::{TrayEvent, TrayPlatform};
+use campfire_application::desktop::{DesktopPalette, TrayEvent, TrayPlatform};
 use iced::{Subscription, Task, futures::stream, window};
 use std::{
     hash::{Hash, Hasher},
@@ -29,12 +29,27 @@ impl SystemTray {
         })
     }
 
-    pub fn attach(&self, id: window::Id) -> Task<bool> {
+    pub fn apply_palette<Message: Send + 'static>(
+        &self,
+        id: window::Id,
+        palette: DesktopPalette,
+    ) -> Task<Message> {
         let tray = self.0.clone();
         window::run(id, move |window| {
-            window
-                .window_handle()
-                .is_ok_and(|handle| tray.attach(handle.as_raw()))
+            if let Ok(handle) = window.window_handle() {
+                tray.apply_palette(handle.as_raw(), palette);
+            }
+        })
+        .discard()
+    }
+
+    pub fn attach(&self, id: window::Id, palette: DesktopPalette) -> Task<bool> {
+        let tray = self.0.clone();
+        window::run(id, move |window| {
+            window.window_handle().is_ok_and(|handle| {
+                tray.apply_palette(handle.as_raw(), palette);
+                tray.attach(handle.as_raw())
+            })
         })
     }
 

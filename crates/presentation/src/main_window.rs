@@ -1,6 +1,6 @@
 use crate::system_tray::{SystemTray, Visibility};
 use crate::{VoiceCopy, WindowActivation, WindowActivationEvent};
-use campfire_application::profile::preferences::ShortcutAction;
+use campfire_application::profile::preferences::{Appearance, ShortcutAction};
 use campfire_application::{
     build_information::ReportExporter,
     calls::{self as call_workspace, Request as CallRequest},
@@ -430,6 +430,19 @@ enum RoomTransition {
 }
 
 impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
+    fn sync_desktop_palette(&self, previous: Appearance) -> Task<Message> {
+        if self.settings.interface_preferences().appearance == previous {
+            return Task::none();
+        }
+        let palette = appearance::desktop_palette(self.settings.theme());
+        Task::batch(
+            self.window
+                .into_iter()
+                .chain(self.stream_window.window())
+                .map(|id| self.tray.apply_palette(id, palette)),
+        )
+    }
+
     fn close_when_idle(&mut self) -> Task<Message> {
         if !self.settings.is_writing()
             && !self.overlay.needs_poll()
@@ -1641,7 +1654,8 @@ fn update<
             state.chat_web.close()
         }
         Message::MainOpened(id) if state.window == Some(id) => {
-            let attach = state.tray.attach(id).map(Message::TrayCanHide);
+            let palette = appearance::desktop_palette(state.settings.theme());
+            let attach = state.tray.attach(id, palette).map(Message::TrayCanHide);
             let overlay = update_overlay(state, Some(game_overlay::Action::MainOpened));
             #[cfg(windows)]
             let video = crate::live_video::window_handle(id)
@@ -1760,10 +1774,15 @@ fn update<
                 state.settings.report_restore_failed();
                 return Task::none();
             }
+            let previous = state.settings.interface_preferences().appearance;
             let task = state
                 .settings
                 .update(&mut state.workspace, message, state.messages.len());
-            return Task::batch([task.map(Message::Settings), state.close_when_idle()]);
+            return Task::batch([
+                task.map(Message::Settings),
+                state.sync_desktop_palette(previous),
+                state.close_when_idle(),
+            ]);
         }
         Message::Contacts(contacts::Message::Call(contact))
             if state.contacts.is_open() && state.can_change_room() =>
@@ -1832,6 +1851,11 @@ fn update<
                 state.live_video.attach(hwnd);
             } else {
                 state.stream_window.attach(id, hwnd);
+                if state.stream_window.matches_window(id) {
+                    return state
+                        .tray
+                        .apply_palette(id, appearance::desktop_palette(state.settings.theme()));
+                }
             }
         }
         Message::ReturnToChat => {
@@ -2280,6 +2304,7 @@ fn update<
                     more_contacts = remaining == 0;
                 }
             }
+            let previous_appearance = state.settings.interface_preferences().appearance;
             let profile_focus = match state.settings.poll_profile(&mut state.workspace) {
                 Some(Ok(language)) => {
                     state.copy = (state.copy_for_language)(language);
@@ -2353,6 +2378,7 @@ fn update<
                 stream_window,
                 overlay_task,
                 profile_focus,
+                state.sync_desktop_palette(previous_appearance),
                 if more_contacts || more_room {
                     Task::done(Message::EventsReady)
                 } else {
