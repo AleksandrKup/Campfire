@@ -188,7 +188,8 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                 .spacing(6)
                 .align_y(Alignment::Center)
             )
-            .padding([8, 12])
+            .padding([0, 12])
+            .center_y(super::navigation::HEADER_HEIGHT)
             .width(Length::Fill),
             rule::horizontal(1).style(appearance::rule_style),
             scrollable(container(body).padding([12, 14]).width(Length::Fill))

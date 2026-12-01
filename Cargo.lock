@@ -867,6 +867,7 @@ dependencies = [
  "jiff",
  "pulldown-cmark",
  "serde_json",
+ "tiny-skia",
  "unicode-segmentation",
  "wgpu",
 ]

@@ -236,6 +236,9 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         campfire_infrastructure::attachments::LocalAttachments::new(paths.files.clone());
     let desktop_ui = Arc::new(campfire_platform::desktop_ui::DesktopUi);
     let setup = MainWindowSetup {
+        #[cfg(feature = "ui-fixture")]
+        crowded_room_fixture: std::env::var("CAMPFIRE_TEST_PROFILE")
+            .is_ok_and(|profile| profile == "crowded-room"),
         attachment_images: Arc::new(attachment_files.clone()),
         chat_media: Box::new(campfire_infrastructure::chat_media::PortableLibrary::new(
             paths.root.join("Media"),

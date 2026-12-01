@@ -66,6 +66,8 @@ mod sidebar_resize;
 mod stream_window;
 mod talk_input;
 mod timeline;
+#[cfg(feature = "ui-fixture")]
+mod ui_fixture;
 mod welcome_fire;
 mod window_geometry;
 pub use call_panel::CallCopy;
@@ -153,6 +155,8 @@ pub struct MainWindowCopy {
 }
 
 pub struct MainWindowSetup {
+    #[cfg(feature = "ui-fixture")]
+    pub crowded_room_fixture: bool,
     pub attachment_images: Arc<dyn campfire_application::chat::room_files::AttachmentImages>,
     pub chat_media: Box<dyn campfire_application::chat::media::Library>,
     pub chat_web: Arc<dyn campfire_application::chat::web::ChatWeb>,
@@ -210,6 +214,8 @@ pub fn run_main_window<
                 .take()
                 .expect("Iced initializes the desktop window once");
             let copy = (setup.copy_for_language)(setup.settings.identity.language);
+            #[cfg(feature = "ui-fixture")]
+            let crowded_room_fixture = setup.crowded_room_fixture;
             let (window, opened) = window::open(window_geometry::initial_settings(
                 window::Settings {
                     size: iced::Size::new(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
@@ -303,6 +309,12 @@ pub fn run_main_window<
                 window: Some(window),
                 close_request: None,
                 settings: settings::Panels::new(setup.settings, report_exporter, copy.settings),
+            };
+            #[cfg(feature = "ui-fixture")]
+            let state = if crowded_room_fixture {
+                ui_fixture::crowded_room(state)
+            } else {
+                state
             };
             (state, opened.map(Message::MainOpened))
         },

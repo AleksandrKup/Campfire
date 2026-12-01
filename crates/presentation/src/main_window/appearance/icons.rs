@@ -1,11 +1,19 @@
 use iced::{
-    Color, Element, Point, Rectangle, Renderer, Size, Theme, mouse,
-    widget::canvas::{self, Frame, Geometry, LineCap, LineJoin, Path, Stroke},
+    Color, Element, Point, Size,
+    widget::canvas::{LineCap, LineJoin, Path, Stroke},
 };
 #[cfg(not(target_os = "linux"))]
-use std::cell::Cell;
+use {
+    iced::{
+        Rectangle, Renderer, Theme, mouse,
+        widget::canvas::{self, Frame, Geometry},
+    },
+    std::cell::Cell,
+};
+#[cfg(target_os = "linux")]
+mod raster;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::main_window) enum Icon {
     Chat,
     Search,
@@ -40,10 +48,18 @@ pub(in crate::main_window) fn icon<'a, Message: 'a>(
     size: f32,
     color: Color,
 ) -> Element<'a, Message> {
-    canvas::Canvas::new(IconDrawing { kind, color })
-        .width(size)
-        .height(size)
-        .into()
+    let drawing = IconDrawing { kind, color };
+    #[cfg(target_os = "linux")]
+    {
+        iced::widget::image(raster::handle(drawing))
+            .width(size)
+            .height(size)
+            .into()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        canvas::Canvas::new(drawing).width(size).height(size).into()
+    }
 }
 
 struct IconDrawing {
@@ -58,45 +74,49 @@ struct IconCache {
     style: Cell<Option<(Icon, Color)>>,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl<Message> canvas::Program<Message> for IconDrawing {
-    #[cfg(target_os = "linux")]
-    type State = ();
-    #[cfg(not(target_os = "linux"))]
     type State = IconCache;
 
     fn draw(
         &self,
-        #[cfg_attr(target_os = "linux", allow(unused_variables))] state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let size = bounds.size();
-        #[cfg(target_os = "linux")]
-        {
-            // The Linux GLES renderer can omit cached canvas geometry after resizing.
-            let mut frame = Frame::new(renderer, size);
-            self.paint(&mut frame, size);
-            vec![frame.into_geometry()]
+        let style = Some((self.kind, self.color));
+        if state.style.replace(style) != style {
+            state.geometry.clear();
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let style = Some((self.kind, self.color));
-            if state.style.replace(style) != style {
-                state.geometry.clear();
-            }
-            vec![
-                state
-                    .geometry
-                    .draw(renderer, size, |frame| self.paint(frame, size)),
-            ]
-        }
+        vec![
+            state
+                .geometry
+                .draw(renderer, size, |frame| self.paint(frame, size)),
+        ]
+    }
+}
+
+trait Surface {
+    fn stroke(&mut self, path: &Path, style: Stroke<'_>);
+    fn fill(&mut self, path: &Path, color: Color);
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Surface for Frame {
+    fn stroke(&mut self, path: &Path, style: Stroke<'_>) {
+        Frame::stroke(self, path, style);
+    }
+
+    fn fill(&mut self, path: &Path, color: Color) {
+        Frame::fill(self, path, color);
     }
 }
 
 impl IconDrawing {
-    fn paint(&self, frame: &mut Frame, size: Size) {
+    fn paint<Drawer: Surface>(&self, frame: &mut Drawer, size: Size) {
         let scale = size.width.min(size.height) / 22.0;
         let point = |x: f32, y: f32| {
             Point::new(
@@ -109,7 +129,7 @@ impl IconDrawing {
             .with_color(self.color)
             .with_line_cap(LineCap::Round)
             .with_line_join(LineJoin::Round);
-        let line = |frame: &mut Frame, points: &[(f32, f32)]| {
+        let line = |frame: &mut Drawer, points: &[(f32, f32)]| {
             let path = Path::new(|builder| {
                 builder.move_to(point(points[0].0, points[0].1));
                 for &(x, y) in &points[1..] {
@@ -118,7 +138,7 @@ impl IconDrawing {
             });
             frame.stroke(&path, stroke);
         };
-        let circle = |frame: &mut Frame, (x, y), radius| {
+        let circle = |frame: &mut Drawer, (x, y), radius| {
             frame.stroke(&Path::circle(point(x, y), radius * scale), stroke);
         };
         let rounded_rectangle = |x, y, width, height, radius: f32| {
