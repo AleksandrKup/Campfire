@@ -18,10 +18,10 @@ use iced::{
 };
 use std::{sync::LazyLock, time::Duration};
 
-pub(crate) const TEXT: Color = Color::from_rgb8(241, 242, 245);
-pub(crate) const MUTED: Color = Color::from_rgb8(172, 178, 189);
-pub(crate) const ONLINE: Color = Color::from_rgb8(129, 215, 164);
-pub(crate) const DANGER: Color = Color::from_rgb8(255, 154, 162);
+pub(crate) const TEXT: Color = Color::from_rgb8(243, 245, 248);
+pub(crate) const MUTED: Color = Color::from_rgb8(181, 190, 203);
+pub(crate) const ONLINE: Color = Color::from_rgb8(132, 199, 168);
+pub(crate) const DANGER: Color = Color::from_rgb8(255, 136, 128);
 
 pub(super) fn presence_color(mode: campfire_application::profile::status::Mode) -> Color {
     use campfire_application::profile::status::Mode;
@@ -40,7 +40,12 @@ const CONTROL_RADIUS: f32 = 8.0;
 
 pub(crate) fn theme(appearance: Appearance) -> Theme {
     let primary = accent_color(appearance.accent);
-    let colors = surfaces(appearance.theme, primary);
+    let colors = surfaces(appearance.theme);
+    let selection = if appearance == Appearance::default() {
+        Color::from_rgb8(54, 47, 45)
+    } else {
+        mix(colors.raised, primary, 0.125)
+    };
     Theme::custom_with_fn(
         "Campfire",
         Palette {
@@ -63,7 +68,7 @@ pub(crate) fn theme(appearance: Appearance) -> Theme {
                 color: primary,
                 text: ACCENT_INK,
             };
-            extended.primary.weak = Pair::new(mix(colors.sidebar, primary, 0.064), TEXT);
+            extended.primary.weak = Pair::new(selection, TEXT);
             extended.primary.strong = Pair::new(mix(primary, Color::WHITE, 0.14), ACCENT_INK);
             extended
         },
@@ -89,62 +94,47 @@ pub(crate) fn desktop_palette(theme: &Theme) -> campfire_application::desktop::D
 
 pub(crate) fn accent_color(accent: AccentChoice) -> Color {
     match accent {
-        AccentChoice::Campfire => Color::from_rgb8(255, 168, 120),
-        AccentChoice::Blue => Color::from_rgb8(147, 191, 255),
-        AccentChoice::Purple => Color::from_rgb8(200, 171, 253),
-        AccentChoice::Green => Color::from_rgb8(142, 219, 166),
-        AccentChoice::Pink => Color::from_rgb8(246, 169, 206),
+        AccentChoice::Campfire => Color::from_rgb8(255, 191, 119),
+        AccentChoice::Blue => Color::from_rgb8(143, 196, 255),
+        AccentChoice::Purple => Color::from_rgb8(181, 170, 255),
+        AccentChoice::Green => ONLINE,
+        AccentChoice::Pink => Color::from_rgb8(255, 168, 206),
     }
 }
 
 pub(crate) fn workspace_color(appearance: Appearance) -> Color {
-    surfaces(appearance.theme, accent_color(appearance.accent)).workspace
+    surfaces(appearance.theme).workspace
 }
 
-fn surfaces(theme: ThemeChoice, accent: Color) -> Surfaces {
-    let base = match theme {
+fn surfaces(theme: ThemeChoice) -> Surfaces {
+    match theme {
         ThemeChoice::Classic => Surfaces {
-            workspace: Color::from_rgb8(27, 27, 30),
-            rail: Color::from_rgb8(16, 16, 19),
-            sidebar: Color::from_rgb8(22, 22, 25),
-            raised: Color::from_rgb8(34, 34, 38),
-            input: Color::from_rgb8(38, 38, 43),
-            divider: Color::from_rgb8(49, 49, 56),
-            hovered: Color::from_rgb8(48, 47, 54),
+            workspace: Color::from_rgb8(25, 27, 32),
+            rail: Color::from_rgb8(13, 15, 18),
+            sidebar: Color::from_rgb8(18, 20, 24),
+            raised: Color::from_rgb8(34, 37, 43),
+            input: Color::from_rgb8(43, 47, 55),
+            divider: Color::from_rgb8(75, 81, 93),
+            hovered: Color::from_rgb8(59, 66, 79),
         },
         ThemeChoice::Black => Surfaces {
-            workspace: Color::from_rgb8(18, 18, 20),
-            rail: Color::from_rgb8(9, 9, 11),
-            sidebar: Color::from_rgb8(13, 13, 15),
-            raised: Color::from_rgb8(26, 26, 29),
-            input: Color::from_rgb8(32, 32, 35),
-            divider: Color::from_rgb8(40, 40, 44),
-            hovered: Color::from_rgb8(38, 38, 42),
+            workspace: Color::BLACK,
+            rail: Color::from_rgb8(3, 3, 4),
+            sidebar: Color::from_rgb8(6, 6, 8),
+            raised: Color::from_rgb8(18, 18, 22),
+            input: Color::from_rgb8(26, 26, 31),
+            divider: Color::from_rgb8(75, 77, 86),
+            hovered: Color::from_rgb8(39, 39, 46),
         },
         ThemeChoice::Slate => Surfaces {
-            workspace: Color::from_rgb8(27, 32, 42),
-            rail: Color::from_rgb8(15, 18, 26),
-            sidebar: Color::from_rgb8(21, 25, 34),
-            raised: Color::from_rgb8(34, 40, 53),
-            input: Color::from_rgb8(38, 45, 59),
-            divider: Color::from_rgb8(49, 58, 74),
-            hovered: Color::from_rgb8(47, 56, 73),
+            workspace: Color::from_rgb8(34, 40, 48),
+            rail: Color::from_rgb8(20, 26, 34),
+            sidebar: Color::from_rgb8(26, 32, 40),
+            raised: Color::from_rgb8(44, 51, 60),
+            input: Color::from_rgb8(55, 63, 74),
+            divider: Color::from_rgb8(90, 100, 112),
+            hovered: Color::from_rgb8(64, 72, 84),
         },
-    };
-    let strength = match theme {
-        ThemeChoice::Classic => 0.024,
-        ThemeChoice::Black => 0.008,
-        ThemeChoice::Slate => 0.022,
-    };
-    let tint = |surface| mix(surface, accent, strength);
-    Surfaces {
-        workspace: tint(base.workspace),
-        rail: tint(base.rail),
-        sidebar: tint(base.sidebar),
-        raised: tint(base.raised),
-        input: tint(base.input),
-        divider: tint(base.divider),
-        hovered: tint(base.hovered),
     }
 }
 
@@ -194,12 +184,12 @@ pub(super) fn composer_well(theme: &Theme) -> container::Style {
     panel(input(theme)).border(border::rounded(12).width(1).color(divider(theme)))
 }
 
-pub(super) fn stage(theme: &Theme) -> container::Style {
-    rail(theme)
+pub(super) fn stage(_: &Theme) -> container::Style {
+    panel(Color::from_rgb8(5, 5, 7))
 }
 
-pub(super) fn stage_tile(theme: &Theme) -> container::Style {
-    rounded(theme.extended_palette().background.weaker.color, 12.0)
+pub(super) fn stage_tile(_: &Theme) -> container::Style {
+    rounded(Color::from_rgb8(37, 39, 46), 12.0)
 }
 
 pub(super) fn notice_frame<'a, Message: 'a>(content: Element<'a, Message>) -> Element<'a, Message> {
@@ -420,4 +410,46 @@ pub(super) fn brand<'a, Message: 'a>() -> Element<'a, Message> {
         image::Handle::from_rgba(64, 64, PIXELS.as_slice())
     });
     image(LOGO.clone()).width(40).height(40).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classic_palette_matches_the_portable_theme() {
+        let theme = theme(Appearance::default());
+        let desktop = desktop_palette(&theme);
+        assert_eq!(theme.palette().background.into_rgba8(), [25, 27, 32, 255]);
+        assert_eq!(desktop.caption, [18, 20, 24]);
+        assert_eq!(desktop.menu, [34, 37, 43]);
+        assert_eq!(desktop.accent, [255, 191, 119]);
+        assert_eq!(
+            theme.extended_palette().primary.weak.color.into_rgba8(),
+            [54, 47, 45, 255]
+        );
+    }
+
+    #[test]
+    fn accent_changes_the_selection_without_recoloring_the_surfaces() {
+        for choice in ThemeChoice::ALL {
+            let campfire = theme(Appearance {
+                theme: choice,
+                accent: AccentChoice::Campfire,
+            });
+            let purple = theme(Appearance {
+                theme: choice,
+                accent: AccentChoice::Purple,
+            });
+            let campfire_desktop = desktop_palette(&campfire);
+            let purple_desktop = desktop_palette(&purple);
+            assert_eq!(campfire.palette().background, purple.palette().background);
+            assert_eq!(campfire_desktop.menu, purple_desktop.menu);
+            assert_ne!(campfire_desktop.accent, purple_desktop.accent);
+            assert_ne!(
+                campfire.extended_palette().primary.weak.color,
+                purple.extended_palette().primary.weak.color
+            );
+        }
+    }
 }
