@@ -1,7 +1,6 @@
 use super::{Controller, DesktopRoomWorkspace, Intent};
-use crate::chat::direct_messages::compose_message;
 use campfire_application::{
-    contacts::{ContactId, Error, Event, Friend, Request, Workspace},
+    contacts::{ContactId, Error, Event, Friend, Message, Request, Workspace},
     session::QueueUnavailable,
 };
 use campfire_networking::contacts as actor;
@@ -53,10 +52,12 @@ impl Controller {
                 }
             }
             Request::Send { contact, text } => {
-                self.send_direct(
-                    contact,
-                    compose_message(&text).map_err(|_| Error::InvalidMessage),
+                let message = Message::new(
+                    &text,
+                    crate::identifiers::random_id(),
+                    crate::clock::timestamp(),
                 );
+                self.send_direct(contact, message.map_err(|_| Error::InvalidMessage));
             }
             Request::Retry { contact, message } => {
                 self.send_direct(
@@ -70,11 +71,7 @@ impl Controller {
         }
     }
 
-    fn send_direct(
-        &self,
-        contact: ContactId,
-        message: Result<campfire_application::contacts::Message, Error>,
-    ) {
+    fn send_direct(&self, contact: ContactId, message: Result<Message, Error>) {
         let result = self.send_contact_command(contact, |id| {
             Ok(actor::Command::SendDirectText {
                 contact: id,

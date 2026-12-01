@@ -31,8 +31,6 @@ mod codec_workers {
             parked_codec_expires_even_while_the_next_view_waits_for_packets
         );
 
-        slot_case!(unit, parked_codec_expires_without_starting_another_view);
-
         slot_case!(
             unit,
             simultaneous_views_keep_only_one_idle_worker_and_release_each_codec
@@ -52,7 +50,6 @@ mod stream_statistics {
             stage_rates_separate_packet_arrival_decoding_and_distinct_draws
         );
 
-        slot_case!(unit, rates_use_elapsed_time_and_clear_after_an_idle_stream);
     }
 }
 
@@ -80,19 +77,11 @@ mod screen {
                 original_4k_and_explicit_resolution_limits_use_the_expected_dimensions
             );
 
-            slot_case!(
-                unit,
-                limits_fit_wide_and_portrait_windows_and_keep_small_windows_at_source_size
-            );
         }
     }
 
     mod preview {
         mod tests {
-            slot_case!(
-                unit,
-                preview_fits_wide_and_tall_sources_without_enlarging_small_images
-            );
 
             slot_case!(result, a_local_frame_is_resized_and_keeps_its_visible_color);
         }

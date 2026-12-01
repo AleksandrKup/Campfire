@@ -1,6 +1,6 @@
 use super::{
     install::{PREVIOUS_EXECUTABLE, apply, checked_release, pin_publisher},
-    package::{EXECUTABLE_NAME, create_signing_key, sign_distribution},
+    package::{EXECUTABLE_NAME, create_signing_key, sign_package},
 };
 use campfire_infrastructure::random_id;
 #[cfg(windows)]
@@ -51,7 +51,7 @@ impl UpdateFixture {
             self.download.join(EXECUTABLE_NAME),
             sample_executable(payload),
         )?;
-        sign_distribution(&self.download, sequence, &self.signing_key)?;
+        sign_package(&self.download, sequence, &self.signing_key, false)?;
         checked_release(&self.data(), &self.manifest)?.approval()
     }
 
@@ -125,6 +125,15 @@ pub fn signatures_and_payload_are_checked_before_replacing_anything(
     data_root: &Path,
 ) -> anyhow::Result<()> {
     let fixture = UpdateFixture::new(data_root)?;
+    let mut executable = sample_executable(2);
+    #[cfg(windows)]
+    executable[68..70].copy_from_slice(&0x14c_u16.to_le_bytes());
+    #[cfg(target_os = "linux")]
+    executable[18..20].copy_from_slice(&183_u16.to_le_bytes());
+    fs::write(fixture.download.join(EXECUTABLE_NAME), executable)?;
+    assert!(sign_package(&fixture.download, 2, &fixture.signing_key, false).is_err());
+    assert!(!fixture.manifest.exists());
+
     let approval = fixture.publish(2, 2)?;
     fs::write(fixture.download.join(EXECUTABLE_NAME), sample_executable(3))?;
     assert!(fixture.apply(&approval).is_err());
@@ -145,7 +154,7 @@ pub fn signatures_and_payload_are_checked_before_replacing_anything(
 
     let other_key = fixture.root.join("other.key");
     create_signing_key(&other_key)?;
-    sign_distribution(&fixture.download, 2, &other_key)?;
+    sign_package(&fixture.download, 2, &other_key, false)?;
     assert!(checked_release(&fixture.data(), &fixture.manifest).is_err());
     assert!(pin_publisher(&fixture.data(), &other_key.with_extension("pub")).is_err());
     assert_eq!(fs::read(fixture.executable())?, sample_executable(1));
@@ -170,18 +179,5 @@ pub fn interrupted_replacement_resumes_when_windows_releases_the_executable(
     drop(held_open);
     fixture.apply(&approval)?;
     assert_eq!(fs::read(fixture.executable())?, sample_executable(3));
-    Ok(())
-}
-
-pub fn publisher_cannot_sign_a_non_x64_executable(data_root: &Path) -> anyhow::Result<()> {
-    let fixture = UpdateFixture::new(data_root)?;
-    let mut executable = sample_executable(2);
-    #[cfg(windows)]
-    executable[68..70].copy_from_slice(&0x14c_u16.to_le_bytes());
-    #[cfg(target_os = "linux")]
-    executable[18..20].copy_from_slice(&183_u16.to_le_bytes());
-    fs::write(fixture.download.join(EXECUTABLE_NAME), executable)?;
-    assert!(sign_distribution(&fixture.download, 2, &fixture.signing_key).is_err());
-    assert!(!fixture.manifest.exists());
     Ok(())
 }

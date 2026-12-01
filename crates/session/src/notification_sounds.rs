@@ -1,7 +1,7 @@
 use campfire_networking::room::Member;
 use std::collections::HashSet;
 
-pub use campfire_audio::sounds::ActivitySound;
+use campfire_audio::sounds::ActivitySound;
 
 pub fn voice_activity_sound(
     previous: &[Member],

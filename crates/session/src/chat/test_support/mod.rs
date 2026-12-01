@@ -5,3 +5,4 @@ pub mod channels;
 pub mod mentions;
 pub mod pins;
 pub mod revisions;
+pub use super::reactions::test_support as reactions;

@@ -161,11 +161,6 @@ impl Invite {
         Ok(())
     }
 
-    #[cfg(feature = "test-support")]
-    pub fn is_expired(&self) -> bool {
-        self.validity.expires_at <= timestamp()
-    }
-
     pub(super) fn ensure_unexpired_at(&self, now: u64) -> Result<()> {
         self.validate()?;
         ensure!(

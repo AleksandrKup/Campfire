@@ -3,26 +3,24 @@
 mod event_signal;
 mod pins;
 pub mod profile_backup;
-pub mod profile_edit;
+mod profile_edit;
 pub mod profile_import;
 pub mod profile_settings;
-pub mod room_entry;
-pub mod worker;
+mod room_entry;
+mod worker;
 
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub use event_signal::test_support;
+pub use chat::test_support as chat_test_support;
 
 use campfire_infrastructure::{profile_keys, storage};
 
 pub mod platform;
 pub mod room_workspace;
 
-#[doc(hidden)]
-pub mod chat;
+mod chat;
 mod clock;
-#[doc(hidden)]
-pub mod notification_sounds;
+mod notification_sounds;
 mod identifiers {
     pub use campfire_infrastructure::random_id;
 }

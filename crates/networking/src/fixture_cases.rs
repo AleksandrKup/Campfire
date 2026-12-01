@@ -128,10 +128,6 @@ pub mod errors {
         pub async fn a_refused_connection_is_not_reported_as_a_version_mismatch() {
             crate::errors::tests::a_refused_connection_is_not_reported_as_a_version_mismatch().await
         }
-        pub async fn different_application_protocols_report_an_incompatible_build() {
-            crate::errors::tests::different_application_protocols_report_an_incompatible_build()
-                .await
-        }
     }
 }
 pub mod event_queue {

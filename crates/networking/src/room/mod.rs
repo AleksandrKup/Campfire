@@ -6,7 +6,7 @@ use crate::contact_model::normalized_display_name;
 use crate::identifiers::random_id;
 use crate::video_wire::VideoSendPressure;
 use anyhow::Result;
-pub use attachment_offer::RoomAttachmentOutbox;
+pub(crate) use attachment_offer::RoomAttachmentOutbox;
 use bytes::Bytes;
 use campfire_application::chat::attachment_storage::PreparedBatch;
 use campfire_application::room::notice::{Notice, Operation};
@@ -84,13 +84,6 @@ pub fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
         .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))?)
 }
 
-#[cfg_attr(
-    not(feature = "test-support"),
-    allow(
-        dead_code,
-        reason = "room commands are shared with the pending Iced controls"
-    )
-)]
 pub enum Command {
     NetworkChanged,
     #[cfg(feature = "test-support")]
@@ -192,13 +185,6 @@ pub enum Command {
     #[cfg(feature = "test-support")]
     Stop,
 }
-#[cfg_attr(
-    not(feature = "test-support"),
-    allow(
-        dead_code,
-        reason = "room events are retained while Iced gains their consumers"
-    )
-)]
 pub enum Event {
     AdmissionDelegations(Vec<AdmissionDelegation>),
     SharedPins(Vec<SharedPin>),
@@ -219,8 +205,6 @@ pub enum Event {
         member: Member,
     },
     AdmissionFinished(String),
-    #[allow(dead_code, reason = "the Iced network status panel is pending")]
-    LocalUdpAddress(std::net::SocketAddrV4),
     RouterMapping(PortMappingStatus),
     Ready {
         invite: Invite,
@@ -264,10 +248,6 @@ pub enum Event {
     },
     Ring {
         channel: crate::voice_channels::VoiceChannel,
-        #[allow(
-            dead_code,
-            reason = "the call invitation retains the authenticated caller"
-        )]
         peer: String,
         name: String,
         call_id: Option<String>,
@@ -318,10 +298,6 @@ pub struct RoomHandle {
     #[cfg(feature = "test-support")]
     pub system_audio_events: standard_channel::Receiver<(String, Bytes)>,
     pub screen: mpsc::Sender<Bytes>,
-    #[cfg_attr(
-        not(feature = "test-support"),
-        allow(dead_code, reason = "the Iced stream viewer is pending")
-    )]
     pub screen_delivery: ScreenDelivery,
     #[cfg(feature = "test-support")]
     pub screen_events: standard_channel::Receiver<(String, Bytes)>,

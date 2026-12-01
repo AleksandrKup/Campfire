@@ -1,4 +1,7 @@
-use crate::{create_signing_key, run_installer, sign_package};
+use crate::{
+    install::run_installer,
+    package::{create_signing_key, sign_package},
+};
 use std::{ffi::OsString, path::Path};
 
 /// Handles a portable update command, using the host's session and profile locks during installation.

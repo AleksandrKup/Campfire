@@ -61,7 +61,7 @@ pub(crate) fn expiration_blocks_new_keys_renewal_reaches_peers_and_approved_keys
         renewed.validity.expires_at - renewed.validity.issued_at,
         3600
     );
-    assert!(!renewed.is_expired());
+    renewed.ensure_unexpired_at(timestamp()).unwrap();
     let guest = super::start(guest_directory.clone(), "Guest".into(), Some(renewed), true);
     let (_, guest_key) = ready(&guest);
     members(&host, 2);

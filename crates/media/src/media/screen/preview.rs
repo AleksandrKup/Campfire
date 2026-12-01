@@ -13,14 +13,14 @@ const PREVIEW_BOUND: Size = Size {
 };
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub struct PreviewCapture {
+pub(super) struct PreviewCapture {
     stop: watch::Sender<bool>,
     worker: Option<JoinHandle<()>>,
     result: mpsc::Receiver<Result<PreviewFrame>>,
 }
 
 impl PreviewCapture {
-    pub fn start(source: Source) -> Result<Self> {
+    pub(super) fn start(source: Source) -> Result<Self> {
         let (stop, stopped) = watch::channel(false);
         let (send_result, result) = mpsc::channel();
         let worker = std::thread::Builder::new()
@@ -100,35 +100,16 @@ async fn first_frame(source: Source) -> Result<Frame> {
 pub(crate) mod tests {
     use super::*;
 
-    pub fn preview_fits_wide_and_tall_sources_without_enlarging_small_images() {
-        assert_eq!(
-            fit_even_size(Size::new(3840, 2160), PREVIEW_BOUND),
-            Size {
-                width: 640,
-                height: 360
-            }
-        );
-        assert_eq!(
-            fit_even_size(Size::new(1080, 1920), PREVIEW_BOUND),
-            Size {
-                width: 202,
-                height: 360
-            }
-        );
-        assert_eq!(
-            fit_even_size(Size::new(320, 180), PREVIEW_BOUND),
-            Size {
-                width: 320,
-                height: 180
-            }
-        );
-    }
-
     pub fn a_local_frame_is_resized_and_keeps_its_visible_color() -> Result<()> {
-        let size = Size {
-            width: 1280,
-            height: 720,
-        };
+        for (source, expected) in [
+            (Size::new(3840, 2160), PREVIEW_BOUND),
+            (Size::new(1080, 1920), Size::new(202, 360)),
+            (Size::new(320, 180), Size::new(320, 180)),
+        ] {
+            assert_eq!(fit_even_size(source, PREVIEW_BOUND), expected);
+        }
+
+        let size = Size::new(1280, 720);
         let rgba = [235, 25, 20, 255].repeat((size.width * size.height) as usize);
         let surface = moq_video::Surface::rgba(&rgba, size)?;
         let frame = Frame::new(surface, moq_net::Timestamp::from_micros(0)?);

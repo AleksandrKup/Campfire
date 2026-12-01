@@ -53,15 +53,22 @@ mod tests {
         let mut drafts = ChatDrafts::default();
         drafts.remember("room-a", "  Незаконченная фраза\n");
         drafts.remember("room-b", "Другой разговор");
-        drafts.remember("room-a/games", "Games draft");
+        drafts.remember(&TextChannel::Games.scope("room-a"), "Games draft");
+        drafts.remember(&TextChannel::Media.scope("room-a"), "Media draft");
         let room = drafts.restore_room("room-a", TextChannel::Games);
         assert_eq!(room.selected, TextChannel::Games);
-        assert_eq!(room.texts, ["  Незаконченная фраза\n", "Games draft", ""]);
+        assert_eq!(
+            room.texts,
+            ["  Незаконченная фраза\n", "Games draft", "Media draft"]
+        );
         assert!(drafts.remember_room("room-a", RoomDraftSnapshot::default()));
         assert_eq!(
             drafts.restore_room("room-a", TextChannel::General).texts,
             ["", "", ""]
         );
-        assert_eq!(drafts.text("room-b"), "Другой разговор");
+        assert_eq!(
+            drafts.restore_room("room-b", TextChannel::General).texts,
+            ["Другой разговор", "", ""]
+        );
     }
 }

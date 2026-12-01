@@ -4,7 +4,8 @@ mod media;
 
 #[cfg(windows)]
 pub use media::codec_process::NativePicture;
-pub use media::codec_process::{WORKER_ARGUMENT, serve};
+use media::codec_process::WORKER_ARGUMENT;
+pub use media::codec_process::serve;
 pub use media::share_session::EncoderPool;
 pub use media::{screen, video};
 

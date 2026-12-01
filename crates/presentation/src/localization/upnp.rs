@@ -57,56 +57,57 @@ mod tests {
     use campfire_application::profile::Language;
 
     #[test]
-    fn network_settings_distinguish_a_missing_wan_service_from_an_external_ip_refusal() {
-        let no_wan = MappingFailure::Open(MappingReason::NoWanService);
-        let read_failure =
-            MappingFailure::Open(MappingReason::ExternalIp(RequestFailure::NotAuthorized));
-        for (language, missing_service, denied) in [
+    fn upnp_notices_keep_open_and_renewal_reasons_in_each_language() {
+        let cases = [
             (
-                Language::Russian,
-                "Роутер не объявил подходящий WAN-сервис UPnP.",
-                "Роутер запретил чтение внешнего IP-адреса через UPnP.",
+                MappingFailure::Open(MappingReason::NoWanService),
+                [
+                    "The router did not advertise a suitable UPnP WAN service.",
+                    "Роутер не объявил подходящий WAN-сервис UPnP.",
+                ],
             ),
             (
-                Language::English,
-                "The router did not advertise a suitable UPnP WAN service.",
-                "The router denied access to its external IP address over UPnP.",
-            ),
-        ] {
-            let copy = crate::localization::main_window_copy(language)
-                .settings
-                .network;
-            assert_eq!((copy.mapping_failure)(&no_wan), missing_service);
-            assert_eq!((copy.mapping_failure)(&read_failure), denied);
-        }
-    }
-
-    #[test]
-    fn network_settings_translate_the_same_upnp_failure_when_the_profile_language_changes() {
-        let discovery = MappingFailure::Open(MappingReason::DiscoveryTimedOut);
-        let renewal = MappingFailure::Renew(MappingReason::PortRequest(
-            RequestFailure::RequestRejected(713),
-        ));
-        for (language, summary, discovery_text, renewal_text) in [
-            (
-                Language::Russian,
-                "Не удалось открыть временный UDP-порт",
-                "Роутер не ответил на поиск UPnP.",
-                "Не удалось продлить аренду UDP-порта. Роутер отклонил запрос UPnP (код 713).",
+                MappingFailure::Open(MappingReason::ExternalIp(RequestFailure::NotAuthorized)),
+                [
+                    "The router denied access to its external IP address over UPnP.",
+                    "Роутер запретил чтение внешнего IP-адреса через UPnP.",
+                ],
             ),
             (
-                Language::English,
-                "Could not open a temporary UDP port",
-                "The router did not respond to UPnP discovery.",
-                "Could not renew the UDP port lease. The router rejected the UPnP request (code 713).",
+                MappingFailure::Open(MappingReason::DiscoveryTimedOut),
+                [
+                    "The router did not respond to UPnP discovery.",
+                    "Роутер не ответил на поиск UPnP.",
+                ],
             ),
-        ] {
+            (
+                MappingFailure::Renew(MappingReason::PortRequest(RequestFailure::RequestRejected(
+                    713,
+                ))),
+                [
+                    "Could not renew the UDP port lease. The router rejected the UPnP request (code 713).",
+                    "Не удалось продлить аренду UDP-порта. Роутер отклонил запрос UPnP (код 713).",
+                ],
+            ),
+        ];
+        for (index, (language, summary)) in [
+            (Language::English, "Could not open a temporary UDP port"),
+            (Language::Russian, "Не удалось открыть временный UDP-порт"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let copy = crate::localization::main_window_copy(language)
                 .settings
                 .network;
             assert_eq!(copy.mapping_unavailable, summary);
-            assert_eq!((copy.mapping_failure)(&discovery), discovery_text);
-            assert_eq!((copy.mapping_failure)(&renewal), renewal_text);
+            for (failure, expected) in &cases {
+                assert_eq!(
+                    (copy.mapping_failure)(failure),
+                    expected[index],
+                    "{failure:?}"
+                );
+            }
         }
     }
 }

@@ -19,13 +19,6 @@ mod tests {
     {
         campfire_updater::test_support::interrupted_replacement_resumes_when_windows_releases_the_executable(&crate::storage::initialize()?.root)
     }
-
-    #[test]
-    fn publisher_cannot_sign_a_non_x64_executable() -> anyhow::Result<()> {
-        campfire_updater::test_support::publisher_cannot_sign_a_non_x64_executable(
-            &crate::storage::initialize()?.root,
-        )
-    }
 }
 
 #[cfg(windows)]

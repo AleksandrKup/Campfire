@@ -103,7 +103,7 @@ impl RateMeter {
 }
 
 #[derive(Default)]
-pub struct StreamStatistics {
+pub(super) struct StreamStatistics {
     pub frames: AtomicU64,
     pub frames_per_second: AtomicU64,
     pub(crate) captured_frames_per_second: AtomicU64,
@@ -342,25 +342,25 @@ pub(crate) mod tests {
                 meter.draw(packet, now);
             }
         }
-        meter.record(0, 0, start + Duration::from_secs(1));
+        meter.record(0, 0, start + Duration::from_millis(1200));
         assert_eq!(
-            (meter.packet_rate, meter.frames_per_second, meter.draw_rate),
-            (60, 37, 30)
+            (
+                meter.packet_rate,
+                meter.frames_per_second,
+                meter.draw_rate,
+                meter.bits_per_second
+            ),
+            (50, 31, 25, 40_000)
         );
         meter.record(0, 0, start + Duration::from_secs(4));
         assert_eq!(
-            (meter.packet_rate, meter.frames_per_second, meter.draw_rate),
-            (0, 0, 0)
+            (
+                meter.packet_rate,
+                meter.frames_per_second,
+                meter.draw_rate,
+                meter.bits_per_second
+            ),
+            (0, 0, 0, 0)
         );
-    }
-    pub fn rates_use_elapsed_time_and_clear_after_an_idle_stream() {
-        let mut meter = RateMeter::default();
-        let started = meter.started;
-        meter.record(60, 1_000_000, started + Duration::from_secs(1));
-        assert_eq!(meter.frames_per_second, 60);
-        assert_eq!(meter.bits_per_second, 8_000_000);
-        meter.record(0, 0, started + Duration::from_secs(3));
-        assert_eq!(meter.frames_per_second, 0);
-        assert_eq!(meter.bits_per_second, 0);
     }
 }

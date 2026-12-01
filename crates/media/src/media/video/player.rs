@@ -1,5 +1,5 @@
 use crate::media::codec_workers::{CodecTask, CodecWorkers};
-pub use crate::media::stream_statistics::StreamStatistics;
+use crate::media::stream_statistics::StreamStatistics;
 use bytes::Bytes;
 use campfire_application::playback::{DecoderFactory, FrameSource};
 use campfire_application::screen_share::VideoPacketSink;
@@ -44,7 +44,7 @@ pub struct Player {
     input: Option<Arc<PlayerInput>>,
     playout: Arc<Mutex<Playout<Arc<DecodedVideoFrame>>>>,
     pub(in crate::media) stats: Arc<StreamStatistics>,
-    pub errors: mpsc::Receiver<String>,
+    pub(in crate::media) errors: mpsc::Receiver<String>,
     stopped: Arc<AtomicBool>,
     process: Control,
     task: Option<CodecTask<()>>,
@@ -95,7 +95,7 @@ impl Player {
         Self::with_frame_notification(workers, |_| {})
     }
 
-    pub fn with_frame_notification(
+    fn with_frame_notification(
         workers: &PlayerWorkers,
         notify_frame_ready: impl Fn(Duration) + Send + 'static,
     ) -> Self {

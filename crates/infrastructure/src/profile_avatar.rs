@@ -109,11 +109,6 @@ impl ProfileAvatar {
         })
     }
 
-    #[cfg(test)]
-    fn rgba(&self) -> Option<RgbaImage> {
-        decode_png(&self.png)
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn solid_for_test(color: [u8; 4]) -> Self {
         let pixels = RgbaImage::from_pixel(SIDE, SIDE, image::Rgba(color));
@@ -192,7 +187,7 @@ mod tests {
             }
         });
         let avatar = ProfileAvatar::from_image(png(&image)).unwrap();
-        let square = avatar.rgba().unwrap();
+        let square = decode_png(avatar.png()).unwrap();
         assert_eq!(square.dimensions(), (SIDE, SIDE));
         assert_eq!(square[(0, 0)], Rgba([255, 85, 10, 96]));
         assert_eq!(square[(SIDE - 1, SIDE - 1)], Rgba([255, 85, 10, 96]));
@@ -200,7 +195,7 @@ mod tests {
         let restored: ProfileAvatar =
             serde_json::from_str(&serde_json::to_string(&avatar).unwrap()).unwrap();
         assert_eq!(restored.digest(), avatar.digest());
-        assert_eq!(restored.rgba().unwrap(), square);
+        assert_eq!(decode_png(restored.png()).unwrap(), square);
     }
 
     #[test]
@@ -223,12 +218,10 @@ mod tests {
                     Rgba([10, 20, 30, 255])
                 }
             });
-            let avatar = ProfileAvatar::from_image(png(&original))
-                .unwrap()
-                .rgba()
-                .unwrap();
-            assert_eq!(avatar.dimensions(), (SIDE, SIDE));
-            assert!(avatar.pixels().all(|pixel| *pixel == center));
+            let avatar = ProfileAvatar::from_image(png(&original)).unwrap();
+            let square = decode_png(avatar.png()).unwrap();
+            assert_eq!(square.dimensions(), (SIDE, SIDE));
+            assert!(square.pixels().all(|pixel| *pixel == center));
         }
     }
 }

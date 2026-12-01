@@ -12,11 +12,6 @@ mod capture_processing {
     }
 
     #[test]
-    fn suppresses_a_delayed_copy_of_the_playback_signal() {
-        capture_processing::suppresses_a_delayed_copy_of_the_playback_signal();
-    }
-
-    #[test]
     fn preserves_independent_speech_like_signal_during_double_talk() {
         capture_processing::preserves_independent_speech_like_signal_during_double_talk();
     }

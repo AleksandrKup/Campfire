@@ -55,7 +55,6 @@ pub(crate) fn identity_store() -> Arc<dyn IdentityStore> {
 }
 
 pub use crate::parser_mutations::{MAX_CASE_BYTES, MutationCorpus};
-pub use crate::room::loopback_endpoint_builder;
 
 pub(crate) fn load_fixture_key(
     directory: &std::path::Path,

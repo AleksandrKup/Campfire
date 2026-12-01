@@ -92,10 +92,6 @@ impl<Source: FrameSource> Playback<Source> {
         self.streams.get(peer)?.frame.as_ref()
     }
 
-    pub fn has_frame(&self, peer: &str) -> bool {
-        self.frame(peer).is_some()
-    }
-
     pub fn poll(&mut self, now: Instant) -> PollResult<Source::Error> {
         let mut result = PollResult {
             next_frame: None,

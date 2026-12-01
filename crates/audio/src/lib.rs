@@ -3,7 +3,7 @@
 use anyhow::Result;
 use bytes::Bytes;
 use campfire_application::voice::{
-    AudioOutput, InputActivity,
+    AudioOutput, AudioPacketSender, InputActivity,
     settings::{CaptureEffects, InputProcessing, MAX_MICROPHONE_GAIN_PERCENT, VoiceActivation},
 };
 use cpal::{Stream, traits::StreamTrait};
@@ -33,7 +33,6 @@ mod voice_output;
 mod voice_resampler;
 pub mod voice_wire;
 
-pub use campfire_application::voice::AudioPacketSender;
 use devices::PreparedOutput;
 pub use devices::devices;
 use playback::{Mixer, MixerControl};
@@ -103,6 +102,7 @@ fn trace_voice(header: voice_wire::VoiceHeader, stage: &'static str) {
 pub struct Audio {
     voice_volumes: Arc<Mutex<HashMap<String, u16>>>,
     input: Option<Stream>,
+    #[cfg(feature = "test-support")]
     input_device_id: Option<String>,
     output: PreparedOutput,
     output_device_id: String,
@@ -127,7 +127,7 @@ impl Audio {
         f32::from_bits(self.level.load(Ordering::Relaxed))
     }
 
-    pub fn take_input_clip(&self) -> bool {
+    fn take_input_clip(&self) -> bool {
         self.input_clipped.swap(false, Ordering::Relaxed)
     }
 
@@ -160,6 +160,7 @@ impl Audio {
         Ok(Self {
             voice_volumes: Arc::default(),
             input: None,
+            #[cfg(feature = "test-support")]
             input_device_id: None,
             output,
             output_device_id: output_id.to_owned(),
@@ -180,10 +181,6 @@ impl Audio {
             error_sender,
         })
     }
-    pub fn output_device_id(&self) -> &str {
-        &self.output_device_id
-    }
-
     /// Prepare the room's playback callback without taking ownership of its subscription.
     pub fn voice_sink(
         &self,
@@ -207,6 +204,7 @@ impl Audio {
         }
     }
 
+    #[cfg(feature = "test-support")]
     pub fn input_device_id(&self) -> Option<&str> {
         self.input_device_id.as_deref()
     }
@@ -245,7 +243,10 @@ impl Audio {
     ) -> Result<()> {
         if !enabled {
             self.input.take();
-            self.input_device_id = None;
+            #[cfg(feature = "test-support")]
+            {
+                self.input_device_id = None;
+            }
             self.level.store(0, Ordering::Relaxed);
             self.speech_activity.store(false, Ordering::Relaxed);
             self.input_clipped.store(false, Ordering::Relaxed);
@@ -256,7 +257,10 @@ impl Audio {
             let stream = self.prepare_microphone(sender, input_id)?;
             stream.play()?;
             self.input = Some(stream);
-            self.input_device_id = Some(input_id.to_owned());
+            #[cfg(feature = "test-support")]
+            {
+                self.input_device_id = Some(input_id.to_owned());
+            }
             self.level.store(0, Ordering::Relaxed);
             self.speech_activity.store(false, Ordering::Relaxed);
             self.input_clipped.store(false, Ordering::Relaxed);
@@ -265,20 +269,20 @@ impl Audio {
         self.muted.store(was_muted, Ordering::Relaxed);
         result
     }
-    pub fn microphone_gain(&self, percent: u16) {
+    fn microphone_gain(&self, percent: u16) {
         self.input_gain.store(
             (f32::from(percent.min(MAX_MICROPHONE_GAIN_PERCENT)) / 100.0).to_bits(),
             Ordering::Relaxed,
         );
     }
-    pub fn set_echo_cancellation(&self, enabled: bool) {
+    fn set_echo_cancellation(&self, enabled: bool) {
         self.echo_reference.set_enabled(enabled);
     }
-    pub fn set_capture_effects(&self, effects: CaptureEffects) {
+    fn set_capture_effects(&self, effects: CaptureEffects) {
         self.capture_effects
             .store(effects.encode(), Ordering::Relaxed);
     }
-    pub fn set_voice_activation(&self, preferences: VoiceActivation) {
+    fn set_voice_activation(&self, preferences: VoiceActivation) {
         self.voice_activation
             .store(preferences.encode(), Ordering::Relaxed);
     }

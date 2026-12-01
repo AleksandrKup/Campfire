@@ -68,19 +68,3 @@ pub fn a_revision_cannot_move_an_existing_message_to_another_channel() {
     assert!(original.merge_revision(&incoming).is_err());
     assert_eq!(original.text, "Before");
 }
-pub fn channel_scopes_preserve_general_history_and_isolate_other_drafts() {
-    let mut drafts = campfire_application::chat::drafts::ChatDrafts::default();
-    drafts.remember("room", "Legacy draft");
-    drafts.remember(&TextChannel::Games.scope("room"), "Game draft");
-    drafts.remember(&TextChannel::Media.scope("room"), "Media draft");
-    assert_eq!(
-        drafts.text(&TextChannel::General.scope("room")),
-        "Legacy draft"
-    );
-    assert_eq!(drafts.text(&TextChannel::Games.scope("room")), "Game draft");
-    assert_eq!(
-        drafts.text(&TextChannel::Media.scope("room")),
-        "Media draft"
-    );
-    assert_eq!(drafts.text(&TextChannel::Games.scope("other-room")), "");
-}

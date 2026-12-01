@@ -1,24 +1,6 @@
 use super::*;
 
 #[test]
-fn existing_four_shortcuts_load_unchanged_and_the_overlay_is_an_independent_optional_binding() {
-    let mut original = Preferences::default();
-    original.entries[0].enabled = true;
-    let mut legacy = serde_json::to_value(&original).unwrap();
-    legacy.as_object_mut().unwrap().remove("overlay");
-    assert_eq!(legacy["entries"].as_array().unwrap().len(), 4);
-    let mut restored: Preferences = serde_json::from_value(legacy).unwrap();
-    assert_eq!(restored.entries, original.entries);
-    assert!(!restored.overlay.enabled);
-    restored.overlay = restored.entries[0];
-    let (active, errors) = validated(&restored, None);
-    assert!(active[0].is_none() && active[4].is_none());
-    assert_eq!(errors.len(), 2);
-    restored.overlay.binding.virtual_key = 0x75;
-    assert!(validated(&restored, None).0[4].is_some());
-}
-
-#[test]
 fn defaults_do_not_register_and_duplicate_bindings_disable_both_actions() {
     let mut preferences: Preferences = serde_json::from_str("{}").unwrap();
     assert_eq!(preferences, Preferences::default());
@@ -61,7 +43,7 @@ fn talk_modifiers_reserve_overlapping_chords_and_invalid_keys_never_register() {
 }
 
 #[test]
-fn all_five_actions_keep_their_persisted_slots_and_talk_priority() {
+fn legacy_and_current_profiles_keep_shortcut_slots_and_talk_priority() {
     let mut preferences = Preferences::default();
     let expected = [0x78, 0x79, 0x7a, 0x76, 0x75];
     for (action, key) in Action::ALL.into_iter().zip(expected) {
@@ -71,13 +53,24 @@ fn all_five_actions_keep_their_persisted_slots_and_talk_priority() {
         preferences.set_entry(action, entry);
     }
 
-    let serialized = serde_json::to_value(&preferences).unwrap();
+    let mut serialized = serde_json::to_value(&preferences).unwrap();
     assert_eq!(serialized["entries"].as_array().unwrap().len(), 4);
     assert_eq!(serialized["overlay"]["binding"]["virtual_key"], expected[4]);
     assert_eq!(
-        serde_json::from_value::<Preferences>(serialized).unwrap(),
+        serde_json::from_value::<Preferences>(serialized.clone()).unwrap(),
         preferences
     );
+    serialized.as_object_mut().unwrap().remove("overlay");
+    let mut restored: Preferences = serde_json::from_value(serialized).unwrap();
+    assert_eq!(restored.entries, preferences.entries);
+    assert!(!restored.overlay.enabled);
+    restored.overlay = restored.entries[0];
+    let (active, errors) = validated(&restored, None);
+    assert!(active[0].is_none() && active[4].is_none());
+    assert_eq!(errors.len(), 2);
+    restored.overlay = preferences.overlay;
+    assert!(validated(&restored, None).0[4].is_some());
+
     for (index, key) in expected.into_iter().enumerate() {
         let (active, errors) = validated(
             &preferences,

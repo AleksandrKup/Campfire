@@ -20,7 +20,7 @@ pub(crate) mod shared_endpoint;
 pub mod video_wire;
 pub mod vpn_bypass;
 
-pub use campfire_domain::{calls as call_states, voice_channels};
+use campfire_domain::{calls as call_states, voice_channels};
 
 mod clock;
 mod identifiers {

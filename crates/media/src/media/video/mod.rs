@@ -1,6 +1,7 @@
-pub use crate::media::stream_statistics::StreamStatistics;
-pub use campfire_networking::video_wire::{
-    EncodedVideoPacket, MAX_VIDEO_PACKET_BYTES, is_keyframe, validate_dimensions,
+pub(super) use crate::media::stream_statistics::StreamStatistics;
+pub use campfire_networking::video_wire::EncodedVideoPacket;
+pub(super) use campfire_networking::video_wire::{
+    MAX_VIDEO_PACKET_BYTES, is_keyframe, validate_dimensions,
 };
 
 pub(crate) mod codec;

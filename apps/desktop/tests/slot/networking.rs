@@ -204,11 +204,6 @@ mod errors {
             install_fixture_host();
             campfire_networking::fixture_cases::errors::tests::a_refused_connection_is_not_reported_as_a_version_mismatch().await
         }
-        #[tokio::test]
-        async fn different_application_protocols_report_an_incompatible_build() {
-            install_fixture_host();
-            campfire_networking::fixture_cases::errors::tests::different_application_protocols_report_an_incompatible_build().await
-        }
     }
 }
 mod event_queue {

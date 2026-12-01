@@ -6,7 +6,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug)]
-pub enum WindowActivationEvent {
+pub(crate) enum WindowActivationEvent {
     Opened(window::Id),
     Requested,
 }
@@ -44,7 +44,7 @@ impl WindowActivation {
         self
     }
 
-    pub fn subscription(&self) -> Subscription<WindowActivationEvent> {
+    pub(crate) fn subscription(&self) -> Subscription<WindowActivationEvent> {
         Subscription::batch([
             window::open_events().map(WindowActivationEvent::Opened),
             Subscription::run_with(self.requests.clone(), |requests| {

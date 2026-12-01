@@ -48,21 +48,12 @@ pub(crate) mod tests {
         for (resolution, size) in ShareResolution::OPTIONS.into_iter().zip(expected) {
             assert_eq!(encoded_size(resolution, source), size);
         }
-    }
-
-    pub fn limits_fit_wide_and_portrait_windows_and_keep_small_windows_at_source_size() {
-        let resolution = ShareResolution::FullHd;
-        assert_eq!(
-            encoded_size(resolution, Size::new(3440, 1440)),
-            Size::new(1920, 802)
-        );
-        assert_eq!(
-            encoded_size(resolution, Size::new(1080, 1920)),
-            Size::new(606, 1080)
-        );
-        assert_eq!(
-            encoded_size(resolution, Size::new(800, 600)),
-            Size::new(800, 600)
-        );
+        for (source, expected) in [
+            (Size::new(3440, 1440), Size::new(1920, 802)),
+            (Size::new(1080, 1920), Size::new(606, 1080)),
+            (Size::new(800, 600), Size::new(800, 600)),
+        ] {
+            assert_eq!(encoded_size(ShareResolution::FullHd, source), expected);
+        }
     }
 }

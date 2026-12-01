@@ -96,7 +96,7 @@ impl LiveFrames {
         }
     }
 
-    pub(crate) fn remove(&self, peer: &str) {
+    pub(super) fn remove(&self, peer: &str) {
         self.0
             .streams
             .lock()

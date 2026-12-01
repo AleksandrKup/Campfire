@@ -197,48 +197,36 @@ pub(crate) mod tests {
     }
 
     pub fn parked_codec_expires_even_while_the_next_view_waits_for_packets() {
-        let workers = Arc::new(CodecWorkers {
-            idle: Mutex::new(None),
-            timeout: Duration::from_millis(40),
-        });
-        let (dropped, discarded) = mpsc::channel();
-        let (started, original_thread) = mpsc::channel();
-        drop(workers.start(move |idle| {
-            idle.store(ThreadBoundCodec {
-                marker: Rc::new(()),
-                dropped,
+        for wait_for_packets in [false, true] {
+            let workers = Arc::new(CodecWorkers {
+                idle: Mutex::new(None),
+                timeout: Duration::from_millis(40),
             });
-            started.send(thread::current().id()).unwrap();
-        }));
-        let (packets, queue) = mpsc::channel::<()>();
-        let waiting = workers.start(move |idle| {
-            assert!(idle.receive(&queue).is_none());
-        });
-        let dropped_on = discarded.recv_timeout(Duration::from_secs(2));
-        drop(packets);
-        drop(waiting);
-        assert_eq!(dropped_on.unwrap(), original_thread.recv().unwrap());
-    }
-
-    pub fn parked_codec_expires_without_starting_another_view() {
-        let workers = Arc::new(CodecWorkers {
-            idle: Mutex::new(None),
-            timeout: Duration::from_millis(40),
-        });
-        let (dropped, discarded) = mpsc::channel();
-        let (started, original_thread) = mpsc::channel();
-        drop(workers.start(move |idle| {
-            idle.store(ThreadBoundCodec {
-                marker: Rc::new(()),
-                dropped,
+            let (dropped, discarded) = mpsc::channel();
+            let (started, original_thread) = mpsc::channel();
+            drop(workers.start(move |idle| {
+                idle.store(ThreadBoundCodec {
+                    marker: Rc::new(()),
+                    dropped,
+                });
+                started.send(thread::current().id()).unwrap();
+            }));
+            let (packets, queue) = mpsc::channel::<()>();
+            let waiting = wait_for_packets.then(|| {
+                workers.start(move |idle| {
+                    assert!(idle.receive(&queue).is_none());
+                })
             });
-            started.send(thread::current().id()).unwrap();
-        }));
-        assert_eq!(
-            discarded.recv_timeout(Duration::from_secs(2)).unwrap(),
-            original_thread.recv().unwrap()
-        );
-        workers.release_idle();
+            let dropped_on = discarded.recv_timeout(Duration::from_secs(2));
+            drop(packets);
+            drop(waiting);
+            assert_eq!(
+                dropped_on.unwrap(),
+                original_thread.recv().unwrap(),
+                "wait for packets: {wait_for_packets}"
+            );
+            workers.release_idle();
+        }
     }
 
     pub fn simultaneous_views_keep_only_one_idle_worker_and_release_each_codec() {

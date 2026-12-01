@@ -23,18 +23,6 @@ fn same_id_from_two_authors_keeps_the_unread_boundary_on_the_correct_message() {
     let mut markers = ReadMarkers::default();
     markers.read_all("room", Some(&first));
     markers.receive("room", &second, "self");
-    let mut restored: ReadMarkers =
-        serde_json::from_slice(&serde_json::to_vec(&markers).unwrap()).unwrap();
-    restored.reconcile("room", &[first.clone(), second.clone()], "self");
-    assert_eq!(restored.count("room"), 1);
-    assert!(restored.first("room").unwrap().matches(&second));
-    assert!(!restored.first("room").unwrap().matches(&first));
-}
-
-#[test]
-fn persisted_cursor_keeps_the_existing_compound_message_key_format() {
-    let first = message("first-author", "same-id", 1);
-    let second = message("second-author", "same-id", 2);
     let stored = serde_json::json!({
         "rooms": {
             "room": {
@@ -45,8 +33,12 @@ fn persisted_cursor_keeps_the_existing_compound_message_key_format() {
             }
         }
     });
+    assert_eq!(serde_json::to_value(&markers).unwrap(), stored);
     let mut restored: ReadMarkers = serde_json::from_value(stored.clone()).unwrap();
-    assert!(!restored.reconcile("room", &[first, second], "self"));
+    assert!(!restored.reconcile("room", &[first.clone(), second.clone()], "self"));
+    assert_eq!(restored.count("room"), 1);
+    assert!(restored.first("room").unwrap().matches(&second));
+    assert!(!restored.first("room").unwrap().matches(&first));
     assert_eq!(serde_json::to_value(restored).unwrap(), stored);
 }
 

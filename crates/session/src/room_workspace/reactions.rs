@@ -2,8 +2,7 @@ use super::{Controller, Output, Session, message_view};
 use crate::{
     chat::{
         ChatMessage, MessageKey,
-        reactions::{ReactionChange, ReactionEmoji, apply_and_save},
-        valid_message_key,
+        reactions::{ReactionChange, ReactionEmoji, apply_and_save, valid_reaction_author},
     },
     history::HistoryService,
 };
@@ -62,7 +61,9 @@ impl Session {
             return Err(ReactionError::HistoryUnavailable);
         }
         let target = MessageKey::from_parts(&request.target.author_id, &request.target.message_id);
-        if !valid_message_key(&target) || self.index.row(&target).is_none_or(|row| row.deleted) {
+        if !target.is_valid(valid_reaction_author)
+            || self.index.row(&target).is_none_or(|row| row.deleted)
+        {
             return Err(ReactionError::Unavailable);
         }
         self.connection

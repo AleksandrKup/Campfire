@@ -91,7 +91,3 @@ pub fn room_entry_receives_the_invitation_error_and_the_final_shared_socket_fail
     std::fs::remove_dir_all(fixture)?;
     Ok(())
 }
-
-pub fn wake_is_retained_and_coalesced_until_the_window_drains_events() {
-    crate::test_support::wake_is_retained_and_coalesced_until_the_window_drains_events();
-}

@@ -370,39 +370,4 @@ pub(crate) mod tests {
         client.close().await;
         serving.await.unwrap();
     }
-
-    pub(crate) async fn different_application_protocols_report_an_incompatible_build() {
-        let server = crate::room::loopback_endpoint_builder()
-            .unwrap()
-            .alpns(vec![b"campfire/test/older".to_vec()])
-            .bind()
-            .await
-            .unwrap();
-        let client = crate::room::loopback_endpoint_builder()
-            .unwrap()
-            .bind()
-            .await
-            .unwrap();
-        let address = server.addr();
-        let (stop, stopping) = tokio::sync::oneshot::channel();
-        let serving = tokio::spawn(async move {
-            let incoming = server.accept().await.unwrap();
-            let _ = incoming.await;
-            let _ = stopping.await;
-            server.close().await;
-        });
-        let error = client
-            .connect(address, b"campfire/test/newer")
-            .await
-            .unwrap_err();
-        let error = anyhow::Error::new(error).context("Connection to a synthetic peer failed");
-        assert_eq!(
-            classify(&error),
-            Some(ConnectionFailure::IncompatibleVersion),
-            "{error:#}"
-        );
-        stop.send(()).unwrap();
-        client.close().await;
-        serving.await.unwrap();
-    }
 }

@@ -12,10 +12,6 @@ use std::time::Instant;
 use tokio::sync::{oneshot, watch};
 
 pub(crate) mod bitrate;
-#[allow(
-    dead_code,
-    reason = "Iced has not connected the capture catalog or preview dialog"
-)]
 pub mod catalog;
 mod process;
 pub(crate) use process::CaptureServer;
@@ -24,11 +20,11 @@ pub(crate) mod quality;
 #[cfg(all(feature = "test-support", windows))]
 pub(crate) mod source_end_fixture;
 use bitrate::AdaptiveBitrate;
-pub use campfire_application::screen_share::ShareQuality;
-pub use preview::PreviewCapture;
+pub(super) use campfire_application::screen_share::ShareQuality;
+use preview::PreviewCapture;
 pub(super) use preview::current_frame_preview;
 
-pub use campfire_application::capture_catalog::ScreenSource as Source;
+pub(super) use campfire_application::capture_catalog::ScreenSource as Source;
 
 fn native_source(source: Source) -> moq_video::capture::Source {
     match source {
@@ -80,7 +76,7 @@ pub struct Sharing {
     process: Option<crate::media::codec_process::Control>,
     stop: watch::Sender<bool>,
     task: Option<CodecTask<VideoEncoder>>,
-    pub errors: mpsc::Receiver<CaptureError>,
+    pub(super) errors: mpsc::Receiver<CaptureError>,
     pub(in crate::media) stats: Arc<StreamStatistics>,
 }
 
@@ -161,7 +157,6 @@ impl AwaitingActivation {
 }
 
 impl Sharing {
-    #[allow(dead_code, reason = "Iced has not connected live capture statistics")]
     pub fn statistics(&self) -> &dyn campfire_application::media_statistics::VideoStatistics {
         self.stats.as_ref()
     }

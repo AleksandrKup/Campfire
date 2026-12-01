@@ -352,9 +352,9 @@ pub fn live_devices_switch_and_invalid_choices_preserve_working_streams() -> Res
     audio.input_gain.store(1.5f32.to_bits(), Ordering::Relaxed);
     audio.deafened.store(true, Ordering::Relaxed);
     audio.change_output(&output_id)?;
-    assert_eq!(audio.output_device_id(), output_id);
+    assert_eq!(audio.output_device_id, output_id);
     assert!(audio.change_output("invalid-device-id").is_err());
-    assert_eq!(audio.output_device_id(), output_id);
+    assert_eq!(audio.output_device_id, output_id);
     assert!(audio.output.enabled.load(Ordering::Relaxed));
     audio.change_output("")?;
     assert!(Arc::ptr_eq(&audio.mixer, &original_mixer));

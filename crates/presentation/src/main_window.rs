@@ -1,4 +1,4 @@
-use crate::system_tray::{SystemTray, TrayEvent, TrayPlatform, Visibility};
+use crate::system_tray::{SystemTray, Visibility};
 use crate::{VoiceCopy, WindowActivation, WindowActivationEvent};
 use campfire_application::profile::preferences::ShortcutAction;
 use campfire_application::{
@@ -7,7 +7,9 @@ use campfire_application::{
     chat::history_search::{HistorySearch, Scope, SearchRoom},
     chat::room_files::Destination as FileDestination,
     contacts::{RoomParticipant, Workspace as ContactWorkspace},
+    desktop::{TrayEvent, TrayPlatform},
     history::retention::{Event as RetentionEvent, Workspace as RetentionWorkspace},
+    live_video::VideoSource,
     network_settings::Workspace as NetworkWorkspace,
     notifications::{self, Workspace as NotificationWorkspace},
     profile::{
@@ -162,7 +164,7 @@ pub fn run_main_window<
     workspace: Workspace,
     report_exporter: impl ReportExporter + 'static,
     setup: MainWindowSetup,
-    live_frames: Arc<dyn crate::live_video::VideoSource>,
+    live_frames: Arc<dyn VideoSource>,
     activation: WindowActivation,
     icon: &[u8; 64 * 64 * 4],
 ) -> iced::Result {

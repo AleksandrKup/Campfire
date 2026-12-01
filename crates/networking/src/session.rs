@@ -265,12 +265,6 @@ impl CommandSink<room::Command> for RoomConnection {
     }
 }
 
-impl EventSource<room::Event> for RoomConnection {
-    fn try_event(&self) -> Option<room::Event> {
-        self.try_room_event().ok()
-    }
-}
-
 impl AttachmentOutbox for RoomConnection {
     fn try_offer(&self, offer: AttachmentOffer) -> Result<(), AttachmentOffer> {
         room::RoomAttachmentOutbox(&self.runtime.commands).try_offer(offer)

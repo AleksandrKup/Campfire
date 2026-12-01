@@ -16,24 +16,14 @@ use std::{fs, io::Write, path::PathBuf, sync::Arc};
 pub struct ReportExport {
     settings: PathBuf,
     build_manifest: &'static str,
-    license_catalog: &'static str,
 }
 
 impl ReportExport {
     /// Export the executable's manifest and the target-specific embedded license catalog.
     pub fn bundled(settings: PathBuf, build_manifest: &'static str) -> Self {
-        Self::new(settings, build_manifest, licenses::EMBEDDED)
-    }
-
-    pub fn new(
-        settings: PathBuf,
-        build_manifest: &'static str,
-        license_catalog: &'static str,
-    ) -> Self {
         Self {
             settings,
             build_manifest,
-            license_catalog,
         }
     }
 
@@ -41,7 +31,7 @@ impl ReportExport {
     pub fn save(&self, report: Report) -> Result<PathBuf> {
         let (name, data) = match report {
             Report::BuildInformation => ("campfire-build", self.build_manifest),
-            Report::LicenseNotices => ("campfire-licenses", self.license_catalog),
+            Report::LicenseNotices => ("campfire-licenses", licenses::EMBEDDED),
         };
         let directory = self.settings.join("Diagnostics");
         fs::create_dir_all(&directory).context("Не удалось создать папку диагностики")?;

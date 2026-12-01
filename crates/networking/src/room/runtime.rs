@@ -526,12 +526,8 @@ pub(super) async fn run_room_service(
             own_id: own_id.clone(),
         })
         .await;
-    let local_socket = crate::shared_endpoint::local_ipv4(&endpoint);
-    if let Some(socket) = local_socket {
-        let _ = events.send(Event::LocalUdpAddress(socket)).await;
-    }
     let mut router_mapping = if mapping_enabled {
-        match local_socket {
+        match crate::shared_endpoint::local_ipv4(&endpoint) {
             Some(socket) => Some(super::super::router_mapping::RouterMapping::start(
                 endpoint.clone(),
                 socket.port(),

@@ -222,12 +222,6 @@ pub trait CapturePreparation {
     fn ready(&mut self) -> Result<bool, Self::Error>;
 }
 
-pub trait ShareTarget<Request> {
-    type Preparation: CapturePreparation;
-
-    fn prepare_share(&self, request: Request) -> Self::Preparation;
-}
-
 pub enum Readiness<Error> {
     Waiting,
     Ready,

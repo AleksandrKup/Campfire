@@ -1,6 +1,6 @@
-//! Authenticated peer identities and signature types used by the adapter.
+//! Authenticated peer identities used by the adapter.
 
-pub use iroh::{EndpointAddr, EndpointId, PublicKey, SecretKey, Signature, TransportAddr};
+pub use iroh::{EndpointAddr, EndpointId, PublicKey, SecretKey, TransportAddr};
 
 pub fn valid_peer_id(value: &str) -> bool {
     value.parse::<EndpointId>().is_ok()

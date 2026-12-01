@@ -154,7 +154,7 @@ pub fn remove_installer(data: &Path) {
 
 /// Validates the installer location and waits for the old process to exit.
 /// Holds the caller's instance guard through replacement and releases it before relaunch.
-pub fn run_installer<Guard>(
+pub(super) fn run_installer<Guard>(
     installed_name: &OsStr,
     manifest: &Path,
     approval: &str,

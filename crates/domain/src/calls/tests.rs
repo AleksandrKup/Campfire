@@ -1,10 +1,8 @@
-use crate::{
-    call_states::{
-        CallOutcome, CallPhase, CallSignal, CallTarget, CancelledIncomingCalls, EndReason,
-        IncomingCall, IncomingDecision, InvitationState, OutgoingCalls,
-    },
-    voice_channels::VoiceChannel,
+use super::{
+    CallOutcome, CallPhase, CallSignal, CallTarget, CancelledIncomingCalls, EndReason,
+    IncomingCall, IncomingDecision, InvitationState, OutgoingCalls,
 };
+use crate::voice_channels::VoiceChannel;
 use std::time::{Duration, Instant};
 
 #[test]

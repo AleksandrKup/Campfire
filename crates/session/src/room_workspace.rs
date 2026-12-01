@@ -1335,9 +1335,9 @@ pub mod test_support {
     pub use super::retention::tests::opening_a_room_drains_already_committed_cleanup_events;
     pub use super::screen_share::playback::tests::explicit_preview_and_live_decoder_share_the_same_packet_bytes;
     pub use super::tests::room_entry_receives_the_invitation_error_and_the_final_shared_socket_failure;
-    pub use super::tests::wake_is_retained_and_coalesced_until_the_window_drains_events;
     pub use super::voice::tests::workspace_starts_without_audio_and_transmission_requires_an_open_gate;
     pub use super::voice_preferences::tests::applying_voice_preferences_preserves_the_portable_profile_format;
     pub use super::voice_preferences::tests::closed_monitor_preserves_its_terminal_status;
     pub use super::voice_preferences::tests::closing_a_queued_monitor_cancels_it_before_devices_open;
+    pub use crate::event_signal::test_support::wake_is_retained_and_coalesced_until_the_window_drains_events;
 }

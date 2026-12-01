@@ -136,13 +136,6 @@ impl PanelWidths {
             205.0
         };
     }
-    pub fn channel_maximum(&self, available: f32, show_members: bool) -> f32 {
-        let reserved_members = if show_members { self.members } else { 0.0 };
-        (available - reserved_members - 400.0).clamp(190.0, 420.0)
-    }
-    pub fn member_maximum(available: f32) -> f32 {
-        (available - 400.0).clamp(160.0, 360.0)
-    }
 }
 
 const MIN_PERCENT: u16 = 80;

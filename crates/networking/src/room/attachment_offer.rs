@@ -2,7 +2,7 @@ use super::Command;
 use campfire_application::chat::attachment_offer::{AttachmentOffer, AttachmentOutbox};
 use tokio::sync::mpsc;
 
-pub struct RoomAttachmentOutbox<'room>(pub &'room mpsc::Sender<Command>);
+pub(crate) struct RoomAttachmentOutbox<'room>(pub(crate) &'room mpsc::Sender<Command>);
 
 impl AttachmentOutbox for RoomAttachmentOutbox<'_> {
     fn try_offer(&self, offer: AttachmentOffer) -> Result<(), AttachmentOffer> {

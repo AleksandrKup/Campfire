@@ -1,5 +1,5 @@
 use campfire_application::devices::GraphicsAdapter;
-pub use campfire_application::screen_share::EncoderMode;
+pub(in crate::media) use campfire_application::screen_share::EncoderMode;
 
 #[cfg(feature = "test-support")]
 pub(crate) mod tests;

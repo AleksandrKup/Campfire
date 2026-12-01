@@ -71,7 +71,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn toggling_fullscreen_reveals_the_toolbar_and_automatic_exit_preserves_focus() {
+    fn fullscreen_controls_follow_manual_exit_and_call_teardown() {
         let mut model = Model::default();
         model.update(Message::ToggleFocus("stream".into()));
 
@@ -94,6 +94,18 @@ mod tests {
         );
         assert_eq!(model.update(Message::ExitFullscreen), None);
         assert_eq!(model.focused_stream(), Some("stream"));
+
+        model.update(Message::ToggleFullscreen);
+        assert_eq!(
+            model.update(Message::CallEnded),
+            Some(FullscreenEffect {
+                enabled: false,
+                reveal_controls: false,
+            })
+        );
+        assert!(!model.is_fullscreen());
+        assert_eq!(model.focused_stream(), None);
+        assert_eq!(model.update(Message::CallEnded), None);
     }
 
     #[test]
@@ -112,23 +124,5 @@ mod tests {
         model.update(Message::ToggleFocus("first".into()));
         model.update(Message::ClearFocus);
         assert_eq!(model.focused_stream(), None);
-    }
-
-    #[test]
-    fn ending_a_call_leaves_fullscreen_and_restores_the_grid() {
-        let mut model = Model::default();
-        model.update(Message::ToggleFullscreen);
-        model.update(Message::ToggleFocus("stream".into()));
-
-        assert_eq!(
-            model.update(Message::CallEnded),
-            Some(FullscreenEffect {
-                enabled: false,
-                reveal_controls: false,
-            })
-        );
-        assert!(!model.is_fullscreen());
-        assert_eq!(model.focused_stream(), None);
-        assert_eq!(model.update(Message::CallEnded), None);
     }
 }

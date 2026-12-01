@@ -145,82 +145,58 @@ mod tests {
     use campfire_application::network_settings::binding::AdapterFailure;
 
     #[test]
-    fn call_protocol_failure_follows_the_interface_language() {
-        let failed = Notice::Connection(
-            Operation::Call,
-            ConnectionCause::Transport(ConnectionFailure::IncompatibleVersion),
-        );
-        crate::localization::select("en");
-        assert!(
-            text(&failed)
-                .unwrap()
-                .starts_with("Could not start the call: The protocol versions are incompatible.")
-        );
-        crate::localization::select("ru");
-        assert!(
-            text(&failed)
-                .unwrap()
-                .starts_with("Звонок не начался: Несовместимая версия протокола.")
-        );
-        assert_eq!(text(&Notice::Clear), None);
-    }
-
-    #[test]
-    fn admission_notices_keep_the_recovery_action_in_both_languages() {
-        let rejected = Notice::Admission(AdmissionFailure::Rejected);
-        let expired = Notice::Connection(
-            Operation::Incoming,
-            ConnectionCause::Admission(AdmissionFailure::InvitationExpired),
-        );
-        for (language, retry, renew) in [
+    fn room_notices_keep_the_reason_and_recovery_action_in_each_language() {
+        let cases = [
             (
-                "ru",
+                Notice::Connection(
+                    Operation::Call,
+                    ConnectionCause::Transport(ConnectionFailure::IncompatibleVersion),
+                ),
+                "Could not start the call: The protocol versions are incompatible. Update both computers to the same Campfire build.",
+                "Звонок не начался: Несовместимая версия протокола. Обновите Campfire на обоих ПК до одной сборки.",
+            ),
+            (
+                Notice::Admission(AdmissionFailure::Rejected),
+                "Entry was not approved. Leave the room and reconnect to send a new request.",
                 "Вход не подтверждён. Чтобы отправить новый запрос, выйдите из комнаты и подключитесь снова.",
+            ),
+            (
+                Notice::Connection(
+                    Operation::Incoming,
+                    ConnectionCause::Admission(AdmissionFailure::InvitationExpired),
+                ),
+                "Incoming connection: The invite has expired. Ask the room owner for a new invite.",
                 "Входящее соединение: Срок приглашения истёк. Попросите создателя комнаты выдать новое приглашение.",
             ),
             (
-                "en",
-                "Entry was not approved. Leave the room and reconnect to send a new request.",
-                "Incoming connection: The invite has expired. Ask the room owner for a new invite.",
-            ),
-        ] {
-            crate::localization::select(language);
-            assert_eq!(text(&rejected).as_deref(), Some(retry));
-            assert_eq!(text(&expired).as_deref(), Some(renew));
-        }
-    }
-
-    #[test]
-    fn binding_notices_keep_the_service_and_the_selected_adapter_in_both_languages() {
-        let room = Notice::Connection(
-            Operation::Room,
-            ConnectionCause::Binding(ProfileBindingFailure {
-                service: ServiceKind::Room,
-                reason: BindingReason::SavedPortsUnreadable,
-            }),
-        );
-        let call = Notice::Connection(
-            Operation::Call,
-            ConnectionCause::Binding(ProfileBindingFailure {
-                service: ServiceKind::Contacts,
-                reason: BindingReason::Adapter(AdapterFailure::Unavailable("Wi-Fi".into())),
-            }),
-        );
-        for (language, port_error, adapter_error) in [
-            (
-                "en",
+                Notice::Connection(
+                    Operation::Room,
+                    ConnectionCause::Binding(ProfileBindingFailure {
+                        service: ServiceKind::Room,
+                        reason: BindingReason::SavedPortsUnreadable,
+                    }),
+                ),
                 "Network error: Room network service. Could not read the saved UDP ports. The settings file is unchanged.",
-                "Could not start the call: Friends network service. The adapter “Wi-Fi” is unavailable. Connect it or choose another one and restart Campfire.",
+                "Ошибка сети: Сетевая служба комнаты. Не удалось прочитать сохранённые UDP-порты. Файл настроек сохранён без изменений.",
             ),
             (
-                "ru",
-                "Ошибка сети: Сетевая служба комнаты. Не удалось прочитать сохранённые UDP-порты. Файл настроек сохранён без изменений.",
+                Notice::Connection(
+                    Operation::Call,
+                    ConnectionCause::Binding(ProfileBindingFailure {
+                        service: ServiceKind::Contacts,
+                        reason: BindingReason::Adapter(AdapterFailure::Unavailable("Wi-Fi".into())),
+                    }),
+                ),
+                "Could not start the call: Friends network service. The adapter “Wi-Fi” is unavailable. Connect it or choose another one and restart Campfire.",
                 "Звонок не начался: Сетевая служба списка друзей. Адаптер «Wi-Fi» недоступен. Подключите его или выберите другой и перезапустите Campfire.",
             ),
-        ] {
-            crate::localization::select(language);
-            assert_eq!(text(&room).as_deref(), Some(port_error));
-            assert_eq!(text(&call).as_deref(), Some(adapter_error));
+        ];
+        for (notice, english, russian) in cases {
+            for (language, expected) in [("en", english), ("ru", russian)] {
+                crate::localization::select(language);
+                assert_eq!(text(&notice).as_deref(), Some(expected), "{notice:?}");
+            }
         }
+        assert_eq!(text(&Notice::Clear), None);
     }
 }

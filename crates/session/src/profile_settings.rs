@@ -1,4 +1,4 @@
-pub use crate::pins::{PinnedMessage, PinnedMessages};
+pub use crate::pins::PinnedMessages;
 use campfire_application::chat::drafts::ChatDrafts;
 use campfire_application::profile::preferences::{
     Appearance, ChatDensity, FriendFilter, GlobalShortcuts, InterfaceScale,

@@ -1,17 +1,16 @@
 //! Renderer boundary for watched stream tiles in the main window and detached player.
+use campfire_application::live_video::VideoSource;
 #[cfg(windows)]
-pub use campfire_application::live_video::{NativeLayer, NativeScene, TileBounds};
-pub use campfire_application::live_video::{RasterFrame, VideoSource};
-pub use iced::widget::image::Handle as ImageHandle;
+use campfire_application::live_video::{NativeLayer, NativeScene, TileBounds};
 use iced::{
     Element, Length, Rectangle, Renderer, Theme, mouse,
-    widget::{Action, canvas},
+    widget::{Action, canvas, image::Handle as ImageHandle},
     window,
 };
 use std::{sync::Arc, time::Duration};
 
 /// Owned by the Iced daemon. Native layers are owned by their canvas widget state.
-pub struct LiveVideo {
+pub(crate) struct LiveVideo {
     source: Arc<dyn VideoSource>,
     #[cfg(windows)]
     scene: Option<std::rc::Rc<dyn NativeScene>>,
@@ -30,7 +29,7 @@ pub(crate) fn window_handle(id: window::Id) -> iced::Task<Option<isize>> {
 }
 
 impl LiveVideo {
-    pub fn new(source: Arc<dyn VideoSource>) -> Self {
+    pub(crate) fn new(source: Arc<dyn VideoSource>) -> Self {
         Self {
             source,
             #[cfg(windows)]

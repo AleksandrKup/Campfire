@@ -54,33 +54,10 @@ pub struct MicrophoneCheck {
     events: mpsc::Receiver<CheckEvent>,
     worker: Option<JoinHandle<()>>,
     levels: Arc<CheckLevels>,
-    input_device: String,
-    output_device: String,
     ready: bool,
 }
 
 impl MicrophoneCheck {
-    pub fn start(
-        input_device: &str,
-        output_device: &str,
-        gain_percent: u16,
-        activation: VoiceActivation,
-        effects: CaptureEffects,
-    ) -> Self {
-        Self::start_monitor(
-            input_device,
-            output_device,
-            25,
-            Duration::from_secs(30),
-            InputProcessing {
-                gain_percent,
-                activation,
-                effects,
-                echo_cancellation: false,
-            },
-        )
-    }
-
     pub fn from_preferences(preferences: &Preferences) -> Self {
         Self::start_monitor(
             &preferences.input_device,
@@ -169,43 +146,27 @@ impl MicrophoneCheck {
             events: receiving,
             worker: Some(worker),
             levels,
-            input_device: input_device.into(),
-            output_device: output_device.into(),
             ready: false,
         }
-    }
-
-    pub fn uses_devices(&self, input_device: &str, output_device: &str) -> bool {
-        self.input_device == input_device && self.output_device == output_device
     }
 
     pub fn level(&self) -> f32 {
         f32::from_bits(self.levels.peak.load(Ordering::Relaxed)).clamp(0.0, 1.0)
     }
     pub fn set_processing(&self, processing: InputProcessing) {
-        self.set_gain(processing.gain_percent);
-        self.set_voice_activation(processing.activation);
-        self.set_capture_effects(processing.effects);
+        self.levels.gain_percent.store(
+            u32::from(processing.gain_percent.min(MAX_MICROPHONE_GAIN_PERCENT)),
+            Ordering::Relaxed,
+        );
+        self.levels
+            .voice_activation
+            .store(processing.activation.encode(), Ordering::Relaxed);
+        self.levels
+            .capture_effects
+            .store(processing.effects.encode(), Ordering::Relaxed);
         self.levels
             .echo
             .store(processing.echo_cancellation, Ordering::Relaxed);
-    }
-
-    pub fn set_gain(&self, percent: u16) {
-        self.levels.gain_percent.store(
-            u32::from(percent.min(MAX_MICROPHONE_GAIN_PERCENT)),
-            Ordering::Relaxed,
-        );
-    }
-    pub fn set_voice_activation(&self, activation: VoiceActivation) {
-        self.levels
-            .voice_activation
-            .store(activation.encode(), Ordering::Relaxed);
-    }
-    pub fn set_capture_effects(&self, effects: CaptureEffects) {
-        self.levels
-            .capture_effects
-            .store(effects.encode(), Ordering::Relaxed);
     }
     pub fn take_clipped(&self) -> bool {
         self.levels.clipped.swap(false, Ordering::Relaxed)

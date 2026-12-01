@@ -26,15 +26,15 @@ const MAX_EXECUTABLE_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct UpdateRelease {
+pub(super) struct UpdateRelease {
     format: String,
-    pub sequence: u64,
+    pub(super) sequence: u64,
     pub(super) executable_bytes: u64,
     executable_sha256: [u8; 32],
 }
 
 impl UpdateRelease {
-    pub fn approval(&self) -> anyhow::Result<String> {
+    pub(super) fn approval(&self) -> anyhow::Result<String> {
         Ok(STANDARD.encode(Sha256::digest(self.signature_message()?)))
     }
 
@@ -127,17 +127,8 @@ pub(super) fn verified_manifest_bytes(
     Ok(signed.release)
 }
 
-#[cfg(feature = "test-support")]
-pub(super) fn sign_distribution(
-    directory: &Path,
-    sequence: u64,
-    key_file: &Path,
-) -> anyhow::Result<()> {
-    sign_package(directory, sequence, key_file, false)
-}
-
 /// Signs a release manifest for the executable in the supplied directory.
-pub fn sign_package(
+pub(super) fn sign_package(
     directory: &Path,
     sequence: u64,
     key_file: &Path,
@@ -183,7 +174,7 @@ pub fn sign_package(
 }
 
 /// Creates a new signing key and its companion public key.
-pub fn create_signing_key(key_file: &Path) -> anyhow::Result<()> {
+pub(super) fn create_signing_key(key_file: &Path) -> anyhow::Result<()> {
     ensure!(
         key_file
             .extension()

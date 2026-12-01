@@ -4,34 +4,21 @@ struct TestSettings {
     name: String,
 }
 #[test]
-fn missing_primary_recovers_latest_backup() {
-    let root = test_fixture_root().join(format!("missing-primary-{}", crate::random_id()));
-    fs::create_dir_all(&root).unwrap();
-    let path = root.join("settings.json");
-    save_json(
-        &path,
-        &TestSettings {
-            name: "retained".into(),
-        },
-    )
-    .unwrap();
-    fs::remove_file(&path).unwrap();
-    let loaded = load_json_recover::<TestSettings>(&path, |_| Ok(())).unwrap();
-    assert_eq!(loaded.value.name, "retained");
-    assert!(loaded.notice.is_some());
-    assert!(path.is_file());
-    fs::remove_dir_all(root).unwrap();
-}
-#[test]
 fn corrupt_profile_without_backup_is_archived_before_defaults() {
     let root = test_fixture_root().join(format!("no-backup-{}", crate::random_id()));
     fs::create_dir_all(&root).unwrap();
     let path = root.join("settings.json");
     fs::write(&path, b"broken").unwrap();
+    let recovery = root.join("Recovery");
+    fs::write(&recovery, b"directory is blocked").unwrap();
+    assert!(load_json_recover::<TestSettings>(&path, |_| Ok(())).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"broken");
+
+    fs::remove_file(&recovery).unwrap();
     let loaded = load_json_recover::<TestSettings>(&path, |_| Ok(())).unwrap();
     assert!(loaded.value.name.is_empty());
     assert!(loaded.notice.is_some());
-    let archive = fs::read_dir(root.join("Recovery"))
+    let archive = fs::read_dir(recovery)
         .unwrap()
         .next()
         .unwrap()
@@ -41,7 +28,7 @@ fn corrupt_profile_without_backup_is_archived_before_defaults() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
-fn corrupt_settings_restore_backup_and_preserve_original_bytes() {
+fn corrupt_or_missing_settings_restore_latest_backup_and_keep_corrupt_bytes() {
     let root = test_fixture_root().join(format!("recovery-test-{}", crate::random_id()));
     fs::create_dir_all(&root).unwrap();
     let path = root.join("settings.json");
@@ -77,17 +64,12 @@ fn corrupt_settings_restore_backup_and_preserve_original_bytes() {
             .name,
         "latest"
     );
-    fs::remove_dir_all(root).unwrap();
-}
-#[test]
-fn failed_archive_does_not_reset_profile() {
-    let root = test_fixture_root().join(format!("archive-failure-test-{}", crate::random_id()));
-    fs::create_dir_all(&root).unwrap();
-    let path = root.join("settings.json");
-    fs::write(&path, b"{keep this corrupt profile").unwrap();
-    fs::write(root.join("Recovery"), b"directory is blocked").unwrap();
-    assert!(load_json_recover::<TestSettings>(&path, |_| Ok(())).is_err());
-    assert_eq!(fs::read(path).unwrap(), b"{keep this corrupt profile");
+
+    fs::remove_file(&path).unwrap();
+    let loaded = load_json_recover::<TestSettings>(&path, |_| Ok(())).unwrap();
+    assert_eq!(loaded.value.name, "latest");
+    assert!(loaded.notice.is_some());
+    assert!(path.is_file());
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
@@ -124,10 +106,6 @@ fn portable_data_creation_preserves_chats_and_settings() {
     let paths = DataPaths::in_directory(&directory).unwrap();
     assert_eq!(paths.root, directory.join("DataCampfire"));
     fs::write(paths.chats.join("history.jsonl"), b"existing messages").unwrap();
-    assert_eq!(
-        fs::read(paths.chats.join("history.jsonl")).unwrap(),
-        b"existing messages"
-    );
     assert!(!directory.join("Data").exists());
     let settings = paths.settings.join("settings.json");
     save_json(&settings, &serde_json::json!({"name":"first"})).unwrap();

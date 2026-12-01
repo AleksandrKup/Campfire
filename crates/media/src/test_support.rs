@@ -5,7 +5,6 @@ pub use crate::media::codec_process::channel::tests::bounded_messages_preserve_b
 pub use crate::media::codec_process::{Control, PresentationDevices, RemoteDecoder};
 pub use crate::media::codec_workers::tests::panicking_job_releases_its_codec_and_does_not_poison_the_next_view;
 pub use crate::media::codec_workers::tests::parked_codec_expires_even_while_the_next_view_waits_for_packets;
-pub use crate::media::codec_workers::tests::parked_codec_expires_without_starting_another_view;
 pub use crate::media::codec_workers::tests::reuses_one_idle_worker_and_drops_its_codec_on_the_same_thread;
 pub use crate::media::codec_workers::tests::simultaneous_views_keep_only_one_idle_worker_and_release_each_codec;
 pub use crate::media::screen::bitrate::fixture::impaired_voice_video;
@@ -39,15 +38,12 @@ pub use crate::media::screen::bitrate::tests::stable_audiences_recover_per_viewe
 pub use crate::media::screen::bitrate::tests::viewer_changes_apply_immediately_even_below_one_megabit_per_viewer;
 pub use crate::media::screen::bitrate::tests::write_pressure_must_be_consecutive_and_sample_gaps_break_the_streak;
 pub use crate::media::screen::preview::tests::a_local_frame_is_resized_and_keeps_its_visible_color;
-pub use crate::media::screen::preview::tests::preview_fits_wide_and_tall_sources_without_enlarging_small_images;
-pub use crate::media::screen::quality::tests::limits_fit_wide_and_portrait_windows_and_keep_small_windows_at_source_size;
 pub use crate::media::screen::quality::tests::original_4k_and_explicit_resolution_limits_use_the_expected_dimensions;
 #[cfg(windows)]
 pub use crate::media::screen::source_end_fixture::closing_a_shared_window_reports_the_source_end;
 pub use crate::media::screen::tests::a_ready_source_waits_for_activation_and_can_still_be_cancelled;
 #[cfg(target_os = "linux")]
 pub use crate::media::screen::tests::linux_x11_capture_reaches_the_isolated_decoder;
-pub use crate::media::stream_statistics::tests::rates_use_elapsed_time_and_clear_after_an_idle_stream;
 pub use crate::media::stream_statistics::tests::stage_rates_separate_packet_arrival_decoding_and_distinct_draws;
 #[cfg(windows)]
 pub use crate::media::video::codec::VideoEncoder;

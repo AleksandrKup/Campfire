@@ -10,8 +10,8 @@ pub struct PinnedMessages(Vec<PinnedMessage>);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PinnedMessage {
-    pub room_id: String,
-    pub key: MessageKey,
+    room_id: String,
+    pub(crate) key: MessageKey,
 }
 
 impl PinnedMessages {

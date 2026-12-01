@@ -1,5 +1,5 @@
 //! Tray events are independent of the main window's visibility and redraws.
-pub use campfire_application::desktop::{StartupChange, TrayEvent, TrayEvents, TrayPlatform};
+use campfire_application::desktop::{TrayEvent, TrayPlatform};
 use iced::{Subscription, Task, futures::stream, window};
 use std::{
     hash::{Hash, Hasher},
@@ -84,7 +84,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_an_opted_in_window_with_a_registered_icon_can_hide() {
+    fn hiding_requires_an_available_tray_and_losing_the_icon_restores_the_window() {
         let mut tray = Visibility::default();
         assert!(!tray.hide_on_close(true));
         assert!(!tray.set_available(true));
@@ -94,13 +94,6 @@ mod tests {
         assert!(tray.hide_on_close(true));
         assert!(tray.restored());
         assert!(!tray.restored());
-    }
-
-    #[test]
-    fn losing_the_icon_provides_a_way_back_to_a_hidden_window() {
-        let mut tray = Visibility::default();
-        tray.set_available(true);
-        tray.set_can_hide(true);
         assert!(tray.hide_on_close(true));
         assert!(tray.set_available(false));
         assert!(tray.restored());
