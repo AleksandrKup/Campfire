@@ -175,25 +175,29 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
                         room.invitation.as_ref().map(|_| Message::CopyInvitation)
                     ),
                     menu_item(
-                        crate::localization::tr!(room_policy_title),
+                        crate::localization::tr!(room_invitation_menu),
                         state.room_management.snapshot.as_ref().map(|_| {
                             Message::RoomManagement(super::room_management::Action::Open)
                         })
                     ),
+                    rule::horizontal(1).style(appearance::rule_style),
                     menu_item(
                         crate::localization::tr!(room_quality_title),
                         Some(Message::OpenQuality)
                     ),
+                    rule::horizontal(1).style(appearance::rule_style),
                     menu_item(
-                        copy.library.leave_and_remove_room,
-                        (!room.private_call && state.can_change_room())
-                            .then(|| Message::Library(Request::RemoveRoom(room.id.clone())))
+                        copy.leave,
+                        state.can_change_room().then_some(Message::Leave),
                     ),
-                    button(text(copy.leave).size(14))
+                    button(text(copy.library.leave_and_remove_room).size(14))
                         .padding([8, 10])
                         .width(Length::Fill)
                         .style(appearance::danger)
-                        .on_press_maybe(state.can_change_room().then_some(Message::Leave)),
+                        .on_press_maybe(
+                            (!room.private_call && state.can_change_room())
+                                .then(|| Message::Library(Request::RemoveRoom(room.id.clone())))
+                        ),
                 ]
                 .padding(4),
             )
@@ -667,6 +671,7 @@ fn account<Workspace: RoomWorkspace, Exporter>(
                     .wrapping(Wrapping::WordOrGlyph),
             );
         }
+        choices = choices.push(rule::horizontal(1).style(appearance::rule_style));
         choices = choices.push(menu_item(
             crate::localization::tr!(quick_edit_status),
             Some(Message::Settings(settings::Message::Open(

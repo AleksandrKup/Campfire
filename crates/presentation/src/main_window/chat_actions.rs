@@ -380,25 +380,34 @@ impl State {
                 }
                 for pin in pins {
                     let preview = if let Some(message) = &pin.message {
-                        let mut details = column![text(&message.author).size(14)].spacing(4);
+                        let mut details = column![
+                            text(&message.author)
+                                .size(14)
+                                .wrapping(text::Wrapping::WordOrGlyph)
+                        ]
+                        .spacing(4);
                         if !message.text.is_empty() || message.media.is_some() {
-                            details = details.push(text(display_text(
-                                &message.text,
-                                message.media.as_ref(),
-                                copy.media_caption,
-                            )));
+                            details = details.push(
+                                text(display_text(
+                                    &message.text,
+                                    message.media.as_ref(),
+                                    copy.media_caption,
+                                ))
+                                .wrapping(text::Wrapping::WordOrGlyph),
+                            );
                         }
                         for file in &message.attachments {
-                            details = details.push(text(&file.name));
+                            details = details
+                                .push(text(&file.name).wrapping(text::Wrapping::WordOrGlyph));
                         }
                         details
                     } else {
                         column![text((copy.error)(&ChatActionError::Unavailable))]
                     };
-                    let mut entry = row![preview.width(Length::Fill)].spacing(8);
+                    let mut actions = row![].spacing(6).width(Length::Fill);
                     if let Some(message) = &pin.message {
-                        entry =
-                            entry.push(
+                        actions =
+                            actions.push(
                                 button(crate::localization::tr!(timeline_jump))
                                     .style(appearance::quiet)
                                     .on_press_maybe(can_act.then(|| {
@@ -413,7 +422,7 @@ impl State {
                             copy.unpin
                         })
                         .style(appearance::quiet);
-                        entry = entry.push(if can_act {
+                        actions = actions.push(if can_act {
                             unpin.on_press_with(move || Message::Pin {
                                 scope: *scope,
                                 target: pin.target.clone(),
@@ -423,7 +432,16 @@ impl State {
                             unpin
                         });
                     }
-                    entries = entries.push(entry);
+                    let mut entry = column![preview.width(Length::Fill)].spacing(8);
+                    if pin.message.is_some() || !shared || self.can_manage_shared_pins {
+                        entry = entry.push(actions.wrap().align_x(iced::Alignment::End));
+                    }
+                    entries = entries.push(
+                        container(entry)
+                            .padding(10)
+                            .width(Length::Fill)
+                            .style(|theme| appearance::card(theme, 8.0)),
+                    );
                 }
                 let mut content = column![
                     row![
@@ -447,11 +465,13 @@ impl State {
                                     .then_some(Message::LoadPins(PinScope::Personal))
                             ),
                     ]
-                    .spacing(8),
+                    .spacing(8)
+                    .wrap(),
                 ]
                 .spacing(12);
                 if shared {
-                    content = content.push(text(copy.shared_hint));
+                    content =
+                        content.push(text(copy.shared_hint).size(13).color(appearance::MUTED));
                 }
                 content.push(
                     scrollable(entries)

@@ -226,10 +226,11 @@ impl Panel {
                 .push(section(self.quality_options(width)))
                 .push(section(self.audio_options()));
         }
-        if let Some(details) = self.stream_details(members) {
-            body = body
-                .push(rule::horizontal(1).style(appearance::rule_style))
-                .push(details);
+        if let Some(outgoing) = self.outgoing_statistics() {
+            body = body.push(section(outgoing.into()));
+        }
+        if let Some(details) = self.remote_stream_details(members) {
+            body = body.push(details);
         }
         if let Some(error) = self.error {
             body = body.push(text((copy.error)(error)).color(appearance::DANGER));
@@ -442,52 +443,6 @@ impl Panel {
         };
         let mut body = column![format_fields].spacing(10);
 
-        body = body.push(
-            button(text(tr!(show_graphics_adapters)).size(13))
-                .style(appearance::link)
-                .on_press_maybe((!self.scanning_graphics).then_some(Message::ScanGraphicsAdapters)),
-        );
-        if self.scanning_graphics {
-            body = body.push(text(tr!(iced_share_graphics_scanning)).color(appearance::MUTED));
-        }
-        if let Some(adapters) = &self.graphics_adapters {
-            match adapters {
-                Ok(adapters) if adapters.is_empty() => {
-                    body = body.push(text(tr!(iced_share_graphics_empty)).color(appearance::MUTED));
-                }
-                Ok(adapters) => {
-                    for adapter in adapters {
-                        body = body.push(
-                            text(tr!(
-                                mib_dedicated_memory,
-                                adapter.name,
-                                adapter.dedicated_mebibytes,
-                                if adapter.software {
-                                    tr!(software_adapter)
-                                } else {
-                                    ""
-                                }
-                            ))
-                            .size(13),
-                        );
-                    }
-                    #[cfg(windows)]
-                    {
-                        body = body.push(
-                            text(tr!(
-                                windows_selects_the_video_encoder_independently_of_this_adapter
-                            ))
-                            .size(13)
-                            .color(appearance::MUTED),
-                        );
-                    }
-                }
-                Err(error) => {
-                    body = body.push(text((copy.error)(*error)).color(appearance::DANGER))
-                }
-            }
-        }
-
         body = body
             .push(field_label(tr!(frame_rate)))
             .push(selectors(
@@ -531,7 +486,62 @@ impl Panel {
                 .size(13)
                 .color(appearance::MUTED),
         )
+        .push(rule::horizontal(1).style(appearance::rule_style))
+        .push(self.graphics_adapter_details())
         .into()
+    }
+
+    fn graphics_adapter_details(&self) -> Column<'_, Message> {
+        let mut details = column![
+            button(text(tr!(show_graphics_adapters)).size(13))
+                .style(appearance::link)
+                .on_press_maybe((!self.scanning_graphics).then_some(Message::ScanGraphicsAdapters)),
+        ]
+        .spacing(6);
+        if self.scanning_graphics {
+            details =
+                details.push(text(tr!(iced_share_graphics_scanning)).color(appearance::MUTED));
+        }
+        if let Some(adapters) = &self.graphics_adapters {
+            match adapters {
+                Ok(adapters) if adapters.is_empty() => {
+                    details =
+                        details.push(text(tr!(iced_share_graphics_empty)).color(appearance::MUTED));
+                }
+                Ok(adapters) => {
+                    for adapter in adapters {
+                        details = details.push(
+                            text(tr!(
+                                mib_dedicated_memory,
+                                adapter.name,
+                                adapter.dedicated_mebibytes,
+                                if adapter.software {
+                                    tr!(software_adapter)
+                                } else {
+                                    ""
+                                }
+                            ))
+                            .size(13),
+                        );
+                    }
+                    #[cfg(windows)]
+                    {
+                        details = details.push(
+                            text(tr!(
+                                windows_selects_the_video_encoder_independently_of_this_adapter
+                            ))
+                            .size(13)
+                            .color(appearance::MUTED),
+                        );
+                    }
+                }
+                Err(error) => {
+                    details =
+                        details.push(text((self.copy.error)(*error)).color(appearance::DANGER));
+                }
+            }
+        }
+        details
     }
 
     fn audio_options(&self) -> Element<'_, Message> {
@@ -616,7 +626,7 @@ impl Panel {
             .into()
     }
 
-    fn stream_details<'a>(
+    fn remote_stream_details<'a>(
         &'a self,
         members: &'a [RoomParticipant],
     ) -> Option<Element<'a, Message>> {
@@ -624,21 +634,34 @@ impl Panel {
             .iter()
             .filter(|member| member.sharing && !member.local)
             .peekable();
-        if !self.is_sharing() && sharing.peek().is_none() {
-            return None;
-        }
+        sharing.peek()?;
         let copy = self.copy;
-        let mut details = column![].spacing(6);
-        if let Some(outgoing) = self.outgoing_statistics() {
-            details = details.push(outgoing);
-        }
-        if sharing.peek().is_some() {
-            details = details.push(text(copy.remote).size(18));
+        let mut details = column![
+            button(
+                row![
+                    text(if self.remote_streams_expanded {
+                        "▾"
+                    } else {
+                        "▸"
+                    })
+                    .size(14),
+                    text(copy.remote).size(14),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+            )
+            .style(appearance::link)
+            .width(Length::Fill)
+            .on_press(Message::ToggleRemoteStreams),
+        ]
+        .spacing(10);
+        if !self.remote_streams_expanded {
+            return Some(section(details.into()));
         }
         for member in sharing {
             let monitoring = self.is_watching(&member.id);
+            details = details.push(text(&member.name).wrapping(text::Wrapping::WordOrGlyph));
             let mut controls = row![
-                text(&member.name).width(Length::Fill),
                 button(if monitoring {
                     copy.unmonitor
                 } else {
@@ -657,12 +680,12 @@ impl Panel {
                         ),
                 );
             }
-            details = details.push(controls);
+            details = details.push(controls.wrap());
             if let Some(statistics) = self.playback_statistics(&member.id) {
                 details = details.push(statistics);
             }
         }
-        Some(details.into())
+        Some(section(details.into()))
     }
 }
 

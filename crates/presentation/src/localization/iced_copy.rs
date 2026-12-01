@@ -149,9 +149,9 @@ pub fn main_window_copy(language: Language) -> crate::MainWindowCopy {
         settings: SettingsCopy {
             title: tr!(settings),
             profile: tr!(profile),
-            application: tr!(application),
+            interface_tab: tr!(settings_tab_appearance),
             storage_title: tr!(storage_and_files),
-            done: tr!(close),
+            close: tr!(close),
             interface: interface_settings_copy(),
             avatar: settings_copy::avatar(),
             backup: settings_copy::backup(),

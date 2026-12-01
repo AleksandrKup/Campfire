@@ -164,12 +164,16 @@ impl Panel {
     pub(super) fn contents(&self, copy: StorageCopy) -> Element<'_, Message> {
         let enabled = !self.is_busy();
         let mut content = column![
-            text(copy.intro),
-            button(copy.refresh)
-                .style(appearance::quiet)
-                .on_press_maybe(
-                    (enabled && self.confirmation.is_none()).then_some(Message::Refresh)
-                ),
+            row![
+                text(copy.intro).size(14).width(Length::Fill),
+                button(copy.refresh)
+                    .style(appearance::quiet)
+                    .on_press_maybe(
+                        (enabled && self.confirmation.is_none()).then_some(Message::Refresh)
+                    ),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
         ]
         .spacing(10)
         .width(Length::Fill);
@@ -265,7 +269,8 @@ fn confirm(file: &LocalCopy, copy: StorageCopy) -> Element<'_, Message> {
     container(
         column![
             text(title).size(19),
-            text(format!("{} · {}", label(file, copy), size(file.bytes))),
+            text(format!("{} · {}", label(file, copy), size(file.bytes)))
+                .wrapping(text::Wrapping::WordOrGlyph),
             text(note).color(appearance::MUTED),
             row![
                 button(copy.cancel)
@@ -275,7 +280,10 @@ fn confirm(file: &LocalCopy, copy: StorageCopy) -> Element<'_, Message> {
                     .style(appearance::danger)
                     .on_press(Message::Remove),
             ]
-            .spacing(8),
+            .spacing(8)
+            .width(Length::Fill)
+            .wrap()
+            .align_x(Alignment::End),
         ]
         .spacing(10),
     )

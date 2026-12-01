@@ -321,7 +321,8 @@ impl Panel {
                 enabled
             ),
             text(copy.repeat_password),
-            password_field(&self.confirmation, "", Message::RepeatPassword, enabled),
+            password_field(&self.confirmation, "", Message::RepeatPassword, enabled)
+                .on_submit_maybe((enabled && self.can_export()).then_some(Message::Export)),
         ]
         .spacing(9);
         if !self.confirmation.as_str().is_empty()
@@ -371,6 +372,9 @@ impl Panel {
                     .into(),
                 text(copy.confirm_description).into(),
                 row![
+                    button(copy.cancel)
+                        .style(appearance::quiet)
+                        .on_press_maybe(enabled.then_some(Message::CancelRestore)),
                     button(if self.pending == Some(Pending::Restore) {
                         copy.staging
                     } else {
@@ -378,12 +382,11 @@ impl Panel {
                     })
                     .style(appearance::danger_button)
                     .on_press_maybe(enabled.then_some(Message::ConfirmRestore)),
-                    button(copy.cancel)
-                        .style(appearance::quiet)
-                        .on_press_maybe(enabled.then_some(Message::CancelRestore)),
                 ]
                 .spacing(8)
+                .width(Length::Fill)
                 .wrap()
+                .align_x(iced::Alignment::End)
                 .into(),
             ]);
         } else {
@@ -396,12 +399,18 @@ impl Panel {
                 controls = controls
                     .push(text(filename).wrapping(text::Wrapping::WordOrGlyph))
                     .push(text(copy.restore_password))
-                    .push(password_field(
-                        &self.restore_password,
-                        copy.enter_password,
-                        Message::RestorePassword,
-                        enabled,
-                    ))
+                    .push(
+                        password_field(
+                            &self.restore_password,
+                            copy.enter_password,
+                            Message::RestorePassword,
+                            enabled,
+                        )
+                        .on_submit_maybe(
+                            (enabled && self.restore_password.supports_inspection())
+                                .then_some(Message::Verify),
+                        ),
+                    )
                     .push(
                         button(if self.pending == Some(Pending::Inspect) {
                             copy.verifying
@@ -442,11 +451,10 @@ fn password_field<'a>(
     placeholder: &'static str,
     changed: fn(Passphrase) -> Message,
     enabled: bool,
-) -> Element<'a, Message> {
+) -> iced::widget::TextInput<'a, Message> {
     text_input(placeholder, passphrase.as_str())
         .style(appearance::fields::text_input)
         .secure(true)
         .on_input_maybe(enabled.then_some(move |value| changed(Passphrase::from_input(value))))
         .width(Length::Fill)
-        .into()
 }

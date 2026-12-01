@@ -209,7 +209,10 @@ fn confirm(
                     .style(appearance::danger)
                     .on_press(Message::Confirm),
             ]
-            .spacing(8),
+            .spacing(8)
+            .width(Length::Fill)
+            .wrap()
+            .align_x(iced::Alignment::End),
         ]
         .spacing(10),
     )

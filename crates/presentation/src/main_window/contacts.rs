@@ -578,6 +578,9 @@ impl Panel {
         let list_width = (width * 0.34).clamp(244.0, 360.0);
         let show_call_label = !split && width >= 470.0;
         let mut friends = column![].spacing(8).width(Length::Fill);
+        if !self.requests.is_empty() {
+            friends = friends.push(self.requests_view(copy));
+        }
         let effective_online: HashSet<_> = self
             .friends
             .iter()
@@ -599,7 +602,9 @@ impl Panel {
             &self.search,
         );
         if self.friends.is_empty() {
-            friends = friends.push(empty_list(copy.no_friends));
+            if self.requests.is_empty() {
+                friends = friends.push(empty_list(copy.no_friends));
+            }
         } else if visible.is_empty() {
             friends = friends.push(empty_list(library.copy.no_friends_found));
         }
@@ -751,15 +756,14 @@ impl Panel {
                 .style(|theme| appearance::card(theme, 12.0)),
             );
         }
-        if !self.requests.is_empty() {
-            friends = friends.push(self.requests_view(copy));
-        }
         if !self.blocked.is_empty() {
             friends = friends.push(text((copy.blocked_contacts)(self.blocked.len())).size(17));
             for friend in &self.blocked {
                 friends = friends.push(
                     row![
-                        text(&friend.name),
+                        text(&friend.name)
+                            .width(Length::Fill)
+                            .wrapping(text::Wrapping::WordOrGlyph),
                         button(copy.unblock)
                             .style(appearance::quiet)
                             .on_press_maybe(
@@ -900,16 +904,26 @@ impl Panel {
                     Direction::Outgoing => copy.outgoing,
                 })
                 .size(13),
-                text(&request.name),
-                text(request.room_name.as_deref().unwrap_or(copy.saved_room)).size(13),
+                text(&request.name).wrapping(text::Wrapping::WordOrGlyph),
+                text(request.room_name.as_deref().unwrap_or(copy.saved_room))
+                    .size(13)
+                    .wrapping(text::Wrapping::WordOrGlyph),
             ]
             .spacing(4);
             if request.direction == Direction::Incoming {
                 entry = entry
                     .push(text(copy.room_member_key).size(13))
-                    .push(text(&request.room_member_key).size(13))
+                    .push(
+                        text(&request.room_member_key)
+                            .size(13)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                    )
                     .push(text(copy.contact_key).size(13))
-                    .push(text(&request.contact_key).size(13))
+                    .push(
+                        text(&request.contact_key)
+                            .size(13)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                    )
                     .push(
                         row![
                             button(copy.accept)
@@ -923,7 +937,8 @@ impl Panel {
                                     ManagementRequest::Decline(request.id.clone())
                                 ))),
                         ]
-                        .spacing(6),
+                        .spacing(6)
+                        .wrap(),
                     );
             } else {
                 entry = entry.push(
@@ -949,6 +964,7 @@ impl Panel {
             requests = requests.push(
                 container(entry)
                     .padding(10)
+                    .width(Length::Fill)
                     .style(|theme| appearance::card(theme, 8.0)),
             );
         }

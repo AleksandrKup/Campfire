@@ -237,61 +237,76 @@ fn header_contents<'a, Workspace: RoomWorkspace, Exporter>(
     let accent = state.settings.theme().palette().primary;
     let participants_visible =
         state.participants_visible && !state.quality_open && !state.history_search.is_open();
-    let tools = row![
-        icon_button(
-            Icon::Search,
-            if state.history_search.is_open() {
-                accent
-            } else {
-                appearance::MUTED
-            },
-            crate::localization::tr!(search_history_ctrl_f),
-            room_ready.then_some(Message::OpenHistory { all_rooms: false }),
-        ),
-        toolbar_button(
-            Icon::Pin,
-            copy.room_pins_short,
-            compact,
-            room_ready.then_some(Message::ChatActions(chat_actions::Message::LoadPins(
-                PinScope::Shared,
-            ))),
-        ),
-        toolbar_button(
-            Icon::Attachment,
-            copy.room_attachments_short,
-            compact,
-            room_ready.then_some(Message::Files(room_files::Message::List)),
-        ),
-        icon_button(
-            Icon::Invite,
-            appearance::MUTED,
-            copy.copy_invite,
-            (room_ready && room.invitation.is_some()).then_some(Message::CopyInvitation),
-        ),
-        tooltip(
-            button(icon(
-                Icon::Friends,
-                18.0,
-                if participants_visible {
+    let tools =
+        row![
+            icon_button(
+                Icon::Search,
+                if state.history_search.is_open() {
                     accent
                 } else {
                     appearance::MUTED
                 },
-            ))
-            .padding(7)
-            .style(if participants_visible {
-                appearance::navigation_selection
-            } else {
-                appearance::link
-            })
-            .on_press(Message::ToggleParticipants),
-            text(copy.participants_toggle).size(13),
-            tooltip::Position::Bottom,
-        )
-        .style(|theme| appearance::card(theme, 8.0)),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center);
+                crate::localization::tr!(search_history_ctrl_f),
+                room_ready.then_some(Message::OpenHistory { all_rooms: false }),
+            ),
+            toolbar_button(
+                Icon::Pin,
+                copy.room_pins_short,
+                compact,
+                room_ready.then_some(Message::ChatActions(chat_actions::Message::LoadPins(
+                    PinScope::Shared,
+                ))),
+            ),
+            toolbar_button(
+                Icon::Attachment,
+                copy.room_attachments_short,
+                compact,
+                room_ready.then_some(Message::Files(room_files::Message::List)),
+            ),
+            icon_button(
+                Icon::Invite,
+                appearance::MUTED,
+                if room.invitation.is_some() {
+                    copy.copy_invite
+                } else {
+                    crate::localization::tr!(room_invitation_menu)
+                },
+                room_ready
+                    .then(|| {
+                        if room.invitation.is_some() {
+                            Some(Message::CopyInvitation)
+                        } else {
+                            state.room_management.snapshot.as_ref().map(|_| {
+                                Message::RoomManagement(super::room_management::Action::Open)
+                            })
+                        }
+                    })
+                    .flatten(),
+            ),
+            tooltip(
+                button(icon(
+                    Icon::Friends,
+                    18.0,
+                    if participants_visible {
+                        accent
+                    } else {
+                        appearance::MUTED
+                    },
+                ))
+                .padding(7)
+                .style(if participants_visible {
+                    appearance::navigation_selection
+                } else {
+                    appearance::link
+                })
+                .on_press(Message::ToggleParticipants),
+                text(copy.participants_toggle).size(13),
+                tooltip::Position::Bottom,
+            )
+            .style(|theme| appearance::card(theme, 8.0)),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
     let title = container(
         row![
             icon(Icon::Chat, 20.0, appearance::MUTED),

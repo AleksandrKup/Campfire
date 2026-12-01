@@ -54,6 +54,7 @@ pub(super) enum Message {
     Open,
     Close,
     Refresh,
+    ToggleRemoteStreams,
     ScanGraphicsAdapters,
     Select(SourceChoice),
     Rate(u32),
@@ -119,6 +120,7 @@ type ApplicationChoice = Choice<AudioApplicationId, SourceLabel>;
 pub(super) struct Panel {
     copy: ScreenShareCopy,
     dialog: bool,
+    remote_streams_expanded: bool,
     listing: bool,
     previewing: bool,
     local_preview_available: bool,
@@ -154,6 +156,7 @@ impl Panel {
             audio_enabled: preferences.audio_enabled,
             audio_source: preferences.audio_source,
             dialog: false,
+            remote_streams_expanded: false,
             listing: false,
             previewing: false,
             local_preview_available: false,
@@ -204,6 +207,7 @@ impl Panel {
         self.previewing = false;
         self.preview = None;
         self.dialog = false;
+        self.remote_streams_expanded = false;
         self.listing = false;
         self.scanning_audio = false;
         self.audio_application = None;
@@ -324,6 +328,7 @@ impl Panel {
                 self.application_audio = workspace.uses_audio_application_list();
                 if matches!(message, Message::Open) {
                     self.dialog = true;
+                    self.remote_streams_expanded = false;
                 }
                 self.ensure_audio_applications(workspace);
                 workspace
@@ -340,6 +345,11 @@ impl Panel {
             Message::Close => {
                 self.stop_preview(workspace);
                 self.dialog = false;
+                self.remote_streams_expanded = false;
+                Ok(())
+            }
+            Message::ToggleRemoteStreams => {
+                self.remote_streams_expanded = !self.remote_streams_expanded;
                 Ok(())
             }
             Message::Select(source) => {

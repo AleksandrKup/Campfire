@@ -52,9 +52,9 @@ use iced::{
 pub struct SettingsCopy {
     pub title: &'static str,
     pub profile: &'static str,
-    pub application: &'static str,
+    pub interface_tab: &'static str,
     pub storage_title: &'static str,
-    pub done: &'static str,
+    pub close: &'static str,
     pub interface: InterfaceCopy,
     pub avatar: AvatarCopy,
     pub backup: BackupCopy,
@@ -110,16 +110,16 @@ impl Screen {
     fn label(self, copy: SettingsCopy) -> &'static str {
         match self {
             Self::Profile => copy.profile,
-            Self::Interface => copy.application,
+            Self::Interface => copy.interface_tab,
             Self::Network => copy.network.title,
-            Self::Notifications => copy.notifications.title,
+            Self::Notifications => crate::localization::tr!(settings_tab_notifications),
             Self::Updates => crate::localization::tr!(updates),
-            Self::Backup => copy.backup.title,
+            Self::Backup => crate::localization::tr!(settings_tab_backup),
             Self::Voice => copy.voice.title,
             Self::Storage => copy.storage_title,
             Self::BuildInformation => copy.build.title,
             Self::Diagnostics => crate::localization::tr!(diagnostics),
-            Self::Licenses => copy.licenses.title,
+            Self::Licenses => crate::localization::tr!(settings_tab_licenses),
         }
     }
 }
@@ -383,9 +383,17 @@ impl<Exporter> Panels<Exporter> {
             crate::localization::tr!(settings_group_data),
             crate::localization::tr!(settings_group_information),
         ];
-        let navigation = Screen::GROUPS.into_iter().zip(group_titles).fold(
-            column![].spacing(14),
-            |groups, (items, title)| {
+        let navigation = Screen::GROUPS
+            .into_iter()
+            .zip(group_titles)
+            .enumerate()
+            .fold(column![], |mut groups, (index, (items, title))| {
+                if index != 0 {
+                    groups = groups.push(
+                        container(rule::horizontal(1).style(appearance::rule_style))
+                            .padding([8, 8]),
+                    );
+                }
                 let tabs = items
                     .iter()
                     .copied()
@@ -393,13 +401,13 @@ impl<Exporter> Panels<Exporter> {
                     .fold(
                         column![
                             container(text(title).size(12).color(appearance::MUTED))
-                                .padding([0, 10])
+                                .padding([0, 8])
                         ]
-                        .spacing(3),
+                        .spacing(2),
                         |tabs, item| {
                             tabs.push(
                                 button(text(item.label(copy)).size(14))
-                                    .padding([7, 10])
+                                    .padding([6, 8])
                                     .style(if item == screen {
                                         appearance::navigation_selection
                                     } else {
@@ -414,19 +422,18 @@ impl<Exporter> Panels<Exporter> {
                         },
                     );
                 groups.push(tabs)
-            },
-        );
+            });
         let body = match screen {
             Screen::Profile => settings_scroll(
                 column![
                     self.profile.view().map(Message::Profile),
-                    rule::horizontal(1),
+                    rule::horizontal(1).style(appearance::rule_style),
                     self.avatar
                         .view(self.profile.saved_name(), account_avatar, copy.avatar)
                         .map(Message::Avatar),
-                    rule::horizontal(1),
+                    rule::horizontal(1).style(appearance::rule_style),
                     self.status.view(copy.status).map(Message::Status),
-                    rule::horizontal(1),
+                    rule::horizontal(1).style(appearance::rule_style),
                     self.game_activity
                         .view(
                             copy.game_activity,
@@ -444,7 +451,7 @@ impl<Exporter> Panels<Exporter> {
                     self.interface
                         .view(copy.interface, tray_available)
                         .map(Message::Interface),
-                    rule::horizontal(1),
+                    rule::horizontal(1).style(appearance::rule_style),
                     overlay.settings(overlay_copy),
                 ]
                 .spacing(16)
@@ -456,7 +463,7 @@ impl<Exporter> Panels<Exporter> {
             Screen::Storage => settings_scroll(
                 column![
                     self.retention.view(copy.retention).map(Message::Retention),
-                    rule::horizontal(1),
+                    rule::horizontal(1).style(appearance::rule_style),
                     self.storage.contents(copy.storage).map(Message::Storage),
                 ]
                 .spacing(16)
@@ -496,7 +503,7 @@ impl<Exporter> Panels<Exporter> {
                         appearance::icon_button(
                             appearance::Icon::Close,
                             appearance::MUTED,
-                            copy.done,
+                            copy.close,
                             (!self.backup.is_restoring()).then_some(Message::Close),
                         ),
                     ]

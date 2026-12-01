@@ -2,8 +2,8 @@ use super::{MainWindow, Message, appearance};
 use crate::localization::tr;
 use campfire_application::{profile::fingerprints::Fingerprints, room::RoomWorkspace};
 use iced::{
-    Alignment, Element,
-    widget::{button, column, container, row, rule, space, text},
+    Alignment, Element, Length,
+    widget::{button, column, container, row, rule, scrollable, text},
 };
 
 pub(super) struct Panel {
@@ -27,28 +27,25 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         let name = state.settings.profile_name();
         (name, name, state.account_avatar.as_ref())
     };
-    let mut body = column![
-        row![
-            appearance::avatar(avatar_key, name, avatar, 48.0),
-            container(
-                text(name)
-                    .size(22)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-            )
-            .width(iced::Length::Fill)
-            .clip(true),
-            appearance::icon_button(
-                appearance::Icon::Close,
-                appearance::MUTED,
-                tr!(close),
-                Some(Message::CloseProfileCard),
-            ),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-        rule::horizontal(1),
+    let header = row![
+        appearance::avatar(avatar_key, name, avatar, 48.0),
+        container(
+            text(name)
+                .size(22)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        )
+        .width(Length::Fill)
+        .clip(true),
+        appearance::icon_button(
+            appearance::Icon::Close,
+            appearance::MUTED,
+            tr!(close),
+            Some(Message::CloseProfileCard),
+        ),
     ]
-    .spacing(12);
+    .spacing(10)
+    .align_y(Alignment::Center);
+    let mut body = column![].spacing(12);
     if let Some(member) = panel
         .peer
         .as_ref()
@@ -88,6 +85,14 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             );
         }
     }
+    if let Some(peer) = &panel.peer
+        && let Some(member) = state.members.iter().find(|member| &member.id == peer)
+        && let Some((label, action)) = super::room_management::organizer_action(state, member)
+    {
+        body = body
+            .push(rule::horizontal(1).style(appearance::rule_style))
+            .push(button(label).style(appearance::quiet).on_press(action));
+    }
     body = body.push(
         button(text(tr!(profile_security_keys)).size(13))
             .style(appearance::link)
@@ -116,22 +121,21 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             );
         }
     }
-    if let Some(peer) = &panel.peer
-        && let Some(member) = state.members.iter().find(|member| &member.id == peer)
-        && let Some((label, action)) = super::room_management::organizer_action(state, member)
-    {
-        body = body
-            .push(rule::horizontal(1))
-            .push(button(label).style(appearance::quiet).on_press(action));
-    }
     Some(
-        container(iced::widget::scrollable(body).style(appearance::fields::scrollable))
-            .width(iced::Length::Fill)
-            .max_width(420)
-            .max_height(560)
-            .padding(18)
-            .style(appearance::dialog)
-            .into(),
+        container(
+            column![
+                header,
+                rule::horizontal(1).style(appearance::rule_style),
+                scrollable(body).style(appearance::fields::scrollable),
+            ]
+            .spacing(12),
+        )
+        .width(Length::Fill)
+        .max_width(420)
+        .max_height(560)
+        .padding(18)
+        .style(appearance::dialog)
+        .into(),
     )
 }
 
@@ -144,14 +148,19 @@ fn fingerprint<'a>(label: &'static str, hash: &'a str) -> Element<'a, Message> {
     container(
         column![
             row![
-                text(label).size(14),
-                space::horizontal(),
+                text(label)
+                    .size(14)
+                    .width(Length::Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph),
                 button(tr!(copy))
                     .style(appearance::quiet)
                     .on_press_with(|| Message::CopyFingerprint(hash.to_owned())),
             ]
             .align_y(Alignment::Center),
-            text(groups).font(iced::Font::MONOSPACE).size(13),
+            text(groups)
+                .font(iced::Font::MONOSPACE)
+                .size(13)
+                .wrapping(text::Wrapping::WordOrGlyph),
         ]
         .spacing(4),
     )
