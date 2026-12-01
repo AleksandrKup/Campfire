@@ -174,6 +174,7 @@ impl Dialog {
                     .style(appearance::fields::text_editor)
                     .id(Id::new(FIELD_ID))
                     .placeholder(copy.invite)
+                    .wrapping(text::Wrapping::WordOrGlyph)
                     .height(86)
                     .padding(10)
                     .key_binding(|press| {
