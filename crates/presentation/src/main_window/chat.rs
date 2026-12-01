@@ -17,7 +17,6 @@ use iced::{
 };
 use std::borrow::Cow;
 
-const PARTICIPANTS_WIDTH: f32 = 212.0;
 const CONVERSATION_WIDTH: f32 = 860.0;
 const CONVERSATION_GUTTER: u16 = 24;
 
@@ -132,7 +131,9 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
     let mut workspace = row![center].height(Length::Fill);
     if state.participants_visible && !state.history_search.is_open() {
         workspace = workspace
-            .push(rule::vertical(navigation::DIVIDER_WIDTH).style(appearance::rule_style))
+            .push(super::sidebar_resize::divider(
+                super::sidebar_resize::Side::Members,
+            ))
             .push(participants(state, room, room_ready));
     }
     workspace.into()
@@ -159,12 +160,14 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
 ) -> Element<'a, Message> {
     let copy = state.copy;
     let channel = copy.channels[channel_index(state.drafts.channel())].to_lowercase();
-    let sidebars =
-        navigation::RAIL_WIDTH + navigation::SIDEBAR_WIDTH + 2.0 * navigation::DIVIDER_WIDTH;
+    let sidebars = navigation::RAIL_WIDTH
+        + state.channels_width()
+        + navigation::DIVIDER_WIDTH
+        + super::sidebar_resize::WIDTH;
     let side_panel_width = match state.history_search_placement() {
         Some(super::history_search::Placement::Beside(width)) => width + navigation::DIVIDER_WIDTH,
         Some(super::history_search::Placement::Drawer(_)) => 0.0,
-        None if state.participants_visible => PARTICIPANTS_WIDTH + navigation::DIVIDER_WIDTH,
+        None if state.participants_visible => state.members_width() + super::sidebar_resize::WIDTH,
         None => 0.0,
     };
     let width = state.window_width / state.settings.interface_preferences().scale.factor();
@@ -619,8 +622,22 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                 text(&member.name)
                     .size(15)
                     .wrapping(iced::widget::text::Wrapping::None),
-                text(copy.online).size(12).color(appearance::ONLINE),
+                text(copy.settings.status.mode(member.presence.mode))
+                    .size(12)
+                    .color(appearance::ONLINE),
             ]
+            .extend(member.presence.activity.as_deref().map(|title| {
+                text((copy.settings.game_activity.playing)(title))
+                    .size(12)
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .into()
+            }))
+            .extend((!member.presence.status.is_empty()).then(|| {
+                text(&member.presence.status)
+                    .size(12)
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .into()
+            }))
             .spacing(3)
             .width(Length::Fill)
             .clip(true),
@@ -673,7 +690,7 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
         .height(Length::Fill)
     ];
     container(content)
-        .width(PARTICIPANTS_WIDTH)
+        .width(state.members_width())
         .height(Length::Fill)
         .style(appearance::sidebar)
         .into()

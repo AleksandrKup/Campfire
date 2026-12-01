@@ -2,23 +2,27 @@
 
 use super::{MainWindow, Message, appearance, channel_index, contacts, room_entry, settings};
 use appearance::{Icon, MUTED, ONLINE, TEXT};
-use campfire_application::room::{RoomWorkspace, TextChannel, VoiceChannel, VoiceRequest};
+use campfire_application::{
+    profile::preferences::RoomFilter,
+    room::{RoomWorkspace, TextChannel, VoiceChannel, VoiceRequest, library::Request},
+};
 use iced::{
     Alignment, Color, Element, Font, Length, font,
     widget::{
-        Space, button, column, container, row, rule, scrollable, text, text::Wrapping, tooltip,
+        Space, button, column, container, row, rule, scrollable, text, text::Wrapping, text_input,
+        tooltip,
     },
 };
 use std::time::Duration;
 
 pub(super) const RAIL_WIDTH: f32 = 64.0;
-pub(super) const SIDEBAR_WIDTH: f32 = 240.0;
 pub(super) const DIVIDER_WIDTH: f32 = 1.0;
 pub(super) const HEADER_HEIGHT: f32 = 58.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Menu {
     Room,
+    Library,
 }
 
 pub(super) fn separator<'a>() -> Element<'a, Message> {
@@ -34,7 +38,7 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
 ) -> Element<'_, Message> {
     let available = state.can_change_room() && state.room_input_available();
     let mut rooms = column![].spacing(8).align_x(Alignment::Center);
-    for (index, room) in state.saved.iter().enumerate() {
+    for room in visible_rooms(&state.saved, &state.library, "") {
         let selected = state
             .room
             .as_ref()
@@ -56,7 +60,7 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
         } else {
             appearance::quiet
         })
-        .on_press_maybe((available && !selected).then_some(Message::OpenSaved(index)));
+        .on_press_maybe((available && !selected).then(|| Message::OpenSaved(room.id.clone())));
         rooms = rooms.push(
             tooltip(tile, text(&room.title).size(13), tooltip::Position::Right)
                 .delay(Duration::from_millis(350))
@@ -116,6 +120,12 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
             .width(Length::Fill)
             .clip(true),
             appearance::icon_button(
+                Icon::Search,
+                MUTED,
+                copy.rooms,
+                input.then_some(Message::ToggleMenu(Menu::Library)),
+            ),
+            appearance::icon_button(
                 Icon::More,
                 MUTED,
                 copy.room_menu,
@@ -129,6 +139,9 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
     .width(Length::Fill)
     .center_y(HEADER_HEIGHT);
     let mut main = column![].width(Length::Fill);
+    if state.menu == Some(Menu::Library) {
+        main = main.push(room_library(state));
+    }
     if state.menu == Some(Menu::Room)
         && let Some(room) = room
     {
@@ -138,6 +151,17 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
                     menu_item(
                         copy.copy_invite,
                         room.invitation.as_ref().map(|_| Message::CopyInvitation)
+                    ),
+                    menu_item(
+                        crate::localization::tr!(room_policy_title),
+                        state.room_management.snapshot.as_ref().map(|_| {
+                            Message::RoomManagement(super::room_management::Action::Open)
+                        })
+                    ),
+                    menu_item(
+                        copy.library.leave_and_remove_room,
+                        (!room.private_call && state.can_change_room())
+                            .then(|| Message::Library(Request::RemoveRoom(room.id.clone())))
                     ),
                     button(text(copy.leave).size(14))
                         .padding([8, 10])
@@ -187,10 +211,135 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
         account(state),
     ];
     container(controls)
-        .width(SIDEBAR_WIDTH)
+        .width(state.channels_width())
         .height(Length::Fill)
         .style(appearance::sidebar)
         .into()
+}
+
+fn visible_rooms<'a>(
+    saved: &'a [super::SavedRoom],
+    preferences: &campfire_application::room::library::Preferences,
+    query: &str,
+) -> Vec<&'a super::SavedRoom> {
+    let query = query.trim().to_lowercase();
+    let mut rooms: Vec<_> = saved
+        .iter()
+        .filter(|room| {
+            (preferences.room_filter == RoomFilter::All
+                || preferences.favorite_rooms.contains(&room.id))
+                && room.title.to_lowercase().contains(&query)
+        })
+        .collect();
+    rooms.sort_by_cached_key(|room| {
+        (
+            !preferences.favorite_rooms.contains(&room.id),
+            room.title.to_lowercase(),
+            room.id.as_str(),
+        )
+    });
+    rooms
+}
+
+fn room_library<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+) -> Element<'_, Message> {
+    let copy = state.copy.library;
+    let available = state.can_change_room() && state.room_input_available();
+    let tabs = row([
+        (RoomFilter::All, copy.all),
+        (RoomFilter::Favorites, copy.favorites),
+    ]
+    .into_iter()
+    .map(|(filter, label)| {
+        button(text(label).size(12))
+            .style(if state.library.room_filter == filter {
+                appearance::selected
+            } else {
+                appearance::quiet
+            })
+            .on_press_maybe(
+                (available && state.library.room_filter != filter)
+                    .then_some(Message::Library(Request::RoomFilter(filter))),
+            )
+            .into()
+    }))
+    .spacing(5);
+    let mut items = column![].width(Length::Fill).spacing(4);
+    let rooms = visible_rooms(&state.saved, &state.library, &state.room_search);
+    if rooms.is_empty() {
+        items = items.push(text(copy.no_rooms_found).size(12).color(MUTED));
+    }
+    for room in rooms {
+        let favorite = state.library.favorite_rooms.contains(&room.id);
+        let selected = state
+            .room
+            .as_ref()
+            .is_some_and(|active| active.id == room.id);
+        items = items.push(
+            row![
+                button(
+                    container(text(&room.title).size(13).wrapping(Wrapping::None))
+                        .width(Length::Fill)
+                        .clip(true)
+                )
+                .width(Length::Fill)
+                .style(if selected {
+                    appearance::selected
+                } else {
+                    appearance::quiet
+                })
+                .on_press_maybe(
+                    (available && !selected).then(|| Message::OpenSaved(room.id.clone()))
+                ),
+                tooltip(
+                    button(text(if favorite { "★" } else { "☆" }).size(15))
+                        .style(appearance::quiet)
+                        .on_press_maybe(available.then(|| Message::Library(
+                            Request::ToggleRoomFavorite(room.id.clone())
+                        ))),
+                    text(if favorite {
+                        copy.remove_favorite
+                    } else {
+                        copy.add_favorite
+                    }),
+                    tooltip::Position::Right,
+                ),
+                tooltip(
+                    button(text("×").size(15))
+                        .style(appearance::quiet)
+                        .on_press_maybe(
+                            available
+                                .then(|| Message::Library(Request::RemoveRoom(room.id.clone())))
+                        ),
+                    text(if selected {
+                        copy.leave_and_remove_room
+                    } else {
+                        copy.remove_room
+                    }),
+                    tooltip::Position::Right,
+                ),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+    container(
+        column![
+            tabs,
+            text_input(copy.find_room, &state.room_search)
+                .on_input(Message::RoomSearch)
+                .size(13),
+            scrollable(items)
+                .style(appearance::fields::scrollable)
+                .height(Length::Shrink),
+        ]
+        .spacing(6),
+    )
+    .max_height(240)
+    .padding(6)
+    .width(Length::Fill)
+    .style(|theme| appearance::card(theme, 9.0))
+    .into()
 }
 
 fn menu_item(label: &'static str, action: Option<Message>) -> Element<'static, Message> {
@@ -244,7 +393,7 @@ fn channels<Workspace: RoomWorkspace, Exporter>(
             container(text("#").size(15).color(color))
                 .center_x(17)
                 .into(),
-            state.copy.channels[channel_index(channel)],
+            state.copy.channels[channel_index(channel)].into(),
             active,
             accent,
             (available && !state.sending && !active).then_some(Message::Channel(channel)),
@@ -252,23 +401,70 @@ fn channels<Workspace: RoomWorkspace, Exporter>(
     }
     channels = channels.push(Space::new().height(5));
     for (channel, label) in VoiceChannel::ALL.into_iter().zip(state.copy.voice.channels) {
+        let members: Vec<_> = state
+            .members
+            .iter()
+            .filter(|member| member.voice_channel == Some(channel))
+            .collect();
+        let channel_label = if members.is_empty() {
+            label.into()
+        } else {
+            format!("{label} ({})", members.len())
+        };
         let active = state.voice.channel == Some(channel)
             || (state.call_panel.voice_page && state.selected_voice_channel() == channel);
         channels = channels.push(channel_button(
             appearance::icon(Icon::Headphones, 17.0, if active { accent } else { MUTED }),
-            label,
+            channel_label.into(),
             active,
             accent,
             (available && !state.voice_pending)
                 .then_some(Message::Voice(VoiceRequest::Join(channel))),
         ));
+        if !members.is_empty() {
+            let mut list = column![].spacing(4);
+            for member in members {
+                let avatar = appearance::avatar(
+                    &member.id,
+                    &member.name,
+                    state.member_avatars.get(&member.id),
+                    20.0,
+                );
+                let badge =
+                    container(avatar)
+                        .padding(2)
+                        .style(move |_| iced::widget::container::Style {
+                            border: iced::Border {
+                                color: if member.voice_activity.speaking {
+                                    ONLINE
+                                } else {
+                                    Color::TRANSPARENT
+                                },
+                                width: 1.5,
+                                radius: 12.0.into(),
+                            },
+                            ..Default::default()
+                        });
+                list = list.push(
+                    row![
+                        badge,
+                        container(text(&member.name).size(12).wrapping(Wrapping::None))
+                            .width(Length::Fill)
+                            .clip(true),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                );
+            }
+            channels = channels.push(list.padding(iced::Padding::new(0.0).left(28).bottom(4)));
+        }
     }
     channels
 }
 
 fn channel_button(
     symbol: Element<'static, Message>,
-    label: &'static str,
+    label: std::borrow::Cow<'static, str>,
     active: bool,
     accent: Color,
     action: Option<Message>,

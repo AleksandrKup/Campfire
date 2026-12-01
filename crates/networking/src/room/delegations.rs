@@ -29,6 +29,15 @@ pub struct AdmissionDelegation {
     signature: String,
 }
 impl AdmissionDelegation {
+    pub fn organizer(&self) -> campfire_application::room::management::Organizer {
+        campfire_application::room::management::Organizer {
+            member: self.member.to_string(),
+            name: self.name.clone(),
+            may_admit: self.may_admit,
+            expires_at: self.expires_at,
+        }
+    }
+
     fn signed_bytes(&self) -> Vec<u8> {
         let mut bytes = b"campfire/admission-delegation/1\0".to_vec();
         bytes.push(self.version);

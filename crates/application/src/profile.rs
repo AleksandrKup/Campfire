@@ -3,6 +3,7 @@ use std::{error::Error, fmt, sync::Arc};
 
 pub mod avatar_settings;
 pub mod backup;
+pub mod game_activity;
 pub mod preferences;
 pub mod status;
 
@@ -110,6 +111,11 @@ pub trait Workspace {
     fn save_status(&mut self, preferences: status::Preferences) -> Result<(), QueueUnavailable>;
 
     fn poll_status_save(&mut self) -> Option<Result<(), SaveError>>;
+    fn save_game_activity(
+        &mut self,
+        preferences: game_activity::Preferences,
+    ) -> Result<(), QueueUnavailable>;
+    fn poll_game_activity_save(&mut self) -> Option<Result<(), SaveError>>;
 }
 
 #[cfg(test)]

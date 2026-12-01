@@ -560,9 +560,18 @@ fn tile_view<'a, Workspace, Exporter>(
             std::borrow::Cow::Borrowed(member.name.as_str())
         };
         let title = badge(text(name).wrapping(text::Wrapping::None).size(13));
-        let mut footer = row![title, space().width(Length::Fill)]
-            .spacing(4)
-            .align_y(Alignment::Center);
+        let mut footer = row![title].spacing(4).align_y(Alignment::Center);
+        if !stream
+            && size.width >= 300.0
+            && let Some(game) = member.presence.activity.as_deref()
+        {
+            footer = footer.push(badge(
+                text((state.copy.settings.game_activity.playing)(game))
+                    .size(11)
+                    .wrapping(text::Wrapping::None),
+            ));
+        }
+        footer = footer.push(space().width(Length::Fill));
         if stream && large {
             footer = footer.push(appearance::call_icon(
                 appearance::Icon::PopOut,

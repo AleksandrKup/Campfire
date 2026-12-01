@@ -15,6 +15,8 @@ use std::{error::Error, fmt, sync::Arc};
 
 pub mod admission;
 pub mod layout;
+pub mod library;
+pub mod management;
 pub mod notice;
 
 /// The portable profile's room entry, shared by the desktop shells.
@@ -147,6 +149,11 @@ pub enum RoomEvent {
         drafts: RoomDraftSnapshot,
     },
     OpenFailed(RoomError),
+    Library(Result<library::Changed, crate::profile::SaveError>),
+    GameActivity(Option<String>),
+    Management(management::Snapshot),
+    ManagementFailed(management::Error),
+    InvitationCopied(String),
     Invitation(String),
     Members(Vec<crate::contacts::RoomParticipant>),
     MemberActivity {
@@ -194,6 +201,13 @@ pub trait RoomWorkspace: crate::diagnostics::Workspace {
     /// Queue an open request. Completion is reported as a room event.
     fn open(&mut self, request: RoomRequest) -> Result<(), RoomError>;
     fn leave(&mut self) -> Result<(), RoomError>;
+    fn remember_window_geometry(&self, geometry: crate::desktop::window_geometry::Geometry);
+    fn change_library(&mut self, request: library::Request) -> Result<(), QueueUnavailable>;
+    fn manage_room(
+        &mut self,
+        session: SessionId,
+        request: management::Request,
+    ) -> Result<(), QueueUnavailable>;
 
     /// Queue a snapshot for the profile owner, including when replacing a room.
     fn save_drafts(

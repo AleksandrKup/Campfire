@@ -19,7 +19,7 @@ pub struct StatusCopy {
 }
 
 impl StatusCopy {
-    pub(super) fn mode(self, mode: Mode) -> &'static str {
+    pub(in crate::main_window) fn mode(self, mode: Mode) -> &'static str {
         self.modes[match mode {
             Mode::Online => 0,
             Mode::Away => 1,

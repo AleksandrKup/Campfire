@@ -3,6 +3,8 @@
 mod avatar;
 mod backup;
 mod diagnostics;
+mod game_activity;
+pub use game_activity::Copy as GameActivityCopy;
 mod interface;
 mod network;
 mod notifications;
@@ -60,6 +62,7 @@ pub struct SettingsCopy {
     pub notifications: NotificationCopy,
     pub retention: RetentionCopy,
     pub status: StatusCopy,
+    pub game_activity: GameActivityCopy,
     pub voice: VoiceSettingsCopy,
     pub storage: StorageCopy,
     pub build: BuildInformationCopy,
@@ -69,6 +72,8 @@ pub struct SettingsCopy {
 pub struct SettingsSetup {
     pub identity: Preferences,
     pub status: StatusPreferences,
+    pub game_activity: campfire_application::profile::game_activity::Preferences,
+    pub desktop_ui: std::sync::Arc<dyn campfire_application::desktop::DesktopUi>,
     pub interface: InterfacePreferences,
     pub network: network_settings::Preferences,
     pub notifications: attention::Preferences,
@@ -133,6 +138,7 @@ pub(super) enum Message {
     Close,
     Profile(profile::FormMessage),
     Status(status::Message),
+    GameActivity(game_activity::Message),
     Interface(interface::Message),
     Overlay(super::game_overlay::Action),
     Avatar(avatar::Message),
@@ -158,6 +164,7 @@ pub(super) struct Panels<Exporter> {
     screen: Option<Screen>,
     profile: profile::Form,
     status: status::Panel,
+    game_activity: game_activity::Panel,
     interface: interface::Editor,
     avatar: avatar::Panel,
     backup: backup::Panel,
@@ -181,6 +188,7 @@ impl<Exporter> Panels<Exporter> {
             screen: None,
             profile: profile::Form::new(setup.identity, setup.profile_copy),
             status: status::Panel::new(setup.status),
+            game_activity: game_activity::Panel::new(setup.game_activity, setup.desktop_ui),
             interface: interface::Editor::new(setup.interface),
             avatar: avatar::Panel::default(),
             backup: backup::Panel::new(copy.backup),
@@ -249,7 +257,10 @@ impl<Exporter> Panels<Exporter> {
     }
 
     fn is_saving_profile(&self) -> bool {
-        self.profile.is_saving() || self.status.is_saving() || self.interface.is_saving()
+        self.profile.is_saving()
+            || self.status.is_saving()
+            || self.interface.is_saving()
+            || self.game_activity.is_saving()
     }
 
     pub(super) fn apply_retention(&mut self, event: RetentionEvent) {
@@ -312,6 +323,7 @@ impl<Exporter> Panels<Exporter> {
         workspace: &mut impl Workspace,
     ) -> Option<Result<Language, SaveError>> {
         self.status.poll(workspace);
+        self.game_activity.poll(workspace);
         if let Some(result) = workspace.poll_interface_preferences_save() {
             self.interface.complete_save(result.is_ok());
         }
@@ -324,6 +336,10 @@ impl<Exporter> Panels<Exporter> {
     pub(super) fn poll_voice(&mut self, workspace: &mut impl VoiceWorkspace) {
         self.voice
             .poll(workspace, self.screen == Some(Screen::Voice));
+    }
+
+    pub(super) fn set_playing_game(&mut self, title: Option<String>) {
+        self.game_activity.set_playing(title);
     }
 
     pub(super) fn poll_storage(&mut self) -> Option<String> {
@@ -388,6 +404,14 @@ impl<Exporter> Panels<Exporter> {
                         .map(Message::Avatar),
                     rule::horizontal(1),
                     self.status.view(copy.status).map(Message::Status),
+                    rule::horizontal(1),
+                    self.game_activity
+                        .view(
+                            copy.game_activity,
+                            self.status.mode()
+                                == campfire_application::profile::status::Mode::Invisible
+                        )
+                        .map(Message::GameActivity),
                 ]
                 .spacing(16)
                 .padding(20),
@@ -546,6 +570,15 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
                 if self.screen == Some(Screen::Profile) && !self.is_saving_profile() =>
             {
                 self.status.update(workspace, message);
+            }
+            Message::GameActivity(message)
+                if matches!(message, game_activity::Message::Picked(_))
+                    || (self.screen == Some(Screen::Profile) && !self.is_saving_profile()) =>
+            {
+                return self
+                    .game_activity
+                    .update(workspace, message, self.copy.game_activity)
+                    .map(Message::GameActivity);
             }
             Message::Interface(message)
                 if (self.screen == Some(Screen::Interface) || message.is_zoom())

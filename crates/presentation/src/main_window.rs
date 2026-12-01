@@ -55,12 +55,15 @@ mod reactions;
 mod room_drafts;
 mod room_entry;
 mod room_files;
+mod room_management;
 mod room_status;
 
 mod screen_share;
 mod settings;
+mod sidebar_resize;
 mod stream_window;
 mod talk_input;
+mod window_geometry;
 pub use call_panel::CallCopy;
 pub use chat_actions::ChatActionsCopy;
 pub use contacts::ContactsCopy;
@@ -74,8 +77,8 @@ pub use room_status::RoomStatusCopy;
 use room_status::Status;
 pub use screen_share::ScreenShareCopy;
 pub use settings::{
-    AvatarCopy, BackupCopy, InterfaceCopy, NetworkCopy, NotificationCopy, RetentionCopy,
-    SettingsCopy, SettingsSetup, StatusCopy, StorageCopy, VoiceSettingsCopy,
+    AvatarCopy, BackupCopy, GameActivityCopy, InterfaceCopy, NetworkCopy, NotificationCopy,
+    RetentionCopy, SettingsCopy, SettingsSetup, StatusCopy, StorageCopy, VoiceSettingsCopy,
 };
 
 const MAX_VISIBLE_MESSAGES: usize = 240;
@@ -90,6 +93,22 @@ pub struct SavedRoom {
 }
 
 #[derive(Clone, Copy)]
+pub struct LibraryCopy {
+    pub all: &'static str,
+    pub favorites: &'static str,
+    pub find_room: &'static str,
+    pub find_friend: &'static str,
+    pub no_rooms_found: &'static str,
+    pub no_friends_found: &'static str,
+    pub add_favorite: &'static str,
+    pub remove_favorite: &'static str,
+    pub remove_room: &'static str,
+    pub leave_and_remove_room: &'static str,
+    pub room_removed: &'static str,
+    pub save_failed: &'static str,
+}
+
+#[derive(Clone, Copy)]
 pub struct MainWindowCopy {
     pub startup_change_failed: &'static str,
     pub overlay: OverlayCopy,
@@ -101,6 +120,7 @@ pub struct MainWindowCopy {
     pub copy_invite: &'static str,
     pub invite_copied: &'static str,
     pub room_menu: &'static str,
+    pub library: LibraryCopy,
     pub channel_list: &'static str,
     pub settings_menu: &'static str,
     pub choose_room: &'static str,
@@ -139,6 +159,11 @@ pub struct MainWindowSetup {
     pub overlay_platform: Arc<dyn OverlayPlatform>,
     pub screen_share: campfire_application::screen_share::Preferences,
     pub saved: Vec<SavedRoom>,
+    pub library: campfire_application::room::library::Preferences,
+    pub geometry: Option<campfire_application::desktop::window_geometry::Geometry>,
+    #[cfg(windows)]
+    pub native_placement:
+        std::sync::Arc<dyn campfire_application::desktop::window_geometry::NativePlacement>,
     pub notice: Option<StartupNotice>,
     pub settings: SettingsSetup,
     pub local_avatar: Option<Avatar>,
@@ -180,13 +205,16 @@ pub fn run_main_window<
                 .take()
                 .expect("Iced initializes the desktop window once");
             let copy = (setup.copy_for_language)(setup.settings.identity.language);
-            let (window, opened) = window::open(window::Settings {
-                size: iced::Size::new(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
-                min_size: Some(iced::Size::new(1000.0, 650.0)),
-                icon: window_icon.clone(),
-                exit_on_close_request: false,
-                ..window::Settings::default()
-            });
+            let (window, opened) = window::open(window_geometry::initial_settings(
+                window::Settings {
+                    size: iced::Size::new(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
+                    min_size: Some(iced::Size::new(1000.0, 650.0)),
+                    icon: window_icon.clone(),
+                    exit_on_close_request: false,
+                    ..window::Settings::default()
+                },
+                setup.geometry,
+            ));
             let overlay = game_overlay::Panel::new(
                 setup.overlay,
                 setup.global_shortcuts,
@@ -216,6 +244,15 @@ pub fn run_main_window<
                 account_avatar: setup.local_avatar.map(appearance::DisplayAvatar::from),
                 time_zone: time_zone.clone(),
                 saved: setup.saved,
+                library: setup.library,
+                layout_preview: None,
+                library_pending: false,
+                room_search: String::new(),
+                geometry: setup.geometry,
+                geometry_ready: false,
+                geometry_pending: false,
+                #[cfg(windows)]
+                native_placement: setup.native_placement,
                 drafts: room_drafts::Drafts::default(),
                 chat_actions: chat_actions::State::default(),
                 reactions: reactions::Controls::default(),
@@ -228,6 +265,8 @@ pub fn run_main_window<
                 contacts: contacts::Panel::default(),
                 history_search: history_search::Panel::new(setup.history_search),
                 room_entry: room_entry::Dialog::default(),
+                room_management: room_management::Panel::default(),
+                clipboard_invitation: None,
                 status: setup.notice.map(Status::Startup),
                 transition: None,
                 sending: false,
@@ -298,6 +337,15 @@ struct MainWindow<Workspace, Exporter> {
     account_avatar: Option<appearance::DisplayAvatar>,
     time_zone: jiff::tz::TimeZone,
     saved: Vec<SavedRoom>,
+    library: campfire_application::room::library::Preferences,
+    layout_preview: Option<campfire_application::room::library::Layout>,
+    library_pending: bool,
+    room_search: String,
+    geometry: Option<campfire_application::desktop::window_geometry::Geometry>,
+    geometry_ready: bool,
+    geometry_pending: bool,
+    #[cfg(windows)]
+    native_placement: window_geometry::Native,
     drafts: room_drafts::Drafts,
     chat_actions: chat_actions::State,
     reactions: reactions::Controls,
@@ -310,6 +358,8 @@ struct MainWindow<Workspace, Exporter> {
     contacts: contacts::Panel,
     history_search: history_search::Panel,
     room_entry: room_entry::Dialog,
+    room_management: room_management::Panel,
+    clipboard_invitation: Option<String>,
     status: Option<Status>,
     transition: Option<RoomTransition>,
     sending: bool,
@@ -344,6 +394,8 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         if !self.settings.is_writing()
             && !self.overlay.needs_poll()
             && !self.startup_changing
+            && !self.library_pending
+            && !self.geometry_pending
             && !self.sending
             && !self.chat_actions.is_busy()
             && !self.reactions.is_busy()
@@ -357,6 +409,25 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             return iced::exit();
         }
         Task::none()
+    }
+
+    fn capture_geometry(&mut self, id: window::Id) -> Task<Message> {
+        if !self.geometry_ready
+            || self.geometry_pending
+            || self.tray_visibility.is_hidden()
+            || self.call_panel.grid.is_fullscreen()
+        {
+            return Task::none();
+        }
+        self.geometry_pending = true;
+        window_geometry::capture(
+            id,
+            #[cfg(windows)]
+            self.native_placement.clone(),
+            #[cfg(not(windows))]
+            self.geometry,
+        )
+        .map(Message::GeometryObserved)
     }
 
     fn restore_main(&mut self) -> Task<Message> {
@@ -373,6 +444,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
 
     fn can_change_room(&self) -> bool {
         self.transition.is_none()
+            && !self.library_pending
             && !self.sending
             && !self.voice_pending
             && !self.chat_actions.is_busy()
@@ -380,10 +452,33 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && !self.files.is_sending()
     }
 
+    fn preferred_layout(&self) -> campfire_application::room::library::Layout {
+        self.layout_preview.unwrap_or(self.library.layout)
+    }
+
+    fn channels_width(&self) -> f32 {
+        let width = self.window_width / self.settings.interface_preferences().scale.factor();
+        let extra_space = if self.participants_visible {
+            160.0
+        } else {
+            0.0
+        };
+        let maximum = (width - navigation::RAIL_WIDTH - extra_space - 360.0).clamp(190.0, 420.0);
+        f32::from(self.preferred_layout().channels).min(maximum)
+    }
+
+    fn members_width(&self) -> f32 {
+        let width = self.window_width / self.settings.interface_preferences().scale.factor();
+        let maximum =
+            (width - navigation::RAIL_WIDTH - self.channels_width() - 355.0).clamp(160.0, 360.0);
+        f32::from(self.preferred_layout().members).min(maximum)
+    }
+
     fn room_input_available(&self) -> bool {
         self.call_panel.snapshot.incoming.is_none()
             && !self.chat_web.is_open()
             && !self.room_entry.is_open()
+            && !self.room_management.open
             && self.call_panel.selection.is_none()
             && self.call_panel.tile_menu.is_none()
             && !self.call_panel.missed_open
@@ -400,6 +495,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && self.transition.is_none()
             && self.panels_are_closed()
             && !self.room_entry.is_open()
+            && !self.room_management.open
             && !self.chat_web.is_open()
             && self.call_panel.selection.is_none()
             && !self.chat_actions.dialog_open()
@@ -416,7 +512,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             history_search::Placement::for_workspace(
                 width
                     - navigation::RAIL_WIDTH
-                    - navigation::SIDEBAR_WIDTH
+                    - self.channels_width()
                     - 2.0 * navigation::DIVIDER_WIDTH,
             )
         })
@@ -527,6 +623,8 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && !matches!(
                 event,
                 RoomEvent::Left
+                    | RoomEvent::Library(_)
+                    | RoomEvent::GameActivity(_)
                     | RoomEvent::NetworkSettings(_)
                     | RoomEvent::NotificationsChanged(_)
                     | RoomEvent::HistoryRetention(_)
@@ -538,11 +636,55 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             return None;
         }
         match event {
+            RoomEvent::Management(snapshot) => {
+                if self
+                    .room
+                    .as_ref()
+                    .is_some_and(|room| room.session_id == snapshot.session)
+                {
+                    self.room_management.snapshot = Some(snapshot);
+                }
+            }
+            RoomEvent::ManagementFailed(error) => {
+                self.room_management.error = Some(error);
+                if !self.room_management.open {
+                    self.status = Some(crate::localization::tr!(room_policy_unavailable).into());
+                }
+            }
+            RoomEvent::InvitationCopied(invite) => {
+                self.room_management.error = None;
+                self.clipboard_invitation = Some(invite);
+                self.status = Some(self.copy.invite_copied.into());
+            }
+            RoomEvent::GameActivity(title) => self.settings.set_playing_game(title),
+            RoomEvent::Library(result) => {
+                self.library_pending = false;
+                let completed_layout = self.layout_preview.take().is_some();
+                match result {
+                    Ok(change) => {
+                        self.library = change.preferences;
+                        if let Some(removed) = change.removed_room {
+                            self.saved.retain(|room| room.id != removed);
+                            self.status = Some(self.copy.library.room_removed.into());
+                        }
+                    }
+                    Err(_) => {
+                        if self.transition == Some(RoomTransition::Leaving) {
+                            self.transition = None;
+                        }
+                        self.status = Some(self.copy.library.save_failed.into());
+                    }
+                }
+                if completed_layout {
+                    self.participants_visible = self.library.layout.show_members;
+                }
+            }
             RoomEvent::Opened {
                 mut room,
                 history,
                 drafts,
             } => {
+                self.room_management = room_management::Panel::default();
                 self.chat_media.reset();
                 self.chat_mentions.close();
                 self.history_search.room_changed(Some(&room.id));
@@ -829,6 +971,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     }
 
     fn clear_room(&mut self) {
+        self.room_management = room_management::Panel::default();
         self.room = None;
         self.history_search.room_changed(None);
         self.members.clear();
@@ -981,15 +1124,20 @@ enum Message {
     FindInRoom(window::Id),
     DismissHistory(window::Id),
     HistorySearch(history_search::Message),
-    OpenSaved(usize),
+    OpenSaved(String),
+    RoomSearch(String),
+    Library(campfire_application::room::library::Request),
     Leave,
     Channel(TextChannel),
     Draft(String),
     Send,
     CopyInvitation,
+    RoomManagement(room_management::Action),
     ToggleMenu(navigation::Menu),
     DismissMenu,
     ToggleParticipants,
+    ResizeSidebar(sidebar_resize::Side, f32),
+    SaveSidebar,
     DismissStatus,
     Voice(VoiceRequest),
     CallVoice(VoiceRequest),
@@ -1009,6 +1157,9 @@ enum Message {
     CallEscape(window::Id),
     EventsReady,
     Tick,
+    GeometryReady,
+    GeometryTick,
+    GeometryObserved(Option<campfire_application::desktop::window_geometry::Geometry>),
     WindowResized(window::Id, iced::Size),
     WindowFocused(window::Id, bool),
     CloseRequested(window::Id),
@@ -1031,6 +1182,14 @@ impl Message {
                 | Self::ToggleMenu(_)
                 | Self::EventsReady
                 | Self::Tick
+                | Self::GeometryReady
+                | Self::GeometryTick
+                | Self::GeometryObserved(_)
+                | Self::RoomSearch(_)
+                | Self::ResizeSidebar(..)
+                | Self::SaveSidebar
+                | Self::Library(_)
+                | Self::Contacts(contacts::Message::Search(_) | contacts::Message::Library(_))
                 | Self::CallGridActivity(..)
                 | Self::CallGridPointer(..)
                 | Self::CallGridIdle(..)
@@ -1148,6 +1307,7 @@ fn subscriptions<Workspace, Exporter>(
             _ => None,
         }),
         window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
+        time::every(Duration::from_millis(350)).map(|_| Message::GeometryTick),
         window::close_requests().map(Message::CloseRequested),
         room_files::file_drop(),
         state.drafts.save_tick().map(|()| Message::Tick),
@@ -1178,6 +1338,8 @@ fn subscriptions<Workspace, Exporter>(
             dismiss_shortcut().map(|_| Message::DismissMenu)
         } else if state.chat_mentions.is_open() {
             chat_mentions::shortcuts().map(Message::ChatMentions)
+        } else if state.room_management.open {
+            dismiss_shortcut().map(|_| Message::RoomManagement(room_management::Action::Close))
         } else if state.history_search.is_open() && !state.chat_media.is_open() && !fullscreen {
             dismiss_shortcut().map(Message::DismissHistory)
         } else {
@@ -1245,7 +1407,29 @@ fn update<
                 .map(move |hwnd| Message::VideoWindow(id, hwnd));
             #[cfg(not(windows))]
             let video = Task::none();
-            return Task::batch([attach, overlay, video]);
+            let geometry = window_geometry::restore(
+                id,
+                state.geometry,
+                #[cfg(windows)]
+                state.native_placement.clone(),
+            );
+            return Task::batch([attach, overlay, video, geometry]);
+        }
+        Message::GeometryReady => state.geometry_ready = true,
+        Message::GeometryTick if state.close_request.is_none() => {
+            if let Some(id) = state.window {
+                return state.capture_geometry(id);
+            }
+        }
+        Message::GeometryObserved(geometry) => {
+            state.geometry_pending = false;
+            if let Some(geometry) = geometry
+                && state.geometry != Some(geometry)
+                && !state.call_panel.grid.is_fullscreen()
+            {
+                state.geometry = Some(geometry);
+                state.workspace.remember_window_geometry(geometry);
+            }
         }
         Message::TrayCanHide(can_hide) => state.tray_visibility.set_can_hide(can_hide),
         Message::Tray(TrayEvent::Availability(available)) => {
@@ -1480,6 +1664,9 @@ fn update<
                 state.open(RoomRequest::Saved(room_id));
             }
         }
+        Message::Contacts(contacts::Message::Library(request)) if state.contacts.is_open() => {
+            return update(state, Message::Library(request));
+        }
         Message::Contacts(message) if state.contacts.is_open() || state.room_input_available() => {
             return state
                 .contacts
@@ -1555,9 +1742,32 @@ fn update<
                 }
             }
         }
-        Message::OpenSaved(index) if state.can_change_room() && state.room_input_available() => {
-            if let Some(room) = state.saved.get(index) {
-                state.open(RoomRequest::Saved(room.id.clone()));
+        Message::OpenSaved(room) if state.can_change_room() && state.room_input_available() => {
+            if state.saved.iter().any(|entry| entry.id == room) {
+                state.open(RoomRequest::Saved(room));
+            }
+        }
+        Message::RoomSearch(query) => state.room_search = query,
+        Message::Library(request) if state.can_change_room() && state.room_input_available() => {
+            use campfire_application::room::library::Request;
+            let leaving = matches!(&request, Request::RemoveRoom(id)
+                if state.room.as_ref().is_some_and(|room| &room.id == id));
+            let result = if leaving {
+                state.drafts.flush(&mut state.workspace, true)
+            } else {
+                Ok(())
+            };
+            if result
+                .and_then(|()| state.workspace.change_library(request))
+                .is_ok()
+            {
+                state.library_pending = true;
+                if leaving {
+                    state.transition = Some(RoomTransition::Leaving);
+                    state.menu = None;
+                }
+            } else {
+                state.status = Some(state.copy.library.save_failed.into());
             }
         }
         Message::Leave
@@ -1661,26 +1871,64 @@ fn update<
             }
         }
         Message::CopyInvitation if state.room_input_available() => {
-            if let Some(invitation) = state
-                .room
-                .as_ref()
-                .and_then(|room| room.invitation.as_ref())
-            {
-                state.status = Some(state.copy.invite_copied.into());
-                return clipboard::write(invitation.clone());
-            }
+            room_management::update(
+                state,
+                room_management::Action::Request(
+                    campfire_application::room::management::Request::CopyInvitation,
+                ),
+            );
         }
+        Message::RoomManagement(action) => room_management::update(state, action),
         Message::ToggleMenu(menu) if state.room_input_available() => {
             state.menu = (state.menu != Some(menu)).then_some(menu);
         }
         Message::DismissMenu => state.menu = None,
-        Message::ToggleParticipants if state.room_input_available() => {
+        Message::ResizeSidebar(side, delta)
+            if !state.library_pending && state.room_input_available() =>
+        {
+            let mut layout = state.preferred_layout();
+            match side {
+                sidebar_resize::Side::Channels => {
+                    layout.channels = (f32::from(layout.channels) + delta)
+                        .round()
+                        .clamp(190.0, 420.0) as u16;
+                }
+                sidebar_resize::Side::Members => {
+                    layout.members = (f32::from(layout.members) - delta)
+                        .round()
+                        .clamp(160.0, 360.0) as u16;
+                }
+            }
+            state.layout_preview = Some(layout);
+        }
+        Message::SaveSidebar if !state.library_pending => {
+            if let Some(layout) = state.layout_preview {
+                if state
+                    .workspace
+                    .change_library(campfire_application::room::library::Request::SetLayout(
+                        layout,
+                    ))
+                    .is_ok()
+                {
+                    state.library_pending = true;
+                } else {
+                    state.layout_preview = None;
+                    state.participants_visible = state.library.layout.show_members;
+                    state.status = Some(state.copy.library.save_failed.into());
+                }
+            }
+        }
+        Message::ToggleParticipants if state.room_input_available() && !state.library_pending => {
             if state.history_search.is_open() {
                 state.history_search.close();
                 state.participants_visible = true;
             } else {
                 state.participants_visible = !state.participants_visible;
             }
+            let mut layout = state.preferred_layout();
+            layout.show_members = state.participants_visible;
+            state.layout_preview = Some(layout);
+            return update(state, Message::SaveSidebar);
         }
         Message::DismissStatus if state.screen_share.notice().is_some() => {
             state.screen_share.dismiss_notice();
@@ -1779,6 +2027,10 @@ fn update<
             let stream_window = stream_window::sync(state);
             return Task::batch([
                 state.deliver_notification(delivery),
+                state
+                    .clipboard_invitation
+                    .take()
+                    .map_or_else(Task::none, clipboard::write),
                 state.close_when_idle(),
                 main_mode,
                 stream_window,
@@ -1827,6 +2079,8 @@ fn update<
                 return window::set_mode(id, window::Mode::Hidden);
             }
             state.close_request = Some(id);
+            let geometry = state.capture_geometry(id);
+            return geometry.chain(state.close_when_idle());
         }
         Message::Activation(WindowActivationEvent::Opened(id)) if state.window == Some(id) => {
             return state.activation.attach(id);
@@ -2002,6 +2256,13 @@ fn view<Workspace: RoomWorkspace, Exporter>(
                 copy.place_call,
                 copy.call.missed,
                 &state.chat_web,
+                contacts::LibraryView {
+                    copy: copy.library,
+                    preferences: &state.library,
+                    pending: state.library_pending,
+                    members: &state.members,
+                    playing: copy.settings.game_activity.playing,
+                },
             )
             .map(Message::Contacts);
         return if let Some(banner) = state.settings.update_banner() {
@@ -2032,7 +2293,7 @@ fn view<Workspace: RoomWorkspace, Exporter>(
         navigation::room_rail(state),
         navigation::separator(),
         navigation::sidebar(state),
-        navigation::separator(),
+        sidebar_resize::divider(sidebar_resize::Side::Channels),
         content,
     ]
     .width(Length::Fill)
@@ -2072,6 +2333,8 @@ fn main_dialog<Workspace: RoomWorkspace, Exporter>(
         )
     } else if let Some(dialog) = state.screen_share.dialog(&state.members) {
         Some(dialog.map(Message::ScreenShare))
+    } else if let Some(dialog) = room_management::view(state) {
+        Some(dialog)
     } else if let Some(dialog) = state.chat_actions.view(copy.chat_actions) {
         Some(dialog.map(Message::ChatActions))
     } else {

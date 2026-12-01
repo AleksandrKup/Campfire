@@ -6,12 +6,18 @@ use campfire_application::contacts::{
     ContactId, Delivery, Direction, Entry, Error, Event, Friend, FriendRequest, MAX_TEXT_BYTES,
     Request, Workspace,
 };
+use campfire_application::{
+    profile::{preferences::FriendFilter, status::ProfilePresence},
+    room::library,
+};
 use iced::{
     Element, Length, Task,
     keyboard::{Key, key::Named},
-    widget::{button, column, container, row, scrollable, space, text, text_editor},
+    widget::{
+        button, column, container, row, scrollable, space, text, text_editor, text_input, tooltip,
+    },
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const MESSAGES_PER_PAGE: usize = 80;
 
@@ -84,14 +90,26 @@ pub(super) enum Message {
     OpenRoom(String),
     Call(ContactId),
     MissedCalls,
+    Search(String),
+    Library(library::Request),
+}
+
+pub(super) struct LibraryView<'a> {
+    pub copy: super::LibraryCopy,
+    pub preferences: &'a library::Preferences,
+    pub pending: bool,
+    pub members: &'a [campfire_application::contacts::RoomParticipant],
+    pub playing: fn(&str) -> String,
 }
 
 #[derive(Default)]
 pub(super) struct Panel {
     open: bool,
     friends: Vec<Friend>,
+    search: String,
     avatars: std::collections::HashMap<String, appearance::DisplayAvatar>,
     online: HashSet<ContactId>,
+    presence: HashMap<ContactId, ProfilePresence>,
     unread: HashSet<ContactId>,
     conversation: Option<Conversation>,
     error: Option<Error>,
@@ -275,7 +293,12 @@ impl Panel {
                 }
             }
             Message::CancelRemoval => self.removal = None,
-            Message::Web(_) | Message::OpenRoom(_) | Message::Call(_) | Message::MissedCalls => {}
+            Message::Search(search) => self.search = search,
+            Message::Web(_)
+            | Message::OpenRoom(_)
+            | Message::Call(_)
+            | Message::MissedCalls
+            | Message::Library(_) => {}
             Message::Select(contact) | Message::Reload(contact) => {
                 let can_open = self.removal.is_none()
                     && self.friends.iter().any(|friend| friend.id == contact)
@@ -371,6 +394,7 @@ impl Panel {
                     .collect();
                 let has_friend = |contact| friends.iter().any(|friend| friend.id == contact);
                 self.online.retain(|contact| has_friend(*contact));
+                self.presence.retain(|contact, _| has_friend(*contact));
                 self.unread.retain(|contact| has_friend(*contact));
                 if self
                     .conversation
@@ -395,7 +419,12 @@ impl Panel {
                 self.managing = false;
                 self.management_result = Some(result);
             }
-            Event::Online { contact, online } => {
+            Event::Online {
+                contact,
+                online,
+                presence,
+            } => {
+                self.presence.insert(contact, presence);
                 if online {
                     self.online.insert(contact);
                 } else {
@@ -480,6 +509,7 @@ impl Panel {
         call_label: &'static str,
         missed_label: &'static str,
         web: &'a super::chat_web::Panel,
+        library: LibraryView<'a>,
     ) -> Element<'a, Message> {
         let enabled = self.removal.is_none()
             && self
@@ -487,22 +517,76 @@ impl Panel {
                 .as_ref()
                 .is_none_or(|conversation| !conversation.busy());
         let mut friends = column![].spacing(6);
+        let effective_online: HashSet<_> = self
+            .friends
+            .iter()
+            .filter(|friend| {
+                self.online.contains(&friend.id)
+                    || (self.presence.get(&friend.id).is_none_or(|presence| {
+                        presence.mode != campfire_application::profile::status::Mode::Invisible
+                    }) && library
+                        .members
+                        .iter()
+                        .any(|member| !member.local && member.id == friend.room_peer))
+            })
+            .map(|friend| friend.id)
+            .collect();
+        let visible = visible_friends(
+            &self.friends,
+            &effective_online,
+            library.preferences,
+            &self.search,
+        );
         if self.friends.is_empty() {
             friends = friends.push(text(copy.no_friends));
+        } else if visible.is_empty() {
+            friends = friends.push(text(library.copy.no_friends_found));
         }
-        for friend in &self.friends {
-            let online = self.online.contains(&friend.id);
+        for friend in visible {
+            let online = effective_online.contains(&friend.id);
+            let favorite = library.preferences.favorite_friends.contains(&friend.id);
+            let presence = if self.online.contains(&friend.id) {
+                self.presence.get(&friend.id)
+            } else if online {
+                library
+                    .members
+                    .iter()
+                    .find(|member| !member.local && member.id == friend.room_peer)
+                    .map(|member| &member.presence)
+            } else {
+                None
+            };
             let selected = self
                 .conversation
                 .as_ref()
                 .is_some_and(|conversation| conversation.contact == friend.id);
             let highlighted = selected || self.unread.contains(&friend.id);
             let conversation = button(
-                column![
-                    text(&friend.name),
-                    text(if online { copy.online } else { copy.offline }).size(13)
+                row![
+                    appearance::avatar(
+                        &friend.room_peer,
+                        &friend.name,
+                        self.room_avatar(&friend.room_peer),
+                        32.0
+                    ),
+                    column![
+                        text(&friend.name).wrapping(text::Wrapping::None),
+                        text(if online { copy.online } else { copy.offline }).size(13)
+                    ]
+                    .extend(
+                        presence
+                            .and_then(|presence| presence.activity.as_deref())
+                            .map(|name| text((library.playing)(name)).size(12).into())
+                    )
+                    .extend(
+                        presence
+                            .filter(|presence| !presence.status.is_empty())
+                            .map(|presence| text(&presence.status).size(12).into())
+                    )
+                    .spacing(3),
                 ]
-                .spacing(3),
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
             )
             .style(if highlighted {
                 appearance::selected
@@ -514,6 +598,19 @@ impl Panel {
             friends = friends.push(
                 row![
                     conversation,
+                    tooltip(
+                        button(text(if favorite { "★" } else { "☆" }))
+                            .style(appearance::quiet)
+                            .on_press_maybe((enabled && !library.pending).then_some(
+                                Message::Library(library::Request::ToggleFriendFavorite(friend.id))
+                            )),
+                        text(if favorite {
+                            library.copy.remove_favorite
+                        } else {
+                            library.copy.add_favorite
+                        }),
+                        tooltip::Position::Top,
+                    ),
                     button(call_label)
                         .style(appearance::quiet)
                         .on_press_maybe((enabled && online).then_some(Message::Call(friend.id)))
@@ -557,10 +654,37 @@ impl Panel {
         let mut page = column![
             header,
             row![
-                scrollable(friends)
-                    .style(appearance::fields::scrollable)
-                    .width(300)
-                    .height(Length::Fill),
+                column![
+                    text_input(library.copy.find_friend, &self.search).on_input(Message::Search),
+                    row([
+                        (FriendFilter::All, library.copy.all),
+                        (FriendFilter::Online, copy.online),
+                        (FriendFilter::Favorites, library.copy.favorites),
+                    ]
+                    .into_iter()
+                    .map(|(filter, label)| {
+                        button(text(label).size(13))
+                            .style(if library.preferences.friend_filter == filter {
+                                appearance::selected
+                            } else {
+                                appearance::quiet
+                            })
+                            .on_press_maybe(
+                                (!library.pending && library.preferences.friend_filter != filter)
+                                    .then_some(Message::Library(library::Request::FriendFilter(
+                                        filter,
+                                    ))),
+                            )
+                            .into()
+                    }))
+                    .spacing(5),
+                    scrollable(friends)
+                        .style(appearance::fields::scrollable)
+                        .height(Length::Fill),
+                ]
+                .spacing(8)
+                .width(300)
+                .height(Length::Fill),
                 container(self.conversation_view(copy, web))
                     .width(Length::Fill)
                     .height(Length::Fill),
@@ -828,4 +952,33 @@ impl Panel {
         .height(Length::Fill)
         .into()
     }
+}
+
+fn visible_friends<'a>(
+    friends: &'a [Friend],
+    online: &HashSet<ContactId>,
+    preferences: &library::Preferences,
+    search: &str,
+) -> Vec<&'a Friend> {
+    let search = search.trim().to_lowercase();
+    let mut visible: Vec<_> = friends
+        .iter()
+        .filter(|friend| {
+            friend.name.to_lowercase().contains(&search)
+                && match preferences.friend_filter {
+                    FriendFilter::All => true,
+                    FriendFilter::Online => online.contains(&friend.id),
+                    FriendFilter::Favorites => preferences.favorite_friends.contains(&friend.id),
+                }
+        })
+        .collect();
+    visible.sort_by_cached_key(|friend| {
+        (
+            !online.contains(&friend.id),
+            !preferences.favorite_friends.contains(&friend.id),
+            friend.name.to_lowercase(),
+            friend.id,
+        )
+    });
+    visible
 }

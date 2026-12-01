@@ -120,6 +120,7 @@ impl Controller {
                             self.can_request_friend(session, &id, address.id).is_ok()
                         });
                     RoomParticipant {
+                        presence: member.presence.profile.in_shared_room(),
                         advertises_avatar: member.presence.avatar_digest().is_some(),
                         voice_channel: activity.channel,
                         voice_activity: campfire_application::voice::PeerActivity {
@@ -218,7 +219,12 @@ impl Controller {
                 Instant::now(),
             );
         }
-        if !routes_changed && !names_changed && !avatars_changed {
+        let profiles_changed = !session
+            .members
+            .iter()
+            .map(|member| &member.presence.profile)
+            .eq(members.iter().map(|member| &member.presence.profile));
+        if !routes_changed && !names_changed && !avatars_changed && !profiles_changed {
             for (previous, current) in session.members.iter().zip(&members) {
                 let activity = member_activity(current);
                 if activity != member_activity(previous) {

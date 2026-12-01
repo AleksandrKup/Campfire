@@ -9,10 +9,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum InvitationLifetime {
     OneHour,
-    #[cfg_attr(
-        not(feature = "test-support"),
-        allow(dead_code, reason = "the Iced invitation lifetime picker is pending")
-    )]
     OneDay,
     #[default]
     SevenDays,
@@ -46,6 +42,15 @@ impl InvitationValidity {
 }
 
 impl Invite {
+    pub fn export_with_participants<'a>(
+        &self,
+        participants: impl IntoIterator<Item = &'a EndpointAddr>,
+    ) -> Result<String> {
+        let mut invite = self.clone();
+        invite.include_participants(participants);
+        invite.encode()
+    }
+
     pub(crate) fn include_participants<'a>(
         &mut self,
         participants: impl IntoIterator<Item = &'a EndpointAddr>,

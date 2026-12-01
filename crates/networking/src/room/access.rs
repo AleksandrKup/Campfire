@@ -31,6 +31,14 @@ pub struct AccessDecision {
     signature: String,
 }
 impl AccessDecision {
+    pub fn revoked_member(&self) -> Option<campfire_application::room::management::MemberAccess> {
+        self.revoked
+            .then(|| campfire_application::room::management::MemberAccess {
+                member: self.member.to_string(),
+                name: self.name.clone(),
+            })
+    }
+
     fn signed_bytes(&self) -> Vec<u8> {
         let mut bytes = b"campfire/member-access/1\0".to_vec();
         bytes.push(self.version);

@@ -234,6 +234,7 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
     );
     let attachment_files =
         campfire_infrastructure::attachments::LocalAttachments::new(paths.files.clone());
+    let desktop_ui = Arc::new(campfire_platform::desktop_ui::DesktopUi);
     let setup = MainWindowSetup {
         attachment_images: Arc::new(attachment_files.clone()),
         chat_media: Box::new(campfire_infrastructure::chat_media::PortableLibrary::new(
@@ -248,6 +249,10 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         show_call_chat: loaded.value.show_call_chat,
         overlay_platform: Arc::new(DesktopOverlay::default()),
         saved,
+        library: room_workspace::read_library_preferences(&loaded.value),
+        geometry: room_workspace::read_window_geometry(&paths.settings),
+        #[cfg(windows)]
+        native_placement: Arc::new(campfire_platform::window_geometry::DesktopPlacement),
         notice: loaded.notice,
         local_avatar: local_avatar.clone(),
         participants_visible: loaded.value.show_members,
@@ -256,6 +261,8 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         settings: SettingsSetup {
             identity: loaded.value.identity_preferences(),
             status: room_workspace::status_preferences(&loaded.value),
+            game_activity: room_workspace::game_activity_preferences(&loaded.value),
+            desktop_ui: desktop_ui.clone(),
             interface: room_workspace::interface_preferences(&loaded.value),
             voice: room_workspace::read_voice_preferences(&loaded.value),
             network: room_workspace::read_network_preferences(&loaded.value),
@@ -305,7 +312,7 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         identity_store: Arc::new(campfire_infrastructure::profile_keys::PortableIdentityStore),
         platform: room_workspace::Platform {
             media,
-            ui: Arc::new(campfire_platform::desktop_ui::DesktopUi),
+            ui: desktop_ui,
             copy: Arc::new(localization::DesktopCopy),
         },
     })?;

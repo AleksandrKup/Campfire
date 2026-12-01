@@ -1,7 +1,7 @@
 use super::{Controller, DesktopRoomWorkspace, Intent};
 use campfire_application::{
     profile::{
-        Preferences, SaveError, Workspace,
+        Preferences, SaveError, Workspace, game_activity,
         preferences::{CallControlsPreferences, InterfacePreferences},
         status,
     },
@@ -10,7 +10,9 @@ use campfire_application::{
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use crate::profile_edit::{self, Edit};
-pub use crate::profile_edit::{interface_preferences, status_preferences};
+pub use crate::profile_edit::{
+    game_activity_preferences, interface_preferences, status_preferences,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -18,6 +20,7 @@ enum Kind {
     Interface,
     CallControls,
     Status,
+    GameActivity,
 }
 
 impl Kind {
@@ -27,6 +30,7 @@ impl Kind {
             Edit::Interface(_) => Self::Interface,
             Edit::CallControls(_) => Self::CallControls,
             Edit::Status(_) => Self::Status,
+            Edit::GameActivity(_) => Self::GameActivity,
         }
     }
 }
@@ -101,6 +105,17 @@ impl Workspace for DesktopRoomWorkspace {
     fn poll_status_save(&mut self) -> Option<Result<(), SaveError>> {
         self.poll_profile_edit(Kind::Status)
     }
+
+    fn save_game_activity(
+        &mut self,
+        preferences: game_activity::Preferences,
+    ) -> Result<(), QueueUnavailable> {
+        self.submit_profile_edit(Edit::GameActivity(preferences))
+    }
+
+    fn poll_game_activity_save(&mut self) -> Option<Result<(), SaveError>> {
+        self.poll_profile_edit(Kind::GameActivity)
+    }
 }
 
 impl Controller {
@@ -122,7 +137,7 @@ impl Controller {
         Ok(())
     }
 
-    fn publish_profile_change(&mut self) {
+    pub(super) fn publish_profile_change(&mut self) {
         self.contact_profile_pending = true;
         if let Some(room) = &mut self.room {
             room.room_name_pending = true;
