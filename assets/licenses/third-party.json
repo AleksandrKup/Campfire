@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargo_lock_sha256": "18e8e8878254e066de76ba6a2a1a61205b52cd6eb08fbe0a1025775f7afa30de",
+  "cargo_lock_sha256": "f46c4672b70b4acd8e0e5420df93e6785bcb15daf53e362a84951ab1361f1fa3",
   "scope": "Resolved Windows default-feature dependencies including build and dev tools; packaged notices for registry packages and local networking patches",
   "packages": [
     {
