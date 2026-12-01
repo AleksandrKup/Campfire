@@ -45,6 +45,7 @@ impl<'a> Tile<'a> {
 pub(in crate::main_window) enum Action {
     Menu(TileKey),
     Dismiss,
+    ToggleStatistics,
     TogglePin,
     MoveEarlier,
     MoveLater,
@@ -115,8 +116,17 @@ pub(in crate::main_window) fn update<Workspace: RoomWorkspace, Exporter>(
     action: Action,
 ) {
     match action {
-        Action::Menu(key) => state.call_panel.tile_menu = Some(key),
-        Action::Dismiss => state.call_panel.tile_menu = None,
+        Action::Menu(key) => {
+            state.call_panel.tile_menu = Some(key);
+            state.call_panel.tile_menu_statistics = false;
+        }
+        Action::Dismiss => {
+            state.call_panel.tile_menu = None;
+            state.call_panel.tile_menu_statistics = false;
+        }
+        Action::ToggleStatistics => {
+            state.call_panel.tile_menu_statistics = !state.call_panel.tile_menu_statistics;
+        }
         Action::ShowAll => {
             state
                 .call_panel
@@ -199,43 +209,48 @@ pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
         .and_then(|index| tiles.get(index))
         .is_some_and(can_move);
     let later = tiles.get(position + 1).is_some_and(can_move);
+    let menu_icon =
+        |kind, active, hint, action| appearance::sized_call_icon(kind, active, hint, action, 28.0);
     let header = row![
         text(tile.name())
-            .size(18)
+            .size(16)
             .width(Length::Fill)
             .wrapping(text::Wrapping::WordOrGlyph),
-        appearance::icon_button(
+        appearance::sized_call_icon(
             appearance::Icon::Close,
-            appearance::MUTED,
+            false,
             tr!(close),
             Some(Message::CallStage(Action::Dismiss)),
+            24.0,
         ),
     ]
     .align_y(Alignment::Center)
     .spacing(8);
-    let mut controls = column![].spacing(8);
+    let mut controls = column![].spacing(6);
     if let TileKey::Stream(peer) = key {
-        if let Some(audio) = state.screen_share.stream_audio_controls(peer) {
+        if let Some(audio) = state.screen_share.stream_audio_menu_controls(peer) {
             controls = controls.push(audio.map(Message::ScreenShare));
         }
         let detached = state.stream_window.is_detached(peer);
-        controls = controls.push(
-            button(if detached {
+        let mut viewing = row![menu_icon(
+            appearance::Icon::PopOut,
+            detached,
+            if detached {
                 copy.show_stream_window
             } else {
                 copy.open_stream_window
-            })
-            .style(appearance::quiet)
-            .width(Length::Fill)
-            .on_press(Message::OpenStreamWindow(peer.clone())),
-        );
+            },
+            Some(Message::OpenStreamWindow(peer.clone())),
+        )]
+        .spacing(6)
+        .align_y(Alignment::Center);
         if !detached && state.screen_share.is_watching(peer) {
-            controls = controls.push(
-                button(copy.enlarge_stream)
-                    .style(appearance::quiet)
-                    .width(Length::Fill)
-                    .on_press(Message::CallStage(Action::Focus)),
-            );
+            viewing = viewing.push(menu_icon(
+                appearance::Icon::Fullscreen,
+                state.call_panel.grid.focused_stream() == Some(peer.as_str()),
+                copy.enlarge_stream,
+                Some(Message::CallStage(Action::Focus)),
+            ));
         }
         if let Tile::Stream(member) = tile {
             let watching = state.screen_share.is_watching(peer);
@@ -247,16 +262,17 @@ pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
                 } else {
                     tr!(watch_stream)
                 };
-                controls = controls.push(
-                    button(label)
-                        .style(appearance::quiet)
-                        .width(Length::Fill)
-                        .on_press(Message::ScreenShare(
-                            super::super::screen_share::Message::Monitor(peer.clone(), !watching),
-                        )),
-                );
+                viewing = viewing.push(menu_icon(
+                    appearance::Icon::Eye,
+                    watching,
+                    label,
+                    Some(Message::ScreenShare(
+                        super::super::screen_share::Message::Monitor(peer.clone(), !watching),
+                    )),
+                ));
             }
         }
+        controls = controls.push(viewing);
     } else if let Tile::Person(member) = tile
         && !member.local
     {
@@ -267,57 +283,86 @@ pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
                 .map(Message::ParticipantVoice),
         );
     }
+    let layout_enabled = !state.call_panel.layout_pending;
+    controls = controls
+        .push(rule::horizontal(1).style(appearance::rule_style))
+        .push(
+            row![
+                menu_icon(
+                    appearance::Icon::Pin,
+                    pinned,
+                    if pinned {
+                        copy.unpin_tile
+                    } else {
+                        copy.pin_tile
+                    },
+                    layout_enabled.then_some(Message::CallStage(Action::TogglePin)),
+                ),
+                space::horizontal(),
+                menu_icon(
+                    appearance::Icon::ArrowLeft,
+                    false,
+                    copy.move_earlier,
+                    (layout_enabled && earlier).then_some(Message::CallStage(Action::MoveEarlier)),
+                ),
+                menu_icon(
+                    appearance::Icon::ArrowRight,
+                    false,
+                    copy.move_later,
+                    (layout_enabled && later).then_some(Message::CallStage(Action::MoveLater)),
+                ),
+                menu_icon(
+                    appearance::Icon::Reset,
+                    false,
+                    copy.reset_tiles,
+                    (layout_enabled && room.call_layout != layout::CallLayout::default())
+                        .then_some(Message::CallStage(Action::Reset)),
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
     if let Tile::Person(member) | Tile::Stream(member) = tile
         && let Some((label, action)) =
             super::super::room_management::organizer_action(state, member)
     {
-        controls = controls.push(
-            button(label)
-                .style(appearance::quiet)
-                .width(Length::Fill)
-                .on_press(action),
-        );
+        controls = controls
+            .push(rule::horizontal(1).style(appearance::rule_style))
+            .push(
+                button(text(label).size(13))
+                    .style(appearance::link)
+                    .padding([5, 6])
+                    .width(Length::Fill)
+                    .on_press(action),
+            );
     }
-    controls = controls
-        .push(rule::horizontal(1).style(appearance::rule_style))
-        .push(
-            button(if pinned {
-                copy.unpin_tile
-            } else {
-                copy.pin_tile
-            })
-            .style(appearance::quiet)
-            .width(Length::Fill)
-            .on_press(Message::CallStage(Action::TogglePin)),
-        )
-        .push(
-            row![
-                button(copy.move_earlier)
-                    .style(appearance::quiet)
-                    .width(Length::Fill)
-                    .on_press_maybe(earlier.then_some(Message::CallStage(Action::MoveEarlier))),
-                button(copy.move_later)
-                    .style(appearance::quiet)
-                    .width(Length::Fill)
-                    .on_press_maybe(later.then_some(Message::CallStage(Action::MoveLater))),
-            ]
-            .spacing(8),
-        )
-        .push(
-            button(copy.reset_tiles)
-                .style(appearance::link)
-                .width(Length::Fill)
-                .on_press_maybe(
-                    (room.call_layout != layout::CallLayout::default())
-                        .then_some(Message::CallStage(Action::Reset)),
-                ),
-        );
     if let TileKey::Stream(peer) = key
         && let Some(statistics) = state.screen_share.playback_statistics(peer)
     {
         controls = controls
             .push(rule::horizontal(1).style(appearance::rule_style))
-            .push(statistics.map(Message::ScreenShare));
+            .push(
+                button(
+                    row![
+                        text(if state.call_panel.tile_menu_statistics {
+                            "▾"
+                        } else {
+                            "▸"
+                        })
+                        .size(13),
+                        text(tr!(stream_statistics)).size(13),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .style(appearance::link)
+                .padding([5, 6])
+                .width(Length::Fill)
+                .on_press(Message::CallStage(Action::ToggleStatistics)),
+            );
+        if state.call_panel.tile_menu_statistics {
+            controls = controls.push(statistics.map(Message::ScreenShare));
+        }
     }
     Some(
         container(
@@ -326,12 +371,16 @@ pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
                 rule::horizontal(1).style(appearance::rule_style),
                 scrollable(controls).style(appearance::fields::scrollable),
             ]
-            .spacing(10),
+            .spacing(6),
         )
         .width(Length::Fill)
-        .max_width(420)
+        .max_width(if matches!(tile, Tile::Person(_)) {
+            320
+        } else {
+            400
+        })
         .max_height(560)
-        .padding(18)
+        .padding(12)
         .style(appearance::dialog)
         .into(),
     )

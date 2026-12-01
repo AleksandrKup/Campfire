@@ -1,6 +1,6 @@
 use super::{Choice, Message, Panel};
 use crate::localization::tr;
-use crate::main_window::appearance::{self, Icon, call_icon};
+use crate::main_window::appearance::{self, Icon};
 use campfire_application::{
     capture_catalog::{ScreenSource, SourceLabel},
     contacts::RoomParticipant,
@@ -73,6 +73,21 @@ impl Panel {
         &self,
         peer: &str,
     ) -> Option<Element<'_, Message>> {
+        self.stream_audio_controls_view(peer, false)
+    }
+
+    pub(in crate::main_window) fn stream_audio_menu_controls(
+        &self,
+        peer: &str,
+    ) -> Option<Element<'_, Message>> {
+        self.stream_audio_controls_view(peer, true)
+    }
+
+    fn stream_audio_controls_view(
+        &self,
+        peer: &str,
+        expanded: bool,
+    ) -> Option<Element<'_, Message>> {
         let stream = self.incoming.get(peer)?;
         if stream.local || !stream.audio_available {
             return None;
@@ -86,7 +101,7 @@ impl Panel {
         let target = peer.to_owned();
         Some(
             row![
-                call_icon(
+                appearance::sized_call_icon(
                     if stream.muted {
                         Icon::SpeakerMuted
                     } else {
@@ -99,6 +114,7 @@ impl Panel {
                         copy.muted
                     },
                     Some(Message::Mute(peer.to_owned())),
+                    if expanded { 28.0 } else { 34.0 },
                 ),
                 iced::widget::tooltip(
                     slider(0..=200, volume, move |value| {
@@ -106,10 +122,15 @@ impl Panel {
                     })
                     .style(appearance::fields::slider)
                     .on_release(Message::SaveVolume(peer.to_owned()))
-                    .width(Length::Fixed(56.0)),
+                    .width(if expanded {
+                        Length::Fill
+                    } else {
+                        Length::Fixed(56.0)
+                    }),
                     text((copy.volume)(volume)).size(13),
                     iced::widget::tooltip::Position::Top,
                 ),
+                expanded.then(|| text(format!("{volume}%")).size(11).width(43)),
             ]
             .align_y(Alignment::Center)
             .spacing(4)

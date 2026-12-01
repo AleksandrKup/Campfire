@@ -1,5 +1,6 @@
 {
   "messages": {
+    "stream_statistics": "Статистика трансляции",
     "profile_security_keys": "Ключи безопасности",
     "settings_group_personal": "Общение",
     "settings_group_application": "Приложение",

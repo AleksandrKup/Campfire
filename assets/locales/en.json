@@ -1,5 +1,6 @@
 {
   "messages": {
+    "stream_statistics": "Stream statistics",
     "profile_security_keys": "Security keys",
     "settings_group_personal": "Communication",
     "settings_group_application": "Application",

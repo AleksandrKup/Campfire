@@ -37,6 +37,9 @@ pub(in crate::main_window) enum Icon {
     Attachment,
     Emoji,
     Back,
+    ArrowLeft,
+    ArrowRight,
+    Reset,
     Eye,
     Phone,
     Hangup,
@@ -289,6 +292,33 @@ impl IconDrawing {
                 line(frame, &[(-4.0, 2.0), (-2.0, 4.0), (2.0, 4.0), (4.0, 2.0)]);
             }
             Icon::Back => line(frame, &[(5.0, -7.0), (-3.0, 0.0), (5.0, 7.0)]),
+            Icon::ArrowLeft | Icon::ArrowRight => {
+                let direction = if self.kind == Icon::ArrowLeft {
+                    -1.0
+                } else {
+                    1.0
+                };
+                line(frame, &[(-7.0, 0.0), (7.0, 0.0)]);
+                line(
+                    frame,
+                    &[
+                        (2.0 * direction, -5.0),
+                        (7.0 * direction, 0.0),
+                        (2.0 * direction, 5.0),
+                    ],
+                );
+            }
+            Icon::Reset => {
+                let arc = Path::new(|builder| {
+                    builder.move_to(point(-6.0, 4.5));
+                    builder.quadratic_curve_to(point(-3.9, 8.0), point(0.0, 8.0));
+                    builder.quadratic_curve_to(point(8.0, 8.0), point(8.0, 0.0));
+                    builder.quadratic_curve_to(point(8.0, -8.0), point(0.0, -8.0));
+                    builder.quadratic_curve_to(point(-5.0, -8.0), point(-7.0, -3.0));
+                });
+                frame.stroke(&arc, stroke);
+                line(frame, &[(-7.0, -8.0), (-7.0, -3.0), (-2.0, -3.0)]);
+            }
             Icon::Eye => {
                 line(
                     frame,

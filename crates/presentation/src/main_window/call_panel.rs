@@ -80,6 +80,7 @@ pub(super) struct Panel {
     pub(super) streams_only: bool,
     pub(super) layout_pending: bool,
     pub(super) tile_menu: Option<TileKey>,
+    pub(super) tile_menu_statistics: bool,
     pub(super) missed_open: bool,
     pub(super) missed: Option<Vec<MissedCall>>,
     pub(super) grid: crate::calls::Model,
@@ -174,6 +175,7 @@ impl Panel {
     pub(super) fn reset_stage(&mut self) {
         self.grid.update(crate::calls::Message::CallEnded);
         self.tile_menu = None;
+        self.tile_menu_statistics = false;
         self.voice_page = false;
         self.toolbar_until = None;
         self.toolbar_hovered = false;
