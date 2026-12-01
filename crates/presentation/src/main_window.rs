@@ -66,7 +66,6 @@ mod update;
 mod welcome_fire;
 mod window_geometry;
 mod window_lifecycle;
-mod workspace_layer;
 use layout::window_view;
 use message::Message;
 use subscriptions::{Events, subscriptions};

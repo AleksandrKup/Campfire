@@ -108,11 +108,10 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
     }
     if state.call_chat_visible() {
         let channel = state.drafts.channel();
-        if room_ready
-            && let Some(unread) = state
-                .unread
-                .get(&room.id)
-                .map(|unread| unread.channel(channel))
+        if let Some(unread) = state
+            .unread
+            .get(&room.id)
+            .map(|unread| unread.channel(channel))
             && let Some(target) = &unread.first
         {
             center = center.push(
@@ -125,14 +124,19 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
                     .size(12),
                     button(crate::localization::tr!(chat_first_unread))
                         .style(appearance::quiet)
-                        .on_press(Message::JumpToChat(super::timeline::Jump {
-                            room: room.id.clone(),
-                            channel,
-                            target: target.clone(),
+                        .on_press_maybe(room_ready.then(|| {
+                            Message::JumpToChat(super::timeline::Jump {
+                                room: room.id.clone(),
+                                channel,
+                                target: target.clone(),
+                            })
                         })),
                     button(crate::localization::tr!(chat_mark_read))
                         .style(appearance::quiet)
-                        .on_press(Message::MarkChatRead(room.id.clone(), Some(channel))),
+                        .on_press_maybe(
+                            room_ready
+                                .then(|| { Message::MarkChatRead(room.id.clone(), Some(channel)) })
+                        ),
                 ]
                 .spacing(4)
                 .padding([0, 10])

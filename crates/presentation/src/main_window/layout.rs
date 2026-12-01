@@ -1,7 +1,7 @@
 use super::{
     MainWindow, Message, RoomTransition, Status, appearance, call_panel, channel_index, chat,
     contacts, game_overlay, history_search, navigation, panel_focus, profile_card, room_entry,
-    room_management, sidebar_resize, stream_window, welcome_fire, workspace_layer,
+    room_management, sidebar_resize, stream_window, welcome_fire,
 };
 use campfire_application::room::RoomWorkspace;
 use iced::{
@@ -120,9 +120,6 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
         .dialog(scale)
         .map(|dialog| dialog.map(Message::ChatWeb));
     let incoming = call_panel::incoming(state);
-    let settings_visible = state.settings.is_open() && incoming.is_none() && web.is_none();
-    #[cfg(windows)]
-    state.live_video.set_native_visibility(!settings_visible);
     let dialog = if incoming.is_some() {
         None
     } else {
@@ -141,24 +138,22 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
         }
         _ => None,
     };
-    let content = (!settings_visible).then(|| {
-        if fullscreen {
-            let panel = call_panel::fullscreen_view(state, modal_visible);
-            if let Some(notice) = state.screen_share.notice() {
-                column![chat::notice(notice, state.copy.dismiss_notice), panel]
-                    .height(Length::Fill)
-                    .into()
-            } else {
-                panel
-            }
+    let content = if fullscreen {
+        let panel = call_panel::fullscreen_view(state, modal_visible);
+        if let Some(notice) = state.screen_share.notice() {
+            column![chat::notice(notice, state.copy.dismiss_notice), panel]
+                .height(Length::Fill)
+                .into()
         } else {
-            view(state, modal_visible || drawer.is_some(), placement)
+            panel
         }
-    });
-    let mut layers = stack![container(workspace_layer::view(content)).style(appearance::workspace)]
+    } else {
+        view(state, modal_visible || drawer.is_some(), placement)
+    };
+    let mut layers = stack![container(content).style(appearance::workspace)]
         .width(Length::Fill)
         .height(Length::Fill);
-    if !settings_visible && let Some(drawer) = drawer {
+    if let Some(drawer) = drawer {
         layers = layers.push(container(iced::widget::opaque(drawer)).align_right(Length::Fill));
     }
     if let Some(outgoing) = call_panel::outgoing(state) {

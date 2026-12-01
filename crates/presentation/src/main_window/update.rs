@@ -179,18 +179,12 @@ pub(super) fn update<
                 return Task::none();
             }
             let previous = state.settings.interface_preferences().appearance;
-            let was_open = state.settings.is_open();
             let task = state
                 .settings
                 .update(&mut state.workspace, message, state.messages.len());
             return Task::batch([
                 task.map(Message::Settings),
                 state.sync_desktop_palette(previous),
-                if was_open && !state.settings.is_open() {
-                    state.timeline.position_after_layout()
-                } else {
-                    Task::none()
-                },
                 state.close_when_idle(),
             ]);
         }
@@ -801,11 +795,7 @@ pub(super) fn update<
             let stream_window = stream_window::sync(state);
             return Task::batch([
                 state.deliver_notification(delivery),
-                if state.settings.is_open() {
-                    Task::none()
-                } else {
-                    state.timeline.position_after_layout()
-                },
+                state.timeline.position_after_layout(),
                 state
                     .clipboard_invitation
                     .take()

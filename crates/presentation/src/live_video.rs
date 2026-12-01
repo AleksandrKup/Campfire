@@ -63,13 +63,6 @@ impl LiveVideo {
     }
 
     #[cfg(windows)]
-    pub(crate) fn set_native_visibility(&self, visible: bool) {
-        if let Some(scene) = &self.scene {
-            scene.set_visible(visible);
-        }
-    }
-
-    #[cfg(windows)]
     pub(crate) fn uses_native_composition(&self) -> bool {
         self.scene.is_some()
     }
