@@ -15,7 +15,8 @@ pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1"
 
 [target.'cfg(windows)'.dependencies]
-iced = { workspace = true, features = ["wgpu-bare"] }
+# Iced tries wgpu first and can still open the window if Direct3D 12 fails.
+iced = { workspace = true, features = ["tiny-skia", "wgpu-bare"] }
 wgpu = { version = "27.0", default-features = false, features = ["dx12"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
