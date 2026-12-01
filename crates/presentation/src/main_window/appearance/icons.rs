@@ -2,6 +2,7 @@ use iced::{
     Color, Element, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
     widget::canvas::{self, Frame, Geometry, LineCap, LineJoin, Path, Stroke},
 };
+#[cfg(not(target_os = "linux"))]
 use std::cell::Cell;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,32 +52,46 @@ struct IconDrawing {
 }
 
 #[derive(Default)]
+#[cfg(not(target_os = "linux"))]
 struct IconCache {
     geometry: canvas::Cache,
     style: Cell<Option<(Icon, Color)>>,
 }
 
 impl<Message> canvas::Program<Message> for IconDrawing {
+    #[cfg(target_os = "linux")]
+    type State = ();
+    #[cfg(not(target_os = "linux"))]
     type State = IconCache;
 
     fn draw(
         &self,
-        state: &Self::State,
+        #[cfg_attr(target_os = "linux", allow(unused_variables))] state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let style = Some((self.kind, self.color));
-        if state.style.replace(style) != style {
-            state.geometry.clear();
-        }
         let size = bounds.size();
-        vec![
-            state
-                .geometry
-                .draw(renderer, size, |frame| self.paint(frame, size)),
-        ]
+        #[cfg(target_os = "linux")]
+        {
+            // The Linux GLES renderer can omit cached canvas geometry after resizing.
+            let mut frame = Frame::new(renderer, size);
+            self.paint(&mut frame, size);
+            vec![frame.into_geometry()]
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let style = Some((self.kind, self.color));
+            if state.style.replace(style) != style {
+                state.geometry.clear();
+            }
+            vec![
+                state
+                    .geometry
+                    .draw(renderer, size, |frame| self.paint(frame, size)),
+            ]
+        }
     }
 }
 
