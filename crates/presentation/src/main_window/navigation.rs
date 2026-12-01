@@ -560,6 +560,13 @@ fn account<Workspace: RoomWorkspace, Exporter>(
         && state.transition.is_none();
     let voice = state.voice;
     let (mode, custom_status, available) = state.settings.quick_status();
+    use campfire_application::profile::status::Mode;
+    let status_color = match mode {
+        Mode::Online => ONLINE,
+        Mode::Away => Color::from_rgb(0.99, 0.72, 0.38),
+        Mode::DoNotDisturb => appearance::DANGER,
+        Mode::Invisible => MUTED,
+    };
     let controls = row![
         appearance::icon_button(
             if voice.muted { Icon::MicOff } else { Icon::Mic },
@@ -603,10 +610,14 @@ fn account<Workspace: RoomWorkspace, Exporter>(
                 .padding(0)
                 .style(appearance::quiet)
                 .on_press_maybe(input.then_some(Message::OpenProfileCard(None))),
-                button(text(state.settings.profile_status()).size(12).color(ONLINE))
-                    .padding(0)
-                    .style(appearance::quiet)
-                    .on_press_maybe(input.then_some(Message::ToggleMenu(Menu::Status)))
+                button(
+                    text(state.settings.profile_status())
+                        .size(12)
+                        .color(status_color)
+                )
+                .padding(0)
+                .style(appearance::quiet)
+                .on_press_maybe(input.then_some(Message::ToggleMenu(Menu::Status)))
             ]
             .spacing(4)
             .width(Length::Fill)
@@ -619,7 +630,7 @@ fn account<Workspace: RoomWorkspace, Exporter>(
     .spacing(8);
     if state.menu == Some(Menu::Status) {
         let mut choices = column![].spacing(3);
-        for choice in campfire_application::profile::status::Mode::ALL {
+        for choice in Mode::ALL {
             choices = choices.push(
                 button(text(copy.settings.status.mode(choice)).size(13))
                     .width(Length::Fill)

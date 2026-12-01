@@ -1376,6 +1376,7 @@ impl Message {
         !matches!(
             self,
             Self::TalkInput(..)
+                | Self::WelcomeFrame(_)
                 | Self::ChatWeb(..)
                 | Self::Contacts(contacts::Message::Web(..))
                 | Self::Overlay(..)
