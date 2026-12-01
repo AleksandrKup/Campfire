@@ -23,7 +23,7 @@ pub struct RoomParticipant {
     pub voice_channel: Option<crate::room::VoiceChannel>,
     pub voice_activity: crate::voice::PeerActivity,
     pub local: bool,
-    pub can_ring: bool,
+    pub ring_allowed: bool,
     pub contact: Option<ContactId>,
     pub can_add_friend: bool,
     pub sharing: bool,
@@ -40,12 +40,33 @@ pub struct ParticipantActivity {
 }
 
 impl RoomParticipant {
-    pub fn apply_activity(&mut self, activity: ParticipantActivity) {
+    pub fn can_ring(&self) -> bool {
+        !self.local && self.ring_allowed && self.voice_channel.is_none()
+    }
+
+    pub fn sync_local_voice(&mut self, voice: crate::room::VoiceState) {
+        if self.local {
+            self.voice_activity.speaking &= self.voice_channel == voice.channel
+                && voice.channel.is_some()
+                && !voice.muted
+                && !voice.deafened;
+            self.voice_channel = voice.channel;
+            self.voice_activity.muted = voice.muted;
+            self.voice_activity.deafened = voice.deafened;
+        }
+    }
+
+    pub fn apply_activity(
+        &mut self,
+        activity: ParticipantActivity,
+        local_voice: crate::room::VoiceState,
+    ) {
         self.voice_channel = activity.channel;
         self.voice_activity.speaking = activity.speaking;
         self.voice_activity.muted = activity.muted;
         self.voice_activity.deafened = activity.deafened;
         self.sharing = activity.sharing;
+        self.sync_local_voice(local_voice);
     }
 }
 
@@ -136,4 +157,80 @@ pub enum Event {
 pub trait Workspace {
     fn try_contact_request(&mut self, request: Request) -> Result<(), QueueUnavailable>;
     fn poll_contact_event(&mut self) -> Option<Event>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::room::{VoiceChannel, VoiceState};
+
+    fn participant(local: bool) -> RoomParticipant {
+        RoomParticipant {
+            advertises_avatar: false,
+            id: "participant".into(),
+            name: "Participant".into(),
+            presence: Default::default(),
+            avatar: None,
+            voice_channel: None,
+            voice_activity: crate::voice::PeerActivity {
+                speaking: false,
+                muted: true,
+                deafened: false,
+                gain_percent: 100,
+            },
+            local,
+            ring_allowed: true,
+            contact: None,
+            can_add_friend: false,
+            sharing: false,
+        }
+    }
+
+    fn activity(channel: Option<VoiceChannel>) -> ParticipantActivity {
+        ParticipantActivity {
+            channel,
+            speaking: channel.is_some(),
+            muted: false,
+            deafened: false,
+            sharing: true,
+        }
+    }
+
+    #[test]
+    fn ring_candidates_update_after_join_and_leave_with_no_new_roster() {
+        let mut peer = participant(false);
+        assert!(peer.can_ring());
+        peer.apply_activity(activity(Some(VoiceChannel::General)), VoiceState::default());
+        assert!(!peer.can_ring());
+        peer.apply_activity(activity(None), VoiceState::default());
+        assert!(peer.can_ring());
+        peer.ring_allowed = false;
+        assert!(!peer.can_ring());
+        assert!(!participant(true).can_ring());
+    }
+
+    #[test]
+    fn delayed_roster_activity_cannot_undo_confirmed_local_voice_state() {
+        let mut local = participant(true);
+        let joined = VoiceState {
+            channel: Some(VoiceChannel::General),
+            muted: false,
+            deafened: false,
+        };
+
+        local.sync_local_voice(joined);
+        assert_eq!(local.voice_channel, joined.channel);
+        local.apply_activity(activity(None), joined);
+        assert_eq!(local.voice_channel, joined.channel);
+        assert!(local.sharing);
+
+        local.apply_activity(activity(joined.channel), joined);
+        assert!(local.voice_activity.speaking);
+        let left = VoiceState::default();
+        local.sync_local_voice(left);
+        local.apply_activity(activity(joined.channel), left);
+        assert_eq!(local.voice_channel, None);
+        assert!(!local.voice_activity.speaking);
+        assert!(local.voice_activity.muted);
+    }
 }

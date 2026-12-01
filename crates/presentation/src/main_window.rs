@@ -900,6 +900,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 }
             }
             RoomEvent::Members(mut members) => {
+                if let Some(local) = members.iter_mut().find(|member| member.local) {
+                    local.sync_local_voice(self.voice);
+                }
                 if let Some(peer) = self
                     .profile_card
                     .as_ref()
@@ -944,7 +947,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             }
             RoomEvent::MemberActivity { peer, activity } => {
                 if let Some(member) = self.members.iter_mut().find(|member| member.id == peer) {
-                    member.apply_activity(activity);
+                    member.apply_activity(activity, self.voice);
                 }
             }
             RoomEvent::Message(message) => {
@@ -1099,7 +1102,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                         self.call_panel.reset_stage();
                     }
                 }
-                self.voice = voice;
+                self.set_confirmed_voice(voice);
                 self.status = None;
             }
             RoomEvent::ScreenShare { session, event } => {
@@ -1130,7 +1133,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 if self.voice.channel.is_some() && state.channel.is_none() {
                     self.call_panel.reset_stage();
                 }
-                self.voice = state;
+                self.set_confirmed_voice(state);
                 self.status = Some(Status::error(error, self.copy.room_status));
             }
             RoomEvent::ChatAction(result) => self.chat_actions.complete(result),
@@ -1196,6 +1199,13 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         self.files.set_destination(None);
         self.sending = false;
         self.reset_room_call_state();
+    }
+
+    fn set_confirmed_voice(&mut self, voice: VoiceState) {
+        self.voice = voice;
+        if let Some(local) = self.members.iter_mut().find(|member| member.local) {
+            local.sync_local_voice(voice);
+        }
     }
 
     fn reset_room_call_state(&mut self) {
