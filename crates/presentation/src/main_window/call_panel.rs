@@ -217,7 +217,7 @@ pub(super) fn inline<Workspace: RoomWorkspace, Exporter>(
     modal_visible: bool,
 ) -> Element<'_, Message> {
     let stage = column![
-        stage::view(state, preferred_grid_height, modal_visible),
+        stage::view(state, preferred_grid_height),
         container(toolbar_dock(state, false))
             .center_x(Length::Fill)
             .padding(Padding::from([0.0, 10.0]).bottom(6.0)),
@@ -253,7 +253,7 @@ pub(super) fn fullscreen_view<Workspace: RoomWorkspace, Exporter>(
     } else {
         space().height(54).into()
     };
-    container(column![stage::view(state, None, modal_visible), controls,])
+    container(column![stage::view(state, None), controls,])
         .padding(Padding::ZERO.bottom(14))
         .width(Length::Fill)
         .height(Length::Fill)
@@ -535,13 +535,7 @@ pub(super) fn outgoing<Workspace, Exporter>(
         .padding(12)
         .width(360)
         .style(appearance::dialog);
-    Some(
-        container(card)
-            .align_x(Alignment::End)
-            .width(Length::Fill)
-            .padding(Padding::ZERO.top(70).horizontal(18))
-            .into(),
-    )
+    Some(card.into())
 }
 
 fn channel_index(channel: VoiceChannel) -> usize {

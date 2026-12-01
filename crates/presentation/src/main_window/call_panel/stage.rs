@@ -389,9 +389,7 @@ pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
 pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
     preferred_grid_height: Option<f32>,
-    modal_visible: bool,
 ) -> Element<'_, Message> {
-    let show_video = !cfg!(windows) || !modal_visible;
     let stage = responsive(move |available| {
         let mut tiles = tiles(state);
         if let Some(focused) = state.call_panel.grid.focused_stream()
@@ -431,7 +429,7 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         for tiles in tiles.chunks(columns) {
             let mut row = Row::with_capacity(tiles.len()).spacing(GAP);
             for tile in tiles {
-                row = row.push(tile_view(state, tile, size, show_video));
+                row = row.push(tile_view(state, tile, size));
             }
             grid = grid.push(row);
         }
@@ -556,7 +554,6 @@ fn tile_view<'a, Workspace, Exporter>(
     state: &'a MainWindow<Workspace, Exporter>,
     tile: &Tile<'a>,
     size: Size,
-    show_video: bool,
 ) -> Element<'a, Message> {
     let (member, stream) = match *tile {
         Tile::Stream(member) => (member, true),
@@ -569,7 +566,7 @@ fn tile_view<'a, Workspace, Exporter>(
         .is_some_and(|room| room.call_layout.is_pinned_ref(key));
     let detached = stream && state.stream_window.is_detached(&member.id);
     let watching = stream && state.screen_share.is_watching(&member.id);
-    let painting = show_video && watching && !detached;
+    let painting = watching && !detached;
     let large = size.width >= 160.0 && size.height >= 84.0;
     let show_watch = stream
         && !member.local

@@ -293,6 +293,12 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
 
     let media = Arc::new(campfire_platform::room_media::DesktopMedia::default());
     let live_frames = Arc::new(media.frames.clone());
+    #[cfg(feature = "ui-fixture")]
+    let _fixture_video = if setup.stream_menu_fixture {
+        Some(media.frames.start_ui_fixture(&format!("{:064x}", 2))?)
+    } else {
+        None
+    };
     #[cfg(windows)]
     let update_channel = campfire_application::updates::Channel::Windows;
     #[cfg(target_os = "linux")]

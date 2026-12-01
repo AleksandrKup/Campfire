@@ -249,18 +249,18 @@ fn header_contents<'a, Workspace: RoomWorkspace, Exporter>(
                 crate::localization::tr!(search_history_ctrl_f),
                 room_ready.then_some(Message::OpenHistory { all_rooms: false }),
             ),
-            toolbar_button(
+            icon_button(
                 Icon::Pin,
+                appearance::MUTED,
                 copy.room_pins_short,
-                compact,
                 room_ready.then_some(Message::ChatActions(chat_actions::Message::LoadPins(
                     PinScope::Shared,
                 ))),
             ),
-            toolbar_button(
+            icon_button(
                 Icon::Attachment,
+                appearance::MUTED,
                 copy.room_attachments_short,
-                compact,
                 room_ready.then_some(Message::Files(room_files::Message::List)),
             ),
             icon_button(
@@ -323,7 +323,7 @@ fn header_contents<'a, Workspace: RoomWorkspace, Exporter>(
     )
     .width(Length::Fill)
     .clip(true);
-    let call = call_button(copy.place_call, accent, compact, room_ready);
+    let call = call_button(copy.place_call, accent, room_ready);
     let toolbar: Element<'_, Message> = if available_width < 390.0 {
         column![
             title,
@@ -349,7 +349,6 @@ fn header_contents<'a, Workspace: RoomWorkspace, Exporter>(
 fn call_button(
     label: &'static str,
     accent: iced::Color,
-    compact: bool,
     enabled: bool,
 ) -> Element<'static, Message> {
     let phone = icon(
@@ -357,17 +356,9 @@ fn call_button(
         18.0,
         if enabled { accent } else { appearance::MUTED },
     );
-    let face = if compact {
-        phone
-    } else {
-        row![phone, text(label).size(14).wrapping(text::Wrapping::None)]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .into()
-    };
     tooltip(
-        button(container(face).center_y(32))
-            .padding([0, if compact { 7 } else { 9 }])
+        button(container(phone).center(34))
+            .padding(0)
             .style(appearance::toolbar_accent)
             .on_press_maybe(enabled.then_some(Message::ChooseCall)),
         text(label).size(13),
@@ -375,23 +366,6 @@ fn call_button(
     )
     .style(|theme| appearance::card(theme, 8.0))
     .into()
-}
-
-fn toolbar_button(
-    kind: Icon,
-    label: &'static str,
-    compact: bool,
-    action: Option<Message>,
-) -> Element<'static, Message> {
-    if compact {
-        icon_button(kind, appearance::MUTED, label, action)
-    } else {
-        button(text(label).size(14))
-            .padding([7, 8])
-            .style(appearance::link)
-            .on_press_maybe(action)
-            .into()
-    }
 }
 
 fn timeline<Workspace: RoomWorkspace, Exporter>(

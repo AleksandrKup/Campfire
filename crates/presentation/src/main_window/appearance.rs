@@ -14,7 +14,7 @@ use iced::{
         Palette,
         palette::{Extended, Pair, mix},
     },
-    widget::{button, container, image, opaque, text, text_input, tooltip},
+    widget::{button, container, image, text, text_input, tooltip},
 };
 use std::{
     sync::{LazyLock, Once},
@@ -228,15 +228,6 @@ pub(super) fn notice_frame<'a, Message: 'a>(content: Element<'a, Message>) -> El
     .padding([3, 10])
     .style(|theme| panel(mix(theme.palette().background, WARNING, 0.032)))
     .into()
-}
-
-pub(super) fn modal_overlay<'a, Message: 'a>(dialog: Element<'a, Message>) -> Element<'a, Message> {
-    opaque(
-        container(dialog)
-            .padding(16)
-            .center(Length::Fill)
-            .style(|_| container::background(Color::BLACK.scale_alpha(0.64))),
-    )
 }
 
 pub(super) fn input(theme: &Theme) -> Color {
