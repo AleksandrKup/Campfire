@@ -6,6 +6,27 @@ if ($LASTEXITCODE) { throw 'Cannot locate the common repository directory' }
 $fixtureRoot = Join-Path (Split-Path -Parent $commonGit) 'target/ui-fixtures/slot-1/DataCampfire/Profiles/build-guards/DataCampfire/Settings/Diagnostics'
 $fixtureRoot = Join-Path $fixtureRoot ([guid]::NewGuid().ToString('N'))
 $source = Get-CampfireBuildSource $projectRoot
+. (Join-Path $PSScriptRoot 'test-runner-build.ps1')
+
+$freshTarget = Join-Path $fixtureRoot 'fresh-target'
+New-Item -ItemType Directory -Path $freshTarget -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $freshTarget 'campfire-test-build.lock'), '')
+Clear-CampfireTestPackage $freshTarget release
+$cacheTag = Join-Path $freshTarget 'CACHEDIR.TAG'
+if ((Get-Content -LiteralPath $cacheTag -TotalCount 1) -cne 'Signature: 8a477f597d28d172789f06886806bc55') {
+    throw 'New runner target was not marked as a Cargo cache'
+}
+
+$unrelatedTarget = Join-Path $fixtureRoot 'unrelated-target'
+New-Item -ItemType Directory -Path $unrelatedTarget -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $unrelatedTarget 'user-file.txt'), 'preserve this file')
+$unrelatedRejected = $false
+try { Clear-CampfireTestPackage $unrelatedTarget release } catch {
+    $unrelatedRejected = $_.Exception.Message -like 'Unmarked Cargo target contains unexpected entries*'
+}
+if (-not $unrelatedRejected -or (Test-Path -LiteralPath (Join-Path $unrelatedTarget 'CACHEDIR.TAG'))) {
+    throw 'An unrelated directory was accepted as a Cargo cache'
+}
 
 function Invoke-BuildGuardCase([string]$Name, [bool]$SameProject, [bool]$ValidManifest, [int]$ExpectedBuilds, [int]$ExpectedCleans, [int]$ExpectedCopies, [string]$RunnerState = 'same') {
     $caseRoot = Join-Path $fixtureRoot $Name
@@ -22,6 +43,7 @@ function Invoke-BuildGuardCase([string]$Name, [bool]$SameProject, [bool]$ValidMa
         modified_checkout=$source.Modified;cargo_lock_sha256=$source.LockHash
     }
     [IO.File]::WriteAllText((Join-Path $caseRoot 'build-manifest.json'), ($manifest | ConvertTo-Json))
+    [IO.File]::WriteAllBytes((Join-Path $caseRoot 'not-executed.bin'), [byte[]]@(1, 2, 3, 4))
     $caseState = [pscustomobject]@{Builds=0;Cleans=0;Copies=0}
     function cargo {
         param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Arguments)
