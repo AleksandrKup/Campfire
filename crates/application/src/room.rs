@@ -89,21 +89,11 @@ pub enum VoiceRequest {
 }
 
 /// The state confirmed by the workspace after applying a voice action.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VoiceState {
     pub channel: Option<VoiceChannel>,
     pub muted: bool,
     pub deafened: bool,
-}
-
-impl Default for VoiceState {
-    fn default() -> Self {
-        Self {
-            channel: None,
-            muted: true,
-            deafened: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

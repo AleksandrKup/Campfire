@@ -341,27 +341,14 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             .into();
         }
 
-        let separate_chrome = show_video
-            && state.live_video.uses_native_composition()
-            && tiles.iter().any(|tile| {
-                matches!(tile, Tile::Stream(member)
-                    if state.screen_share.is_watching(&member.id)
-                        && !state.stream_window.is_detached(&member.id))
-            });
-        let (columns, size) = fit(tiles.len(), available, separate_chrome);
-        let (columns, size, separate_chrome) = if separate_chrome && size.width < 160.0 {
-            let (columns, size) = fit(tiles.len(), available, false);
-            (columns, size, false)
-        } else {
-            (columns, size, separate_chrome)
-        };
+        let (columns, size) = fit(tiles.len(), available);
         let mut grid = Column::with_capacity(tiles.len().div_ceil(columns))
             .spacing(GAP)
             .align_x(Alignment::Center);
         for tiles in tiles.chunks(columns) {
             let mut row = Row::with_capacity(tiles.len()).spacing(GAP);
             for tile in tiles {
-                row = row.push(tile_view(state, tile, size, show_video, separate_chrome));
+                row = row.push(tile_view(state, tile, size, show_video));
             }
             grid = grid.push(row);
         }
@@ -375,23 +362,15 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         .into()
 }
 
-const VIDEO_HEADER: f32 = 30.0;
-const VIDEO_FOOTER: f32 = 42.0;
-
-fn fit(tiles: usize, available: Size, separate_chrome: bool) -> (usize, Size) {
-    let chrome = if separate_chrome {
-        VIDEO_HEADER + VIDEO_FOOTER
-    } else {
-        0.0
-    };
+fn fit(tiles: usize, available: Size) -> (usize, Size) {
     let mut best = (1, Size::ZERO);
     for columns in 1..=tiles {
         let rows = tiles.div_ceil(columns);
         let width = (available.width - (columns - 1) as f32 * GAP) / columns as f32;
         let height = (available.height - (rows - 1) as f32 * GAP) / rows as f32;
-        let width = width.min((height - chrome) * ASPECT_RATIO);
+        let width = width.min(height * ASPECT_RATIO);
         if width > best.1.width {
-            best = (columns, Size::new(width, width / ASPECT_RATIO + chrome));
+            best = (columns, Size::new(width, width / ASPECT_RATIO));
         }
     }
     best
@@ -495,7 +474,6 @@ fn tile_view<'a, Workspace, Exporter>(
     tile: &Tile<'a>,
     size: Size,
     show_video: bool,
-    separate_chrome: bool,
 ) -> Element<'a, Message> {
     let (member, stream) = match *tile {
         Tile::Stream(member) => (member, true),
@@ -517,6 +495,16 @@ fn tile_view<'a, Workspace, Exporter>(
         && size.width >= 180.0
         && size.height >= 140.0;
     let show_chrome = size.height >= 42.0 && size.width >= 60.0;
+    #[cfg(windows)]
+    let chrome = (painting && show_chrome && state.live_video.uses_native_composition())
+        .then(crate::live_video::Chrome::default);
+    let cover = |content: Element<'a, Message>| {
+        #[cfg(windows)]
+        if let Some(chrome) = &chrome {
+            return chrome.cover(content);
+        }
+        content
+    };
     let compact_footer = if show_chrome && !large { 20.0 } else { 0.0 };
     let avatar_size = ((size.height - compact_footer) * 0.3).clamp(8.0, 90.0);
     let avatar = container(appearance::avatar(
@@ -536,18 +524,15 @@ fn tile_view<'a, Workspace, Exporter>(
         .center(Length::Fill)
         .into()
     } else if painting {
-        // Native Windows composition paints over the GUI. Reserve the chrome
-        // strips there so that it leaves the controls reachable and visible.
-        let padding = if separate_chrome {
-            Padding::ZERO.top(VIDEO_HEADER).bottom(VIDEO_FOOTER)
+        #[cfg(windows)]
+        let video = if chrome.is_some() {
+            state.live_video.raster_under_chrome(&member.id)
         } else {
-            Padding::ZERO
+            state.live_video.tile(&member.id)
         };
-        stack![
-            avatar,
-            container(state.live_video.tile(&member.id)).padding(padding)
-        ]
-        .into()
+        #[cfg(not(windows))]
+        let video = state.live_video.tile(&member.id);
+        stack![avatar, video].into()
     } else if show_watch {
         column![
             avatar,
@@ -593,13 +578,13 @@ fn tile_view<'a, Workspace, Exporter>(
         } else {
             std::borrow::Cow::Borrowed(member.name.as_str())
         };
-        let title = badge(text(name).wrapping(text::Wrapping::None).size(13));
+        let title = cover(badge(text(name).wrapping(text::Wrapping::None).size(13)));
         let audio = if stream && size.width >= 200.0 && large {
             state.screen_share.stream_audio_controls(&member.id)
         } else {
             None
         };
-        let title = if audio.is_some() {
+        let title = if stream {
             container(title).width(Length::Fill).clip(true).into()
         } else {
             title
@@ -615,11 +600,11 @@ fn tile_view<'a, Workspace, Exporter>(
                     .wrapping(text::Wrapping::None),
             ));
         }
-        if audio.is_none() {
+        if !stream {
             footer = footer.push(space().width(Length::Fill));
         }
         if stream && large {
-            footer = footer.push(appearance::call_icon(
+            let pop_out = appearance::call_icon(
                 appearance::Icon::PopOut,
                 detached,
                 if detached {
@@ -628,26 +613,39 @@ fn tile_view<'a, Workspace, Exporter>(
                     state.copy.call.open_stream_window
                 },
                 Some(Message::OpenStreamWindow(member.id.clone())),
+            );
+            footer = footer.push(cover(
+                row![
+                    pop_out,
+                    audio.map(|controls| controls.map(Message::ScreenShare))
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
             ));
-            footer = footer.push(audio.map(|controls| controls.map(Message::ScreenShare)));
         }
         let header = row![
-            options,
+            cover(options.into()),
             space().width(Length::Fill),
             stream.then(|| {
-                badge(
+                cover(badge(
                     text(if large { tr!(live) } else { "●" })
                         .size(11)
                         .color(appearance::DANGER),
-                )
+                ))
             }),
         ]
         .align_y(Alignment::Center);
         let mut labels = column![header, space().height(Length::Fill)].spacing(4);
         if pinned && size.width >= 120.0 && size.height >= 90.0 {
-            labels = labels.push(badge(text(state.copy.call.pinned).size(11)));
+            labels = labels.push(cover(badge(text(state.copy.call.pinned).size(11))));
         }
         layers = layers.push(container(labels.push(footer)).padding(4));
+    }
+    #[cfg(windows)]
+    if let Some(chrome) = chrome {
+        // Draw the native plane after the Iced chrome has reported its bounds.
+        layers = layers.push(state.live_video.native_above_chrome(&member.id, chrome));
     }
     container(layers)
         .width(size.width)
@@ -676,12 +674,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_video_uses_the_full_width_between_its_controls() {
+    fn stream_tile_keeps_sixteen_by_nine_with_no_space_reserved_for_controls() {
         let available = Size::new(828.0, 465.0);
-        let (columns, tile) = fit(1, available, true);
-        let playback_height = tile.height - VIDEO_HEADER - VIDEO_FOOTER;
+        let (columns, tile) = fit(1, available);
         assert_eq!(columns, 1);
         assert!(tile.width <= available.width && tile.height <= available.height);
-        assert!((tile.width / playback_height - ASPECT_RATIO).abs() < 0.001);
+        assert_eq!(tile.height, available.height);
+        assert!((tile.width / tile.height - ASPECT_RATIO).abs() < 0.001);
     }
 }

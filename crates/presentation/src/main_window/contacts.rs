@@ -1,20 +1,25 @@
 //! Friend list and private text conversations in the main window.
 
 use super::appearance;
+use crate::localization::tr;
 pub(super) use campfire_application::contacts::ManagementRequest;
 use campfire_application::contacts::{
     ContactId, Delivery, Direction, Entry, Error, Event, Friend, FriendRequest, MAX_TEXT_BYTES,
     Request, Workspace,
 };
 use campfire_application::{
-    profile::{preferences::FriendFilter, status::ProfilePresence},
+    profile::{
+        preferences::FriendFilter,
+        status::{Mode, ProfilePresence},
+    },
     room::library,
 };
 use iced::{
-    Element, Length, Task,
+    Alignment, Color, Element, Font, Length, Task, font,
     keyboard::{Key, key::Named},
     widget::{
-        button, column, container, row, scrollable, space, text, text_editor, text_input, tooltip,
+        button, column, container, responsive, row, scrollable, space, text, text_editor,
+        text_input, tooltip,
     },
 };
 use std::collections::{HashMap, HashSet};
@@ -94,6 +99,7 @@ pub(super) enum Message {
     Library(library::Request),
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct LibraryView<'a> {
     pub copy: super::LibraryCopy,
     pub preferences: &'a library::Preferences,
@@ -511,12 +517,31 @@ impl Panel {
         web: &'a super::chat_web::Panel,
         library: LibraryView<'a>,
     ) -> Element<'a, Message> {
+        responsive(move |size| {
+            self.view_at_width(copy, call_label, missed_label, web, library, size.width)
+        })
+        .into()
+    }
+
+    fn view_at_width<'a>(
+        &'a self,
+        copy: ContactsCopy,
+        call_label: &'static str,
+        missed_label: &'static str,
+        web: &'a super::chat_web::Panel,
+        library: LibraryView<'a>,
+        width: f32,
+    ) -> Element<'a, Message> {
         let enabled = self.removal.is_none()
             && self
                 .conversation
                 .as_ref()
                 .is_none_or(|conversation| !conversation.busy());
-        let mut friends = column![].spacing(6);
+        let split = self.conversation.is_some();
+        let padding = if width >= 600.0 { 24 } else { 12 };
+        let list_width = (width * 0.34).clamp(244.0, 360.0);
+        let show_call_label = !split && width >= 470.0;
+        let mut friends = column![].spacing(8).width(Length::Fill);
         let effective_online: HashSet<_> = self
             .friends
             .iter()
@@ -538,9 +563,9 @@ impl Panel {
             &self.search,
         );
         if self.friends.is_empty() {
-            friends = friends.push(text(copy.no_friends));
+            friends = friends.push(empty_list(copy.no_friends));
         } else if visible.is_empty() {
-            friends = friends.push(text(library.copy.no_friends_found));
+            friends = friends.push(empty_list(library.copy.no_friends_found));
         }
         for friend in visible {
             let online = effective_online.contains(&friend.id);
@@ -561,65 +586,137 @@ impl Panel {
                 .as_ref()
                 .is_some_and(|conversation| conversation.contact == friend.id);
             let highlighted = selected || self.unread.contains(&friend.id);
+            let status_color = if online {
+                presence.map_or(appearance::ONLINE, |presence| {
+                    appearance::presence_color(presence.mode)
+                })
+            } else {
+                appearance::MUTED
+            };
+            let status = match (online, presence.map(|presence| presence.mode)) {
+                (false, _) => copy.offline,
+                (true, Some(Mode::Away)) => tr!(away),
+                (true, Some(Mode::DoNotDisturb)) => tr!(do_not_disturb),
+                (true, _) => copy.online,
+            };
             let conversation = button(
                 row![
                     appearance::avatar(
                         &friend.room_peer,
                         &friend.name,
                         self.room_avatar(&friend.room_peer),
-                        32.0
+                        40.0
                     ),
                     column![
-                        text(&friend.name).wrapping(text::Wrapping::None),
-                        text(if online { copy.online } else { copy.offline }).size(13)
+                        text(&friend.name)
+                            .size(15)
+                            .color(appearance::TEXT)
+                            .font(Font {
+                                weight: font::Weight::Semibold,
+                                ..Font::DEFAULT
+                            })
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                        row![
+                            status_dot(status_color),
+                            text(status).size(12).color(status_color)
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
                     ]
                     .extend(
                         presence
                             .and_then(|presence| presence.activity.as_deref())
-                            .map(|name| text((library.playing)(name)).size(12).into())
+                            .map(|name| metadata((library.playing)(name)).into())
                     )
                     .extend(
                         presence
                             .filter(|presence| !presence.status.is_empty())
-                            .map(|presence| text(&presence.status).size(12).into())
+                            .map(|presence| metadata(&presence.status).into())
                     )
-                    .spacing(3),
+                    .spacing(4)
+                    .width(Length::Fill),
                 ]
-                .spacing(8)
-                .align_y(iced::Alignment::Center),
+                .spacing(12)
+                .align_y(Alignment::Center),
             )
             .style(if highlighted {
                 appearance::selected
             } else {
-                appearance::quiet
+                appearance::link
             })
             .on_press_maybe((enabled && !selected).then_some(Message::Select(friend.id)))
+            .padding([8, 10])
             .width(Length::Fill);
+            let call = (enabled && online).then_some(Message::Call(friend.id));
+            let call_button = if show_call_label {
+                button(
+                    row![
+                        appearance::icon(
+                            appearance::Icon::Phone,
+                            16.0,
+                            if call.is_some() {
+                                appearance::ONLINE
+                            } else {
+                                appearance::MUTED
+                            }
+                        ),
+                        text(call_label).size(13),
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(6),
+                )
+                .padding([8, 10])
+                .style(appearance::quiet)
+                .on_press_maybe(call)
+                .into()
+            } else {
+                appearance::icon_button(
+                    appearance::Icon::Phone,
+                    appearance::ONLINE,
+                    call_label,
+                    call,
+                )
+            };
             friends = friends.push(
-                row![
-                    conversation,
-                    tooltip(
-                        button(text(if favorite { "★" } else { "☆" }))
-                            .style(appearance::quiet)
-                            .on_press_maybe((enabled && !library.pending).then_some(
-                                Message::Library(library::Request::ToggleFriendFavorite(friend.id))
-                            )),
-                        text(if favorite {
-                            library.copy.remove_favorite
-                        } else {
-                            library.copy.add_favorite
-                        }),
-                        tooltip::Position::Top,
-                    ),
-                    button(call_label)
-                        .style(appearance::quiet)
-                        .on_press_maybe((enabled && online).then_some(Message::Call(friend.id)))
-                ]
-                .align_y(iced::Alignment::Center)
-                .spacing(5),
+                container(
+                    row![
+                        conversation,
+                        tooltip(
+                            button(
+                                container(text(if favorite { "★" } else { "☆" }).size(18))
+                                    .center(32)
+                            )
+                            .padding(0)
+                            .style(if favorite {
+                                appearance::selected_tab
+                            } else {
+                                appearance::link
+                            })
+                            .on_press_maybe(
+                                (enabled && !library.pending).then_some(Message::Library(
+                                    library::Request::ToggleFriendFavorite(friend.id)
+                                ))
+                            ),
+                            text(if favorite {
+                                library.copy.remove_favorite
+                            } else {
+                                library.copy.add_favorite
+                            }),
+                            tooltip::Position::Top,
+                        ),
+                        call_button
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(6),
+                )
+                .padding(4)
+                .width(Length::Fill)
+                .style(|theme| appearance::card(theme, 12.0)),
             );
         }
-        friends = friends.push(self.requests_view(copy));
+        if !self.requests.is_empty() {
+            friends = friends.push(self.requests_view(copy));
+        }
         if !self.blocked.is_empty() {
             friends = friends.push(text((copy.blocked_contacts)(self.blocked.len())).size(17));
             for friend in &self.blocked {
@@ -640,64 +737,96 @@ impl Panel {
             }
         }
 
+        let missed_calls = if width >= 470.0 {
+            button(text(missed_label).size(13))
+                .style(appearance::quiet)
+                .padding([8, 12])
+                .on_press(Message::MissedCalls)
+                .into()
+        } else {
+            appearance::icon_button(
+                appearance::Icon::Phone,
+                appearance::TEXT,
+                missed_label,
+                Some(Message::MissedCalls),
+            )
+        };
         let header = row![
-            text(copy.friends).size(24),
+            text(copy.friends).size(25).font(Font {
+                weight: font::Weight::Semibold,
+                ..Font::DEFAULT
+            }),
             space::horizontal(),
-            button(missed_label)
-                .style(appearance::quiet)
-                .on_press(Message::MissedCalls),
-            button(copy.close)
-                .style(appearance::quiet)
-                .on_press(Message::Close)
+            missed_calls,
+            appearance::icon_button(
+                appearance::Icon::Close,
+                appearance::MUTED,
+                copy.close,
+                Some(Message::Close)
+            )
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center);
-        let mut page = column![
-            header,
-            row![
-                column![
-                    text_input(library.copy.find_friend, &self.search)
-                        .style(appearance::fields::text_input)
-                        .on_input(Message::Search),
-                    row([
-                        (FriendFilter::All, library.copy.all),
-                        (FriendFilter::Online, copy.online),
-                        (FriendFilter::Favorites, library.copy.favorites),
-                    ]
-                    .into_iter()
-                    .map(|(filter, label)| {
-                        button(text(label).size(13))
-                            .style(if library.preferences.friend_filter == filter {
-                                appearance::selected
-                            } else {
-                                appearance::quiet
-                            })
-                            .on_press_maybe(
-                                (!library.pending && library.preferences.friend_filter != filter)
-                                    .then_some(Message::Library(library::Request::FriendFilter(
-                                        filter,
-                                    ))),
-                            )
-                            .into()
-                    }))
-                    .spacing(5),
-                    scrollable(friends)
-                        .style(appearance::fields::scrollable)
-                        .height(Length::Fill),
-                ]
-                .spacing(8)
-                .width(300)
+        let list = column![
+            text_input(library.copy.find_friend, &self.search)
+                .style(appearance::fields::text_input)
+                .padding([8, 12])
+                .on_input(Message::Search),
+            row([
+                (FriendFilter::All, library.copy.all),
+                (FriendFilter::Online, copy.online),
+                (FriendFilter::Favorites, library.copy.favorites),
+            ]
+            .into_iter()
+            .map(|(filter, label)| {
+                button(text(label).size(13))
+                    .padding([6, 9])
+                    .style(if library.preferences.friend_filter == filter {
+                        appearance::selected
+                    } else {
+                        appearance::quiet
+                    })
+                    .on_press_maybe(
+                        (!library.pending && library.preferences.friend_filter != filter)
+                            .then_some(Message::Library(library::Request::FriendFilter(filter))),
+                    )
+                    .into()
+            }))
+            .spacing(6)
+            .wrap(),
+            scrollable(friends)
+                .direction(scrollable::Direction::Vertical(
+                    appearance::fields::sidebar_scrollbar()
+                ))
+                .style(appearance::fields::scrollable)
                 .height(Length::Fill),
+        ]
+        .spacing(10)
+        .width(if split {
+            Length::Fixed(list_width)
+        } else {
+            Length::Fill
+        })
+        .height(Length::Fill);
+        let body: Element<'_, Message> = if split {
+            row![
+                list,
                 container(self.conversation_view(copy, web))
+                    .padding(16)
+                    .style(|theme| appearance::card(theme, 12.0))
                     .width(Length::Fill)
                     .height(Length::Fill),
             ]
-            .spacing(20)
-            .height(Length::Fill),
-        ]
-        .spacing(12)
-        .width(Length::Fill)
-        .height(Length::Fill);
+            .spacing(16)
+            .height(Length::Fill)
+            .into()
+        } else {
+            list.into()
+        };
+        let mut page = column![header, body]
+            .spacing(14)
+            .width(Length::Fill)
+            .height(Length::Fill);
         if let Some(error) = self.error {
             page = page.push(text(match error {
                 Error::Queue(_) => copy.queue_unavailable,
@@ -712,9 +841,9 @@ impl Panel {
                 Err(error) => (copy.management_error)(*error),
             }));
         }
-        container(page)
-            .padding(20)
-            .width(Length::Fill)
+        container(container(page).max_width(if split { 1280 } else { 720 }))
+            .padding(padding)
+            .center_x(Length::Fill)
             .height(Length::Fill)
             .into()
     }
@@ -955,6 +1084,27 @@ impl Panel {
         .height(Length::Fill)
         .into()
     }
+}
+
+fn metadata<'a>(content: impl Into<std::borrow::Cow<'a, str>>) -> iced::widget::Text<'a> {
+    text(content.into())
+        .size(12)
+        .color(appearance::MUTED)
+        .wrapping(text::Wrapping::WordOrGlyph)
+}
+
+fn status_dot<'a>(color: Color) -> Element<'a, Message> {
+    container(space().width(7).height(7))
+        .style(move |_| container::background(color).border(iced::border::rounded(4)))
+        .into()
+}
+
+fn empty_list(label: &'static str) -> Element<'static, Message> {
+    container(text(label).size(14).color(appearance::MUTED))
+        .padding(22)
+        .center_x(Length::Fill)
+        .style(|theme| appearance::card(theme, 12.0))
+        .into()
 }
 
 fn visible_friends<'a>(

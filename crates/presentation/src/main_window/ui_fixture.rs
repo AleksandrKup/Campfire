@@ -1,10 +1,13 @@
 use super::{MainWindow, RoomParticipant};
 use campfire_application::{
+    contacts::{Event as ContactEvent, Friend},
     profile::status::{Mode, ProfilePresence},
     room::{RoomInfo, RoomWorkspace, VoiceChannel},
     session::SessionId,
     voice::PeerActivity,
 };
+
+pub(super) const CROWDED_ROOM_ID: &str = "ui-fixture-crowded-room";
 
 /// Exercise the production layout with no users, capture or media devices.
 pub(super) fn crowded_room<Workspace: RoomWorkspace, Exporter>(
@@ -12,7 +15,7 @@ pub(super) fn crowded_room<Workspace: RoomWorkspace, Exporter>(
 ) -> MainWindow<Workspace, Exporter> {
     let session_id = SessionId::unique();
     state.room = Some(RoomInfo {
-        id: "ui-fixture-crowded-room".to_owned(),
+        id: CROWDED_ROOM_ID.to_owned(),
         session_id,
         can_manage_shared_pins: true,
         private_call: false,
@@ -61,5 +64,37 @@ pub(super) fn crowded_room<Workspace: RoomWorkspace, Exporter>(
     state.call_panel.voice_page = true;
     state.call_panel.streams_only = false;
     state.participants_visible = true;
+    state.contacts.apply(ContactEvent::Friends(
+        state.members[1..]
+            .iter()
+            .zip(2u8..)
+            .map(|(member, number)| Friend {
+                id: [number; 32],
+                room_peer: member.id.clone(),
+                name: if number % 3 == 0 {
+                    member.name.clone()
+                } else {
+                    format!("Друг {number:02}")
+                },
+                avatar: None,
+            })
+            .collect(),
+    ));
+    for (member, number) in state.members[1..].iter().zip(2u8..) {
+        let online = number % 4 != 0;
+        state.contacts.apply(ContactEvent::Online {
+            contact: [number; 32],
+            online,
+            presence: if online {
+                member.presence.clone()
+            } else {
+                ProfilePresence {
+                    mode: Mode::Invisible,
+                    ..ProfilePresence::default()
+                }
+            },
+        });
+    }
+    state.library.favorite_friends.insert([2; 32]);
     state
 }
