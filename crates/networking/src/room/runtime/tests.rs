@@ -1,0 +1,156 @@
+use super::super::{
+    ALPN, InternalRoomEvent, Member, Presence, loopback_endpoint_builder, protocol::RoomMessage,
+};
+use super::{
+    ConnectedPeers, acknowledge_candidate, contact_needs_retry, event_uses_active_connection,
+    prefer_replacement,
+};
+use anyhow::Result;
+use iroh::endpoint::Side;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+pub(crate) fn a_full_peer_queue_retries_the_current_contact_and_stops_after_disconnect() {
+    let id = iroh::SecretKey::generate().public();
+    let previous = iroh::EndpointAddr::new(id);
+    let current = previous
+        .clone()
+        .with_ip_addr(([127, 0, 0, 1], 41002).into());
+    let (sender, mut receiver) = mpsc::channel(1);
+    assert!(!contact_needs_retry(&sender, &previous));
+    assert!(contact_needs_retry(&sender, &current));
+    assert!(
+        matches!(receiver.try_recv(), Ok(RoomMessage::Contact(address)) if address == previous)
+    );
+    assert!(!contact_needs_retry(&sender, &current));
+    assert!(matches!(receiver.try_recv(), Ok(RoomMessage::Contact(address)) if address == current));
+    drop(receiver);
+    assert!(!contact_needs_retry(&sender, &current));
+}
+
+pub(crate) async fn cancelled_candidate_preserves_live_link_and_old_events_are_rejected()
+-> Result<()> {
+    let host = loopback_endpoint_builder()?
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await?;
+    let guest = loopback_endpoint_builder()?.bind().await?;
+    let replacement = loopback_endpoint_builder()?.bind().await?;
+    let scenario = tokio::time::timeout(Duration::from_secs(8), async {
+        let (incoming, outgoing) = tokio::join!(
+            async { host.accept().await.unwrap().await.unwrap() },
+            guest.connect(host.addr(), ALPN)
+        );
+        let outgoing = outgoing?;
+        let (candidate, replacement_outgoing) = tokio::join!(
+            async { host.accept().await.unwrap().await.unwrap() },
+            replacement.connect(host.addr(), ALPN)
+        );
+        let replacement_outgoing = replacement_outgoing?;
+        let (accepted, receiver) = tokio::sync::oneshot::channel();
+        drop(receiver);
+        assert!(!acknowledge_candidate(
+            &candidate,
+            Some(&incoming),
+            accepted
+        ));
+        assert!(incoming.close_reason().is_none());
+        assert!(outgoing.close_reason().is_none());
+        let (written, received) = tokio::join!(
+            async {
+                let mut stream = outgoing.open_uni().await?;
+                stream.write_all(b"original link still works").await?;
+                stream.finish()?;
+                Ok::<_, anyhow::Error>(())
+            },
+            async {
+                let mut stream = incoming.accept_uni().await?;
+                assert_eq!(stream.read_to_end(64).await?, b"original link still works");
+                Ok::<_, anyhow::Error>(())
+            }
+        );
+        written?;
+        received?;
+
+        // Activate a different live connection, then deliver queued state
+        // events from the old reader. Every control message uses this gate.
+        let (new_incoming, new_outgoing) = tokio::join!(
+            async { host.accept().await.unwrap().await.unwrap() },
+            replacement.connect(host.addr(), ALPN)
+        );
+        let new_outgoing = new_outgoing?;
+        let (accepted, receiver) = tokio::sync::oneshot::channel();
+        assert!(acknowledge_candidate(
+            &new_incoming,
+            Some(&incoming),
+            accepted
+        ));
+        receiver.await?;
+        assert!(incoming.close_reason().is_some());
+        let member = Member {
+            structured_calls: true,
+            name: "Fixture".into(),
+            address: replacement.addr(),
+            presence: Presence::default(),
+            contact: None,
+        };
+        let id = member.address.id.to_string();
+        let (sender, _receiver) = mpsc::channel(8);
+        let mut peers = ConnectedPeers::new();
+        peers.insert(id.clone(), (member, new_incoming.clone(), sender));
+        for message in [
+            RoomMessage::Watch(false),
+            RoomMessage::Presence(Presence::default()),
+            RoomMessage::Roster(Vec::new()),
+        ] {
+            let stale =
+                InternalRoomEvent::Received(id.clone(), incoming.stable_id(), message.clone());
+            assert!(!event_uses_active_connection(&stale, &peers));
+            let active = InternalRoomEvent::Received(id.clone(), new_incoming.stable_id(), message);
+            assert!(event_uses_active_connection(&active, &peers));
+            peers.clear();
+            assert!(!event_uses_active_connection(&active, &peers));
+            // Restore the current connection for the next message type.
+            let (sender, _receiver) = mpsc::channel(8);
+            peers.insert(
+                id.clone(),
+                (
+                    Member {
+                        structured_calls: true,
+                        name: "Fixture".into(),
+                        address: replacement.addr(),
+                        presence: Presence::default(),
+                        contact: None,
+                    },
+                    new_incoming.clone(),
+                    sender,
+                ),
+            );
+        }
+        new_incoming.close(0u32.into(), b"access revoked");
+        let queued =
+            InternalRoomEvent::Received(id, new_incoming.stable_id(), RoomMessage::Watch(true));
+        assert!(!event_uses_active_connection(&queued, &peers));
+        drop((outgoing, replacement_outgoing, new_outgoing));
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    tokio::join!(host.close(), guest.close(), replacement.close());
+    scenario??;
+    Ok(())
+}
+
+pub(crate) fn crossed_dials_choose_the_same_connection_at_both_ends() {
+    let opposite = |side| match side {
+        Side::Client => Side::Server,
+        Side::Server => Side::Client,
+    };
+    for current in [Side::Client, Side::Server] {
+        for candidate in [Side::Client, Side::Server] {
+            let higher = prefer_replacement("b", "a", current, candidate);
+            let lower = prefer_replacement("a", "b", opposite(current), opposite(candidate));
+            assert_eq!(higher, lower);
+            assert_eq!(higher, current == Side::Server && candidate == Side::Client);
+        }
+    }
+}
