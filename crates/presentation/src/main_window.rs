@@ -1,6 +1,6 @@
 use crate::system_tray::{SystemTray, Visibility};
 use crate::{VoiceCopy, WindowActivation, WindowActivationEvent};
-use campfire_application::profile::preferences::{Appearance, ShortcutAction};
+use campfire_application::profile::preferences::{Appearance, ShortcutAction, ShortcutBinding};
 use campfire_application::{
     build_information::ReportExporter,
     calls::{self as call_workspace, Request as CallRequest},
@@ -49,6 +49,7 @@ mod chat_web;
 mod contacts;
 mod game_overlay;
 mod history_search;
+mod local_shortcuts;
 mod navigation;
 mod panel_focus;
 mod participant_voice;
@@ -554,6 +555,8 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
 
     fn go_to_message(&mut self, jump: timeline::Jump) {
         if self.room.as_ref().is_some_and(|room| room.id == jump.room) {
+            self.contacts.close_page();
+            self.overlay.reveal_chat();
             self.select_channel(jump.channel);
             timeline::jump(self, jump.target, jump.channel);
         } else if self.can_change_room() && self.saved.iter().any(|room| room.id == jump.room) {
@@ -667,6 +670,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         } else {
             return Task::none();
         };
+        if !all_rooms {
+            self.overlay.reveal_chat();
+        }
         self.history_search.open(scope).map(Message::HistorySearch)
     }
 
@@ -1354,8 +1360,7 @@ enum Message {
     OpenHistory {
         all_rooms: bool,
     },
-    FindInRoom(window::Id),
-    CyclePanels(window::Id, bool),
+    LocalShortcut(window::Id, local_shortcuts::Action, ShortcutBinding),
     DismissHistory(window::Id),
     HistorySearch(history_search::Message),
     OpenSaved(String),
@@ -1424,6 +1429,7 @@ impl Message {
                 | Self::Contacts(contacts::Message::Web(..))
                 | Self::Overlay(..)
                 | Self::ShortcutKey(..)
+                | Self::LocalShortcut(..)
                 | Self::ToggleMenu(_)
                 | Self::EventsReady
                 | Self::Tick
@@ -1542,29 +1548,7 @@ fn subscriptions<Workspace: RoomWorkspace, Exporter>(
                 key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                 ..
             }) => Some(Message::CallEscape(id)),
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::F6),
-                modifiers,
-                repeat: false,
-                ..
-            }) if !modifiers.control() && !modifiers.alt() && !modifiers.logo() => {
-                Some(Message::CyclePanels(id, modifiers.shift()))
-            }
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key,
-                physical_key,
-                modifiers,
-                repeat: false,
-                ..
-            }) if modifiers.control()
-                && !modifiers.alt()
-                && !modifiers.shift()
-                && (physical_key == iced::keyboard::key::Code::KeyF
-                    || matches!(&key, iced::keyboard::Key::Character(name) if name.eq_ignore_ascii_case("f"))) =>
-            {
-                Some(Message::FindInRoom(id))
-            }
-            _ => None,
+            event => local_shortcuts::listen(event, id),
         }),
         window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
         time::every(Duration::from_millis(350)).map(|_| Message::GeometryTick),
@@ -1956,23 +1940,36 @@ fn update<
         Message::OpenHistory { all_rooms } if state.room_input_available() => {
             return state.open_history(all_rooms);
         }
-        Message::CyclePanels(id, reverse)
+        Message::LocalShortcut(id, action, chord)
             if state.window == Some(id)
                 && state.room_input_available()
                 && state.menu.is_none()
-                && !state.call_panel.grid.is_fullscreen()
-                && !state.history_search.is_open()
-                && !state.chat_mentions.is_open()
-                && !state.chat_media.is_open() =>
+                && !local_shortcuts::reserved_for_talk(chord, state.settings.talk_binding())
+                && !state.overlay.uses_binding(chord) =>
         {
-            return panel_focus::cycle(reverse);
-        }
-        Message::FindInRoom(id)
-            if state.window == Some(id)
-                && !state.call_panel.grid.is_fullscreen()
-                && state.room_input_available() =>
-        {
-            return state.open_history(false);
+            use local_shortcuts::Action;
+            let fullscreen = state.call_panel.grid.is_fullscreen();
+            match action {
+                Action::Settings if !fullscreen && !state.history_search.is_open() => {
+                    return state.settings.open_profile().map(Message::Settings);
+                }
+                Action::Find { all_rooms } if !fullscreen => return state.open_history(all_rooms),
+                Action::Panels { reverse }
+                    if !fullscreen
+                        && !state.history_search.is_open()
+                        && !state.chat_mentions.is_open()
+                        && !state.chat_media.is_open() =>
+                {
+                    return panel_focus::cycle(reverse);
+                }
+                Action::Call(ShortcutAction::Fullscreen) if state.call_stage_active() => {
+                    return state.call_fullscreen(crate::calls::Message::ToggleFullscreen);
+                }
+                Action::Call(action @ (ShortcutAction::Mute | ShortcutAction::Deafen)) => {
+                    return apply_shortcut(state, action);
+                }
+                _ => {}
+            }
         }
         Message::DismissHistory(id) if state.window == Some(id) && state.room_input_available() => {
             state.history_search.close();
@@ -1993,6 +1990,7 @@ fn update<
             if state.transition.is_none() && !state.chat_actions.is_busy() =>
         {
             state.chat_actions.update(chat_actions::Message::Cancel);
+            state.overlay.reveal_chat();
             state.select_channel(channel);
             timeline::jump(state, target, channel);
         }

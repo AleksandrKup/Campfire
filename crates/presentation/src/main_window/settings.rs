@@ -693,6 +693,11 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
                 self.network.open(workspace);
                 Task::none()
             }
+            #[cfg(windows)]
+            Screen::Backup => {
+                self.backup.open(workspace);
+                Task::none()
+            }
             Screen::Storage => {
                 self.storage.open(self.storage_workspace.as_mut());
                 Task::none()

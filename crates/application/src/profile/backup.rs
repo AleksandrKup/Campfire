@@ -48,6 +48,8 @@ impl fmt::Debug for Passphrase {
 }
 
 pub enum Request {
+    #[cfg(windows)]
+    KeyProtection(Option<bool>),
     Export(Passphrase),
     RevealExport,
     Pick,
@@ -64,6 +66,8 @@ pub struct Preview {
 }
 
 pub enum Event {
+    #[cfg(windows)]
+    KeyProtection(bool),
     Exported,
     Revealed,
     Picked(Option<String>),
@@ -74,6 +78,8 @@ pub enum Event {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
+    #[cfg(windows)]
+    KeyProtection,
     Export,
     Inspect,
     Restore,
