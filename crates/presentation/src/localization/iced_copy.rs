@@ -46,6 +46,34 @@ pub fn main_window_copy(language: Language) -> crate::MainWindowCopy {
                 tr!(game_overlay),
             ],
             show_call_chat: tr!(show_call_chat),
+            shortcut_issue: |copy, issue| {
+                use campfire_application::desktop::shortcuts::ShortcutIssue::*;
+                match issue {
+                    InvalidBinding(action) => tr!(
+                        iced_shortcut_invalid,
+                        copy.shortcut_labels[*action as usize]
+                    ),
+                    ReservedForTalk(action) => tr!(
+                        iced_shortcut_reserved,
+                        copy.shortcut_labels[*action as usize]
+                    ),
+                    DuplicateBinding(action) => tr!(
+                        iced_shortcut_duplicate,
+                        copy.shortcut_labels[*action as usize]
+                    ),
+                    RegistrationFailed(action, detail) => tr!(
+                        iced_shortcut_registration_failed,
+                        copy.shortcut_labels[*action as usize],
+                        detail
+                    ),
+                    NoNativeWindow => tr!(iced_shortcuts_no_window).into(),
+                    WindowHookUnavailable => tr!(iced_shortcuts_window_hook_failed).into(),
+                    BackendUnavailable(error) => tr!(global_shortcuts_unavailable, error = error),
+                    PortalStartFailed(detail) => tr!(iced_shortcuts_portal_start_failed, detail),
+                    PortalUnavailable => tr!(iced_shortcuts_portal_unavailable).into(),
+                    PortalIncomplete => tr!(iced_shortcuts_portal_incomplete).into(),
+                }
+            },
             shortcut_hint: tr!(iced_overlay_shortcut_hint),
             retry: tr!(register_global_shortcuts_again),
             preview: tr!(adjust_position),

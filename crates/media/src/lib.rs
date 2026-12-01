@@ -11,3 +11,10 @@ pub use media::{screen, video};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support;
+
+/// Recognizes the private codec worker before normal GUI startup.
+pub fn is_worker() -> bool {
+    std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == WORKER_ARGUMENT)
+}

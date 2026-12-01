@@ -242,15 +242,12 @@ impl Controller {
                     FileUpdate::Picked(Err(FileError::Busy))
                 } else {
                     let ui = self.ui.clone();
-                    let language = self.settings.interface_language.clone();
+                    let labels = self.copy.dialog_labels();
                     match PendingJob::start(
                         destination.clone(),
                         ticket,
                         FileUpdate::Picked(Err(FileError::OpenPicker)),
-                        move || {
-                            ui.select_language(&language);
-                            FileUpdate::Picked(Ok(ui.pick_attachments()))
-                        },
+                        move || FileUpdate::Picked(Ok(ui.pick_attachments(labels.attachments))),
                     ) {
                         Ok(job) => {
                             self.file_jobs.picker = Some(job);

@@ -28,10 +28,13 @@ enum SearchTarget {
 }
 
 struct DiscoveredDevice {
+    #[cfg(feature = "ipv6")]
     addr: SocketAddr,
+    #[cfg(feature = "ipv6")]
     root_url: String,
-    urls: parsing::DeviceUrls,
-    control_schema: Option<HashMap<String, Vec<String>>>,
+    gateways: Vec<Gateway<Tokio>>,
+    #[cfg(feature = "ipv6")]
+    ipv6_firewall_control_url: Option<String>,
 }
 
 /// Tokio provider for the [`Gateway`].
@@ -51,7 +54,9 @@ impl Provider for Tokio {
         }
         #[cfg(any(windows, target_os = "linux"))]
         if noq_udp::outbound_interface::enabled() {
-            return Err(RequestError::InvalidResponse("Expected a numeric router address".into()));
+            return Err(RequestError::InvalidResponse(
+                "Expected a numeric router address".into(),
+            ));
         }
 
         let client = Client::builder(hyper_util::rt::TokioExecutor::new()).build_http();
@@ -83,20 +88,17 @@ impl Provider for Tokio {
 
 /// Search for a gateway with the provided options.
 pub async fn search_gateway(options: SearchOptions) -> Result<Gateway<Tokio>, SearchError> {
+    search_gateways(options)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or(SearchError::InvalidResponse)
+}
+
+/// Discover the WAN services on a gateway, keeping the descriptor's service order.
+pub async fn search_gateways(options: SearchOptions) -> Result<Vec<Gateway<Tokio>>, SearchError> {
     let discovered = search_device(options, SearchTarget::Wan).await?;
-    let wan = discovered.urls.wan.ok_or(SearchError::InvalidResponse)?;
-    let control_schema = discovered.control_schema.ok_or(SearchError::InvalidResponse)?;
-    Ok(Gateway {
-        addr: discovered.addr,
-        root_url: discovered.root_url,
-        control_url: wan.control_url,
-        control_schema_url: wan.control_schema_url,
-        control_schema,
-        service_type: wan.service_type,
-        #[cfg(feature = "ipv6")]
-        ipv6_firewall_control_url: discovered.urls.ipv6_firewall_control_url,
-        provider: Tokio,
-    })
+    Ok(discovered.gateways)
 }
 
 /// Search for a gateway that exposes an IPv6 firewall service.
@@ -106,7 +108,6 @@ pub async fn search_gateway(options: SearchOptions) -> Result<Gateway<Tokio>, Se
 pub async fn search_ipv6_firewall_gateway(options: SearchOptions) -> Result<Ipv6FirewallGateway<Tokio>, SearchError> {
     let discovered = search_device(options, SearchTarget::Firewall).await?;
     let control_url = discovered
-        .urls
         .ipv6_firewall_control_url
         .ok_or(SearchError::InvalidResponse)?;
     Ok(Ipv6FirewallGateway::new(
@@ -204,34 +205,64 @@ async fn discover(
             }
         };
 
-        let control_schema = match target {
+        let gateways = match target {
             SearchTarget::Wan => {
-                let Some(wan) = urls.wan.as_ref() else {
+                if urls.wan.is_empty() {
+                    // The device replied, but has no usable WAN control URL.
+                    last_gateway_error.get_or_insert(SearchError::NoWanService);
                     continue;
+                }
+                // A dead sibling service should not consume the discovery budget.
+                let schema_timeout = if urls.wan.len() > 1 {
+                    std::time::Duration::from_secs(2)
+                } else {
+                    DEFAULT_REQUEST_TIMEOUT
                 };
-                match get_control_schemas(&addr, &wan.control_schema_url).await {
-                    Ok(schema) => Some(schema),
-                    Err(e) => {
-                        debug!("error getting control schemas: {}", e);
-                        *last_gateway_error = Some(e);
-                        continue;
+                let services = urls.wan.into_iter().map(|wan| async move {
+                    let schema = timeout(schema_timeout, get_control_schemas(&addr, &wan.control_schema_url))
+                        .await
+                        .map_err(|error| SearchError::DescriptorRequest(error.into()))??;
+                    Ok::<_, SearchError>((wan, schema))
+                });
+                let mut gateways = Vec::new();
+                for service in futures::future::join_all(services).await {
+                    match service {
+                        Ok((wan, control_schema)) => gateways.push(Gateway {
+                            addr,
+                            root_url: root_url.clone(),
+                            control_url: wan.control_url,
+                            control_schema_url: wan.control_schema_url,
+                            control_schema,
+                            service_type: wan.service_type,
+                            #[cfg(feature = "ipv6")]
+                            ipv6_firewall_control_url: urls.ipv6_firewall_control_url.clone(),
+                            provider: Tokio,
+                        }),
+                        Err(error) => *last_gateway_error = Some(error),
                     }
                 }
+                if gateways.is_empty() {
+                    continue;
+                }
+                gateways
             }
             #[cfg(feature = "ipv6")]
             SearchTarget::Firewall => {
                 if urls.ipv6_firewall_control_url.is_none() {
                     continue;
                 }
-                None
+                Vec::new()
             }
         };
 
         return Ok(DiscoveredDevice {
+            #[cfg(feature = "ipv6")]
             addr,
+            #[cfg(feature = "ipv6")]
             root_url,
-            urls,
-            control_schema,
+            gateways,
+            #[cfg(feature = "ipv6")]
+            ipv6_firewall_control_url: urls.ipv6_firewall_control_url,
         });
     }
 }
@@ -362,8 +393,11 @@ async fn raw_http_request(
     let host = crate::common::linklocal::host_without_zone(&addr);
     #[cfg(any(windows, target_os = "linux"))]
     let stream = if noq_udp::outbound_interface::enabled() {
-        let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? }
-            else { tokio::net::TcpSocket::new_v6()? };
+        let socket = if addr.is_ipv4() {
+            tokio::net::TcpSocket::new_v4()?
+        } else {
+            tokio::net::TcpSocket::new_v6()?
+        };
         noq_udp::outbound_interface::restrict(&socket, addr.is_ipv4(), addr.is_ipv6())?;
         socket.connect(addr).await?
     } else {

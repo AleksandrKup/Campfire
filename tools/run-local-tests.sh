@@ -16,7 +16,7 @@ exec 9>"$slot/.runner.lock"
 flock -n 9
 build_output=$(mktemp)
 trap 'rm -f -- "$build_output"' EXIT
-cargo test --locked --no-run --package campfire --bin campfire --message-format=json > "$build_output"
+cargo test --locked --no-run --package campfire --test slot --message-format=json > "$build_output"
 executable=$(python3 - "$build_output" <<'PYTHON'
 import json
 import sys
@@ -26,7 +26,8 @@ with open(sys.argv[1], encoding="utf-8") as messages:
         message["executable"]
         for line in messages
         if (message := json.loads(line)).get("reason") == "compiler-artifact"
-        and message["target"]["name"] == "campfire"
+        and message["target"]["kind"] == ["test"]
+        and message["target"]["name"] == "slot"
         and message["profile"]["test"]
         and message.get("executable")
     ]

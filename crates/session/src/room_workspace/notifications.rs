@@ -30,7 +30,7 @@ pub fn read(settings: &Settings) -> Preferences {
 }
 
 pub(super) fn message_attention(
-    ui: &dyn crate::platform::DesktopUi,
+    copy: &dyn campfire_application::session::DesktopCopy,
     settings: &Settings,
     own_id: &str,
     message: &ChatMessage,
@@ -55,14 +55,16 @@ pub(super) fn message_attention(
             message
                 .media
                 .as_ref()
-                .and_then(|media| ui.chat_media_caption(&message.text, media.kind(), media.name()))
+                .and_then(|media| {
+                    copy.chat_media_caption(&message.text, media.kind(), media.name())
+                })
                 .unwrap_or_else(|| {
                     mentions::display_text(&message.text, &std::collections::HashMap::new())
                 })
         } else if message.has_files() {
-            ui.files_caption(message.files().count())
+            copy.files_caption(message.files().count())
         } else {
-            ui.image_caption()
+            copy.image_caption()
         };
         preview(&message.name, &text)
     });
@@ -187,7 +189,7 @@ impl Controller {
         if settings.enabled && settings.calls {
             let preview = settings.show_content.then(|| {
                 let name: String = sender.chars().take(40).collect();
-                self.ui.incoming_call_caption(&name)
+                self.copy.incoming_call_caption(&name)
             });
             self.output.send(RoomEvent::Attention(Attention {
                 kind: Kind::Call,

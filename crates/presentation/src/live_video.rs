@@ -1,5 +1,7 @@
 //! Renderer boundary for watched stream tiles. A redraw belongs to the call window.
-pub use iced::Rectangle as TileBounds;
+#[cfg(windows)]
+pub use campfire_application::live_video::{NativeLayer, NativeScene, TileBounds};
+pub use campfire_application::live_video::{RasterFrame, VideoSource};
 pub use iced::widget::image::Handle as ImageHandle;
 use iced::{
     Element, Length, Rectangle, Renderer, Theme, mouse,
@@ -7,33 +9,6 @@ use iced::{
     window,
 };
 use std::{sync::Arc, time::Duration};
-
-#[derive(Clone)]
-pub struct RasterFrame {
-    pub image: ImageHandle,
-    pub width: u32,
-    pub height: u32,
-}
-
-/// The desktop media adapter replaces its latest frame without growing a UI queue.
-pub trait VideoSource: Send + Sync {
-    fn raster(&self, peer: &str) -> Option<RasterFrame>;
-    #[cfg(windows)]
-    fn open_scene(&self, hwnd: isize) -> Option<std::rc::Rc<dyn NativeScene>>;
-    #[cfg(windows)]
-    fn use_raster(&self, peer: &str);
-}
-
-#[cfg(windows)]
-pub trait NativeScene {
-    fn layer(&self) -> Box<dyn NativeLayer>;
-}
-
-#[cfg(windows)]
-pub trait NativeLayer {
-    /// Presents the newest native texture at logical call-window coordinates.
-    fn paint(&mut self, peer: &str, bounds: Rectangle, zoom: f32);
-}
 
 /// Owned by the Iced daemon. Native layers are owned by their canvas widget state.
 pub struct LiveVideo {
@@ -104,6 +79,7 @@ struct Tile<'a> {
 
 #[derive(Default)]
 struct TileState {
+    raster: std::cell::RefCell<Option<(u64, ImageHandle)>>,
     #[cfg(windows)]
     layer: std::cell::RefCell<Option<Box<dyn NativeLayer>>>,
 }
@@ -129,7 +105,7 @@ impl<M> canvas::Program<M> for Tile<'_> {
 
     fn draw(
         &self,
-        _state: &TileState,
+        state: &TileState,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
@@ -137,17 +113,37 @@ impl<M> canvas::Program<M> for Tile<'_> {
     ) -> Vec<canvas::Geometry> {
         #[cfg(windows)]
         if let Some(scene) = &self.video.scene {
-            _state
+            state
                 .layer
                 .borrow_mut()
                 .get_or_insert_with(|| scene.layer())
-                .paint(self.peer, bounds, self.video.zoom.get());
+                .paint(
+                    self.peer,
+                    TileBounds {
+                        x: bounds.x,
+                        y: bounds.y,
+                        width: bounds.width,
+                        height: bounds.height,
+                    },
+                    self.video.zoom.get(),
+                );
         } else if self.video.attached {
             self.video.source.use_raster(self.peer);
         }
         let Some(frame) = self.video.source.raster(self.peer) else {
+            state.raster.borrow_mut().take();
             return Vec::new();
         };
+        let mut raster = state.raster.borrow_mut();
+        if raster.as_ref().is_some_and(|(id, _)| *id != frame.id) {
+            *raster = None;
+        }
+        let (_, handle) = raster.get_or_insert_with(|| {
+            (
+                frame.id,
+                ImageHandle::from_rgba(frame.width, frame.height, frame.pixels),
+            )
+        });
         let scale = (bounds.width / frame.width as f32).min(bounds.height / frame.height as f32);
         let width = frame.width as f32 * scale;
         let height = frame.height as f32 * scale;
@@ -159,7 +155,7 @@ impl<M> canvas::Program<M> for Tile<'_> {
                 width,
                 height,
             },
-            &frame.image,
+            &*handle,
         );
         vec![canvas.into_geometry()]
     }

@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 if ($IcedFixture -and $TestArguments.Count) { throw 'The Iced fixture takes no libtest arguments' }
 if ($IcedFixture -and $Package -cne 'campfire') { throw 'The Iced fixture requires the campfire package' }
 $buildKind = if ($IcedFixture) { 'iced-fixture' } else { 'libtest' }
-$targetKind = if ($Package -ceq 'campfire') { 'bin' } else { 'lib' }
+$targetKind = if ($IcedFixture) { 'bin' } elseif ($Package -ceq 'campfire') { 'test' } else { 'lib' }
 $scriptProject = Split-Path -Parent $PSScriptRoot
 $projectRoot = if ($ProjectDirectory) { [IO.Path]::GetFullPath($ProjectDirectory) } else { $scriptProject }
 $commonGit = (git -C $projectRoot rev-parse --path-format=absolute --git-common-dir).Trim()
@@ -47,7 +47,7 @@ try {
     $packages = @($workspace.packages | Where-Object { $_.name -ceq $Package -and $workspace.workspace_members -ccontains $_.id })
     if ($packages.Count -ne 1) { throw "Expected one workspace package named $Package" }
     $selectedPackage = $packages[0]
-    $targets = @($selectedPackage.targets | Where-Object { $_.kind -ccontains $targetKind -and $_.test -and ($targetKind -ne 'bin' -or $_.name -ceq 'campfire') })
+    $targets = @($selectedPackage.targets | Where-Object { $_.kind -ccontains $targetKind -and ($IcedFixture -or $_.test) -and ($targetKind -ne 'test' -or $_.name -ceq 'slot') -and ($targetKind -ne 'bin' -or $_.name -ceq 'campfire') })
     if ($targets.Count -ne 1) { throw "Expected one $targetKind test target in $Package" }
     $selectedTarget = $targets[0]
     $head = (git rev-parse HEAD).Trim()
@@ -63,7 +63,7 @@ try {
     }
     $build = if ($IcedFixture) { @('build', '--features', 'ui-fixture') } else { @('test', '--no-run') }
     $build += @('--package', $Package, '--locked', '--message-format=json', '--target-dir', $buildTarget)
-    if ($targetKind -eq 'bin') { $build += @('--bin', $selectedTarget.name) } else { $build += '--lib' }
+    if ($targetKind -eq 'lib') { $build += '--lib' } else { $build += @("--$targetKind", $selectedTarget.name) }
     if ($BuildProfile -eq 'release') { $build += '--release' }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $messages = @(cargo @build)

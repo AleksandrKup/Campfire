@@ -1,5 +1,13 @@
 //! Export the immutable build reports supplied by the executable.
 
+#[cfg(test)]
+mod diagnostics;
+mod licenses;
+mod provenance;
+
+pub use licenses::license_catalog;
+pub use provenance::build_information;
+
 use anyhow::{Context, Result};
 use campfire_application::build_information::{ExportError, Report, ReportExporter};
 use std::{fs, io::Write, path::PathBuf, sync::Arc};
@@ -12,6 +20,11 @@ pub struct ReportExport {
 }
 
 impl ReportExport {
+    /// Export the executable's manifest and the target-specific embedded license catalog.
+    pub fn bundled(settings: PathBuf, build_manifest: &'static str) -> Self {
+        Self::new(settings, build_manifest, licenses::EMBEDDED)
+    }
+
     pub fn new(
         settings: PathBuf,
         build_manifest: &'static str,

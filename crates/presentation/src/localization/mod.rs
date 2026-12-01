@@ -1,8 +1,11 @@
 //! Localized Iced labels and captions used by the system dialogs.
 
+mod desktop_copy;
+pub use desktop_copy::DesktopCopy;
 mod iced_copy;
 mod room_notice;
 mod settings_copy;
+mod upnp;
 
 pub use iced_copy::{main_window_copy, profile_copy};
 

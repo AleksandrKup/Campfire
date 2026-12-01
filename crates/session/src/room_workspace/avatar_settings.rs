@@ -51,15 +51,14 @@ impl Controller {
 
         let (selected, image) = mpsc::sync_channel(1);
         let ui = self.ui.clone();
-        let language = self.settings.interface_language.clone();
+        let labels = self.copy.dialog_labels();
         // The picker and image decoding can block. Only the profile worker
         // commits a selected image, using the current settings at that moment.
         match thread::Builder::new()
             .name("campfire-avatar-picker".into())
             .spawn(move || {
-                ui.select_language(&language);
                 let result = ui
-                    .pick_avatar()
+                    .pick_avatar(labels.avatar, labels.avatar_filter)
                     .as_deref()
                     .map(ProfileAvatar::import)
                     .transpose()

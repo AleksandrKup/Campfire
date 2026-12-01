@@ -61,7 +61,7 @@ git switch main
 git pull --ff-only
 git switch -c feature/short-task-name
 # Изменения, проверки, затем коммит конкретных файлов.
-git add apps/desktop/src/legacy_ui/app/mod.rs
+git add crates/presentation/src/main_window/navigation.rs
 git commit -m "Describe the user-visible change"
 git push -u origin feature/short-task-name
 ```

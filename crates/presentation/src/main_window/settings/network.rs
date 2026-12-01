@@ -2,11 +2,13 @@ use super::super::appearance;
 use campfire_application::network_settings::{
     ActiveAdapter, Adapter, Event, LocalEndpoint, Mapping, Preferences, Request, Route, Workspace,
     binding::{AdapterFailure, ProfileBindingFailure},
+    upnp::MappingFailure,
 };
 use iced::{
     Element, Length,
     widget::{button, checkbox, column, container, pick_list, row, scrollable, text},
 };
+use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
 pub struct NetworkCopy {
@@ -24,6 +26,7 @@ pub struct NetworkCopy {
     pub binding_failure: fn(&ProfileBindingFailure) -> String,
     pub mapping_pending: &'static str,
     pub mapping_unavailable: &'static str,
+    pub mapping_failure: fn(&MappingFailure) -> Cow<'static, str>,
     pub private_ip: fn(&str) -> String,
     pub private_port: fn(u16) -> String,
     pub public_ip: fn(&str) -> String,
@@ -89,6 +92,7 @@ impl Panel {
                 self.adapters = Some(adapters);
                 self.route = route;
             }
+            Event::RouteChanged(route) => self.route = route,
             Event::Saved(preferences) => {
                 self.saving = false;
                 self.saved = preferences;
@@ -222,18 +226,85 @@ impl Panel {
                 }
             }
         }
-        match self.route.mapping {
+        match &self.route.mapping {
             Some(Mapping::Active(external)) => {
                 page = page
                     .push(text((copy.public_ip)(&external.ip().to_string())))
                     .push(text((copy.public_port)(external.port())));
             }
             Some(Mapping::Waiting) => page = page.push(text(copy.mapping_pending)),
-            Some(Mapping::Unavailable) => page = page.push(text(copy.mapping_unavailable)),
+            Some(Mapping::Unavailable(reason)) => {
+                page = page.push(
+                    column![
+                        text(copy.mapping_unavailable),
+                        text((copy.mapping_failure)(reason))
+                            .size(14)
+                            .color(appearance::MUTED),
+                    ]
+                    .spacing(4),
+                );
+            }
             None => {}
         }
         scrollable(container(page).padding(20))
             .height(Length::Fill)
             .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use campfire_application::{network_settings::upnp::MappingReason, session::QueueUnavailable};
+
+    #[derive(Default)]
+    struct Requests(Vec<Request>);
+
+    impl Workspace for Requests {
+        fn request_network_settings(&mut self, request: Request) -> Result<(), QueueUnavailable> {
+            self.0.push(request);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn live_upnp_failures_replace_pending_status_during_a_preference_save() {
+        let adapter = Adapter {
+            id: "wifi".into(),
+            name: "Wi-Fi".into(),
+        };
+        let preferences = Preferences {
+            bypass_vpn: true,
+            adapter: Some(adapter.clone()),
+        };
+        let pending = Route {
+            mapping: Some(Mapping::Waiting),
+            ..Route::default()
+        };
+        let mut panel = Panel::new(Preferences::default());
+        let mut requests = Requests::default();
+        panel.open(&mut requests);
+        panel.apply(Event::RouteChanged(pending.clone()));
+        assert!(panel.loading);
+        panel.apply(Event::Refreshed {
+            adapters: Ok(vec![adapter.clone()]),
+            route: pending,
+        });
+        panel.update(&mut requests, Message::Bypass(true));
+        panel.update(&mut requests, Message::Adapter(adapter.clone()));
+        panel.update(&mut requests, Message::Save);
+
+        let failed = Route {
+            mapping: Some(Mapping::Unavailable(MappingFailure::Open(
+                MappingReason::DiscoveryTimedOut,
+            ))),
+            ..Route::default()
+        };
+        panel.apply(Event::RouteChanged(failed.clone()));
+        assert_eq!(panel.route, failed);
+        assert!(panel.is_saving());
+        assert_eq!(panel.draft, preferences);
+        assert_eq!(panel.adapters, Some(Ok(vec![adapter])));
+        assert_eq!(requests.0, [Request::Refresh, Request::Save(preferences)]);
     }
 }

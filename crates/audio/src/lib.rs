@@ -17,6 +17,7 @@ use std::{
 
 mod capture;
 mod capture_processing;
+pub mod desktop_capture;
 mod devices;
 mod echo;
 mod limiter;
@@ -48,7 +49,6 @@ pub mod test_support {
     pub use super::capture::probe_tone_packets;
     pub use super::capture_processing::test_support as capture_processing;
     pub use super::limiter::test_support as limiter;
-    pub use super::sounds::test_support as sounds;
     pub use super::voice_activation::test_support as voice_activation;
     pub use super::voice_inbox::test_support as voice_inbox;
     pub use super::voice_output::test_support as voice_output;

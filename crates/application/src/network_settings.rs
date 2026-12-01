@@ -1,6 +1,7 @@
 //! Preferences for binding the shared UDP endpoint, and a read model of its status.
 
 pub mod binding;
+pub mod upnp;
 
 use crate::session::QueueUnavailable;
 use binding::{AdapterFailure, ProfileBindingFailure};
@@ -29,7 +30,7 @@ pub struct Preferences {
 pub enum Mapping {
     Waiting,
     Active(SocketAddrV4),
-    Unavailable,
+    Unavailable(upnp::MappingFailure),
 }
 
 /// Adapter selected for this running endpoint. Preferences may already have changed.
@@ -69,6 +70,8 @@ pub enum Event {
         adapters: Result<Vec<Adapter>, AdapterFailure>,
         route: Route,
     },
+    /// The running endpoint published a new route while the settings panel could be open.
+    RouteChanged(Route),
     Saved(Preferences),
     SaveFailed,
 }

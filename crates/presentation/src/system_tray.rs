@@ -1,30 +1,10 @@
 //! Tray events are independent of the main window's visibility and redraws.
-use iced::window::raw_window_handle::RawWindowHandle;
+pub use campfire_application::desktop::{StartupChange, TrayEvent, TrayEvents, TrayPlatform};
 use iced::{Subscription, Task, futures::stream, window};
 use std::{
-    future::Future,
     hash::{Hash, Hasher},
-    pin::Pin,
     sync::Arc,
 };
-
-#[derive(Clone, Copy, Debug)]
-pub enum TrayEvent {
-    Availability(bool),
-    Show,
-    Exit,
-    ToggleStartup,
-}
-
-pub type TrayEvents<'a> = Pin<Box<dyn Future<Output = Option<TrayEvent>> + Send + 'a>>;
-pub type StartupChange<'a> = Pin<Box<dyn Future<Output = Result<(), ()>> + Send + 'a>>;
-
-pub trait TrayPlatform: Send + Sync {
-    /// Connect to the main window and report whether its backend supports hiding.
-    fn attach(&self, window: RawWindowHandle) -> bool;
-    fn next_event(&self) -> TrayEvents<'_>;
-    fn toggle_startup(&self) -> StartupChange<'_>;
-}
 
 #[derive(Clone)]
 pub(crate) struct SystemTray(pub Arc<dyn TrayPlatform>);

@@ -1,21 +1,16 @@
 //! Desktop capabilities supplied by the executable at composition time.
 use bytes::Bytes;
+pub use campfire_application::desktop::{DesktopUi, TalkInput};
 use campfire_application::{
     capture_catalog::{CaptureCatalog, CaptureJob, PreviewFrame, ScreenSource, SourceList},
-    chat::MediaKind,
     media_statistics::VideoSummary,
-    profile::preferences::TalkShortcut,
     screen_share::{
         AudioApplicationId, CapturePreparation, CaptureStatus, Error, ScreenAudioSelection,
         ShareQuality, VideoPacketSink,
     },
 };
 use campfire_networking::session::RoomConnection;
-use std::{
-    path::{Path, PathBuf},
-    sync::Weak,
-    time::Instant,
-};
+use std::{sync::Weak, time::Instant};
 
 pub type AudioScan = Box<
     dyn CaptureJob<Output = campfire_application::devices::AudioDevices, Error = anyhow::Error>,
@@ -107,21 +102,4 @@ pub trait AudioApplications {
         selection: AudioApplicationId,
         connection: &RoomConnection,
     ) -> Result<AudioStart, Error>;
-}
-
-pub trait TalkInput {
-    fn pressed(&mut self, shortcut: TalkShortcut) -> bool;
-    fn release(&mut self);
-}
-
-pub trait DesktopUi: Send + Sync + 'static {
-    fn talk_input(&self) -> Box<dyn TalkInput>;
-    fn select_language(&self, code: &str);
-    fn pick_attachments(&self) -> Vec<PathBuf>;
-    fn pick_avatar(&self) -> Option<PathBuf>;
-    fn pick_backup(&self, directory: &Path) -> Option<PathBuf>;
-    fn chat_media_caption(&self, text: &str, kind: MediaKind, name: &str) -> Option<String>;
-    fn files_caption(&self, count: usize) -> String;
-    fn image_caption(&self) -> String;
-    fn incoming_call_caption(&self, name: &str) -> String;
 }

@@ -897,6 +897,10 @@ pub mod room {
     }
 }
 pub mod router_mapping {
+    pub async fn selects_another_wan_service_after_an_empty_external_address() -> anyhow::Result<()>
+    {
+        crate::router_mapping::selects_another_wan_service_after_an_empty_external_address().await
+    }
     pub fn rejects_shared_private_and_special_router_addresses() {
         crate::router_mapping::rejects_shared_private_and_special_router_addresses()
     }

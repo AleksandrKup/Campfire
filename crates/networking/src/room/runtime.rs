@@ -13,6 +13,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use campfire_application::chat::attachment_storage::{
     DownloadStorage, LocalCopies, OutgoingAttachments,
 };
+use campfire_application::network_settings::upnp::{MappingFailure, MappingReason};
 use campfire_application::room::admission::AdmissionFailure;
 use campfire_application::room::notice::{Delivery, Notice, Operation};
 use campfire_application::session::Identity;
@@ -538,7 +539,7 @@ pub(super) async fn run_room_service(
             None => {
                 let _ = events
                     .send(Event::RouterMapping(super::PortMappingStatus::Unavailable(
-                        "У комнаты нет сокета IPv4".into(),
+                        MappingFailure::Open(MappingReason::NoIpv4Socket),
                     )))
                     .await;
                 None

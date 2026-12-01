@@ -1,0 +1,44 @@
+[package]
+name = "campfire-platform"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[features]
+ui-fixture = ["campfire-infrastructure/ui-fixture"]
+test-support = ["campfire-infrastructure/test-support", "campfire-media/test-support", "dep:moq-net", "dep:moq-video"]
+
+[dependencies]
+anyhow = "1"
+bytes.workspace = true
+campfire-application.workspace = true
+campfire-audio.workspace = true
+campfire-infrastructure.workspace = true
+campfire-media.workspace = true
+campfire-networking.workspace = true
+campfire-session.workspace = true
+moq-net = { version = "=0.3.23", optional = true }
+moq-video = { version = "=0.1.23", default-features = false, optional = true }
+raw-window-handle.workspace = true
+rfd = "0.17"
+tokio = { workspace = true, features = ["rt", "sync"] }
+
+[target.'cfg(windows)'.dependencies]
+mslnk = "0.1.8"
+moq-video = { version = "=0.1.23", default-features = false }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-registry = "0.6.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13.13", default-features = false, features = ["tokio", "global_shortcuts"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+global-hotkey = "0.10"
+ksni = "=0.3.7"
+rustix = { version = "1.1", features = ["process"] }
+sha2.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "time"] }
+x11rb = "0.14"
+zbus.workspace = true
+
+[dev-dependencies]
+campfire-infrastructure = { workspace = true, features = ["test-support"] }

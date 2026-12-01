@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [features]
-test-support = ["dep:serde_json", "dep:tokio"]
+test-support = []
 
 [dependencies]
 campfire-application.workspace = true
@@ -16,6 +16,14 @@ cpal = "0.18.2"
 opus-codec = "0.2.0"
 rand = "0.9"
 serde.workspace = true
-serde_json = { version = "1", optional = true }
+serde_json = "1"
 sonora = "0.3"
-tokio = { workspace = true, features = ["sync"], optional = true }
+tokio = { workspace = true, features = ["sync"] }
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.27.0"
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["event", "fs", "process", "time"] }
+x11rb = "0.14"

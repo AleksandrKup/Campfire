@@ -3,6 +3,7 @@ use super::{MainWindow, Message};
 
 mod settings;
 mod view;
+pub use campfire_application::desktop::{OverlayPlatform, ShortcutStatus};
 use campfire_application::{
     profile::{
         Workspace,
@@ -13,7 +14,6 @@ use campfire_application::{
     },
     session::{EventSignal, QueueUnavailable},
 };
-use iced::window::raw_window_handle::RawWindowHandle;
 use iced::{
     Color, Point, Size, Subscription, Task, Theme,
     keyboard::{self, Key, key::Named},
@@ -29,29 +29,6 @@ pub(super) use view::view;
 const WIDTH: f32 = 284.0;
 const SAVE_DELAY: Duration = Duration::from_millis(250);
 
-/// Platform operations run on the Iced window thread via `window::run`.
-pub trait OverlayPlatform: Send + Sync {
-    fn event_signal(&self) -> Arc<dyn EventSignal>;
-    fn configure_shortcut(
-        &self,
-        window: RawWindowHandle,
-        preferences: &GlobalShortcuts,
-        talk: Option<TalkShortcut>,
-    ) -> ShortcutStatus;
-    fn shortcut_events(&self) -> (Vec<ShortcutAction>, ShortcutStatus);
-    /// Prepare a hidden overlay before it becomes visible. Returns the work-area height if known.
-    fn prepare(&self, window: RawWindowHandle, header_height: f32) -> Result<Option<f32>, String>;
-
-    #[cfg(windows)]
-    fn set_visibility(&self, window: RawWindowHandle, visible: bool);
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ShortcutStatus {
-    pub focused_fallback: [Option<ShortcutBinding>; ShortcutAction::ALL.len()],
-    pub errors: Vec<String>,
-}
-
 #[derive(Clone, Copy)]
 pub struct OverlayCopy {
     pub title: &'static str,
@@ -65,6 +42,8 @@ pub struct OverlayCopy {
     pub shortcuts: &'static str,
     pub shortcut_labels: [&'static str; ShortcutAction::ALL.len()],
     pub show_call_chat: &'static str,
+    pub shortcut_issue:
+        fn(&Self, &campfire_application::desktop::shortcuts::ShortcutIssue) -> String,
     pub shortcut_hint: &'static str,
     pub retry: &'static str,
     pub preview: &'static str,
@@ -353,7 +332,11 @@ impl Panel {
             window::run(main, move |window| match window.window_handle() {
                 Ok(handle) => platform.configure_shortcut(handle.as_raw(), &shortcuts, talk),
                 Err(error) => ShortcutStatus {
-                    errors: vec![error.to_string()],
+                    errors: vec![
+                        campfire_application::desktop::shortcuts::ShortcutIssue::BackendUnavailable(
+                            error.to_string(),
+                        ),
+                    ],
                     ..ShortcutStatus::default()
                 },
             })

@@ -1,10 +1,12 @@
 //! Verification, signing, and installation of standalone Campfire releases.
 
+mod command;
 #[cfg(windows)]
 mod github;
 mod install;
 mod package;
 
+pub use command::run_command;
 pub use install::{remove_installer, run_installer};
 pub use package::{create_signing_key, sign_package};
 

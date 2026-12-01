@@ -75,6 +75,7 @@ const EVENTS_PER_TICK: usize = 24;
 pub struct Platform {
     pub media: Arc<dyn Media>,
     pub ui: Arc<dyn DesktopUi>,
+    pub copy: Arc<dyn campfire_application::session::DesktopCopy>,
 }
 
 /// Resources owned by one workspace for the duration of the desktop session.
@@ -182,8 +183,9 @@ impl DesktopRoomWorkspace {
         let (focused_talk, held_talk) = tokio::sync::watch::channel(None);
         let worker_media = platform.media.clone();
         let ui = platform.ui;
+        let copy = platform.copy;
         let worker = Worker::start(move |requests, output, contact_output| {
-            ui.select_language(&settings.interface_language);
+            copy.select_language(&settings.interface_language);
             let retention = RetentionController::load(
                 retention_settings,
                 Instant::now(),
@@ -206,6 +208,7 @@ impl DesktopRoomWorkspace {
                 focused_talk: held_talk,
                 media: worker_media.clone(),
                 ui,
+                copy,
                 output,
                 contact_output,
                 paths,
@@ -329,6 +332,7 @@ struct Controller {
     >,
     media: Arc<dyn Media>,
     ui: Arc<dyn DesktopUi>,
+    copy: Arc<dyn campfire_application::session::DesktopCopy>,
     output: Output<RoomEvent>,
     contact_output: Output<contact_workspace::Event>,
     paths: DataPaths,
@@ -672,21 +676,31 @@ impl Controller {
                 Err(QueueUnavailable::Full)
             );
         }
+        let mut route_changed = false;
         for _ in 0..EVENTS_PER_TICK {
             match self.contacts.try_event() {
                 Some(contacts_actor::Event::Ready(address)) => {
+                    route_changed = true;
                     if let Some(session) = &self.room {
                         session.connection.publish_contact(address.clone());
                     }
                     self.contact_address = Some(address);
                     self.send_management_snapshot();
                 }
+                Some(contacts_actor::Event::RouterMappingChanged) => route_changed = true,
                 Some(contacts_actor::Event::Status(status)) => {
                     self.output.send(RoomEvent::Status(status))
                 }
                 Some(event) => self.forward_contact_event(event),
                 None => break,
             }
+        }
+        if route_changed {
+            self.output.send(RoomEvent::NetworkSettings(
+                campfire_application::network_settings::Event::RouteChanged(
+                    self.contacts.network_route(),
+                ),
+            ));
         }
     }
 
@@ -1068,7 +1082,7 @@ impl Controller {
                     received_at,
                 ) {
                     let attention = notifications::message_attention(
-                        &*self.ui,
+                        &*self.copy,
                         &self.settings,
                         &session.own_id,
                         &message,

@@ -221,7 +221,6 @@ pub enum Event {
     AdmissionFinished(String),
     #[allow(dead_code, reason = "the Iced network status panel is pending")]
     LocalUdpAddress(std::net::SocketAddrV4),
-    #[allow(dead_code, reason = "the Iced network status panel is pending")]
     RouterMapping(PortMappingStatus),
     Ready {
         invite: Invite,
@@ -295,14 +294,13 @@ pub enum Event {
     },
 }
 #[derive(Clone)]
-#[allow(dead_code, reason = "the Iced network status panel is pending")]
 pub enum PortMappingStatus {
     Pending,
     Active {
         external: std::net::SocketAddrV4,
         local: std::net::SocketAddrV4,
     },
-    Unavailable(String),
+    Unavailable(campfire_application::network_settings::upnp::MappingFailure),
 }
 
 pub struct RoomHandle {

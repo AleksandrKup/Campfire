@@ -197,6 +197,17 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn identity_preferences(&self) -> campfire_application::profile::Preferences {
+        use campfire_application::profile::{Language, Preferences};
+        Preferences {
+            name: self.name.clone(),
+            language: match self.interface_language.as_str() {
+                "en" => Language::English,
+                _ => Language::Russian,
+            },
+        }
+    }
+
     pub fn fill_missing_steam_profile(
         &mut self,
         default_name: &str,
@@ -284,6 +295,18 @@ impl Settings {
         }
         Some(friend)
     }
+}
+
+/// Resume identity and profile journals under the instance lock before the network starts.
+pub fn open_on_startup(
+    directory: &Path,
+) -> anyhow::Result<(
+    crate::storage::LoadedJson<Settings>,
+    crate::profile_import::ImportOutcome,
+)> {
+    crate::profile_keys::resume(directory)?;
+    let restore = crate::profile_import::apply_pending(directory)?;
+    Ok((load(directory)?, restore))
 }
 
 pub fn load(directory: &Path) -> anyhow::Result<crate::storage::LoadedJson<Settings>> {

@@ -13,8 +13,12 @@ cargo test --workspace --locked --no-run
 `./build.ps1 -SkipInstall`. GPU и WASAPI-тесты запускаются на подходящем
 оборудовании отдельно. [Сценарии проверки](test-runners.md).
 
-По умолчанию раннер запускает desktop-тесты пакета `campfire`. Модульные тесты
-библиотек работают по тем же двум путям EXE. В одном слоте пакеты запускают
+По умолчанию раннер запускает интеграционную цель пакета `campfire`
+из `apps/desktop/tests/slot/main.rs`. Там связываются участники сетевых,
+голосовых и медийных сценариев и регистрируется вход тестового медиаворкера.
+Для проверки компиляции этой цели достаточно
+`cargo test --locked --no-run -p campfire --test slot`. Модульные тесты
+библиотек выполняются по тем же двум путям EXE. В одном слоте пакеты запускают
 последовательно, каждый со своим `-FixtureName`.
 
 ```powershell
@@ -22,13 +26,18 @@ cargo test --workspace --locked --no-run
 ./tools/run-local-tests.ps1 -Slot 1 -Package campfire-application -FixtureName library-application
 ./tools/run-local-tests.ps1 -Slot 1 -Package campfire-infrastructure -FixtureName library-infrastructure
 ./tools/run-local-tests.ps1 -Slot 1 -Package campfire-presentation -FixtureName library-presentation
+./tools/run-local-tests.ps1 -Slot 1 -Package campfire-audio -FixtureName library-audio
+./tools/run-local-tests.ps1 -Slot 1 -Package campfire-session -FixtureName library-session
+./tools/run-local-tests.ps1 -Slot 1 -Package campfire-platform -FixtureName library-platform
 ```
 
 В Domain проверяются порядок обработки входящего звонка и правила завершения
 приватного вызова. Application проверяет переходы сценариев и редактирование
-Unicode-имени. Presentation проверяет сохранение, повторную попытку и запрос
-закрытия. Infrastructure проверяет, в частности, обработку аватаров. Фикстуры
-Audio и Networking входят в desktop EXE через `test-support`. Windows CI
+Unicode-имени и правила видимости статуса. Presentation проверяет сохранение,
+повторную попытку и запрос закрытия. Infrastructure проверяет восстановление
+JSON, расположение профиля и экспорт лицензий. Аудиобиблиотека проверяет
+форму сигналов уведомлений, Session — выбор сигнала по составу голосового канала.
+Фикстуры Audio и Networking входят в интеграционную цель через `test-support`. Windows CI
 выполняет тесты Workspace.
 
 При проверке `--iced-main` нужно открыть «Добавить комнату», переключить
@@ -65,6 +74,12 @@ SHA-256. В двух профилях проверяют добавление и
 Тесты с фильтрами `networking_fixtures::files::` и `storage_usage::` в постоянном
 слоте покрывают откат пакета, докачку по QUIC, отмену во время открытия файла,
 повреждённые копии и блокировку удаления при передаче.
+
+Фильтр `networking_fixtures::router_mapping::` в desktop-слоте проверяет
+временную аренду UDP-порта, отказ роутера и выбор второго WAN-сервиса
+при пустом внешнем IP первого. Обычный прогон использует имитацию роутера.
+Тесты `campfire-presentation` проверяют смену языка и обновление причины
+UPnP в открытых настройках при сохранении профиля.
 
 Проверки сценариев в desktop-слоте покрывают повтор очистки архива после
 конфликта записи, передачу событий уже завершённой замены, точное

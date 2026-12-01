@@ -63,7 +63,7 @@ impl Panel {
         }
         body = body.push(button(copy.retry).on_press(Message::Overlay(Action::RetryShortcut)));
         for error in &self.shortcut_status.errors {
-            body = body.push(text(error).color(appearance::DANGER));
+            body = body.push(text((copy.shortcut_issue)(&copy, error)).color(appearance::DANGER));
         }
         if self.save_failed {
             body = body.push(

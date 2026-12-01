@@ -45,7 +45,12 @@ struct DiscoveredDevice {
 /// ```
 pub fn search_gateway(options: SearchOptions) -> Result<Gateway, SearchError> {
     let discovered = discover(options, SearchTarget::Wan)?;
-    let wan = discovered.urls.wan.ok_or(SearchError::InvalidResponse)?;
+    let wan = discovered
+        .urls
+        .wan
+        .into_iter()
+        .next()
+        .ok_or(SearchError::InvalidResponse)?;
     let control_schema = discovered.control_schema.ok_or(SearchError::InvalidResponse)?;
     Ok(Gateway {
         addr: discovered.addr,
@@ -165,7 +170,7 @@ fn discover(options: SearchOptions, target: SearchTarget) -> Result<DiscoveredDe
 
         let control_schema = match target {
             SearchTarget::Wan => {
-                let Some(wan) = urls.wan.as_ref() else {
+                let Some(wan) = urls.wan.first() else {
                     continue;
                 };
                 match get_schemas(&addr, &wan.control_schema_url, max_time.saturating_sub(start.elapsed())) {

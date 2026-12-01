@@ -1,5 +1,31 @@
 use std::{fs, io, path::PathBuf};
 
+#[cfg(any(test, feature = "test-support", feature = "ui-fixture"))]
+mod fixture;
+#[cfg(any(test, feature = "test-support"))]
+pub use fixture::test_fixture_root;
+#[cfg(any(test, feature = "test-support", feature = "ui-fixture"))]
+pub use fixture::{initialize_fixture, validate_ui_fixture_directory};
+
+#[cfg(test)]
+mod tests;
+
+/// Open the portable profile alongside the running executable.
+pub fn initialize() -> io::Result<DataPaths> {
+    DataPaths::in_directory(&executable_directory()?)
+}
+
+fn executable_directory() -> io::Result<PathBuf> {
+    let mut directory = std::env::current_exe()?;
+    if !directory.pop() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Не найдена папка приложения",
+        ));
+    }
+    Ok(directory)
+}
+
 #[derive(Clone)]
 pub struct DataPaths {
     pub root: PathBuf,

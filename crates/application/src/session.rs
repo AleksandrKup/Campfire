@@ -68,3 +68,27 @@ pub trait EventSignal: Send + Sync {
     /// Allow new producers to signal before the consumer drains the queues.
     fn begin_drain(&self);
 }
+
+/// Localized chooser labels resolved when the user starts a file action.
+pub struct DialogLabels {
+    pub attachments: &'static str,
+    pub avatar: &'static str,
+    pub avatar_filter: &'static str,
+    pub backup: &'static str,
+    pub backup_filter: &'static str,
+}
+
+/// Presentation copy for native file dialogs and session notifications.
+pub trait DesktopCopy: Send + Sync {
+    fn select_language(&self, code: &str);
+    fn dialog_labels(&self) -> DialogLabels;
+    fn chat_media_caption(
+        &self,
+        text: &str,
+        kind: crate::chat::MediaKind,
+        name: &str,
+    ) -> Option<String>;
+    fn files_caption(&self, count: usize) -> String;
+    fn image_caption(&self) -> String;
+    fn incoming_call_caption(&self, name: &str) -> String;
+}

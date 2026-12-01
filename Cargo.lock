@@ -602,8 +602,6 @@ name = "campfire"
 version = "0.1.12"
 dependencies = [
  "anyhow",
- "ashpd",
- "base64 0.22.1",
  "bytes",
  "campfire-application",
  "campfire-audio",
@@ -611,32 +609,20 @@ dependencies = [
  "campfire-infrastructure",
  "campfire-media",
  "campfire-networking",
+ "campfire-platform",
  "campfire-presentation",
  "campfire-session",
  "campfire-updater",
- "futures-util",
- "global-hotkey",
  "image",
  "iroh",
- "ksni",
- "moq-net",
- "moq-video",
- "mslnk",
  "rand 0.9.5",
- "raw-window-handle",
- "rfd",
- "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
  "toml 1.2.1+spec-1.1.0",
  "wasapi",
- "windows",
- "windows-registry",
  "winresource",
- "x11rb 0.14.0",
- "zbus",
  "zeroize",
 ]
 
@@ -646,7 +632,9 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "campfire-domain",
+ "raw-window-handle",
  "serde",
+ "serde_json",
  "zeroize",
 ]
 
@@ -661,10 +649,14 @@ dependencies = [
  "cpal",
  "opus-codec",
  "rand 0.9.5",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sonora",
  "tokio",
+ "wasapi",
+ "windows",
+ "x11rb 0.14.0",
 ]
 
 [[package]]
@@ -753,6 +745,36 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "campfire-platform"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ashpd",
+ "bytes",
+ "campfire-application",
+ "campfire-audio",
+ "campfire-infrastructure",
+ "campfire-media",
+ "campfire-networking",
+ "campfire-session",
+ "futures-util",
+ "global-hotkey",
+ "ksni",
+ "moq-net",
+ "moq-video",
+ "mslnk",
+ "raw-window-handle",
+ "rfd",
+ "rustix 1.1.6",
+ "sha2 0.10.9",
+ "tokio",
+ "windows",
+ "windows-registry",
+ "x11rb 0.14.0",
+ "zbus",
 ]
 
 [[package]]

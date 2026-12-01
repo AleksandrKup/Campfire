@@ -57,11 +57,12 @@ pub(super) fn ringtone_samples() -> Vec<[f32; 2]> {
         .collect()
 }
 
-#[cfg(feature = "test-support")]
-pub mod test_support {
+#[cfg(test)]
+mod tests {
     use super::*;
 
-    pub fn ringtone_starts_and_ends_silently_at_bounded_volume() {
+    #[test]
+    fn ringtone_starts_and_ends_silently_at_bounded_volume() {
         let samples = ringtone_samples();
         assert_eq!(samples.first(), Some(&[0.0; 2]));
         assert_eq!(samples.last(), Some(&[0.0; 2]));
@@ -69,7 +70,8 @@ pub mod test_support {
         assert!(samples.iter().any(|sample| sample[0].abs() > 0.08));
     }
 
-    pub fn activity_waveforms_are_bounded_and_audible() {
+    #[test]
+    fn activity_waveforms_are_bounded_and_audible() {
         for sound in [ActivitySound::Joined, ActivitySound::Left] {
             let samples = activity_samples(sound);
             assert_eq!(samples.len(), 8640);

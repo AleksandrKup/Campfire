@@ -227,10 +227,13 @@ impl Controller {
             OwnerRequest::Pick { complete } => {
                 let directory = self.paths.root.join("Backups");
                 let ui = self.ui.clone();
-                let language = self.settings.interface_language.clone();
+                let labels = self.copy.dialog_labels();
                 spawn(complete, Error::FileAction, move || {
-                    ui.select_language(&language);
-                    Ok(Outcome::Picked(ui.pick_backup(&directory)))
+                    Ok(Outcome::Picked(ui.pick_backup(
+                        &directory,
+                        labels.backup,
+                        labels.backup_filter,
+                    )))
                 });
             }
             OwnerRequest::ScheduleRestore { prepared, complete } => {

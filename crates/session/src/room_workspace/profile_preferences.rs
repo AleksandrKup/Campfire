@@ -111,7 +111,7 @@ impl Controller {
                 SaveError::Persist
             })?;
         if effect.language_updated {
-            self.ui.select_language(&self.settings.interface_language);
+            self.copy.select_language(&self.settings.interface_language);
         }
         if effect.publish_profile {
             self.publish_profile_change();

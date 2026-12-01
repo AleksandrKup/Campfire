@@ -67,6 +67,7 @@ pub(super) fn network() -> NetworkCopy {
         binding_failure: super::room_notice::binding,
         mapping_pending: tr!(getting_the_public_address_and_udp_port),
         mapping_unavailable: tr!(could_not_open_a_temporary_udp_port),
+        mapping_failure: super::upnp::failure,
         private_ip: |address| tr!(private_ip, ip = address),
         private_port: |port| tr!(private_udp_port, port),
         public_ip: |address| tr!(public_ip, ip = address),

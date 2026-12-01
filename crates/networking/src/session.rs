@@ -53,7 +53,7 @@ impl ContactsConnection {
         let mapping = mapping.map(|status| match status {
             PortMappingStatus::Pending => Mapping::Waiting,
             PortMappingStatus::Active { external, .. } => Mapping::Active(external),
-            PortMappingStatus::Unavailable(_) => Mapping::Unavailable,
+            PortMappingStatus::Unavailable(reason) => Mapping::Unavailable(reason),
         });
         Route {
             local,

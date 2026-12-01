@@ -8,6 +8,7 @@ members = [
     "crates/networking",
     "crates/media",
     "crates/presentation",
+    "crates/platform",
     "crates/session",
     "crates/updater",
 ]
@@ -26,6 +27,7 @@ campfire-networking = { path = "crates/networking" }
 campfire-media = { path = "crates/media" }
 campfire-application = { path = "crates/application" }
 campfire-audio = { path = "crates/audio" }
+campfire-platform = { path = "crates/platform" }
 campfire-presentation = { path = "crates/presentation" }
 bytes = "1"
 iced = { version = "=0.14.0", default-features = false, features = ["canvas", "image-without-codecs", "tiny-skia", "tokio", "x11", "wayland"] }

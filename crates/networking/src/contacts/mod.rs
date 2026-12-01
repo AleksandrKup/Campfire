@@ -4,7 +4,10 @@ use crate::profile_presence::ProfilePresence;
 use anyhow::{Context, Result, ensure};
 use campfire_application::{
     chat::direct_messages::History,
-    network_settings::binding::ProfileBindingFailure,
+    network_settings::{
+        binding::ProfileBindingFailure,
+        upnp::{MappingFailure, MappingReason},
+    },
     room::notice::{Notice, Operation},
     session::{Identity, IdentityStore},
 };
@@ -137,6 +140,7 @@ pub struct AdvertisedContact {
 }
 pub enum Event {
     Ready(EndpointAddr),
+    RouterMappingChanged,
     Online {
         id: String,
         online: bool,
@@ -384,7 +388,7 @@ async fn run_contact_service(
                 ));
             } else {
                 mapping_updates.send_replace(Some(super::room::PortMappingStatus::Unavailable(
-                    "Нет сокета IPv4".into(),
+                    MappingFailure::Open(MappingReason::NoIpv4Socket),
                 )));
             }
         }
@@ -678,6 +682,7 @@ async fn run_contact_service(
             _=tick.tick() => {
                 if let Some(status) = router_mapping.as_ref().and_then(|mapping| mapping.updated_status()) {
                     mapping_updates.send_replace(Some(status));
+                    let _ = events.send(Event::RouterMappingChanged).await;
                 }
                 let address = endpoint.address();
                 if address != last_address {
