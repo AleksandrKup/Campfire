@@ -1,4 +1,4 @@
-use super::{MainWindow, Message, appearance};
+use super::{MainWindow, Message, appearance, pane_resize};
 use campfire_application::{
     calls::{CallPhase, EndReason, Error, MissedCall, MissedReason, Request, Snapshot, Source},
     room::{
@@ -218,9 +218,9 @@ pub(super) fn inline<Workspace: RoomWorkspace, Exporter>(
     ];
     if preferred_grid_height.is_some() {
         pane = if modal_visible {
-            pane.push(space().height(stage::DIVIDER_HEIGHT))
+            pane.push(space().height(pane_resize::THICKNESS))
         } else {
-            pane.push(stage::divider())
+            pane.push(pane_resize::call_stage())
         };
     }
     pane.width(Length::Fill).into()

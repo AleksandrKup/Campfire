@@ -1,8 +1,8 @@
 use super::{
     MAX_EVENTS_PER_TICK, MainWindow, Message, RoomTransition, Status, appearance, call_panel,
     chat_actions, chat_media, chat_mentions, contacts, game_overlay, history_search,
-    local_shortcuts, panel_focus, profile_card, room_entry, room_files, room_management,
-    screen_share, settings, sidebar_resize, stream_window, timeline, window_geometry,
+    local_shortcuts, pane_resize, panel_focus, profile_card, room_entry, room_files,
+    room_management, screen_share, settings, stream_window, timeline, window_geometry,
 };
 use crate::WindowActivationEvent;
 use campfire_application::{
@@ -645,12 +645,12 @@ pub(super) fn update<
         {
             let mut layout = state.preferred_layout();
             match side {
-                sidebar_resize::Side::Channels => {
+                pane_resize::Side::Channels => {
                     layout.channels = (f32::from(layout.channels) + delta)
                         .round()
                         .clamp(190.0, 420.0) as u16;
                 }
-                sidebar_resize::Side::Members => {
+                pane_resize::Side::Members => {
                     layout.members = (f32::from(layout.members) - delta)
                         .round()
                         .clamp(160.0, 360.0) as u16;

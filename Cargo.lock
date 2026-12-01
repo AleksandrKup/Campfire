@@ -864,6 +864,7 @@ version = "0.1.0"
 dependencies = [
  "campfire-application",
  "iced",
+ "iced_tiny_skia",
  "jiff",
  "pulldown-cmark",
  "serde_json",

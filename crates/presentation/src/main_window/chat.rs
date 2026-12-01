@@ -181,8 +181,8 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
             .push(Panel::Members.wrap(super::quality::view(state)));
     } else if state.participants_visible && !state.history_search.is_open() {
         workspace = workspace
-            .push(super::sidebar_resize::divider(
-                super::sidebar_resize::Side::Members,
+            .push(super::pane_resize::sidebar(
+                super::pane_resize::Side::Members,
             ))
             .push(Panel::Members.wrap(participants(state, room, room_ready)));
     }
