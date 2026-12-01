@@ -124,17 +124,23 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
     };
     let header = container(
         row![
-            container(
-                text(title)
-                    .size(16)
-                    .font(Font {
-                        weight: font::Weight::Semibold,
-                        ..Font::DEFAULT
-                    })
-                    .wrapping(Wrapping::None)
+            tooltip(
+                container(
+                    text(title)
+                        .size(16)
+                        .font(Font {
+                            weight: font::Weight::Semibold,
+                            ..Font::DEFAULT
+                        })
+                        .wrapping(Wrapping::None)
+                )
+                .width(Length::Fill)
+                .clip(true),
+                text(title).size(13),
+                tooltip::Position::Bottom
             )
-            .width(Length::Fill)
-            .clip(true),
+            .delay(Duration::from_millis(450))
+            .style(|theme| appearance::card(theme, 8.0)),
             appearance::icon_button(
                 Icon::Search,
                 MUTED,
@@ -561,12 +567,7 @@ fn account<Workspace: RoomWorkspace, Exporter>(
     let voice = state.voice;
     let (mode, custom_status, available) = state.settings.quick_status();
     use campfire_application::profile::status::Mode;
-    let status_color = match mode {
-        Mode::Online => ONLINE,
-        Mode::Away => Color::from_rgb(0.99, 0.72, 0.38),
-        Mode::DoNotDisturb => appearance::DANGER,
-        Mode::Invisible => MUTED,
-    };
+    let status_color = appearance::presence_color(mode);
     let controls = row![
         appearance::icon_button(
             if voice.muted { Icon::MicOff } else { Icon::Mic },
@@ -605,7 +606,7 @@ fn account<Workspace: RoomWorkspace, Exporter>(
                             weight: font::Weight::Semibold,
                             ..Font::DEFAULT
                         })
-                        .wrapping(Wrapping::None)
+                        .wrapping(Wrapping::WordOrGlyph)
                 )
                 .padding(0)
                 .style(appearance::quiet)
@@ -646,7 +647,12 @@ fn account<Workspace: RoomWorkspace, Exporter>(
             );
         }
         if !custom_status.is_empty() {
-            choices = choices.push(text(custom_status).size(12).color(MUTED));
+            choices = choices.push(
+                text(custom_status)
+                    .size(12)
+                    .color(MUTED)
+                    .wrapping(Wrapping::WordOrGlyph),
+            );
         }
         choices = choices.push(menu_item(
             crate::localization::tr!(quick_edit_status),

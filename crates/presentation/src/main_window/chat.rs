@@ -681,7 +681,7 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                 button(
                     text(&member.name)
                         .size(15)
-                        .wrapping(iced::widget::text::Wrapping::None)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                 )
                 .padding(0)
                 .style(appearance::quiet)
@@ -690,18 +690,18 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                 ),
                 text(copy.settings.status.mode(member.presence.mode))
                     .size(12)
-                    .color(appearance::ONLINE),
+                    .color(appearance::presence_color(member.presence.mode)),
             ]
             .extend(member.presence.activity.as_deref().map(|title| {
                 text((copy.settings.game_activity.playing)(title))
                     .size(12)
-                    .wrapping(iced::widget::text::Wrapping::None)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                     .into()
             }))
             .extend((!member.presence.status.is_empty()).then(|| {
                 text(&member.presence.status)
                     .size(12)
-                    .wrapping(iced::widget::text::Wrapping::None)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                     .into()
             }))
             .extend(
@@ -746,7 +746,7 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
             .clip(true),
         ]
         .spacing(10)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Start);
         if member.can_add_friend {
             let control = button(icon(Icon::Invite, 17.0, appearance::MUTED))
                 .style(appearance::link)

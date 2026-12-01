@@ -32,7 +32,7 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             container(
                 text(name)
                     .size(22)
-                    .wrapping(iced::widget::text::Wrapping::None)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
             )
             .width(iced::Length::Fill)
             .clip(true),

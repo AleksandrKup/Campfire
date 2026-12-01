@@ -23,6 +23,16 @@ pub(crate) const MUTED: Color = Color::from_rgb8(172, 178, 189);
 pub(crate) const ONLINE: Color = Color::from_rgb8(129, 215, 164);
 pub(crate) const DANGER: Color = Color::from_rgb8(255, 154, 162);
 
+pub(super) fn presence_color(mode: campfire_application::profile::status::Mode) -> Color {
+    use campfire_application::profile::status::Mode;
+    match mode {
+        Mode::Online => ONLINE,
+        Mode::Away => Color::from_rgb8(252, 184, 97),
+        Mode::DoNotDisturb => DANGER,
+        Mode::Invisible => MUTED,
+    }
+}
+
 const DISABLED: Color = Color::from_rgb8(120, 126, 137);
 const WARNING: Color = Color::from_rgb8(245, 193, 117);
 pub(super) const ACCENT_INK: Color = Color::from_rgb8(22, 19, 23);

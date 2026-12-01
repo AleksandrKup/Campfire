@@ -56,7 +56,9 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         let (loss, color) = loss_text(connection.network);
         body = body.push(
             column![
-                text(peer).size(15),
+                text(peer)
+                    .size(15)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 text(connection_text(connection.network)).size(13),
                 text(loss).size(13).color(color),
             ]
@@ -85,7 +87,11 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         let Some(peer) = name(&listener.peer) else {
             continue;
         };
-        body = body.push(text(tr!(room_quality_listener, name = peer)).size(14));
+        body = body.push(
+            text(tr!(room_quality_listener, name = peer))
+                .size(14)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        );
         for reception in &listener.reception {
             let Some(speaker) = name(&reception.speaker) else {
                 continue;
@@ -141,7 +147,11 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             let Some(peer) = name(&stream.peer) else {
                 continue;
             };
-            body = body.push(text(peer).size(14));
+            body = body.push(
+                text(peer)
+                    .size(14)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            );
             if let Some(playback) = state.screen_share.playback_statistics(&stream.peer) {
                 body = body.push(playback.map(Message::ScreenShare));
             } else if let Some(source) = stream.source {
