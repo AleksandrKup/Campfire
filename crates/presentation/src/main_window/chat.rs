@@ -219,7 +219,8 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
         None => 0.0,
     };
     let width = state.window_width / state.settings.interface_preferences().scale.factor();
-    let compact = width - sidebars - side_panel_width < 690.0;
+    let available_width = width - sidebars - side_panel_width;
+    let compact = available_width < 690.0;
     let accent = state.settings.theme().palette().primary;
     let participants_visible =
         state.participants_visible && !state.quality_open && !state.history_search.is_open();
@@ -278,28 +279,37 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
     ]
     .spacing(4)
     .align_y(Alignment::Center);
-    let toolbar = row![
-        container(
-            row![
-                icon(Icon::Chat, 20.0, appearance::MUTED),
-                text(format!("# {channel}"))
-                    .size(17)
-                    .font(Font {
-                        weight: font::Weight::Semibold,
-                        ..Font::DEFAULT
-                    })
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .clip(true),
-        tools,
-        call_button(copy.place_call, accent, compact, room_ready),
-    ]
-    .align_y(Alignment::Center)
-    .spacing(12);
+    let title = container(
+        row![
+            icon(Icon::Chat, 20.0, appearance::MUTED),
+            text(format!("# {channel}"))
+                .size(17)
+                .font(Font {
+                    weight: font::Weight::Semibold,
+                    ..Font::DEFAULT
+                })
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .clip(true);
+    let call = call_button(copy.place_call, accent, compact, room_ready);
+    let toolbar: Element<'_, Message> = if available_width < 390.0 {
+        column![
+            title,
+            container(row![tools, call].spacing(8).align_y(Alignment::Center))
+                .center_x(Length::Fill),
+        ]
+        .spacing(3)
+        .into()
+    } else {
+        row![title, tools, call]
+            .align_y(Alignment::Center)
+            .spacing(12)
+            .into()
+    };
     container(toolbar)
         .padding([0, if compact { 10 } else { 18 }])
         .width(Length::Fill)
@@ -419,10 +429,15 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
     let copy = state.copy;
     let message = &entry.message;
     let can_act = room_ready && !state.sending;
-    let mut title = row![text(&message.author).size(15).font(Font {
-        weight: font::Weight::Semibold,
-        ..Font::DEFAULT
-    })]
+    let mut title = row![
+        text(&message.author)
+            .size(15)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .font(Font {
+                weight: font::Weight::Semibold,
+                ..Font::DEFAULT
+            })
+    ]
     .align_y(Alignment::Center)
     .spacing(8);
     if let Some(time) = entry.time.as_deref() {
@@ -469,7 +484,11 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
                     Cow::Borrowed(body) => {
                         entry.body.view(body, &state.chat_web).map(Message::ChatWeb)
                     }
-                    Cow::Owned(caption) => text(caption).size(15).line_height(1.42).into(),
+                    Cow::Owned(caption) => text(caption)
+                        .size(15)
+                        .line_height(1.42)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .into(),
                 },
             );
         }

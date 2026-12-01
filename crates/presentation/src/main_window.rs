@@ -1634,7 +1634,12 @@ fn update<
             );
             return Task::batch([attach, overlay, video, geometry]);
         }
-        Message::GeometryReady => state.geometry_ready = true,
+        Message::GeometryReady => {
+            state.geometry_ready = true;
+            if let Some(id) = state.window {
+                return window::size(id).map(move |size| Message::WindowResized(id, size));
+            }
+        }
         Message::GeometryTick if state.close_request.is_none() => {
             if let Some(id) = state.window {
                 return state.capture_geometry(id);
