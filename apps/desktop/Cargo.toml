@@ -1,6 +1,6 @@
 [package]
 name = "campfire"
-version = "0.2.3"
+version = "0.2.4"
 edition.workspace = true
 publish = false
 description = "Private peer-to-peer voice, chat, screen sharing and files for friends"

@@ -389,6 +389,7 @@ mod room {
             admitted_peers_recover_after_individual_and_simultaneous_restarts_without_the_creator,
             lower_key_guest_can_dial_the_other_guest_while_both_see_the_creator,
             three_clients_recover_after_a_temporary_admission_refusal_without_restart,
+            creator_recovers_a_returning_guest_through_their_common_member,
             surviving_mesh_recovers_one_dropped_edge_without_restarting_members,
             resume_notifications_keep_the_live_room_and_voice_route -> anyhow::Result<()>,
             a_resumed_creator_recovers_a_returning_member_without_changing_its_own_address,

@@ -128,7 +128,7 @@ pub(crate) fn a_network_change_retries_confirmed_routes_without_promoting_untrus
     );
     directory.retry_after_network_change();
     assert_eq!(
-        directory.pending_at(DialRoutes::Confirmed, |_| true, 8, now),
+        directory.pending_at(DialRoutes::ConfirmedWithFreshHints, |_| true, 8, now),
         vec![confirmed.clone()]
     );
     assert!(directory.confirmed.contains_key(&confirmed.id));
@@ -139,7 +139,7 @@ pub(crate) fn a_network_change_retries_confirmed_routes_without_promoting_untrus
     // Normal backoff resumes immediately after the first retry.
     assert!(
         directory
-            .pending_at(DialRoutes::Confirmed, |_| true, 8, now)
+            .pending_at(DialRoutes::ConfirmedWithFreshHints, |_| true, 8, now)
             .is_empty()
     );
 }
@@ -160,11 +160,15 @@ pub(crate) fn only_authenticated_routes_are_persisted_and_cache_cannot_cross_roo
     assert!(!loaded.confirmed.contains_key(&advertised.id));
     let newer_hint =
         EndpointAddr::new(confirmed.id).with_ip_addr("127.0.0.1:43211".parse().unwrap());
-    directory.observe_roster([newer_hint]);
+    directory.observe_roster([newer_hint.clone()]);
     assert_eq!(
-        directory.pending(DialRoutes::Confirmed, |_| true, 8),
-        vec![confirmed.clone()]
+        directory.pending(DialRoutes::ConfirmedWithFreshHints, |_| true, 8),
+        vec![EndpointAddr::from_parts(
+            confirmed.id,
+            newer_hint.addrs.into_iter().chain(confirmed.addrs.clone()),
+        )]
     );
+    assert_eq!(directory.confirmed[&confirmed.id].address, confirmed);
     for (version, room) in [(2, fixture.room.clone()), (1, "b".repeat(64))] {
         let saved = SavedDirectory {
             schema_version: version,
@@ -312,7 +316,7 @@ pub(crate) fn fresh_roster_routes_take_precedence_in_a_full_saved_address_list()
     assert!(candidate.ip_addrs().any(|socket| *socket == fresh_socket));
     let saved_candidate = directory
         .pending_at(
-            DialRoutes::Confirmed,
+            DialRoutes::ConfirmedWithFreshHints,
             |_| true,
             1,
             now + Duration::from_secs(4),
@@ -321,7 +325,11 @@ pub(crate) fn fresh_roster_routes_take_precedence_in_a_full_saved_address_list()
         .unwrap();
     assert_eq!(saved_candidate.id, confirmed.id);
     assert_eq!(saved_candidate.addrs.len(), MAX_ADDRESS_HINTS);
-    assert!(saved_candidate.addrs.is_subset(&confirmed.addrs));
+    assert!(
+        saved_candidate
+            .ip_addrs()
+            .any(|socket| *socket == fresh_socket)
+    );
 }
 
 pub(crate) fn discovery_roster_fits_the_control_frame_with_fifty_active_voice_listeners() {
