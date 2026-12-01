@@ -225,6 +225,9 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
     };
     main = main.push(
         scrollable(channels)
+            .direction(iced::widget::scrollable::Direction::Vertical(
+                appearance::fields::sidebar_scrollbar(),
+            ))
             .style(appearance::fields::scrollable)
             .height(Length::Fill)
             .width(Length::Fill),

@@ -193,6 +193,9 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             .width(Length::Fill),
             rule::horizontal(1).style(appearance::rule_style),
             scrollable(container(body).padding([12, 14]).width(Length::Fill))
+                .direction(iced::widget::scrollable::Direction::Vertical(
+                    appearance::fields::sidebar_scrollbar()
+                ))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(appearance::fields::scrollable),

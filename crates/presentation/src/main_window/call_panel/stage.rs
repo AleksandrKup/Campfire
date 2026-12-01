@@ -492,13 +492,16 @@ fn tile_view<'a, Workspace, Exporter>(
         && !detached
         && size.width >= 180.0
         && size.height >= 140.0;
-    let avatar_size = (size.height * 0.3).clamp(8.0, 90.0);
+    let show_chrome = size.height >= 42.0 && size.width >= 60.0;
+    let compact_footer = if show_chrome && !large { 20.0 } else { 0.0 };
+    let avatar_size = ((size.height - compact_footer) * 0.3).clamp(8.0, 90.0);
     let avatar = container(appearance::avatar(
         &member.id,
         &member.name,
         state.member_avatars.get(&member.id),
         avatar_size,
     ))
+    .padding(Padding::ZERO.bottom(compact_footer))
     .center(Length::Fill);
     let body: Element<'_, Message> = if detached {
         container(
@@ -560,7 +563,7 @@ fn tile_view<'a, Workspace, Exporter>(
             content.on_double_click(Message::CallStage(Action::FocusStream(member.id.clone())));
     }
     let mut layers = stack![content];
-    if size.height >= 24.0 && size.width >= 24.0 {
+    if show_chrome {
         let name = if member.local {
             std::borrow::Cow::Owned(tr!(you, member.name))
         } else {

@@ -816,6 +816,9 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
         rule::horizontal(1).style(appearance::rule_style),
         container(
             scrollable(members)
+                .direction(iced::widget::scrollable::Direction::Vertical(
+                    appearance::fields::sidebar_scrollbar()
+                ))
                 .height(Length::Fill)
                 .style(appearance::fields::scrollable),
         )
