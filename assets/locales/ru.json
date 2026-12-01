@@ -400,7 +400,6 @@
     "iced_share_frame_gaps": "За 5 с · Заменено до показа: {} · Макс. интервал: {} мс",
     "iced_share_audio_playout": "Провалы звука: {} · Замаскировано пакетов: {} · Текущая пауза: {} мс\nПоследнее / самое долгое восстановление: {} / {} мс · Сброшено в очереди: {} · Поздних или повторных: {}",
     "iced_share_decoded": "Декодирование: {width}×{height} · {fps} кадр/с · {bitrate} Мбит/с",
-    "iced_share_received": "Получено кадров: {frames} · байт: {bytes}",
     "iced_share_remote": "Трансляции комнаты",
     "iced_share_sent": "{width}×{height} · {fps} кадр/с · {bitrate} Мбит/с · зрителей {viewers}",
     "iced_share_software": "Программный H.264",

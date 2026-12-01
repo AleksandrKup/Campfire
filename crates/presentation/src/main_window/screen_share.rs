@@ -42,7 +42,6 @@ pub struct ScreenShareCopy {
     pub unmuted: &'static str,
     pub volume: fn(u16) -> String,
     pub sent: fn(VideoSummary, usize) -> String,
-    pub received: fn(u64, u64) -> String,
     pub decoded: fn(VideoSummary) -> String,
     pub source_rates: fn(campfire_application::media_statistics::SourceRates) -> String,
     pub viewer_sample: fn(campfire_application::media_statistics::ViewerSample) -> String,

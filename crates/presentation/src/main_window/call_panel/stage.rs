@@ -570,6 +570,16 @@ fn tile_view<'a, Workspace, Exporter>(
             std::borrow::Cow::Borrowed(member.name.as_str())
         };
         let title = badge(text(name).wrapping(text::Wrapping::None).size(13));
+        let audio = if stream && size.width >= 200.0 && large {
+            state.screen_share.stream_audio_controls(&member.id)
+        } else {
+            None
+        };
+        let title = if audio.is_some() {
+            container(title).width(Length::Fill).clip(true).into()
+        } else {
+            title
+        };
         let mut footer = row![title].spacing(4).align_y(Alignment::Center);
         if !stream
             && size.width >= 300.0
@@ -581,7 +591,9 @@ fn tile_view<'a, Workspace, Exporter>(
                     .wrapping(text::Wrapping::None),
             ));
         }
-        footer = footer.push(space().width(Length::Fill));
+        if audio.is_none() {
+            footer = footer.push(space().width(Length::Fill));
+        }
         if stream && large {
             footer = footer.push(appearance::call_icon(
                 appearance::Icon::PopOut,
@@ -593,14 +605,7 @@ fn tile_view<'a, Workspace, Exporter>(
                 },
                 Some(Message::OpenStreamWindow(member.id.clone())),
             ));
-            if size.width >= 220.0 {
-                footer = footer.push(
-                    state
-                        .screen_share
-                        .stream_audio_controls(&member.id)
-                        .map(|controls| controls.map(Message::ScreenShare)),
-                );
-            }
+            footer = footer.push(audio.map(|controls| controls.map(Message::ScreenShare)));
         }
         let header = row![
             options,

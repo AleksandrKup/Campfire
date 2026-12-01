@@ -58,8 +58,7 @@ impl Panel {
     ) -> Option<Element<'_, Message>> {
         let incoming = self.incoming.get(peer)?;
         let copy = self.copy;
-        let mut values =
-            column![text((copy.received)(incoming.frames, incoming.bytes)).size(13)].spacing(3);
+        let mut values = column![].spacing(3);
         if let Some(source) = incoming.source {
             values = values.push(text((copy.source_rates)(source)).size(13));
         }

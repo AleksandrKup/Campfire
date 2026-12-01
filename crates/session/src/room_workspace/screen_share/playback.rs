@@ -239,8 +239,6 @@ impl WatchedStream {
             volume: self.volume,
             muted: self.muted,
             audio_available: self.audio_attached,
-            frames: self.monitor.frames.load(Relaxed),
-            bytes: self.monitor.bytes.load(Relaxed),
         }
     }
 }
@@ -248,7 +246,6 @@ impl WatchedStream {
 pub(in super::super) struct Monitor {
     decoder: Weak<dyn VideoPacketSink>,
     frames: AtomicU64,
-    bytes: AtomicU64,
     waiting: AtomicBool,
     preview: Mutex<Option<SyncSender<Bytes>>>,
 }
@@ -258,7 +255,6 @@ impl Monitor {
         Self {
             decoder,
             frames: 0.into(),
-            bytes: 0.into(),
             waiting: false.into(),
             preview: Mutex::new(None),
         }
@@ -277,7 +273,6 @@ impl Monitor {
 
 impl VideoPacketSink for Monitor {
     fn submit(&self, packet: Bytes) -> bool {
-        self.bytes.fetch_add(packet.len() as u64, Relaxed);
         self.frames.fetch_add(1, Relaxed);
         if self.waiting.load(Relaxed)
             && EncodedVideoPacket::is_queue_keyframe(&packet)

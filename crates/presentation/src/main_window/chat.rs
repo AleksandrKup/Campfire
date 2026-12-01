@@ -173,17 +173,18 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
         .width(Length::Fill)
         .height(Length::Fill)
         .style(appearance::workspace);
-    let mut workspace = row![center].height(Length::Fill);
+    use super::panel_focus::Panel;
+    let mut workspace = row![Panel::Content.wrap(center)].height(Length::Fill);
     if state.quality_open {
         workspace = workspace
             .push(navigation::separator())
-            .push(super::quality::view(state));
+            .push(Panel::Members.wrap(super::quality::view(state)));
     } else if state.participants_visible && !state.history_search.is_open() {
         workspace = workspace
             .push(super::sidebar_resize::divider(
                 super::sidebar_resize::Side::Members,
             ))
-            .push(participants(state, room, room_ready));
+            .push(Panel::Members.wrap(participants(state, room, room_ready)));
     }
     workspace.into()
 }

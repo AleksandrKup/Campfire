@@ -50,6 +50,7 @@ mod contacts;
 mod game_overlay;
 mod history_search;
 mod navigation;
+mod panel_focus;
 mod participant_voice;
 mod profile_card;
 mod quality;
@@ -1331,6 +1332,7 @@ enum Message {
         all_rooms: bool,
     },
     FindInRoom(window::Id),
+    CyclePanels(window::Id, bool),
     DismissHistory(window::Id),
     HistorySearch(history_search::Message),
     OpenSaved(String),
@@ -1517,6 +1519,14 @@ fn subscriptions<Workspace: RoomWorkspace, Exporter>(
                 key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                 ..
             }) => Some(Message::CallEscape(id)),
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::F6),
+                modifiers,
+                repeat: false,
+                ..
+            }) if !modifiers.control() && !modifiers.alt() && !modifiers.logo() => {
+                Some(Message::CyclePanels(id, modifiers.shift()))
+            }
             iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                 key,
                 physical_key,
@@ -1911,6 +1921,17 @@ fn update<
         }
         Message::OpenHistory { all_rooms } if state.room_input_available() => {
             return state.open_history(all_rooms);
+        }
+        Message::CyclePanels(id, reverse)
+            if state.window == Some(id)
+                && state.room_input_available()
+                && state.menu.is_none()
+                && !state.call_panel.grid.is_fullscreen()
+                && !state.history_search.is_open()
+                && !state.chat_mentions.is_open()
+                && !state.chat_media.is_open() =>
+        {
+            return panel_focus::cycle(reverse);
         }
         Message::FindInRoom(id)
             if state.window == Some(id)
@@ -2607,10 +2628,15 @@ fn view<Workspace: RoomWorkspace, Exporter>(
             )
         }
     };
+    let content = if state.room.is_some() && state.transition != Some(RoomTransition::Opening) {
+        content
+    } else {
+        panel_focus::Panel::Content.wrap(content)
+    };
     let mut workspace = row![
-        navigation::room_rail(state),
+        panel_focus::Panel::Rooms.wrap(navigation::room_rail(state)),
         navigation::separator(),
-        navigation::sidebar(state),
+        panel_focus::Panel::Channels.wrap(navigation::sidebar(state)),
         sidebar_resize::divider(sidebar_resize::Side::Channels),
         content,
     ]

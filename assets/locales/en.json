@@ -400,7 +400,6 @@
     "iced_share_frame_gaps": "Last 5 s · Replaced before display: {} · Longest frame gap: {} ms",
     "iced_share_audio_playout": "Audio gaps: {} · Concealed packets: {} · Current gap: {} ms\nLast / longest recovery: {} / {} ms · Queue drops: {} · Late or repeated: {}",
     "iced_share_decoded": "Decoder: {width}×{height} · {fps} fps · {bitrate} Mbit/s",
-    "iced_share_received": "Received {frames} frames · {bytes} bytes",
     "iced_share_remote": "Room streams",
     "iced_share_sent": "{width}×{height} · {fps} FPS encoded · {bitrate} Mbps · viewers {viewers}",
     "iced_share_software": "Software H.264",

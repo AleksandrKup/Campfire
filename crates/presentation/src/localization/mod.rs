@@ -41,6 +41,29 @@ pub fn current() -> usize {
     CURRENT.get()
 }
 
+pub(crate) fn compact_counter(value: u64) -> String {
+    let russian = LANGUAGE_CODES[current()] == "ru";
+    let units = if russian {
+        ["тыс.", "млн", "млрд", "трлн", "квадр.", "квинт."]
+    } else {
+        ["k", "M", "B", "T", "Qa", "Qi"]
+    };
+    for (index, suffix) in units.into_iter().enumerate().rev() {
+        let divisor = 1_000_u64.pow(index as u32 + 1);
+        if value >= divisor {
+            let whole = value / divisor;
+            let fraction = (value % divisor) / (divisor / 10);
+            return if fraction == 0 {
+                format!("{whole} {suffix}")
+            } else {
+                let decimal = if russian { ',' } else { '.' };
+                format!("{whole}{decimal}{fraction} {suffix}")
+            };
+        }
+    }
+    value.to_string()
+}
+
 pub(crate) fn startup_notice(notice: campfire_application::profile::StartupNotice) -> &'static str {
     use campfire_application::profile::StartupNotice::*;
     match notice {

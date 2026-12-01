@@ -161,8 +161,6 @@ pub struct Incoming {
     pub diagnostics: ViewerSample,
     pub peer: String,
     pub local: bool,
-    pub frames: u64,
-    pub bytes: u64,
     pub volume: u16,
     pub muted: bool,
     pub audio_available: bool,
