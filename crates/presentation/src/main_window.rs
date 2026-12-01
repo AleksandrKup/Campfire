@@ -1,6 +1,6 @@
 use crate::system_tray::{SystemTray, Visibility};
 use crate::{VoiceCopy, WindowActivation, WindowActivationEvent};
-use campfire_application::profile::preferences::ShortcutAction;
+use campfire_application::profile::preferences::{Appearance, ShortcutAction};
 use campfire_application::{
     build_information::ReportExporter,
     calls::{self as call_workspace, Request as CallRequest},
@@ -430,6 +430,19 @@ enum RoomTransition {
 }
 
 impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
+    fn sync_desktop_palette(&self, previous: Appearance) -> Task<Message> {
+        if self.settings.interface_preferences().appearance == previous {
+            return Task::none();
+        }
+        let palette = appearance::desktop_palette(self.settings.theme());
+        Task::batch(
+            self.window
+                .into_iter()
+                .chain(self.stream_window.window())
+                .map(|id| self.tray.apply_palette(id, palette)),
+        )
+    }
+
     fn close_when_idle(&mut self) -> Task<Message> {
         if !self.settings.is_writing()
             && !self.overlay.needs_poll()
@@ -1765,21 +1778,9 @@ fn update<
             let task = state
                 .settings
                 .update(&mut state.workspace, message, state.messages.len());
-            let palette = if state.settings.interface_preferences().appearance != previous {
-                let palette = appearance::desktop_palette(state.settings.theme());
-                Task::batch(
-                    state
-                        .window
-                        .into_iter()
-                        .chain(state.stream_window.window())
-                        .map(|id| state.tray.apply_palette(id, palette)),
-                )
-            } else {
-                Task::none()
-            };
             return Task::batch([
                 task.map(Message::Settings),
-                palette,
+                state.sync_desktop_palette(previous),
                 state.close_when_idle(),
             ]);
         }
@@ -2303,6 +2304,7 @@ fn update<
                     more_contacts = remaining == 0;
                 }
             }
+            let previous_appearance = state.settings.interface_preferences().appearance;
             let profile_focus = match state.settings.poll_profile(&mut state.workspace) {
                 Some(Ok(language)) => {
                     state.copy = (state.copy_for_language)(language);
@@ -2376,6 +2378,7 @@ fn update<
                 stream_window,
                 overlay_task,
                 profile_focus,
+                state.sync_desktop_palette(previous_appearance),
                 if more_contacts || more_room {
                     Task::done(Message::EventsReady)
                 } else {

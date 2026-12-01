@@ -650,12 +650,15 @@ impl Panel {
                 .style(appearance::quiet)
                 .on_press(Message::Close)
         ]
+        .spacing(8)
         .align_y(iced::Alignment::Center);
         let mut page = column![
             header,
             row![
                 column![
-                    text_input(library.copy.find_friend, &self.search).on_input(Message::Search),
+                    text_input(library.copy.find_friend, &self.search)
+                        .style(appearance::fields::text_input)
+                        .on_input(Message::Search),
                     row([
                         (FriendFilter::All, library.copy.all),
                         (FriendFilter::Online, copy.online),
