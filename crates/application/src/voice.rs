@@ -137,7 +137,6 @@ mod tests {
         Unsubscribe,
     }
 
-    #[derive(Default)]
     struct TestSession {
         steps: Vec<Step>,
         fail_capture: bool,
@@ -169,38 +168,30 @@ mod tests {
     }
 
     #[test]
-    fn muted_join_subscribes_and_routes_playback_without_starting_capture() {
-        let mut session = TestSession::default();
-        assert_eq!(join(&mut session, VoiceChannel::Games, false), Ok(()));
-        assert_eq!(
-            session.steps,
-            [
+    fn joining_voice_routes_playback_before_capture_and_rolls_back_on_failure() {
+        let rollback = [Step::Route(None), Step::Unsubscribe];
+        let cases = [
+            (VoiceChannel::Games, false, Ok(()), [].as_slice()),
+            (
+                VoiceChannel::Chill,
+                true,
+                Err("device failure"),
+                rollback.as_slice(),
+            ),
+        ];
+        for (channel, capture_enabled, result, cleanup) in cases {
+            let mut session = TestSession {
+                steps: Vec::new(),
+                fail_capture: result.is_err(),
+            };
+            assert_eq!(join(&mut session, channel, capture_enabled), result);
+            let setup = [
                 Step::Subscribe,
-                Step::Route(Some(VoiceChannel::Games)),
-                Step::Capture(false)
-            ]
-        );
-    }
-
-    #[test]
-    fn capture_failure_rolls_back_the_route_then_releases_playback() {
-        let mut session = TestSession {
-            fail_capture: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            join(&mut session, VoiceChannel::Chill, true),
-            Err("device failure")
-        );
-        assert_eq!(
-            session.steps,
-            [
-                Step::Subscribe,
-                Step::Route(Some(VoiceChannel::Chill)),
-                Step::Capture(true),
-                Step::Route(None),
-                Step::Unsubscribe,
-            ]
-        );
+                Step::Route(Some(channel)),
+                Step::Capture(capture_enabled),
+            ];
+            assert_eq!(session.steps.get(..setup.len()), Some(setup.as_slice()));
+            assert_eq!(session.steps.get(setup.len()..), Some(cleanup));
+        }
     }
 }

@@ -358,19 +358,24 @@ mod tests {
     }
 
     #[test]
-    fn save_uses_one_snapshot_and_close_waits_for_a_successful_write() {
+    fn saving_keeps_one_snapshot_and_closes_only_after_a_successful_retry() {
         let mut model = model();
         let window = window::Id::unique();
         transition(
             &mut model,
             Message::Form(FormMessage::LanguageSelected(Language::English)),
         );
+        transition(
+            &mut model,
+            Message::Form(FormMessage::NameChanged("Костёр".into())),
+        );
+        let expected = Preferences {
+            name: "Костёр".into(),
+            language: Language::English,
+        };
         assert!(matches!(
             transition(&mut model, Message::Form(FormMessage::Save)),
-            Some(Effect::Save(Preferences {
-                language: Language::English,
-                ..
-            }))
+            Some(Effect::Save(draft)) if draft == expected
         ));
         assert!(
             transition(
@@ -381,29 +386,24 @@ mod tests {
         );
         assert!(transition(&mut model, Message::Form(FormMessage::Save)).is_none());
         assert!(transition(&mut model, Message::CloseRequested(window)).is_none());
-        assert!(matches!(
-            transition(&mut model, Message::Saved(true)),
-            Some(Effect::Close(id)) if id == window
-        ));
-        assert_eq!(model.form.saved.name, "Campfire");
-        assert_eq!(model.form.saved_language(), Language::English);
-    }
 
-    #[test]
-    fn failing_to_save_retains_the_draft_for_retry() {
-        let mut model = model();
-        transition(
-            &mut model,
-            Message::Form(FormMessage::NameChanged("Костёр".into())),
-        );
-        transition(&mut model, Message::Form(FormMessage::Save));
-        transition(&mut model, Message::CloseRequested(window::Id::unique()));
         assert!(transition(&mut model, Message::Saved(false)).is_none());
+        assert!(model.close_after_save.is_none());
         assert!(model.form.can_save());
+        assert_eq!(model.form.saved.name, "Campfire");
+        assert_eq!(model.form.saved_language(), Language::Russian);
+
         assert!(matches!(
             transition(&mut model, Message::Form(FormMessage::Save)),
-            Some(Effect::Save(draft)) if draft.name == "Костёр"
+            Some(Effect::Save(draft)) if draft == expected
         ));
+        let retry_window = window::Id::unique();
+        assert!(transition(&mut model, Message::CloseRequested(retry_window)).is_none());
+        assert!(matches!(
+            transition(&mut model, Message::Saved(true)),
+            Some(Effect::Close(id)) if id == retry_window
+        ));
+        assert_eq!(model.form.saved, expected);
     }
 
     #[test]

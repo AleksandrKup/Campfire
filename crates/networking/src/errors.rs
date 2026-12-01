@@ -172,10 +172,18 @@ pub(crate) mod tests {
         (address, identity, stop, serving)
     }
 
-    pub(crate) async fn room_status_explains_a_mismatched_application_protocol() {
-        use crate::room::{self, Event, Invite};
+    pub(crate) async fn incompatible_version_is_reported_for_room_join_and_friend_call() {
+        use crate::room::Invite;
         let (address, identity, stop, serving) = incompatible_peer().await;
         let invite = Invite::create(address, "a".repeat(43), &identity).unwrap();
+        assert_room_reports_version_mismatch(invite.clone()).await;
+        assert_friend_call_reports_version_mismatch(invite).await;
+        stop.send(()).unwrap();
+        serving.await.unwrap();
+    }
+
+    async fn assert_room_reports_version_mismatch(invite: crate::room::Invite) {
+        use crate::room::{self, Event};
         let directory = crate::storage::test_fixture_root().join(format!(
             "room-version-error-{}",
             crate::identifiers::random_id()
@@ -199,14 +207,11 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
-        stop.send(()).unwrap();
-        serving.await.unwrap();
     }
 
-    pub(crate) async fn an_explicit_friend_call_reports_the_version_mismatch() {
-        use crate::{contacts, room};
-        let (address, identity, stop, serving) = incompatible_peer().await;
-        let invite = room::Invite::create(address.clone(), "a".repeat(43), &identity).unwrap();
+    async fn assert_friend_call_reports_version_mismatch(invite: crate::room::Invite) {
+        use crate::contacts;
+        let address = invite.host.clone();
         let directory = crate::storage::test_fixture_root().join(format!(
             "call-version-error-{}",
             crate::identifiers::random_id()
@@ -258,11 +263,17 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
-        stop.send(()).unwrap();
-        serving.await.unwrap();
     }
 
-    pub(crate) fn causes_survive_context_and_remote_reasons_are_not_shown() {
+    pub(crate) async fn causes_survive_context_and_remote_reasons_are_not_shown() {
+        let elapsed = tokio::time::timeout(std::time::Duration::ZERO, std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        let timeout = anyhow::Error::new(elapsed).context("private route 192.0.2.1:5000");
+        assert_eq!(
+            cause(&timeout),
+            ConnectionCause::Transport(ConnectionFailure::TimedOut)
+        );
         let timeout =
             anyhow::Error::new(ConnectionError::TimedOut).context("private address 192.0.2.1:5000");
         assert_eq!(
@@ -308,25 +319,14 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) async fn a_transport_deadline_is_reported_as_a_timeout_without_private_context() {
-        let elapsed = tokio::time::timeout(std::time::Duration::ZERO, std::future::pending::<()>())
-            .await
-            .unwrap_err();
-        let error = anyhow::Error::new(elapsed).context("private route 192.0.2.1:5000");
-        assert_eq!(
-            cause(&error),
-            ConnectionCause::Transport(ConnectionFailure::TimedOut)
-        );
-    }
-
-    pub(crate) async fn missing_route_and_self_connection_are_distinguished() {
-        let endpoint = crate::room::loopback_endpoint_builder()
+    pub(crate) async fn transport_errors_distinguish_refusal_missing_routes_and_self_connection() {
+        let client = crate::room::loopback_endpoint_builder()
             .unwrap()
             .bind()
             .await
             .unwrap();
-        let own = endpoint
-            .connect(endpoint.addr(), b"campfire/test")
+        let own = client
+            .connect(client.addr(), b"campfire/test")
             .await
             .unwrap_err();
         assert_eq!(
@@ -336,24 +336,16 @@ pub(crate) mod tests {
         let missing = iroh::EndpointAddr::new(iroh::SecretKey::generate().public());
         let error = tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            endpoint.connect(missing, b"campfire/test"),
+            client.connect(missing, b"campfire/test"),
         )
         .await
         .unwrap()
         .unwrap_err();
         assert_eq!(classify(&error.into()), Some(ConnectionFailure::NoRoute));
-        endpoint.close().await;
-    }
 
-    pub(crate) async fn a_refused_connection_is_not_reported_as_a_version_mismatch() {
         let server = crate::room::loopback_endpoint_builder()
             .unwrap()
             .alpns(vec![b"campfire/test".to_vec()])
-            .bind()
-            .await
-            .unwrap();
-        let client = crate::room::loopback_endpoint_builder()
-            .unwrap()
             .bind()
             .await
             .unwrap();

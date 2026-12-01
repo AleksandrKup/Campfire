@@ -195,10 +195,8 @@ mod screen {
 
             slot_case!(
                 unit,
-                rising_delay_cuts_the_total_without_waiting_for_write_pressure
+                delay_and_loss_reduce_video_before_recovery_on_a_clear_path
             );
-
-            slot_case!(unit, loss_limits_video_until_a_clear_path_allows_recovery);
 
             slot_case!(
                 unit,
@@ -239,12 +237,10 @@ pub(crate) mod video {
         mod tests {
             slot_case!(
                 unit,
-                overflow_keeps_the_newest_queued_keyframe_and_its_following_frames
+                overflow_keeps_the_latest_valid_keyframe_and_following_frames
             );
 
             slot_case!(unit, decoder_recovery_requests_a_keyframe_before_the_queue_overflows);
-
-            slot_case!(unit, full_queue_accepts_an_incoming_valid_keyframe);
 
             slot_case!(
                 unit,

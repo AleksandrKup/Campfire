@@ -115,16 +115,9 @@ mod contacts {
 mod errors {
     mod tests {
         network_cases!(async (errors::tests);
-            room_status_explains_a_mismatched_application_protocol,
-            an_explicit_friend_call_reports_the_version_mismatch,
-        );
-        network_cases!((errors::tests);
+            incompatible_version_is_reported_for_room_join_and_friend_call,
             causes_survive_context_and_remote_reasons_are_not_shown,
-        );
-        network_cases!(async (errors::tests);
-            a_transport_deadline_is_reported_as_a_timeout_without_private_context,
-            missing_route_and_self_connection_are_distinguished,
-            a_refused_connection_is_not_reported_as_a_version_mismatch,
+            transport_errors_distinguish_refusal_missing_routes_and_self_connection,
         );
     }
 }
@@ -532,8 +525,7 @@ mod room {
         }
         mod prefix_tests {
             network_cases!((room::protocol::prefix_tests);
-                the_stable_prefix_preserves_the_signed_room_and_rejects_numbered_prefixes,
-                the_stable_prefix_still_checks_the_internal_version_and_signature,
+                the_stable_prefix_preserves_the_signed_room_and_validates_the_envelope,
             );
         }
     }

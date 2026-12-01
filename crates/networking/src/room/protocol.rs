@@ -486,7 +486,7 @@ pub(crate) mod prefix_tests {
     use super::*;
     use iroh::SecretKey;
 
-    pub(crate) fn the_stable_prefix_preserves_the_signed_room_and_rejects_numbered_prefixes() {
+    pub(crate) fn the_stable_prefix_preserves_the_signed_room_and_validates_the_envelope() {
         let creator = SecretKey::generate();
         let invitation = Invite::create(creator.public().into(), "a".repeat(43), &creator).unwrap();
         let encoded = invitation.encode().unwrap();
@@ -510,11 +510,6 @@ pub(crate) mod prefix_tests {
                 Some(AdmissionFailure::InvitationPrefix)
             );
         }
-    }
-
-    pub(crate) fn the_stable_prefix_still_checks_the_internal_version_and_signature() {
-        let creator = SecretKey::generate();
-        let invitation = Invite::create(creator.public().into(), "b".repeat(43), &creator).unwrap();
         for version in [1, 3] {
             let mut changed = serde_json::to_value(&invitation).unwrap();
             changed["version"] = version.into();

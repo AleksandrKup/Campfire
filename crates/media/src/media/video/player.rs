@@ -325,30 +325,27 @@ pub(crate) mod tests {
         input.queue.set_decoder_needs_keyframe(false);
         assert!(!input.submit(packet(4, false, false)));
     }
-    pub fn overflow_keeps_the_newest_queued_keyframe_and_its_following_frames() {
-        let input = test_input();
+    pub fn overflow_keeps_the_latest_valid_keyframe_and_following_frames() {
         let capacity = CAPACITY as u64;
-        for sequence in 0..=capacity {
-            let keyframe = matches!(sequence, 0 | 5 | 12);
-            input.submit(packet(sequence, keyframe, keyframe));
+        for (keyframes, last_sequence) in [(&[0, 5, 12][..], capacity), (&[capacity], capacity + 1)]
+        {
+            let input = test_input();
+            for sequence in 0..=last_sequence {
+                let keyframe = keyframes.contains(&sequence);
+                input.submit(packet(sequence, keyframe, keyframe));
+            }
+            let latest_keyframe = *keyframes.last().unwrap();
+            assert_eq!(
+                input.stats.queue_skipped.load(Ordering::Relaxed),
+                latest_keyframe,
+                "keyframes at {keyframes:?}"
+            );
+            assert_eq!(
+                queued_sequences(&input),
+                (latest_keyframe..=last_sequence).collect::<Vec<_>>(),
+                "keyframes at {keyframes:?}"
+            );
         }
-        assert_eq!(input.stats.queue_skipped.load(Ordering::Relaxed), 12);
-        assert_eq!(
-            queued_sequences(&input),
-            (12..=capacity).collect::<Vec<_>>()
-        );
-    }
-
-    pub fn full_queue_accepts_an_incoming_valid_keyframe() {
-        let input = test_input();
-        let capacity = CAPACITY as u64;
-        for sequence in 0..capacity {
-            input.submit(packet(sequence, false, false));
-        }
-        input.submit(packet(capacity, true, true));
-        input.submit(packet(capacity + 1, false, false));
-        assert_eq!(input.stats.queue_skipped.load(Ordering::Relaxed), capacity);
-        assert_eq!(queued_sequences(&input), [capacity, capacity + 1]);
     }
 
     pub fn lost_dependencies_require_a_valid_keyframe_even_if_queue_has_space_again() {

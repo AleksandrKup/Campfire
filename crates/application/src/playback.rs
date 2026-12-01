@@ -126,31 +126,14 @@ mod tests {
     };
 
     #[test]
-    fn watches_reuse_sources_and_retire_their_last_frame() {
-        let mut playback = Playback::default();
-        playback
-            .watch("peer".into(), TestSource::default)
-            .frame
-            .set(Some(7));
-        playback.watch("peer".into(), || panic!("decoder already open"));
-        let now = Instant::now();
-        let _ = playback.poll(now);
-        assert_eq!(playback.frame("peer"), Some(&7));
-        let _ = playback.poll(now);
-        assert_eq!(playback.frame("peer"), Some(&7));
-        assert!(playback.unwatch("peer"));
-        assert!(playback.frame("peer").is_none());
-        assert!(!playback.unwatch("peer"));
-    }
-
-    #[test]
-    fn polling_uses_the_earliest_deadline_and_drains_decoder_errors() {
+    fn playout_tracks_the_next_deadline_and_keeps_the_frame_until_unwatch() {
         let mut playback = Playback::default();
         playback.watch("first".into(), || TestSource {
+            frame: Cell::new(Some(7)),
             next: Some(Duration::from_millis(30)),
             errors: RefCell::new(VecDeque::from(["old", "new"])),
-            ..TestSource::default()
         });
+        playback.watch("first".into(), || panic!("decoder already open"));
         playback.watch("second".into(), || TestSource {
             next: Some(Duration::from_millis(12)),
             ..TestSource::default()
@@ -159,7 +142,12 @@ mod tests {
         let result = playback.poll(now);
         assert_eq!(result.next_frame, Some(now + Duration::from_millis(12)));
         assert_eq!(result.error, Some("new"));
+        assert_eq!(playback.frame("first"), Some(&7));
         assert!(playback.poll(now).error.is_none());
+        assert_eq!(playback.frame("first"), Some(&7));
+        assert!(playback.unwatch("first"));
+        assert!(playback.frame("first").is_none());
+        assert!(!playback.unwatch("first"));
     }
 
     #[derive(Default)]

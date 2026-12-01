@@ -17,13 +17,6 @@ fn altered_or_missing_policy_never_writes_an_existing_protected_key_in_plaintext
 }
 
 #[test]
-fn truncated_dpapi_key_cannot_replace_identity() -> anyhow::Result<()> {
-    campfire_infrastructure::profile_keys::tests::truncated_dpapi_key_cannot_replace_identity(
-        &crate::storage::test_fixture_root(),
-    )
-}
-
-#[test]
 fn startup_rejects_truncated_dpapi_key_even_without_a_policy_file() -> anyhow::Result<()> {
     campfire_infrastructure::profile_keys::tests::startup_rejects_truncated_dpapi_key_even_without_a_policy_file(&crate::storage::test_fixture_root())
 }

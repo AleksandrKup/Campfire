@@ -1,76 +1,14 @@
 #[cfg(test)]
 mod tests {
     use crate::profile_import::*;
-    #[cfg(windows)]
-    use crate::profile_keys::{self, Identity};
     use crate::storage::DataPaths;
     use anyhow::{Context, Result};
+    use campfire_infrastructure::{
+        profile_backup::read_authenticated,
+        profile_keys::{self, Identity},
+    };
     use std::fs;
     use zeroize::Zeroizing;
-
-    #[test]
-    #[cfg(windows)]
-    fn restoring_a_portable_copy_preserves_enabled_windows_key_protection() -> Result<()> {
-        let directory = crate::storage::initialize()?.settings.join(format!(
-            "protected-import-{}",
-            campfire_infrastructure::random_id()
-        ));
-        fs::create_dir_all(&directory)?;
-        fs::write(
-            directory.join(profile_keys::filename(Identity::Room)),
-            [51; 32],
-        )?;
-        fs::write(
-            directory.join(profile_keys::filename(Identity::Contacts)),
-            [53; 32],
-        )?;
-        profile_keys::set_enabled(&directory, true)?;
-
-        let imported_room = [61; 32];
-        let imported_contacts = [63; 32];
-        let source = serde_json::json!({
-            "format": "campfire-profile",
-            "version": 1,
-            "settings": {"name": "Restored profile"},
-            "room_key": imported_room,
-            "contacts_key": imported_contacts,
-        });
-        let prepared = PreparedProfile::validate(Zeroizing::new(source.to_string()))?;
-        let recovery = schedule(&directory, &prepared)?;
-        assert_ne!(
-            fs::read(directory.join(SCHEDULED_PROFILE))?,
-            source.to_string().as_bytes()
-        );
-        assert_eq!(
-            *profile_keys::read_key(&recovery, Identity::Room)?.unwrap(),
-            [51; 32]
-        );
-        assert_ne!(
-            fs::read(recovery.join(profile_keys::filename(Identity::Room)))?,
-            [51; 32]
-        );
-        assert_eq!(apply_pending(&directory)?, ImportOutcome::Restored);
-        assert!(!directory.join(SCHEDULED_PROFILE).exists());
-        assert!(profile_keys::enabled(&directory)?);
-        assert_eq!(
-            *profile_keys::read_key(&directory, Identity::Room)?.unwrap(),
-            imported_room
-        );
-        assert_eq!(
-            *profile_keys::read_key(&directory, Identity::Contacts)?.unwrap(),
-            imported_contacts
-        );
-        assert_ne!(
-            fs::read(directory.join(profile_keys::filename(Identity::Room)))?,
-            imported_room
-        );
-        assert_ne!(
-            fs::read(directory.join(profile_keys::filename(Identity::Contacts)))?,
-            imported_contacts
-        );
-        fs::remove_dir_all(directory)?;
-        Ok(())
-    }
 
     #[test]
     fn authenticated_import_preserves_old_profile_and_applies_only_on_next_start() -> Result<()> {
@@ -95,6 +33,23 @@ mod tests {
             r#"{"name":"Восстановленный профиль","voice_volumes":{"friend":170}}"#,
             password(),
         )?;
+        let backup_directory = paths.root.join("Backups");
+        assert!(backup.starts_with(&backup_directory));
+        assert_eq!(fs::read_dir(backup_directory)?.count(), 1);
+        let ciphertext = fs::read(&backup)?;
+        let profile_name = "Восстановленный профиль";
+        assert!(
+            !ciphertext
+                .windows(profile_name.len())
+                .any(|bytes| bytes == profile_name.as_bytes())
+        );
+        let plaintext = read_authenticated(&backup, password())?;
+        let payload: serde_json::Value = serde_json::from_str(&plaintext)?;
+        assert_eq!(payload["format"], "campfire-profile");
+        assert_eq!(payload["version"], 3);
+        assert_eq!(payload["settings"]["name"], profile_name);
+        assert_eq!(payload["room_key"], serde_json::to_value([11; 32])?);
+        assert_eq!(payload["contacts_key"], serde_json::to_value([13; 32])?);
         fs::write(paths.settings.join("identity.key"), [21; 32])?;
         fs::write(paths.settings.join("contacts.key"), [23; 32])?;
         fs::write(
@@ -102,12 +57,12 @@ mod tests {
             br#"{"name":"current"}"#,
         )?;
         assert!(inspect(&backup, Zeroizing::new("incorrect-password".to_owned())).is_err());
-        let mut damaged = fs::read(&backup)?;
+        let mut damaged = ciphertext.clone();
         *damaged.last_mut().unwrap() ^= 1;
         let damaged_path = paths.root.join("damaged.age");
         fs::write(&damaged_path, damaged)?;
         assert!(inspect(&damaged_path, password()).is_err());
-        let mut excessive_work = fs::read(&backup)?;
+        let mut excessive_work = ciphertext;
         let factor = excessive_work
             .windows(4)
             .position(|bytes| bytes == b" 18\n")
@@ -121,7 +76,7 @@ mod tests {
         assert!(failure.to_string().contains("Сложность шифрования"));
         assert!(!paths.settings.join(SCHEDULED_PROFILE).exists());
         let prepared = inspect(&backup, password())?;
-        assert_eq!(prepared.name, "Восстановленный профиль");
+        assert_eq!(prepared.name, profile_name);
         assert_eq!(
             prepared.room_identity,
             campfire_networking::identity::SecretKey::from_bytes(&[11; 32])
@@ -134,14 +89,60 @@ mod tests {
                 .public()
                 .to_string()
         );
+        #[cfg(windows)]
+        profile_keys::set_enabled(&paths.settings, true)?;
         let recovery = schedule(&paths.settings, &prepared)?;
         assert!(schedule(&paths.settings, &prepared).is_err());
-        assert_eq!(fs::read(paths.settings.join("identity.key"))?, [21; 32]);
-        assert_eq!(fs::read(recovery.join("contacts.key"))?, [23; 32]);
+        assert_eq!(
+            *profile_keys::read_key(&paths.settings, Identity::Room)?.unwrap(),
+            [21; 32]
+        );
+        assert_eq!(
+            *profile_keys::read_key(&recovery, Identity::Room)?.unwrap(),
+            [21; 32]
+        );
+        assert_eq!(
+            *profile_keys::read_key(&recovery, Identity::Contacts)?.unwrap(),
+            [23; 32]
+        );
+        #[cfg(windows)]
+        {
+            assert_ne!(
+                fs::read(paths.settings.join(SCHEDULED_PROFILE))?,
+                plaintext.as_bytes()
+            );
+            assert_ne!(
+                fs::read(recovery.join(profile_keys::filename(Identity::Room)))?,
+                [21; 32]
+            );
+        }
         assert_eq!(apply_pending(&paths.settings)?, ImportOutcome::Restored);
         assert_eq!(apply_pending(&paths.settings)?, ImportOutcome::Idle);
-        assert_eq!(fs::read(paths.settings.join("identity.key"))?, [11; 32]);
-        assert_eq!(fs::read(paths.settings.join("contacts.key"))?, [13; 32]);
+        assert!(!paths.settings.join(SCHEDULED_PROFILE).exists());
+        assert_eq!(
+            *profile_keys::read_key(&paths.settings, Identity::Room)?.unwrap(),
+            [11; 32]
+        );
+        assert_eq!(
+            *profile_keys::read_key(&paths.settings, Identity::Contacts)?.unwrap(),
+            [13; 32]
+        );
+        #[cfg(windows)]
+        {
+            assert!(profile_keys::enabled(&paths.settings)?);
+            assert_ne!(
+                fs::read(paths.settings.join(profile_keys::filename(Identity::Room)))?,
+                [11; 32]
+            );
+            assert_ne!(
+                fs::read(
+                    paths
+                        .settings
+                        .join(profile_keys::filename(Identity::Contacts))
+                )?,
+                [13; 32]
+            );
+        }
         let restored: serde_json::Value =
             serde_json::from_slice(&fs::read(paths.settings.join("settings.json"))?)?;
         assert_eq!(restored["voice_volumes"]["friend"], 170);

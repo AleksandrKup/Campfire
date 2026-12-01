@@ -71,39 +71,28 @@ fn history_written_before_marker_save_is_recovered_as_unread() {
     let old = message("friend", "read", 100);
     let own = message("self", "own", 200);
     let new = message("friend", "new", 1);
-    for initially_empty in [false, true] {
+    for (last_read, reconcile_on_open) in [(Some(&old), false), (None, false), (None, true)] {
         let mut markers = ReadMarkers::default();
-        markers.read_all("room", (!initially_empty).then_some(&old));
+        if reconcile_on_open {
+            let no_history: &[ChatMessage] = &[];
+            assert!(!markers.contains_room("room"));
+            assert!(markers.reconcile("room", no_history, "self"));
+            assert!(markers.contains_room("room"));
+            assert!(!markers.reconcile("room", no_history, "self"));
+        } else {
+            markers.read_all("room", last_read);
+        }
         let saved = serde_json::to_vec(&markers).unwrap();
         markers.receive("room", &new, "self");
         // History has reached disk, but the debounced settings write has not.
         let mut restored: ReadMarkers = serde_json::from_slice(&saved).unwrap();
-        let mut history = Vec::new();
-        if !initially_empty {
-            history.push(old.clone());
-        }
+        let mut history: Vec<_> = last_read.cloned().into_iter().collect();
         history.extend([own.clone(), new.clone()]);
         restored.reconcile("room", &history, "self");
         assert_eq!(restored.count("room"), 1);
         assert!(restored.first("room").unwrap().matches(&new));
         assert!(!restored.reconcile("room", &history, "self"));
     }
-}
-
-#[test]
-fn an_empty_room_needs_a_saved_initial_cursor_before_its_first_delivery() {
-    let mut markers = ReadMarkers::default();
-    let empty_history: &[ChatMessage] = &[];
-    assert!(!markers.contains_room("room"));
-    assert!(markers.reconcile("room", empty_history, "self"));
-    assert!(markers.contains_room("room"));
-    assert!(!markers.reconcile("room", empty_history, "self"));
-    let saved_initial_cursor = serde_json::to_vec(&markers).unwrap();
-    let mut restored: ReadMarkers = serde_json::from_slice(&saved_initial_cursor).unwrap();
-    let first = message("friend", "first", 1);
-    restored.reconcile("room", std::slice::from_ref(&first), "self");
-    assert_eq!(restored.count("room"), 1);
-    assert!(restored.first("room").unwrap().matches(&first));
 }
 
 #[test]

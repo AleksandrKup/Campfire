@@ -93,48 +93,37 @@ pub fn altered_or_missing_policy_never_writes_an_existing_protected_key_in_plain
     Ok(())
 }
 
-pub fn truncated_dpapi_key_cannot_replace_identity(parent: &Path) -> Result<()> {
-    let directory = isolated_directory(parent)?;
-    let original = *load_or_create(&directory, Identity::Room)?;
-    set_enabled(&directory, true)?;
-    let key_path = directory.join(filename(Identity::Room));
-    let envelope = fs::read(&key_path)?;
-    let truncated = &envelope[..KEY_BYTES];
-    fs::write(&key_path, truncated)?;
-
-    assert!(load_or_create(&directory, Identity::Room).is_err());
-    assert_eq!(fs::read(&key_path)?, truncated);
-
-    fs::write(&key_path, envelope)?;
-    assert_eq!(*load_or_create(&directory, Identity::Room)?, original);
-    fs::remove_dir_all(directory)?;
-    Ok(())
-}
-
 pub fn startup_rejects_truncated_dpapi_key_even_without_a_policy_file(parent: &Path) -> Result<()> {
     let directory = isolated_directory(parent)?;
-    let original = *load_or_create(&directory, Identity::Contacts)?;
+    let identities = [Identity::Room, Identity::Contacts];
+    let originals = [
+        load_or_create(&directory, Identity::Room)?,
+        load_or_create(&directory, Identity::Contacts)?,
+    ];
     set_enabled(&directory, true)?;
-    let key_path = directory.join(filename(Identity::Contacts));
     let policy_path = directory.join(POLICY_FILE);
-    let envelope = fs::read(&key_path)?;
-    let truncated = &envelope[..KEY_BYTES];
-    fs::write(&key_path, truncated)?;
-    let previous_policy = fs::read(&policy_path)?;
+    for (identity, original) in identities.into_iter().zip(originals) {
+        let key_path = directory.join(filename(identity));
+        let envelope = fs::read(&key_path)?;
+        let truncated = &envelope[..KEY_BYTES];
+        fs::write(&key_path, truncated)?;
+        let previous_policy = fs::read(&policy_path)?;
 
-    assert!(resume(&directory).is_err());
-    assert_eq!(fs::read(&key_path)?, truncated);
-    assert_eq!(fs::read(&policy_path)?, previous_policy);
+        assert!(load_or_create(&directory, identity).is_err());
+        assert!(resume(&directory).is_err());
+        assert_eq!(fs::read(&key_path)?, truncated);
+        assert_eq!(fs::read(&policy_path)?, previous_policy);
 
-    fs::remove_file(&policy_path)?;
-    assert!(resume(&directory).is_err());
-    assert_eq!(fs::read(&key_path)?, truncated);
-    assert!(!policy_path.exists());
+        fs::remove_file(&policy_path)?;
+        assert!(resume(&directory).is_err());
+        assert_eq!(fs::read(&key_path)?, truncated);
+        assert!(!policy_path.exists());
 
-    fs::write(&key_path, envelope)?;
-    resume(&directory)?;
-    assert_eq!(*load_or_create(&directory, Identity::Contacts)?, original);
-    assert!(enabled(&directory)?);
+        fs::write(&key_path, envelope)?;
+        resume(&directory)?;
+        assert_eq!(*load_or_create(&directory, identity)?, *original);
+        assert!(enabled(&directory)?);
+    }
     fs::remove_dir_all(directory)?;
     Ok(())
 }

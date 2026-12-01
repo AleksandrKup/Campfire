@@ -110,23 +110,15 @@ pub mod contacts {
 }
 pub mod errors {
     pub mod tests {
-        pub async fn room_status_explains_a_mismatched_application_protocol() {
-            crate::errors::tests::room_status_explains_a_mismatched_application_protocol().await
+        pub async fn incompatible_version_is_reported_for_room_join_and_friend_call() {
+            crate::errors::tests::incompatible_version_is_reported_for_room_join_and_friend_call()
+                .await
         }
-        pub async fn an_explicit_friend_call_reports_the_version_mismatch() {
-            crate::errors::tests::an_explicit_friend_call_reports_the_version_mismatch().await
+        pub async fn causes_survive_context_and_remote_reasons_are_not_shown() {
+            crate::errors::tests::causes_survive_context_and_remote_reasons_are_not_shown().await
         }
-        pub fn causes_survive_context_and_remote_reasons_are_not_shown() {
-            crate::errors::tests::causes_survive_context_and_remote_reasons_are_not_shown()
-        }
-        pub async fn a_transport_deadline_is_reported_as_a_timeout_without_private_context() {
-            crate::errors::tests::a_transport_deadline_is_reported_as_a_timeout_without_private_context().await
-        }
-        pub async fn missing_route_and_self_connection_are_distinguished() {
-            crate::errors::tests::missing_route_and_self_connection_are_distinguished().await
-        }
-        pub async fn a_refused_connection_is_not_reported_as_a_version_mismatch() {
-            crate::errors::tests::a_refused_connection_is_not_reported_as_a_version_mismatch().await
+        pub async fn transport_errors_distinguish_refusal_missing_routes_and_self_connection() {
+            crate::errors::tests::transport_errors_distinguish_refusal_missing_routes_and_self_connection().await
         }
     }
 }
@@ -733,11 +725,8 @@ pub mod room {
             }
         }
         pub mod prefix_tests {
-            pub fn the_stable_prefix_preserves_the_signed_room_and_rejects_numbered_prefixes() {
-                crate::room::protocol::prefix_tests::the_stable_prefix_preserves_the_signed_room_and_rejects_numbered_prefixes()
-            }
-            pub fn the_stable_prefix_still_checks_the_internal_version_and_signature() {
-                crate::room::protocol::prefix_tests::the_stable_prefix_still_checks_the_internal_version_and_signature()
+            pub fn the_stable_prefix_preserves_the_signed_room_and_validates_the_envelope() {
+                crate::room::protocol::prefix_tests::the_stable_prefix_preserves_the_signed_room_and_validates_the_envelope()
             }
         }
     }

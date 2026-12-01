@@ -1140,54 +1140,41 @@ pub(crate) mod tests {
         );
     }
 
-    pub fn rising_delay_cuts_the_total_without_waiting_for_write_pressure() {
-        let start = Instant::now();
-        let mut feedback = VideoEgressFeedback {
-            viewers: 2,
-            ..Default::default()
-        };
-        let mut adaptive = AdaptiveBitrate::new(0, Some(5), start, feedback);
-        let sample_at = |sample| start + SAMPLE_PERIOD * sample;
-        feedback.delay_samples = 1;
-        assert_eq!(adaptive.update_target(sample_at(1), feedback, 0), 833_333);
-        feedback.delay_samples += 1;
-        assert_eq!(adaptive.update_target(sample_at(2), feedback, 0), 833_333);
-        for sample in 3..22 {
+    pub fn delay_and_loss_reduce_video_before_recovery_on_a_clear_path() {
+        for (rising_delay, last_pressure_sample) in [(true, 2), (false, 1)] {
+            let start = Instant::now();
+            let mut feedback = VideoEgressFeedback {
+                viewers: 2,
+                ..Default::default()
+            };
+            let mut adaptive = AdaptiveBitrate::new(0, Some(5), start, feedback);
+            let sample_at = |sample| start + SAMPLE_PERIOD * sample;
+            let recovery_sample = last_pressure_sample + 20;
+            for sample in 1..recovery_sample {
+                if sample <= last_pressure_sample {
+                    feedback.delay_samples += u64::from(rising_delay);
+                    feedback.loss_samples += u64::from(!rising_delay);
+                }
+                assert_eq!(
+                    adaptive.update_target(sample_at(sample), feedback, 0),
+                    833_333,
+                    "sample {sample}, rising delay: {rising_delay}"
+                );
+            }
             assert_eq!(
-                adaptive.update_target(sample_at(sample), feedback, 0),
-                833_333
+                adaptive.update_target(sample_at(recovery_sample), feedback, 0),
+                916_666,
+                "recovery after rising delay: {rising_delay}"
             );
-        }
-        assert_eq!(adaptive.update_target(sample_at(22), feedback, 0), 916_666);
-        for sample in 23..36 {
-            feedback.delay_samples += 1;
-            adaptive.update_target(sample_at(sample), feedback, 0);
-        }
-        assert_eq!(adaptive.update_target(sample_at(36), feedback, 0), 500_000);
-    }
 
-    pub fn loss_limits_video_until_a_clear_path_allows_recovery() {
-        let start = Instant::now();
-        let mut feedback = VideoEgressFeedback {
-            viewers: 2,
-            ..Default::default()
-        };
-        let mut adaptive = AdaptiveBitrate::new(0, Some(5), start, feedback);
-        feedback.loss_samples += 1;
-        assert_eq!(
-            adaptive.update_target(start + SAMPLE_PERIOD, feedback, 0),
-            833_333
-        );
-        for sample in 2..21 {
-            assert_eq!(
-                adaptive.update_target(start + SAMPLE_PERIOD * sample, feedback, 0),
-                833_333
-            );
+            if rising_delay {
+                for sample in recovery_sample + 1..36 {
+                    feedback.delay_samples += 1;
+                    adaptive.update_target(sample_at(sample), feedback, 0);
+                }
+                assert_eq!(adaptive.update_target(sample_at(36), feedback, 0), 500_000);
+            }
         }
-        assert_eq!(
-            adaptive.update_target(start + SAMPLE_PERIOD * 21, feedback, 0),
-            916_666
-        );
     }
 
     pub fn high_latency_starts_cautiously_then_the_fast_path_recovers() {

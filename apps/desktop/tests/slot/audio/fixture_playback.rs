@@ -41,13 +41,8 @@ fn playback_preserves_voice_tones_without_audible_resampling_images() {
 }
 
 #[test]
-fn overload_keeps_the_waveform_instead_of_flattening_each_peak() {
-    limiter::overload_keeps_the_waveform_instead_of_flattening_each_peak();
-}
-
-#[test]
-fn quiet_gain_is_preserved_stereo_stays_linked_and_silence_recovers() {
-    limiter::quiet_gain_is_preserved_stereo_stays_linked_and_silence_recovers();
+fn peak_limiter_preserves_waveforms_and_recovers_after_silence() {
+    limiter::peak_limiter_preserves_waveforms_and_recovers_after_silence();
 }
 
 #[test]

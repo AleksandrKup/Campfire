@@ -191,15 +191,15 @@ pub mod test_support {
         fs::create_dir_all(&cache)?;
         let logins = config.join("loginusers.vdf");
         let users = r#""users" {
-            "76561198000000001" {"PersonaName" "Old" "Timestamp" "900"}
-            "76561198000000002" {"PersonaName" "Current" "MostRecent" "1" "Timestamp" "100"}
+            "76561198000000001" {"PersonaName" "Old" "MostRecent" "0" "Timestamp" "900"}
+            "76561198000000002" {"PersonaName" "Друг \"42\"" "MostRecent" "1" "Timestamp" "100"}
         }"#;
         fs::write(&logins, users)?;
         let expected = ProfileAvatar::solid_for_test([10, 20, 30, 255]);
         fs::write(cache.join("76561198000000001.png"), expected.png())?;
         let path = cache.join("76561198000000002.png");
         let selected = read_profile(&config, true).unwrap();
-        assert_eq!(selected.nickname, "Current");
+        assert_eq!(selected.nickname, "Друг \"42\"");
         assert!(selected.avatar.is_none());
         fs::write(&path, b"broken image")?;
         assert!(read_profile(&config, true).unwrap().avatar.is_none());
@@ -216,10 +216,6 @@ pub mod test_support {
         Ok(())
     }
 
-    pub fn selects_most_recent_account_and_handles_escaped_names() {
-        let text = r#""users" { "1" {"PersonaName" "Old" "MostRecent" "0" "Timestamp" "900"} "2" {"PersonaName" "Друг \"42\"" "MostRecent" "1" "Timestamp" "100"}}"#;
-        assert_eq!(from_vdf(text), Some(("2".into(), "Друг \"42\"".into())));
-    }
     pub fn missing_or_corrupt_steam_is_optional() {
         assert!(from_vdf("\"users\" {").is_none());
         assert!(from_vdf("\"users\" { }").is_none());

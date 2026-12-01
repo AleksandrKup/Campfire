@@ -60,8 +60,20 @@ pub mod test_support {
         2.0 * real.hypot(imaginary) / samples.len() as f64
     }
 
-    pub fn overload_keeps_the_waveform_instead_of_flattening_each_peak() {
+    pub fn peak_limiter_preserves_waveforms_and_recovers_after_silence() {
         for rate in [16_000, 48_000] {
+            let mut limiter = PeakLimiter::new(rate);
+            assert_eq!(limiter.stereo([0.2, -0.1]), [0.2, -0.1]);
+            let limited = limiter.stereo([1.8, 0.9]);
+            assert!((limited[0] / limited[1] - 2.0).abs() < 0.0001);
+            for _ in 0..rate {
+                limiter.stereo([0.0; 2]);
+            }
+            assert!((limiter.mono(0.2) - 0.2).abs() < 0.001);
+            limiter.reset();
+            assert_eq!(limiter.mono(0.2), 0.2);
+            assert_eq!(limiter.stereo([f32::NAN, f32::INFINITY]), [0.0; 2]);
+
             let input = (0..rate)
                 .map(|index| {
                     (std::f64::consts::TAU * 1000.0 * f64::from(index) / f64::from(rate)).sin()
@@ -69,7 +81,6 @@ pub mod test_support {
                         * 1.8
                 })
                 .collect::<Vec<_>>();
-            let mut limiter = PeakLimiter::new(rate);
             let protected = input
                 .iter()
                 .map(|&sample| limiter.mono(sample))
@@ -89,24 +100,5 @@ pub mod test_support {
             assert!(protected_distortion < 0.01);
             assert!(protected_distortion * 5.0 < clipped_distortion);
         }
-    }
-
-    pub fn quiet_gain_is_preserved_stereo_stays_linked_and_silence_recovers() {
-        let mut limiter = PeakLimiter::new(48_000);
-        assert_eq!(limiter.stereo([0.2, -0.1]), [0.2, -0.1]);
-        let limited = limiter.stereo([1.8, 0.9]);
-        assert!((limited[0] / limited[1] - 2.0).abs() < 0.0001);
-        for _ in 0..48_000 {
-            limiter.stereo([0.0; 2]);
-        }
-        assert!((limiter.mono(0.2) - 0.2).abs() < 0.001);
-        limiter.reset();
-        assert_eq!(limiter.mono(0.2), 0.2);
-        assert!(
-            limiter
-                .stereo([f32::NAN, f32::INFINITY])
-                .iter()
-                .all(|sample| *sample == 0.0)
-        );
     }
 }
