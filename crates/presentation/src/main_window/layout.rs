@@ -125,7 +125,20 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
     } else {
         web.or_else(|| main_dialog(state))
     };
-    let modal_visible = incoming.is_some() || dialog.is_some() || state.hovering_files.is_some();
+    let context = if incoming.is_none() && dialog.is_none() {
+        call_panel::stage::menu(state).map(|menu| {
+            super::context_menu::dismiss_outside(
+                menu,
+                Message::CallStage(call_panel::stage::Action::Dismiss),
+            )
+        })
+    } else {
+        None
+    };
+    let modal_visible = incoming.is_some()
+        || dialog.is_some()
+        || context.is_some()
+        || state.hovering_files.is_some();
     let fullscreen = state.call_panel.grid.is_fullscreen();
     let placement = if !fullscreen && !state.contacts.is_open() {
         state.history_search_placement()
@@ -162,6 +175,11 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
         layers,
         call_panel::outgoing(state),
         VideoOverlayPlacement::TopRight,
+    );
+    let layers = state.live_video.overlay(
+        layers,
+        context,
+        VideoOverlayPlacement::ContextMenu(state.call_panel.tile_menu_anchor),
     );
     let (panel, placement) = if incoming.is_some() {
         (incoming, VideoOverlayPlacement::Center)

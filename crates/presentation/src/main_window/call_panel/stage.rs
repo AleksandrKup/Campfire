@@ -1,3 +1,4 @@
+use super::super::context_menu;
 use super::super::stream_window;
 use super::{MainWindow, Message, appearance};
 use crate::localization::tr;
@@ -43,7 +44,7 @@ impl<'a> Tile<'a> {
 
 #[derive(Clone, Debug)]
 pub(in crate::main_window) enum Action {
-    Menu(TileKey),
+    Menu { key: TileKey, anchor: Point },
     Dismiss,
     ToggleStatistics,
     TogglePin,
@@ -116,8 +117,9 @@ pub(in crate::main_window) fn update<Workspace: RoomWorkspace, Exporter>(
     action: Action,
 ) {
     match action {
-        Action::Menu(key) => {
+        Action::Menu { key, anchor } => {
             state.call_panel.tile_menu = Some(key);
+            state.call_panel.tile_menu_anchor = anchor;
             state.call_panel.tile_menu_statistics = false;
         }
         Action::Dismiss => {
@@ -193,7 +195,7 @@ pub(in crate::main_window) fn update<Workspace: RoomWorkspace, Exporter>(
     }
 }
 
-pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
+pub(in crate::main_window) fn menu<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
 ) -> Option<Element<'_, Message>> {
     let key = state.call_panel.tile_menu.as_ref()?;
@@ -632,19 +634,27 @@ fn tile_view<'a, Workspace, Exporter>(
     };
 
     let options = tooltip(
-        button(appearance::icon(
-            appearance::Icon::More,
-            17.0,
-            appearance::MUTED,
-        ))
-        .style(appearance::link)
-        .padding(4)
-        .on_press_with(move || Message::CallStage(Action::Menu(key.to_owned()))),
+        context_menu::button_anchor(
+            button(appearance::icon(
+                appearance::Icon::More,
+                17.0,
+                appearance::MUTED,
+            ))
+            .style(appearance::link)
+            .padding(4)
+            .on_press(())
+            .into(),
+            move |anchor| {
+                Message::CallStage(Action::Menu {
+                    key: key.to_owned(),
+                    anchor,
+                })
+            },
+        ),
         text(state.copy.call.tile_options),
         tooltip::Position::Top,
     );
-    let mut content =
-        mouse_area(body).on_right_press(Message::CallStage(Action::Menu(key.to_owned())));
+    let mut content = mouse_area(body);
     if detached {
         content = content.on_double_click(Message::OpenStreamWindow(member.id.clone()));
     } else if watching {
@@ -743,7 +753,7 @@ fn tile_view<'a, Workspace, Exporter>(
         // Draw the native plane after the Iced chrome has reported its bounds.
         layers = layers.push(state.live_video.native_above_chrome(&member.id, chrome));
     }
-    container(layers)
+    let tile = container(layers)
         .width(size.width)
         .height(size.height)
         .clip(true)
@@ -754,7 +764,13 @@ fn tile_view<'a, Workspace, Exporter>(
             }
             style
         })
-        .into()
+        .into();
+    context_menu::trigger(tile, mouse::Button::Right, move |anchor| {
+        Message::CallStage(Action::Menu {
+            key: key.to_owned(),
+            anchor,
+        })
+    })
 }
 
 fn badge(label: iced::widget::Text<'_>) -> Element<'_, Message> {

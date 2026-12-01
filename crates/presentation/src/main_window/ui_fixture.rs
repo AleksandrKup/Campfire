@@ -168,5 +168,6 @@ pub(super) fn stream_menu<Workspace: RoomWorkspace, Exporter>(
             },
         }));
     state.call_panel.tile_menu = Some(TileKey::Stream(peer));
+    state.call_panel.tile_menu_anchor = iced::Point::new(520.0, 180.0);
     state
 }

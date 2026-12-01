@@ -216,17 +216,8 @@ impl<M> canvas::Program<M> for Tile<'_> {
                                 let mut combined =
                                     Vec::with_capacity(occlusions.len() + panels.len());
                                 combined.extend_from_slice(occlusions);
-                                combined.extend(panels.iter().map(|bounds| {
-                                    campfire_application::live_video::TileOcclusion {
-                                        bounds: TileBounds {
-                                            x: bounds.x,
-                                            y: bounds.y,
-                                            width: bounds.width,
-                                            height: bounds.height,
-                                        },
-                                        corner_radius: 0.0,
-                                    }
-                                }));
+                                combined
+                                    .extend(panels.iter().copied().map(occlusion::Mask::native));
                                 paint(&combined);
                             }
                         });

@@ -13,11 +13,13 @@ use std::cell::Cell;
 #[cfg(any(windows, test))]
 use std::{cell::RefCell, rc::Rc};
 
+#[derive(Clone, Copy)]
 pub(crate) enum OverlayPlacement {
     CenterModal,
     Center,
     Right,
     TopRight,
+    ContextMenu(iced::Point),
 }
 
 pub(super) fn overlay<'a, Message: 'a>(
@@ -46,6 +48,9 @@ pub(super) fn overlay<'a, Message: 'a>(
                 .align_right(Length::Fill)
                 .padding(Padding::ZERO.top(70).horizontal(18))
                 .into(),
+            OverlayPlacement::ContextMenu(position) => {
+                crate::main_window::context_menu::positioned(panel, position)
+            }
         };
         layers = layers.push(positioned);
     }
@@ -55,6 +60,12 @@ pub(super) fn overlay<'a, Message: 'a>(
         content,
         registry,
         popups: super::popup::Cache::default(),
+        // These placements contain an appearance::dialog panel; the search
+        // drawer is the sole square-edged panel. Share the actual style radius.
+        corner_radius: match placement {
+            OverlayPlacement::Right => 0.0,
+            _ => crate::main_window::appearance::DIALOG_RADIUS,
+        },
     });
     #[cfg(not(windows))]
     content
@@ -63,18 +74,51 @@ pub(super) fn overlay<'a, Message: 'a>(
 #[cfg(any(windows, test))]
 #[derive(Clone, Default)]
 pub(super) struct Registry {
-    bounds: Rc<RefCell<Vec<Rectangle>>>,
+    bounds: Rc<RefCell<Vec<Mask>>>,
     #[cfg(windows)]
     collecting_popups: Rc<Cell<bool>>,
 }
 
 #[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Mask {
+    bounds: Rectangle,
+    corner_radius: f32,
+}
+
+#[cfg(any(windows, test))]
+impl From<Rectangle> for Mask {
+    fn from(bounds: Rectangle) -> Self {
+        Self {
+            bounds,
+            corner_radius: 0.0,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Mask {
+    pub(super) fn native(self) -> campfire_application::live_video::TileOcclusion {
+        use campfire_application::live_video::{TileBounds, TileOcclusion};
+        TileOcclusion {
+            bounds: TileBounds {
+                x: self.bounds.x,
+                y: self.bounds.y,
+                width: self.bounds.width,
+                height: self.bounds.height,
+            },
+            corner_radius: self.corner_radius,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
 impl Registry {
-    fn enter(&self, bounds: Option<Rectangle>) -> Scope {
+    fn enter(&self, bounds: Option<Mask>) -> Scope {
         self.enter_many(bounds)
     }
 
-    fn enter_many(&self, bounds: impl IntoIterator<Item = Rectangle>) -> Scope {
+    fn enter_many(&self, bounds: impl IntoIterator<Item = Mask>) -> Scope {
         let mut current = self.bounds.borrow_mut();
         let previous_count = current.len();
         current.extend(bounds);
@@ -84,7 +128,7 @@ impl Registry {
         }
     }
 
-    pub(super) fn with_bounds(&self, paint: impl FnOnce(&[Rectangle])) {
+    pub(super) fn with_bounds(&self, paint: impl FnOnce(&[Mask])) {
         paint(&self.bounds.borrow());
     }
 
@@ -127,16 +171,16 @@ impl Drop for Scope {
 }
 
 #[cfg(any(windows, test))]
-fn panel_bounds(layout: Layout<'_>, viewport: &Rectangle) -> Option<Rectangle> {
-    // This module owns the exact Stack -> positioning Container -> panel
-    // shape above. Opaque forwards its child's layout without adding a node.
-    layout
-        .children()
-        .nth(1)?
-        .children()
-        .next()?
-        .bounds()
-        .intersection(viewport)
+fn panel_bounds(layout: Layout<'_>, viewport: &Rectangle, corner_radius: f32) -> Option<Mask> {
+    // Both Container and the context-menu positioner have exactly one panel
+    // child beneath the Stack. Opaque forwards layout without adding a node.
+    let bounds = layout.children().nth(1)?.children().next()?.bounds();
+    // Keep the original shape when clipped by a viewport. Rounding an
+    // intersection would incorrectly create new corners at the clipped edge.
+    bounds.intersection(viewport).map(|_| Mask {
+        bounds,
+        corner_radius,
+    })
 }
 
 #[cfg(windows)]
@@ -144,6 +188,7 @@ struct Occluded<'a, Message> {
     content: Element<'a, Message>,
     registry: Registry,
     popups: super::popup::Cache,
+    corner_radius: f32,
 }
 
 #[cfg(windows)]
@@ -222,10 +267,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Occluded<'_, Mess
     ) {
         // All final positions, including parent alignment and padding, are now
         // known. Enter before the base draw; nested overlays add their masks.
-        let _scope = self.registry.enter(panel_bounds(layout, viewport));
-        let _popups = self
-            .popups
-            .with_bounds(|bounds| self.registry.enter_many(bounds.iter().copied()));
+        let _scope = self
+            .registry
+            .enter(panel_bounds(layout, viewport, self.corner_radius));
+        let _popups = self.popups.with_bounds(|bounds| {
+            self.registry
+                .enter_many(bounds.iter().copied().map(Mask::from))
+        });
         self.content
             .as_widget()
             .draw(tree, renderer, theme, style, layout, cursor, viewport);
@@ -280,7 +328,7 @@ mod tests {
     };
 
     #[test]
-    fn only_the_positioned_panel_occludes_video_and_clips_to_the_viewport() {
+    fn positioned_panel_keeps_its_original_rounded_shape_at_viewport_edges() {
         let size = Size::new(800.0, 600.0);
         let panel = Node::new(Size::new(320.0, 240.0)).move_to(Point::new(240.0, 180.0));
         let layout = Node::with_children(
@@ -288,28 +336,46 @@ mod tests {
             vec![Node::new(size), Node::with_children(size, vec![panel])],
         );
         let viewport = Rectangle::new(Point::ORIGIN, size);
+        let expected = Mask {
+            bounds: Rectangle::new(Point::new(240.0, 180.0), Size::new(320.0, 240.0)),
+            corner_radius: 16.0,
+        };
         assert_eq!(
-            panel_bounds(Layout::new(&layout), &viewport),
-            Some(Rectangle::new(
-                Point::new(240.0, 180.0),
-                Size::new(320.0, 240.0)
-            )),
+            panel_bounds(Layout::new(&layout), &viewport, 16.0),
+            Some(expected),
         );
         let narrow_viewport = Rectangle::new(Point::new(300.0, 200.0), Size::new(100.0, 80.0));
         assert_eq!(
-            panel_bounds(Layout::new(&layout), &narrow_viewport),
-            Some(narrow_viewport)
+            panel_bounds(Layout::new(&layout), &narrow_viewport, 16.0),
+            Some(expected)
+        );
+        assert_eq!(
+            panel_bounds(
+                Layout::new(&layout),
+                &Rectangle::new(Point::ORIGIN, Size::new(10.0, 10.0)),
+                16.0
+            ),
+            None
         );
         let empty_layout = Node::with_children(size, vec![Node::new(size)]);
-        assert_eq!(panel_bounds(Layout::new(&empty_layout), &viewport), None);
+        assert_eq!(
+            panel_bounds(Layout::new(&empty_layout), &viewport, 16.0),
+            None
+        );
     }
 
     #[test]
     fn nested_and_detached_window_masks_do_not_leak_between_draws() {
         let registry = Registry::default();
         let detached_registry = registry.clone();
-        let outer = Rectangle::new(Point::new(10.0, 20.0), Size::new(120.0, 80.0));
-        let inner = Rectangle::new(Point::new(30.0, 50.0), Size::new(40.0, 40.0));
+        let outer = Mask {
+            bounds: Rectangle::new(Point::new(10.0, 20.0), Size::new(120.0, 80.0)),
+            corner_radius: 16.0,
+        };
+        let inner = Mask::from(Rectangle::new(
+            Point::new(30.0, 50.0),
+            Size::new(40.0, 40.0),
+        ));
         {
             let _outer = registry.enter(Some(outer));
             {
@@ -321,6 +387,27 @@ mod tests {
         detached_registry.with_bounds(|bounds| assert!(bounds.is_empty()));
         let _empty = detached_registry.enter(None);
         registry.with_bounds(|bounds| assert!(bounds.is_empty()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_mask_preserves_the_dialog_shape() {
+        let mask = Mask {
+            bounds: Rectangle::new(Point::new(10.5, 20.5), Size::new(320.0, 240.0)),
+            corner_radius: crate::main_window::appearance::DIALOG_RADIUS,
+        };
+        let native = mask.native();
+        assert_eq!(
+            native.corner_radius,
+            crate::main_window::appearance::dialog(&iced::Theme::Dark)
+                .border
+                .radius
+                .top_left
+        );
+        assert_eq!(native.bounds.x, mask.bounds.x);
+        assert_eq!(native.bounds.y, mask.bounds.y);
+        assert_eq!(native.bounds.width, mask.bounds.width);
+        assert_eq!(native.bounds.height, mask.bounds.height);
     }
 
     struct Stateful;

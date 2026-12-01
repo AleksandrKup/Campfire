@@ -35,6 +35,7 @@ mod chat_mentions;
 mod chat_state;
 mod chat_web;
 mod contacts;
+pub(crate) mod context_menu;
 mod game_overlay;
 mod history_search;
 mod layout;
