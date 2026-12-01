@@ -1,6 +1,12 @@
 use super::{Action, Panel, appearance};
 use crate::localization::tr;
-use campfire_application::chat::web::{VideoId, WebLink};
+use campfire_application::{
+    chat::{
+        mentions::{self, Mention},
+        web::{VideoId, WebLink},
+    },
+    contacts::RoomParticipant,
+};
 use iced::{
     Element, Font, Length, font,
     widget::{button, column, container, rich_text, row, span, text},
@@ -31,6 +37,7 @@ impl InlineFormatting {
 
 struct TextSpan<'a> {
     text: CowStr<'a>,
+    source_offset: Option<usize>,
     formatting: InlineFormatting,
     code: bool,
     link: Option<WebLink>,
@@ -44,11 +51,13 @@ enum MessageBlock<'a> {
 fn append_plain_span<'a>(
     spans: &mut Vec<TextSpan<'a>>,
     text: &'a str,
+    source_offset: usize,
     formatting: InlineFormatting,
 ) {
     if !text.is_empty() {
         spans.push(TextSpan {
             text: text.into(),
+            source_offset: Some(source_offset),
             formatting,
             code: false,
             link: None,
@@ -68,7 +77,7 @@ fn message_blocks(message: &str) -> Option<Vec<MessageBlock<'_>>> {
                 let preceding = message
                     .get(cursor..range.start)?
                     .trim_end_matches(['\r', '\n']);
-                append_plain_span(&mut spans, preceding, formatting);
+                append_plain_span(&mut spans, preceding, cursor, formatting);
                 if !spans.is_empty() {
                     blocks.push(MessageBlock::Text(std::mem::take(&mut spans)));
                 }
@@ -93,7 +102,12 @@ fn message_blocks(message: &str) -> Option<Vec<MessageBlock<'_>>> {
             Event::Start(Tag::Link { dest_url, .. })
                 if let Some(url) = WebLink::parse(&dest_url) =>
             {
-                append_plain_span(&mut spans, message.get(cursor..range.start)?, formatting);
+                append_plain_span(
+                    &mut spans,
+                    message.get(cursor..range.start)?,
+                    cursor,
+                    formatting,
+                );
                 let mut label = String::new();
                 for (label_event, _) in events.by_ref() {
                     match label_event {
@@ -108,6 +122,7 @@ fn message_blocks(message: &str) -> Option<Vec<MessageBlock<'_>>> {
                 }
                 spans.push(TextSpan {
                     text: label.into(),
+                    source_offset: None,
                     formatting,
                     code: false,
                     link: Some(url),
@@ -119,7 +134,12 @@ fn message_blocks(message: &str) -> Option<Vec<MessageBlock<'_>>> {
                 if let Some((depth, width)) =
                     formatting.marker(tag.to_end(), message.get(range.clone())?)
                 {
-                    append_plain_span(&mut spans, message.get(cursor..range.start)?, before);
+                    append_plain_span(
+                        &mut spans,
+                        message.get(cursor..range.start)?,
+                        cursor,
+                        before,
+                    );
                     cursor = range.start + width;
                     *depth += 1;
                 }
@@ -130,6 +150,7 @@ fn message_blocks(message: &str) -> Option<Vec<MessageBlock<'_>>> {
                     append_plain_span(
                         &mut spans,
                         message.get(cursor..range.end.checked_sub(width)?)?,
+                        cursor,
                         before,
                     );
                     cursor = range.end;
@@ -137,9 +158,15 @@ fn message_blocks(message: &str) -> Option<Vec<MessageBlock<'_>>> {
                 }
             }
             Event::Code(text) => {
-                append_plain_span(&mut spans, message.get(cursor..range.start)?, formatting);
+                append_plain_span(
+                    &mut spans,
+                    message.get(cursor..range.start)?,
+                    cursor,
+                    formatting,
+                );
                 spans.push(TextSpan {
                     text,
+                    source_offset: None,
                     formatting,
                     code: true,
                     link: None,
@@ -149,7 +176,7 @@ fn message_blocks(message: &str) -> Option<Vec<MessageBlock<'_>>> {
             _ => {}
         }
     }
-    append_plain_span(&mut spans, message.get(cursor..)?, formatting);
+    append_plain_span(&mut spans, message.get(cursor..)?, cursor, formatting);
     if !spans.is_empty() {
         blocks.push(MessageBlock::Text(spans));
     }
@@ -246,11 +273,21 @@ enum RenderBlock {
 pub(in crate::main_window) struct Formatted {
     blocks: Vec<RenderBlock>,
     videos: Vec<VideoId>,
+    pub(in crate::main_window) mentions_local: bool,
 }
 
 impl Formatted {
     pub(in crate::main_window) fn parse(body: &str) -> Self {
-        if !body.contains(['*', '_', '~', '`', '[']) && !body.contains("://") {
+        Self::parse_spans(body, &[], &[])
+    }
+
+    pub(in crate::main_window) fn parse_room(body: &str, members: &[RoomParticipant]) -> Self {
+        Self::parse_spans(body, &mentions::mentions(body), members)
+    }
+
+    fn parse_spans(body: &str, mentions: &[Mention<'_>], members: &[RoomParticipant]) -> Self {
+        if mentions.is_empty() && !body.contains(['*', '_', '~', '`', '[']) && !body.contains("://")
+        {
             return Self::default();
         }
         let Some(raw) = message_blocks(body) else {
@@ -298,20 +335,24 @@ impl Formatted {
                                 span
                             });
                         };
-                        if item.code || item.link.is_some() || !item.text.contains("://") {
-                            append(&item.text, item.link);
-                        } else {
-                            let mut pending = 0;
-                            let mut start = 0;
-                            for token in item.text.split_inclusive(char::is_whitespace) {
-                                if let Some((range, url)) = bare_web_link(token) {
-                                    append(&item.text[pending..start + range.start], None);
-                                    append(&token[range.clone()], Some(url));
-                                    pending = start + range.end;
-                                }
-                                start += token.len();
+                        if let Some(offset) = item.source_offset {
+                            let mut remaining = 0;
+                            for mention in mentions.iter().filter(|mention| {
+                                mention.range.start >= offset
+                                    && mention.range.end <= offset + item.text.len()
+                            }) {
+                                let start = mention.range.start - offset;
+                                append_web_links(&item.text[remaining..start], &mut append);
+                                let name = members
+                                    .iter()
+                                    .find(|member| member.id.eq_ignore_ascii_case(mention.identity))
+                                    .map(|member| member.name.as_str());
+                                append(&mention.label(name), None);
+                                remaining = mention.range.end - offset;
                             }
-                            append(&item.text[pending..], None);
+                            append_web_links(&item.text[remaining..], &mut append);
+                        } else {
+                            append(&item.text, item.link);
                         }
                     }
                     blocks.push(RenderBlock::Paragraph(rendered));
@@ -321,6 +362,15 @@ impl Formatted {
         Self {
             blocks,
             videos: youtube_ids(body),
+            mentions_local: !mentions.is_empty()
+                && members
+                    .iter()
+                    .find(|member| member.local)
+                    .is_some_and(|member| {
+                        mentions
+                            .iter()
+                            .any(|mention| member.id.eq_ignore_ascii_case(mention.identity))
+                    }),
         }
     }
 
@@ -377,6 +427,24 @@ impl Formatted {
         }
         content.into()
     }
+}
+
+fn append_web_links(text: &str, append: &mut impl FnMut(&str, Option<WebLink>)) {
+    if !text.contains("://") {
+        append(text, None);
+        return;
+    }
+    let mut pending = 0;
+    let mut start = 0;
+    for token in text.split_inclusive(char::is_whitespace) {
+        if let Some((range, url)) = bare_web_link(token) {
+            append(&text[pending..start + range.start], None);
+            append(&token[range.clone()], Some(url));
+            pending = start + range.end;
+        }
+        start += token.len();
+    }
+    append(&text[pending..], None);
 }
 
 #[cfg(test)]

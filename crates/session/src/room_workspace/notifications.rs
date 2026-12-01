@@ -1,9 +1,7 @@
 use super::{Controller, DesktopRoomWorkspace, Intent, Settings};
-use crate::{
-    chat::{ChatMessage, mentions},
-    profile_settings::persist_preferences,
-};
+use crate::{chat::ChatMessage, profile_settings::persist_preferences};
 use campfire_application::{
+    chat::mentions,
     notifications::{
         Attention, Event, Kind, Origin, Preferences, Request, Sender, Sound, Workspace,
     },
@@ -11,6 +9,8 @@ use campfire_application::{
     session::QueueUnavailable,
 };
 use campfire_audio::Audio;
+use campfire_networking::contact_model::Friend;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 impl Workspace for DesktopRoomWorkspace {
@@ -249,8 +249,30 @@ impl Controller {
         }
     }
 
-    pub(super) fn poll_friend_notifications(&mut self) {
+    pub(super) fn visible_friend_peers(&self) -> impl Iterator<Item = String> + '_ {
         use campfire_application::profile::status::Mode;
+
+        self.room.iter().flat_map(|room| {
+            room.members
+                .iter()
+                .filter(|member| member.presence.profile.mode != Mode::Invisible)
+                .map(|member| member.address.id.to_string())
+                .filter(|id| id != &room.own_id)
+        })
+    }
+
+    pub(super) fn friend_is_online(
+        &self,
+        friend: &Friend,
+        visible_members: &HashSet<String>,
+    ) -> bool {
+        let id = friend.address.id;
+        self.calls.online(&id.to_string())
+            || (!self.invisible_contacts.contains(&id)
+                && visible_members.contains(&friend.room_peer))
+    }
+
+    pub(super) fn poll_friend_notifications(&mut self) {
         let now = Instant::now();
         if !self
             .friend_notifications
@@ -263,24 +285,12 @@ impl Controller {
             friends.iter().map(|friend| friend.address.id).collect();
         self.friend_notifications.retain(|id| known.contains(&id));
         self.invisible_contacts.retain(|id| known.contains(id));
-        let visible_members: std::collections::HashSet<_> = self
-            .room
-            .iter()
-            .flat_map(|room| {
-                room.members
-                    .iter()
-                    .filter(|member| member.presence.profile.mode != Mode::Invisible)
-                    .map(|member| member.address.id.to_string())
-                    .filter(|id| id != &room.own_id)
-            })
-            .collect();
+        let visible_members: HashSet<_> = self.visible_friend_peers().collect();
         let silent =
             self.calls.has_incoming() || !self.settings.profile_presence.mode.allows_ringtone();
         for friend in friends {
             let id = friend.address.id;
-            let online = self.calls.online(&id.to_string())
-                || (!self.invisible_contacts.contains(&id)
-                    && visible_members.contains(&friend.room_peer));
+            let online = self.friend_is_online(friend, &visible_members);
             if self.friend_notifications.observe(id, online, silent, now) {
                 self.output.send(RoomEvent::Attention(Attention {
                     kind: Kind::FriendOnline,

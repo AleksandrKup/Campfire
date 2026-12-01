@@ -41,6 +41,7 @@ impl Peer {
         let settings_directory = paths.settings.clone();
         let workspace = DesktopRoomWorkspace::start_worker(
             Setup {
+                application_version: env!("CARGO_PKG_VERSION"),
                 paths,
                 settings,
                 history,

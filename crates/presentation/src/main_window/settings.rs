@@ -2,6 +2,7 @@
 
 mod avatar;
 mod backup;
+mod diagnostics;
 mod interface;
 mod network;
 mod notifications;
@@ -90,11 +91,12 @@ pub(super) enum Screen {
     Backup,
     Storage,
     BuildInformation,
+    Diagnostics,
     Licenses,
 }
 
 impl Screen {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Profile,
         Self::Interface,
         Self::Network,
@@ -104,6 +106,7 @@ impl Screen {
         Self::Storage,
         Self::Backup,
         Self::BuildInformation,
+        Self::Diagnostics,
         Self::Licenses,
     ];
 
@@ -118,6 +121,7 @@ impl Screen {
             Self::Voice => copy.voice.title,
             Self::Storage => copy.storage_title,
             Self::BuildInformation => copy.build.title,
+            Self::Diagnostics => crate::localization::tr!(diagnostics),
             Self::Licenses => copy.licenses.title,
         }
     }
@@ -141,6 +145,7 @@ pub(super) enum Message {
     Voice(voice::Message),
     Storage(storage::Message),
     BuildInformation(build_information::Message),
+    Diagnostics(diagnostics::Message),
     Licenses(license_notices::Message),
 }
 
@@ -165,6 +170,7 @@ pub(super) struct Panels<Exporter> {
     storage: storage::Panel,
     storage_workspace: Box<dyn StorageWorkspace>,
     build_information: build_information::Page,
+    diagnostics: diagnostics::Panel,
     licenses: license_notices::Page,
     exporter: Exporter,
     copy: SettingsCopy,
@@ -187,6 +193,7 @@ impl<Exporter> Panels<Exporter> {
             storage: storage::Panel::default(),
             storage_workspace: setup.storage,
             build_information: build_information::Page::new(setup.build_information, copy.build),
+            diagnostics: diagnostics::Panel::default(),
             licenses: license_notices::Page::new(setup.license_catalog, copy.licenses),
             exporter,
             copy,
@@ -215,6 +222,7 @@ impl<Exporter> Panels<Exporter> {
             || self.retention.is_saving()
             || self.storage.is_removing()
             || self.build_information.is_saving()
+            || self.diagnostics.is_saving()
             || self.licenses.is_saving()
     }
 
@@ -431,6 +439,7 @@ impl<Exporter> Panels<Exporter> {
             Screen::BuildInformation => {
                 self.build_information.view().map(Message::BuildInformation)
             }
+            Screen::Diagnostics => self.diagnostics.view().map(Message::Diagnostics),
             Screen::Licenses => self.licenses.view().map(Message::Licenses),
         };
 
@@ -511,7 +520,19 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
                  + RetentionWorkspace
              ),
         message: Message,
+        loaded_messages_count: usize,
     ) -> Task<Message> {
+        if let Message::Diagnostics(message) = message {
+            if message.is_completion()
+                || (self.screen == Some(Screen::Diagnostics) && !self.backup.is_restoring())
+            {
+                return self
+                    .diagnostics
+                    .update(workspace, message, loaded_messages_count)
+                    .map(Message::Diagnostics);
+            }
+            return Task::none();
+        }
         if self.backup.is_restoring() {
             return Task::none();
         }

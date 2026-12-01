@@ -5,6 +5,7 @@ pub mod channels;
 pub mod direct_messages;
 pub mod identity;
 pub mod media;
+pub mod mentions;
 mod message;
 pub mod reactions;
 pub mod read_markers;

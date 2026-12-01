@@ -44,6 +44,7 @@ mod call_panel;
 mod chat;
 mod chat_actions;
 mod chat_media;
+mod chat_mentions;
 mod chat_web;
 mod contacts;
 mod game_overlay;
@@ -221,6 +222,7 @@ pub fn run_main_window<
                 files: room_files::State::default(),
                 attachment_images: setup.attachment_images,
                 chat_media: chat_media::Panel::default(),
+                chat_mentions: chat_mentions::Panel::default(),
                 media_library: setup.chat_media,
                 hovering_files: None,
                 contacts: contacts::Panel::default(),
@@ -303,6 +305,7 @@ struct MainWindow<Workspace, Exporter> {
     hovering_files: Option<window::Id>,
     attachment_images: Arc<dyn campfire_application::chat::room_files::AttachmentImages>,
     chat_media: chat_media::Panel,
+    chat_mentions: chat_mentions::Panel,
     media_library: Box<dyn campfire_application::chat::media::Library>,
     contacts: contacts::Panel,
     history_search: history_search::Panel,
@@ -548,6 +551,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 drafts,
             } => {
                 self.chat_media.reset();
+                self.chat_mentions.close();
                 self.history_search.room_changed(Some(&room.id));
                 if room.private_call {
                     room.title = self.copy.call.private_call.into();
@@ -564,7 +568,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 self.messages = history
                     .into_iter()
                     .skip(count)
-                    .map(|message| chat::TimelineEntry::new(message, &self.time_zone))
+                    .map(|message| chat::TimelineEntry::new(message, &self.time_zone, &[]))
                     .collect();
                 self.drafts.restore(room.id.clone(), drafts);
                 self.chat_actions = chat_actions::State::new(room.can_manage_shared_pins);
@@ -593,6 +597,17 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 }
             }
             RoomEvent::Members(mut members) => {
+                if self.members.len() != members.len()
+                    || self.members.iter().zip(&members).any(|(before, after)| {
+                        before.id != after.id
+                            || before.name != after.name
+                            || before.local != after.local
+                    })
+                {
+                    for entry in &mut self.messages {
+                        entry.refresh_mentions(&members);
+                    }
+                }
                 let mut previous = std::mem::take(&mut self.member_avatars);
                 let mut images = HashMap::with_capacity(previous.len());
                 for member in &mut members {
@@ -626,13 +641,16 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 if let Some(previous) = self.messages.iter_mut().find(|entry| {
                     entry.message.author_id == message.author_id && entry.message.id == message.id
                 }) {
-                    previous.replace(message, &self.time_zone);
+                    previous.replace(message, &self.time_zone, &self.members);
                 } else {
                     if self.messages.len() == MAX_VISIBLE_MESSAGES {
                         self.messages.pop_front();
                     }
-                    self.messages
-                        .push_back(chat::TimelineEntry::new(message, &self.time_zone));
+                    self.messages.push_back(chat::TimelineEntry::new(
+                        message,
+                        &self.time_zone,
+                        &self.members,
+                    ));
                 }
             }
             RoomEvent::NetworkSettings(event) => self.settings.apply_network(event),
@@ -803,6 +821,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             RoomEvent::Files(event) => self.files.apply(event),
             RoomEvent::SendAccepted => {
                 self.drafts.edit(String::new());
+                self.chat_mentions.close();
                 self.chat_actions.clear_reply();
                 self.chat_media.clear_selection();
                 self.sending = false;
@@ -828,6 +847,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         self.member_avatars.clear();
         self.messages.clear();
         self.chat_media.reset();
+        self.chat_mentions.close();
         self.chat_actions = chat_actions::State::default();
         self.reactions = reactions::Controls::default();
         self.files.set_destination(None);
@@ -944,6 +964,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
 enum Message {
     ChatWeb(chat_web::Action),
     ChatMedia(chat_media::Message),
+    ChatMentions(chat_mentions::Message),
     Overlay(game_overlay::Action),
     ShortcutKey(window::Id, iced::keyboard::Event),
     TalkInput(
@@ -1163,7 +1184,13 @@ fn subscriptions<Workspace, Exporter>(
             room_files::shortcuts().map(Message::Files)
         } else if state.menu.is_some() {
             navigation::shortcuts()
-        } else if state.history_search.is_open() && !state.chat_media.is_open() && !fullscreen {
+        } else if state.chat_mentions.is_open() {
+            chat_mentions::shortcuts().map(Message::ChatMentions)
+        } else if state.history_search.is_open()
+            && !state.chat_media.is_open()
+            && !state.chat_mentions.is_open()
+            && !fullscreen
+        {
             history_search::dismiss_shortcut().map(Message::DismissHistory)
         } else {
             Subscription::none()
@@ -1302,7 +1329,9 @@ fn update<
                 state.settings.report_restore_failed();
                 return Task::none();
             }
-            let task = state.settings.update(&mut state.workspace, message);
+            let task = state
+                .settings
+                .update(&mut state.workspace, message, state.messages.len());
             return Task::batch([task.map(Message::Settings), state.close_when_idle()]);
         }
         Message::Contacts(contacts::Message::Call(contact))
@@ -1421,6 +1450,14 @@ fn update<
             }
             if state.room_input_available() && state.call_panel.grid.is_fullscreen() {
                 return state.call_fullscreen(crate::calls::Message::ExitFullscreen);
+            }
+            if state.chat_mentions.is_open() && state.can_edit_composer() {
+                let (focus, _) = state.chat_mentions.update(
+                    chat_mentions::Message::Close,
+                    state.drafts.text(),
+                    &state.members,
+                );
+                return focus.map(Message::ChatMentions);
             }
             if state.chat_media.close() {
                 return Task::none();
@@ -1546,6 +1583,7 @@ fn update<
             if state.drafts.channel() != channel {
                 state.chat_actions.clear_reply();
                 state.chat_media.clear_selection();
+                state.chat_mentions.close();
                 state.drafts.select(channel);
                 if let Some(room) = &state.room {
                     state.files.set_destination(Some(FileDestination {
@@ -1564,10 +1602,34 @@ fn update<
         Message::Draft(draft)
             if state.room_input_available() && !state.sending && state.transition.is_none() =>
         {
+            state.chat_mentions.close();
             state.drafts.edit(draft);
+        }
+        Message::ChatMentions(chat_mentions::Message::Navigate(id, _))
+            if state.window != Some(id) => {}
+        Message::ChatMentions(message) if state.can_edit_composer() => {
+            if matches!(message, chat_mentions::Message::Toggle) {
+                state.chat_media.close();
+            }
+            let (effect, edited) =
+                state
+                    .chat_mentions
+                    .update(message, state.drafts.text(), &state.members);
+            if let Some(draft) = edited {
+                state.drafts.edit(draft);
+            }
+            return effect.map(Message::ChatMentions);
         }
         Message::ChatMedia(message) => {
             let editable = state.can_edit_composer();
+            if editable
+                && matches!(
+                    message,
+                    chat_media::Message::Toggle | chat_media::Message::Insert(_)
+                )
+            {
+                state.chat_mentions.close();
+            }
             let session = state.room.as_ref().map(|room| room.session_id);
             let (work, emoji) =
                 state
@@ -1585,6 +1647,7 @@ fn update<
             return work.map(Message::ChatMedia);
         }
         Message::Send if state.can_send() => {
+            state.chat_mentions.close();
             let message = state.drafts.text().to_owned();
             match state.workspace.send(
                 state.drafts.channel(),

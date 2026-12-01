@@ -1,10 +1,10 @@
-//! Export the immutable build reports supplied by the executable.
+//! Export bundled build information and anonymous session diagnostics.
 
-#[cfg(test)]
 mod diagnostics;
 mod licenses;
 mod provenance;
 
+pub use diagnostics::save_diagnostics;
 pub use licenses::license_catalog;
 pub use provenance::build_information;
 

@@ -1,49 +1,10 @@
 use anyhow::{Context, Result};
+use campfire_application::diagnostics::Snapshot;
 use serde::Serialize;
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
-
-#[derive(Default, Serialize)]
-pub struct SessionSnapshot {
-    pub room_connected: bool,
-    pub saved_rooms_count: usize,
-    pub saved_friends_count: usize,
-    pub online_friends_count: usize,
-    pub room_members_count: usize,
-    pub voice_members_count: usize,
-    pub loaded_messages_count: usize,
-    pub active_downloads_count: usize,
-    pub video_players_count: usize,
-}
-
-#[derive(Default, Serialize)]
-pub struct AudioSnapshot {
-    pub voice_connected: bool,
-    pub microphone_muted: bool,
-    pub output_muted: bool,
-    pub input_gain_percent: u16,
-    pub custom_input_device: bool,
-    pub custom_output_device: bool,
-    pub push_to_talk: bool,
-    pub voice_activation_effective: bool,
-    pub activation_threshold_decibels: i16,
-    pub activation_release_milliseconds: u16,
-    pub local_microphone_check_active: bool,
-}
-
-#[derive(Default, Serialize)]
-pub struct ScreenSnapshot {
-    pub configured_encoder: campfire_application::screen_share::EncoderMode,
-    pub active_encoder: Option<String>,
-    pub sharing: bool,
-    pub system_audio_active: bool,
-    pub configured_frames_per_second: u32,
-    pub configured_megabits_per_second: Option<u32>,
-    pub configured_minimum_mbps: u32,
-}
 
 #[derive(Serialize)]
 struct ApplicationInfo {
@@ -54,80 +15,50 @@ struct ApplicationInfo {
 }
 
 #[derive(Serialize)]
-pub struct DiagnosticReport {
+struct DiagnosticReport {
     schema_version: u32,
     generated_at_unix_seconds: u64,
     application: ApplicationInfo,
-    session: SessionSnapshot,
-    audio: AudioSnapshot,
-    screen: ScreenSnapshot,
+    #[serde(flatten)]
+    snapshot: Snapshot,
 }
 
-impl DiagnosticReport {
-    pub fn new(
-        version: &'static str,
-        session: SessionSnapshot,
-        audio: AudioSnapshot,
-        screen: ScreenSnapshot,
-    ) -> Self {
-        Self {
-            schema_version: 1,
-            generated_at_unix_seconds: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-            application: ApplicationInfo {
-                version,
-                operating_system: std::env::consts::OS,
-                architecture: std::env::consts::ARCH,
-                debug_build: cfg!(debug_assertions),
-            },
-            session,
-            audio,
-            screen,
-        }
-    }
-
-    pub fn save(&self, settings_directory: &Path) -> Result<PathBuf> {
-        let directory = settings_directory.join("Diagnostics");
-        fs::create_dir_all(&directory).context("Не удалось создать папку диагностики")?;
-        let path = directory.join(format!(
-            "campfire-diagnostics-{}-{}.json",
-            self.generated_at_unix_seconds,
-            crate::random_id(),
-        ));
-        let temporary = path.with_extension("tmp");
-        let bytes = serde_json::to_vec_pretty(self)?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .context("Не удалось создать отчёт диагностики")?;
-        let result = (|| -> Result<()> {
-            file.write_all(&bytes)?;
-            file.flush()?;
-            file.sync_all()?;
-            Ok(())
-        })();
-        drop(file);
-        let result = result.and_then(|()| fs::rename(&temporary, &path).map_err(Into::into));
-        if let Err(error) = result {
-            if let Err(cleanup) = fs::remove_file(&temporary)
-                && cleanup.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(
-                    anyhow::Error::new(cleanup).context("Не удалось убрать незавершённый отчёт")
-                );
-            }
-            return Err(error.context("Не удалось сохранить диагностику"));
-        }
-        Ok(path)
-    }
+/// Write a new version-1 diagnostics report into the active portable profile.
+pub fn save_diagnostics(
+    settings_directory: &Path,
+    application_version: &'static str,
+    snapshot: Snapshot,
+) -> Result<PathBuf> {
+    let report = DiagnosticReport {
+        schema_version: 1,
+        generated_at_unix_seconds: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        application: ApplicationInfo {
+            version: application_version,
+            operating_system: std::env::consts::OS,
+            architecture: std::env::consts::ARCH,
+            debug_build: cfg!(debug_assertions),
+        },
+        snapshot,
+    };
+    let directory = settings_directory.join("Diagnostics");
+    fs::create_dir_all(&directory).context("create the diagnostics directory")?;
+    let path = directory.join(format!(
+        "campfire-diagnostics-{}-{}.json",
+        report.generated_at_unix_seconds,
+        crate::random_id(),
+    ));
+    let bytes = serde_json::to_vec_pretty(&report)?;
+    crate::storage::write_atomically(&path, &bytes).context("write the diagnostics report")?;
+    Ok(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use campfire_application::diagnostics::{EncoderBackend, ScreenSnapshot, SessionSnapshot};
 
     #[test]
     fn portable_reports_keep_only_known_constant_strings_and_do_not_replace_previous_exports() {
@@ -154,19 +85,22 @@ mod tests {
         let root = crate::storage::test_fixture_root()
             .join(format!("diagnostic-test-{}", crate::random_id()));
         let settings = root.join("DataCampfire/Settings");
-        let report = DiagnosticReport::new(
-            env!("CARGO_PKG_VERSION"),
-            SessionSnapshot {
+        let snapshot = || Snapshot {
+            session: SessionSnapshot {
                 saved_rooms_count: 3,
                 saved_friends_count: 10,
                 ..Default::default()
             },
-            AudioSnapshot::default(),
-            ScreenSnapshot::default(),
-        );
-        let first = report.save(&settings).unwrap();
+            screen: ScreenSnapshot {
+                active_encoder: Some(EncoderBackend::OpenH264),
+                sharing: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let first = save_diagnostics(&settings, env!("CARGO_PKG_VERSION"), snapshot()).unwrap();
         let first_bytes = fs::read(&first).unwrap();
-        let second = report.save(&settings).unwrap();
+        let second = save_diagnostics(&settings, env!("CARGO_PKG_VERSION"), snapshot()).unwrap();
         assert_ne!(first, second);
         assert!(first.starts_with(settings.join("Diagnostics")));
         assert_eq!(fs::read(&first).unwrap(), first_bytes);
@@ -174,10 +108,12 @@ mod tests {
         check_strings(&value);
         assert_eq!(value["session"]["saved_rooms_count"], 3);
         assert_eq!(value["session"]["saved_friends_count"], 10);
+        assert_eq!(value["screen"]["active_encoder"], "openh264");
+        assert_eq!(value["schema_version"], 1);
         assert_eq!(fs::read_dir(first.parent().unwrap()).unwrap().count(), 2);
         let blocked = root.join("blocked-settings");
         fs::write(&blocked, b"preserve this file").unwrap();
-        assert!(report.save(&blocked).is_err());
+        assert!(save_diagnostics(&blocked, env!("CARGO_PKG_VERSION"), snapshot()).is_err());
         assert_eq!(fs::read(&blocked).unwrap(), b"preserve this file");
         fs::remove_dir_all(root).unwrap();
     }

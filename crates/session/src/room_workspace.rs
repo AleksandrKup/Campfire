@@ -38,6 +38,7 @@ mod call_layout;
 mod calls;
 mod chat_actions;
 mod contacts;
+mod diagnostics;
 mod files;
 mod friend_online;
 mod friends;
@@ -83,6 +84,7 @@ pub struct Platform {
 
 /// Resources owned by one workspace for the duration of the desktop session.
 pub struct Setup {
+    pub application_version: &'static str,
     pub paths: DataPaths,
     pub settings: Settings,
     pub history: HistoryService,
@@ -111,6 +113,7 @@ pub struct DesktopRoomWorkspace {
 
 enum Intent {
     Update(campfire_application::updates::Request),
+    Diagnostics(diagnostics::Command),
     Avatar {
         request: campfire_application::profile::avatar_settings::Request,
         complete: avatar_settings::Completion,
@@ -180,6 +183,7 @@ impl DesktopRoomWorkspace {
 
     fn start_worker(setup: Setup, mode: EndpointMode) -> std::io::Result<Self> {
         let Setup {
+            application_version,
             paths,
             settings,
             history,
@@ -228,6 +232,7 @@ impl DesktopRoomWorkspace {
                 friend_avatars: Default::default(),
                 avatar_picker: None,
                 updates: updates::Updates::new(updater),
+                diagnostics: diagnostics::Diagnostics::new(application_version),
                 friend_notifications: Default::default(),
                 invisible_contacts: Default::default(),
                 notification_audio: None,
@@ -363,6 +368,7 @@ struct Controller {
     friend_avatars: avatars::RemoteAvatars,
     avatar_picker: Option<avatar_settings::Picker>,
     updates: updates::Updates,
+    diagnostics: diagnostics::Diagnostics,
     friend_notifications: friend_online::FriendNotifications,
     invisible_contacts: std::collections::HashSet<campfire_networking::identity::EndpointId>,
     notification_audio: Option<notifications::Playing>,
@@ -437,6 +443,9 @@ impl Controller {
             };
             match requests.recv_timeout(timeout) {
                 Ok(Intent::Update(request)) => self.update_request(request),
+                Ok(Intent::Diagnostics(command)) => {
+                    self.request_diagnostics(command, monitor.is_some())
+                }
                 Ok(Intent::Avatar { request, complete }) => {
                     self.apply_avatar_request(request, complete)
                 }
@@ -540,6 +549,7 @@ impl Controller {
             self.poll_calls();
             self.poll_friend_notifications();
             self.poll_updates();
+            self.diagnostics.poll();
             self.poll_file_jobs();
             self.poll_avatar_picker();
             self.poll_share_preview();
@@ -553,14 +563,18 @@ impl Controller {
             self.poll_attention_sound();
             self.poll_retention();
         }
-        // Native close may follow immediately after accepting a draft snapshot.
-        // Drain those snapshots before releasing ownership of the profile.
+        // Native close may follow immediately after accepting a draft or report request.
         for request in requests.try_iter() {
-            if let Intent::SaveDrafts { room_id, drafts } = request {
-                self.remember_drafts(room_id, drafts);
+            match request {
+                Intent::SaveDrafts { room_id, drafts } => self.remember_drafts(room_id, drafts),
+                Intent::Diagnostics(command @ diagnostics::Command::Export { .. }) => {
+                    self.request_diagnostics(command, monitor.is_some());
+                }
+                _ => {}
             }
         }
         self.persist_drafts();
+        self.diagnostics.finish_export();
         self.stop_retention();
         self.cancel_calls();
         self.room.take();
@@ -1334,6 +1348,7 @@ pub mod test_support {
     pub use super::retention::tests::cleanup_retries_busy_rooms_and_releases_the_deferred_room_when_it_closes;
     pub use super::retention::tests::opening_a_room_drains_already_committed_cleanup_events;
     pub use super::screen_share::playback::tests::explicit_preview_and_live_decoder_share_the_same_packet_bytes;
+    pub use super::tests::diagnostics_export_keeps_live_counts_and_omits_profile_details;
     pub use super::tests::room_entry_receives_the_invitation_error_and_the_final_shared_socket_failure;
     pub use super::voice::tests::workspace_starts_without_audio_and_transmission_requires_an_open_gate;
     pub use super::voice_preferences::tests::applying_voice_preferences_preserves_the_portable_profile_format;

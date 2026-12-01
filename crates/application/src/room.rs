@@ -189,7 +189,7 @@ pub enum RoomEvent {
     Closed(RoomError),
 }
 
-pub trait RoomWorkspace {
+pub trait RoomWorkspace: crate::diagnostics::Workspace {
     fn request_update(&mut self, request: crate::updates::Request) -> Result<(), QueueUnavailable>;
     /// Queue an open request. Completion is reported as a room event.
     fn open(&mut self, request: RoomRequest) -> Result<(), RoomError>;

@@ -8,6 +8,7 @@ pub mod chat;
 pub mod contacts;
 pub mod desktop;
 pub mod devices;
+pub mod diagnostics;
 pub mod history;
 pub mod license_notices;
 pub mod live_video;

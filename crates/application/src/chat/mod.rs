@@ -13,6 +13,7 @@ pub mod web;
 
 use campfire_domain::chat::media::ChatMedia;
 pub use campfire_domain::chat::media::{MediaKind, is_legacy_fallback};
+pub use campfire_domain::chat::mentions;
 
 /// Metadata for a message preview. The image payload remains in the archive.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -3,6 +3,7 @@
 mod pictures;
 
 use super::appearance::{self, Icon};
+use super::chat_mentions::COMPOSER_ID;
 use crate::localization::tr;
 use campfire_application::{
     chat::{
@@ -24,7 +25,6 @@ const PAGE_SIZE: usize = 16;
 const UNICODE: [&str; 12] = [
     "😀", "😂", "😍", "😎", "😮", "😢", "❤", "👍", "🔥", "🎉", "👋", "✨",
 ];
-pub(super) const COMPOSER_ID: &str = "room-composer";
 
 fn caption(media: &ChatMedia) -> String {
     let label = match media.kind() {

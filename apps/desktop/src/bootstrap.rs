@@ -213,6 +213,7 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         )) as Arc<dyn campfire_application::updates::Backend>
     });
     let workspace = DesktopRoomWorkspace::new(room_workspace::Setup {
+        application_version: env!("CARGO_PKG_VERSION"),
         paths,
         settings: loaded.value,
         history,

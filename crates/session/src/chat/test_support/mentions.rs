@@ -1,4 +1,4 @@
-use crate::chat::mentions::{addresses, display_text, mentions};
+use campfire_domain::chat::mentions::{addresses, display_text, mentions};
 use std::collections::HashMap;
 
 pub fn exact_identity_is_required_and_code_or_escaped_tokens_do_not_notify() {

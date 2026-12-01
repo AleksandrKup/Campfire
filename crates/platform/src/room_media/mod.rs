@@ -154,6 +154,19 @@ impl platform::VideoCapture for VideoCapture {
     fn summary(&self) -> campfire_application::media_statistics::VideoSummary {
         self.0.statistics().summary()
     }
+
+    fn encoder_backend(&self) -> Option<campfire_application::diagnostics::EncoderBackend> {
+        use campfire_application::diagnostics::EncoderBackend;
+
+        match self.0.statistics().encoder_name().as_deref() {
+            Some("mediafoundation") => Some(EncoderBackend::MediaFoundation),
+            Some("openh264") => Some(EncoderBackend::OpenH264),
+            Some("nvenc") => Some(EncoderBackend::Nvenc),
+            Some("vaapi") => Some(EncoderBackend::Vaapi),
+            Some("v4l2") => Some(EncoderBackend::V4l2),
+            _ => None,
+        }
+    }
 }
 
 struct StreamPlayer {

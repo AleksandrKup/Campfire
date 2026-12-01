@@ -1,4 +1,3 @@
-pub mod mentions;
 pub mod reactions;
 pub mod revisions;
 pub use campfire_networking::chat::{

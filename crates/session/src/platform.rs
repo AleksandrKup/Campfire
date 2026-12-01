@@ -94,6 +94,7 @@ pub trait PreparedVideo: CapturePreparation<Error = anyhow::Error> {
 pub trait VideoCapture: CaptureStatus {
     fn rates(&self) -> SourceRates;
     fn summary(&self) -> VideoSummary;
+    fn encoder_backend(&self) -> Option<campfire_application::diagnostics::EncoderBackend>;
 }
 
 pub trait StreamPlayer {

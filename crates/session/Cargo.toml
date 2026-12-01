@@ -16,7 +16,6 @@ campfire-audio.workspace = true
 campfire-domain.workspace = true
 campfire-infrastructure.workspace = true
 campfire-networking.workspace = true
-pulldown-cmark = { version = "0.13", default-features = false }
 rand = "0.9"
 serde.workspace = true
 serde_json = { version = "1", features = ["raw_value"] }

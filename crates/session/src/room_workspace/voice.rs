@@ -411,7 +411,7 @@ fn can_transmit(state: VoiceState, push_to_talk: bool) -> bool {
     state.channel.is_some() && !state.muted && !state.deafened && !push_to_talk
 }
 
-fn processing(settings: &Settings) -> InputProcessing {
+pub(super) fn processing(settings: &Settings) -> InputProcessing {
     let mut activation = settings.voice_activation;
     activation.enabled &= !settings.push_to_talk;
     InputProcessing {

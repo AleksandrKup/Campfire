@@ -738,6 +738,7 @@ dependencies = [
 name = "campfire-domain"
 version = "0.1.0"
 dependencies = [
+ "pulldown-cmark",
  "serde",
 ]
 
@@ -867,6 +868,7 @@ dependencies = [
  "jiff",
  "pulldown-cmark",
  "serde_json",
+ "unicode-segmentation",
  "wgpu",
 ]
 
@@ -882,7 +884,6 @@ dependencies = [
  "campfire-domain",
  "campfire-infrastructure",
  "campfire-networking",
- "pulldown-cmark",
  "rand 0.9.5",
  "serde",
  "serde_json",

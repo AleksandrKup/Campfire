@@ -1,12 +1,13 @@
 //! Toolbar, timeline, composer and participants of the active room.
 
 use super::{
-    MainWindow, Message, appearance, channel_index, chat_actions, chat_media, contacts, navigation,
-    room_files,
+    MainWindow, Message, appearance, channel_index, chat_actions, chat_media, chat_mentions,
+    contacts, navigation, room_files,
 };
 use appearance::{Icon, avatar, icon, icon_button};
 use campfire_application::{
     chat::{MediaPreview, room_actions::PinScope},
+    contacts::RoomParticipant,
     profile::preferences::ChatDensity,
     room::{RoomInfo, RoomMessage, RoomWorkspace},
 };
@@ -39,7 +40,11 @@ pub(super) struct TimelineEntry {
 }
 
 impl TimelineEntry {
-    pub(super) fn new(message: RoomMessage, time_zone: &jiff::tz::TimeZone) -> Self {
+    pub(super) fn new(
+        message: RoomMessage,
+        time_zone: &jiff::tz::TimeZone,
+        members: &[RoomParticipant],
+    ) -> Self {
         let time = i64::try_from(message.timestamp)
             .ok()
             .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
@@ -48,7 +53,7 @@ impl TimelineEntry {
                     .strftime("%H:%M")
                     .to_string()
             });
-        let body = super::chat_web::Formatted::parse(&message.text);
+        let body = super::chat_web::Formatted::parse_room(&message.text, members);
         Self {
             message,
             time,
@@ -56,14 +61,25 @@ impl TimelineEntry {
         }
     }
 
-    pub(super) fn replace(&mut self, message: RoomMessage, time_zone: &jiff::tz::TimeZone) {
+    pub(super) fn replace(
+        &mut self,
+        message: RoomMessage,
+        time_zone: &jiff::tz::TimeZone,
+        members: &[RoomParticipant],
+    ) {
         if self.message.timestamp == message.timestamp {
             if self.message.text != message.text {
-                self.body = super::chat_web::Formatted::parse(&message.text);
+                self.body = super::chat_web::Formatted::parse_room(&message.text, members);
             }
             self.message = message;
         } else {
-            *self = Self::new(message, time_zone);
+            *self = Self::new(message, time_zone, members);
+        }
+    }
+
+    pub(super) fn refresh_mentions(&mut self, members: &[RoomParticipant]) {
+        if self.message.text.contains("<@") {
+            self.body = super::chat_web::Formatted::parse_room(&self.message.text, members);
         }
     }
 }
@@ -431,6 +447,7 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
             );
         }
     }
+    let highlight = !message.own && !message.deleted && entry.body.mentions_local;
     let mut entry = row![].spacing(12);
     if density == ChatDensity::Comfortable {
         let image = if message.own {
@@ -447,7 +464,25 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
         };
         entry = entry.push(avatar(&message.author_id, &message.author, image, 34.0));
     }
-    entry.push(details).width(Length::Fill).into()
+    let entry = entry.push(details).width(Length::Fill);
+    if highlight {
+        container(entry)
+            .padding(5)
+            .style(|theme: &iced::Theme| container::Style {
+                background: Some(
+                    iced::Color {
+                        a: 0.10,
+                        ..theme.palette().primary
+                    }
+                    .into(),
+                ),
+                border: iced::border::rounded(5),
+                ..Default::default()
+            })
+            .into()
+    } else {
+        entry.into()
+    }
 }
 
 fn composer<Workspace: RoomWorkspace, Exporter>(
@@ -467,14 +502,31 @@ fn composer<Workspace: RoomWorkspace, Exporter>(
             (room_ready && !state.files.is_sending())
                 .then_some(Message::Files(room_files::Message::Pick)),
         ),
-        text_input(&placeholder, state.drafts.text())
-            .id(Id::new(chat_media::COMPOSER_ID))
-            .padding([10, 2])
-            .size(15)
-            .width(Length::Fill)
-            .style(appearance::composer_input)
-            .on_input_maybe((room_ready && !state.sending).then_some(Message::Draft))
-            .on_submit_maybe(can_send.then_some(Message::Send)),
+        chat_mentions::composer_input(
+            text_input(&placeholder, state.drafts.text())
+                .padding([10, 2])
+                .size(15)
+                .width(Length::Fill)
+                .style(appearance::composer_input)
+                .on_input_maybe((room_ready && !state.sending).then_some(Message::Draft))
+                .on_submit_maybe(can_send.then_some(Message::Send)),
+        ),
+        tooltip(
+            button(text("@").size(17).color(if state.chat_mentions.is_open() {
+                state.settings.theme().palette().primary
+            } else {
+                appearance::MUTED
+            }))
+            .style(appearance::link)
+            .padding(7)
+            .on_press_maybe(
+                (editable && !state.members.is_empty())
+                    .then_some(Message::ChatMentions(chat_mentions::Message::Toggle))
+            ),
+            text(crate::localization::tr!(mention_a_member)).size(13),
+            tooltip::Position::Top,
+        )
+        .style(|theme| appearance::card(theme, 6.0)),
         icon_button(
             Icon::Emoji,
             if state.chat_media.is_open() {
@@ -521,6 +573,10 @@ fn composer<Workspace: RoomWorkspace, Exporter>(
     }
     if let Some(picker) = state.chat_media.picker(editable) {
         content = content.push(container(picker.map(Message::ChatMedia)).align_right(Length::Fill));
+    }
+    if editable && let Some(picker) = state.chat_mentions.view(&state.members) {
+        content =
+            content.push(container(picker.map(Message::ChatMentions)).align_right(Length::Fill));
     }
     conversation(
         content

@@ -25,6 +25,17 @@ fn wake_is_retained_and_coalesced_until_the_window_drains_events() {
     test_support::wake_is_retained_and_coalesced_until_the_window_drains_events();
 }
 
+#[tokio::test]
+async fn diagnostics_export_keeps_live_counts_and_omits_profile_details() -> anyhow::Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    let root = crate::storage::test_fixture_root();
+    test_support::diagnostics_export_keeps_live_counts_and_omits_profile_details(
+        &root,
+        desktop_platform(),
+    )
+    .await
+}
+
 #[test]
 fn dismissing_settings_invalidates_a_late_file_selection() {
     test_support::dismissing_settings_invalidates_a_late_file_selection();

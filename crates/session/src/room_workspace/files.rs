@@ -132,6 +132,17 @@ impl FileJobs {
 }
 
 impl Transfers {
+    pub(super) fn active_downloads(&self) -> usize {
+        self.active
+            .values()
+            .filter(|file| {
+                file.progress
+                    .as_ref()
+                    .is_some_and(|progress| progress.snapshot().phase.active())
+            })
+            .count()
+    }
+
     pub(super) fn busy_for_update(&self) -> bool {
         self.offer.is_some() || !self.active.is_empty()
     }

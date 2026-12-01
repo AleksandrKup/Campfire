@@ -282,6 +282,16 @@ impl Session {
         !self.monitors.is_empty()
     }
 
+    pub(super) fn player_count(&self) -> usize {
+        self.monitors.len()
+    }
+
+    pub(super) fn encoder_backend(
+        &self,
+    ) -> Option<campfire_application::diagnostics::EncoderBackend> {
+        self.active.as_ref()?.0.encoder_backend()
+    }
+
     pub(super) fn take_applied_preferences(&mut self) -> Option<Preferences> {
         self.applied_preferences.take()
     }
