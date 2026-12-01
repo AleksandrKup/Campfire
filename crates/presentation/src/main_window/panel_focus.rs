@@ -270,3 +270,39 @@ pub(super) fn cycle(reverse: bool) -> Task<Message> {
         })
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn traversal_wraps_and_skips_a_hidden_panel() {
+        let bounds = [
+            Some(Rectangle::new(Point::ORIGIN, Size::new(56.0, 400.0))),
+            None,
+            Some(Rectangle::new(
+                Point::new(56.0, 0.0),
+                Size::new(600.0, 400.0),
+            )),
+            Some(Rectangle::new(
+                Point::new(656.0, 0.0),
+                Size::new(200.0, 400.0),
+            )),
+        ];
+        let next = |focused, reverse| Visible { bounds, focused }.next(reverse);
+        assert_eq!(next(None, false), Some(Panel::Rooms));
+        assert_eq!(next(None, true), Some(Panel::Members));
+        assert_eq!(
+            next(Some(Point::new(20.0, 200.0)), false),
+            Some(Panel::Content)
+        );
+        assert_eq!(
+            next(Some(Point::new(700.0, 200.0)), false),
+            Some(Panel::Rooms)
+        );
+        assert_eq!(
+            next(Some(Point::new(400.0, 200.0)), true),
+            Some(Panel::Rooms)
+        );
+    }
+}
