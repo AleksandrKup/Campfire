@@ -3,10 +3,11 @@ use super::{
     chat_actions, contacts, game_overlay, history_search, navigation, panel_focus, profile_card,
     room_entry, room_management, sidebar_resize, stream_window, welcome_fire,
 };
+use crate::live_video::OverlayPlacement as VideoOverlayPlacement;
 use campfire_application::room::RoomWorkspace;
 use iced::{
-    Element, Length, widget::button, widget::column, widget::container, widget::row, widget::stack,
-    widget::text, window,
+    Element, Length, widget::button, widget::column, widget::container, widget::row, widget::text,
+    window,
 };
 
 impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
@@ -79,25 +80,24 @@ pub(super) fn window_view<Workspace: RoomWorkspace, Exporter>(
     id: window::Id,
 ) -> Element<'_, Message> {
     let content = window_content(state, id);
-    if state.hovering_files == Some(id) {
+    let panel = if state.hovering_files == Some(id) {
         let hint = if state.accepts_dropped_files(id) {
             crate::localization::tr!(drop_files_to_select_them_for_sending)
         } else {
             crate::localization::tr!(open_the_room_chat_to_drop_files)
         };
-        stack![
-            content,
-            appearance::modal_overlay(
-                container(text(hint))
-                    .padding(16)
-                    .style(appearance::dialog)
-                    .into()
-            )
-        ]
-        .into()
+        Some(
+            container(text(hint))
+                .padding(16)
+                .style(appearance::dialog)
+                .into(),
+        )
     } else {
-        content
-    }
+        None
+    };
+    state
+        .live_video
+        .overlay(content, panel, VideoOverlayPlacement::CenterModal)
 }
 
 fn window_content<Workspace: RoomWorkspace, Exporter>(
@@ -150,23 +150,25 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
     } else {
         view(state, modal_visible || drawer.is_some(), placement)
     };
-    let mut layers = stack![container(content).style(appearance::workspace)]
+    let layers = container(content)
+        .style(appearance::workspace)
         .width(Length::Fill)
-        .height(Length::Fill);
-    if let Some(drawer) = drawer {
-        layers = layers.push(container(iced::widget::opaque(drawer)).align_right(Length::Fill));
-    }
-    if let Some(outgoing) = call_panel::outgoing(state) {
-        layers = layers.push(outgoing);
-    }
-    if let Some(incoming) = incoming {
-        layers = layers.push(iced::widget::opaque(
-            container(incoming).center(Length::Fill),
-        ));
-    } else if let Some(dialog) = dialog {
-        layers = layers.push(appearance::modal_overlay(dialog));
-    }
-    layers.into()
+        .height(Length::Fill)
+        .into();
+    let layers = state
+        .live_video
+        .overlay(layers, drawer, VideoOverlayPlacement::Right);
+    let layers = state.live_video.overlay(
+        layers,
+        call_panel::outgoing(state),
+        VideoOverlayPlacement::TopRight,
+    );
+    let (panel, placement) = if incoming.is_some() {
+        (incoming, VideoOverlayPlacement::Center)
+    } else {
+        (dialog, VideoOverlayPlacement::CenterModal)
+    };
+    state.live_video.overlay(layers, panel, placement)
 }
 
 fn view<Workspace: RoomWorkspace, Exporter>(

@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [features]
-ui-fixture = ["campfire-infrastructure/ui-fixture"]
+ui-fixture = ["campfire-infrastructure/ui-fixture", "campfire-media/test-support", "dep:moq-net"]
 test-support = ["campfire-infrastructure/test-support", "campfire-media/test-support", "dep:moq-net", "dep:moq-video"]
 
 [dependencies]

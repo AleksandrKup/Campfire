@@ -13,6 +13,10 @@ use std::{sync::Arc, time::Duration};
 mod chrome;
 #[cfg(windows)]
 pub(crate) use chrome::Chrome;
+mod occlusion;
+pub(crate) use occlusion::OverlayPlacement;
+#[cfg(any(windows, test))]
+mod popup;
 
 /// Owned by the Iced daemon. Native layers are owned by their canvas widget state.
 pub(crate) struct LiveVideo {
@@ -23,6 +27,8 @@ pub(crate) struct LiveVideo {
     zoom: std::cell::Cell<f32>,
     #[cfg(windows)]
     attached: bool,
+    #[cfg(windows)]
+    occlusions: occlusion::Registry,
 }
 
 #[cfg(windows)]
@@ -43,12 +49,36 @@ impl LiveVideo {
             zoom: 1.0.into(),
             #[cfg(windows)]
             attached: false,
+            #[cfg(windows)]
+            occlusions: occlusion::Registry::default(),
         }
     }
 
     /// Use the same frames in a new window with its own native scene.
     pub(crate) fn for_window(&self) -> Self {
-        Self::new(self.source.clone())
+        Self {
+            // Window draws are synchronous, and each overlay restores the previous
+            // bounds before returning. Sharing allows an outer drop-file dialog to
+            // cover both the main window and a detached player's own native scene.
+            #[cfg(windows)]
+            occlusions: self.occlusions.clone(),
+            ..Self::new(self.source.clone())
+        }
+    }
+
+    pub(crate) fn overlay<'a, Message: 'a>(
+        &self,
+        content: Element<'a, Message>,
+        panel: Option<Element<'a, Message>>,
+        placement: OverlayPlacement,
+    ) -> Element<'a, Message> {
+        occlusion::overlay(
+            content,
+            panel,
+            placement,
+            #[cfg(windows)]
+            self.occlusions.clone(),
+        )
     }
 
     #[cfg(windows)]
@@ -163,21 +193,43 @@ impl<M> canvas::Program<M> for Tile<'_> {
             let paint_native =
                 |occlusions: &[campfire_application::live_video::TileOcclusion]| {
                     if let Some(scene) = &self.video.scene {
-                        state
-                            .layer
-                            .borrow_mut()
-                            .get_or_insert_with(|| scene.layer())
-                            .paint(
-                                self.peer,
-                                TileBounds {
-                                    x: bounds.x,
-                                    y: bounds.y,
-                                    width: bounds.width,
-                                    height: bounds.height,
-                                },
-                                occlusions,
-                                self.video.zoom.get(),
-                            );
+                        let mut native = state.layer.borrow_mut();
+                        let native = native.get_or_insert_with(|| scene.layer());
+                        let mut paint =
+                            |occlusions: &[campfire_application::live_video::TileOcclusion]| {
+                                native.paint(
+                                    self.peer,
+                                    TileBounds {
+                                        x: bounds.x,
+                                        y: bounds.y,
+                                        width: bounds.width,
+                                        height: bounds.height,
+                                    },
+                                    occlusions,
+                                    self.video.zoom.get(),
+                                );
+                            };
+                        self.video.occlusions.with_bounds(|panels| {
+                            if panels.is_empty() {
+                                paint(occlusions);
+                            } else {
+                                let mut combined =
+                                    Vec::with_capacity(occlusions.len() + panels.len());
+                                combined.extend_from_slice(occlusions);
+                                combined.extend(panels.iter().map(|bounds| {
+                                    campfire_application::live_video::TileOcclusion {
+                                        bounds: TileBounds {
+                                            x: bounds.x,
+                                            y: bounds.y,
+                                            width: bounds.width,
+                                            height: bounds.height,
+                                        },
+                                        corner_radius: 0.0,
+                                    }
+                                }));
+                                paint(&combined);
+                            }
+                        });
                     } else if self.video.attached {
                         self.video.source.use_raster(self.peer);
                     }

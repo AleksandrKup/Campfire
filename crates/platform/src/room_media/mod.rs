@@ -16,6 +16,8 @@ use campfire_networking::session::RoomConnection;
 use campfire_session::platform;
 use device_catalog::DesktopDeviceCatalog;
 pub use live_video::LiveFrames;
+#[cfg(feature = "ui-fixture")]
+pub use live_video::ui_fixture::UiFixtureVideo;
 use std::sync::Weak;
 
 mod audio_sources;

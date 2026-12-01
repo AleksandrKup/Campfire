@@ -10,6 +10,8 @@ use std::{
 pub(super) mod composition;
 #[cfg(windows)]
 mod d3d11_video;
+#[cfg(feature = "ui-fixture")]
+pub(super) mod ui_fixture;
 
 enum Frame {
     Raster(RasterFrame),
@@ -62,7 +64,7 @@ impl LiveFrames {
             );
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(feature = "test-support", all(windows, feature = "ui-fixture")))]
     fn publish(&self, peer: &str, frame: Arc<DecodedVideoFrame>) {
         let slot = self
             .0
