@@ -143,6 +143,7 @@ impl Error for RoomError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RoomEvent {
+    ResumingAdmission,
     Opened {
         room: RoomInfo,
         history: Vec<RoomMessage>,
@@ -162,6 +163,7 @@ pub enum RoomEvent {
     },
     /// Insert or replace a message by its authenticated author and message ID.
     Message(RoomMessage),
+    Unread(crate::chat::unread::Room),
     Timeline {
         request: crate::chat::timeline::Request,
         result: Result<crate::chat::timeline::Window, crate::chat::timeline::Error>,
@@ -234,6 +236,11 @@ pub trait RoomWorkspace: crate::diagnostics::Workspace {
     fn read_timeline(
         &mut self,
         request: crate::chat::timeline::Request,
+    ) -> Result<(), QueueUnavailable>;
+    fn mark_read(
+        &mut self,
+        room: String,
+        channel: Option<TextChannel>,
     ) -> Result<(), QueueUnavailable>;
 
     /// Queue a reaction for the authenticated local actor of the open room.

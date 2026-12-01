@@ -160,6 +160,7 @@ pub struct MainWindowSetup {
     pub overlay_platform: Arc<dyn OverlayPlatform>,
     pub screen_share: campfire_application::screen_share::Preferences,
     pub saved: Vec<SavedRoom>,
+    pub unread: Vec<campfire_application::chat::unread::Room>,
     pub library: campfire_application::room::library::Preferences,
     pub geometry: Option<campfire_application::desktop::window_geometry::Geometry>,
     #[cfg(windows)]
@@ -242,6 +243,12 @@ pub fn run_main_window<
                 messages: VecDeque::new(),
                 timeline: timeline::Timeline::default(),
                 pending_jump: None,
+                unread: setup
+                    .unread
+                    .into_iter()
+                    .map(|room| (room.id.clone(), room))
+                    .collect(),
+                read_pending: None,
                 members: Vec::new(),
                 member_avatars: HashMap::new(),
                 account_avatar: setup.local_avatar.map(appearance::DisplayAvatar::from),
@@ -337,6 +344,8 @@ struct MainWindow<Workspace, Exporter> {
     messages: VecDeque<chat::TimelineEntry>,
     timeline: timeline::Timeline,
     pending_jump: Option<timeline::Jump>,
+    unread: HashMap<String, campfire_application::chat::unread::Room>,
+    read_pending: Option<(String, Option<TextChannel>)>,
     members: Vec<RoomParticipant>,
     member_avatars: HashMap<String, appearance::DisplayAvatar>,
     account_avatar: Option<appearance::DisplayAvatar>,
@@ -511,6 +520,41 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         }
     }
 
+    fn mark_read(&mut self, room: String, channel: Option<TextChannel>) {
+        let selection = (room, channel);
+        if self.read_pending.as_ref() != Some(&selection)
+            && self
+                .workspace
+                .mark_read(selection.0.clone(), selection.1)
+                .is_ok()
+        {
+            self.read_pending = Some(selection);
+        }
+    }
+
+    fn mark_visible_chat(&mut self) {
+        if !self.focused
+            || self.tray_visibility.is_hidden()
+            || !self.room_input_available()
+            || self.transition.is_some()
+            || !self.call_chat_visible()
+            || self.history_search.is_open()
+            || self.chat_media.is_open()
+            || !self.timeline.window_visible_at_bottom()
+        {
+            return;
+        }
+        let channel = self.drafts.channel();
+        if let Some(room) = self.room.as_ref().filter(|room| !room.private_call)
+            && self
+                .unread
+                .get(&room.id)
+                .is_some_and(|unread| unread.channel(channel).count != 0)
+        {
+            self.mark_read(room.id.clone(), Some(channel));
+        }
+    }
+
     fn room_input_available(&self) -> bool {
         self.call_panel.snapshot.incoming.is_none()
             && !self.chat_web.is_open()
@@ -661,6 +705,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 event,
                 RoomEvent::Left
                     | RoomEvent::Library(_)
+                    | RoomEvent::Unread(_)
                     | RoomEvent::GameActivity(_)
                     | RoomEvent::NetworkSettings(_)
                     | RoomEvent::NotificationsChanged(_)
@@ -673,6 +718,12 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             return None;
         }
         match event {
+            RoomEvent::ResumingAdmission => {
+                if self.room.is_none() && self.transition.is_none() {
+                    self.transition = Some(RoomTransition::Opening);
+                    self.status = Status::notice(Notice::Connecting, self.copy.room_status);
+                }
+            }
             RoomEvent::Management(snapshot) => {
                 if self
                     .room
@@ -694,6 +745,16 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 self.status = Some(self.copy.invite_copied.into());
             }
             RoomEvent::GameActivity(title) => self.settings.set_playing_game(title),
+            RoomEvent::Unread(room) => {
+                if self
+                    .read_pending
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &room.id)
+                {
+                    self.read_pending = None;
+                }
+                self.unread.insert(room.id.clone(), room);
+            }
             RoomEvent::Library(result) => {
                 self.library_pending = false;
                 let completed_layout = self.layout_preview.take().is_some();
@@ -702,6 +763,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                         self.library = change.preferences;
                         if let Some(removed) = change.removed_room {
                             self.saved.retain(|room| room.id != removed);
+                            self.unread.remove(&removed);
                             self.status = Some(self.copy.library.room_removed.into());
                         }
                     }
@@ -1200,7 +1262,9 @@ enum Message {
     Channel(TextChannel),
     TimelineScroll(iced::widget::scrollable::Viewport),
     TimelinePosition(u64, Option<f32>),
+    MarkChatRead(String, Option<TextChannel>),
     TimelineLatest,
+    JumpToChat(timeline::Jump),
     Draft(String),
     Send,
     CopyInvitation,
@@ -1891,7 +1955,14 @@ fn update<
                 iced::widget::operation::RelativeOffset::START,
             );
         }
-        Message::TimelineScroll(viewport) => timeline::on_scroll(state, viewport),
+        Message::TimelineScroll(viewport) => {
+            timeline::on_scroll(state, viewport);
+            state.mark_visible_chat();
+        }
+        Message::MarkChatRead(room, channel) if state.room_input_available() => {
+            state.mark_read(room, channel);
+        }
+        Message::JumpToChat(jump) if state.can_change_room() => state.go_to_message(jump),
         Message::TimelinePosition(ticket, offset) => {
             return state.timeline.position_set(ticket, offset);
         }
@@ -2088,6 +2159,7 @@ fn update<
             }
             if state.close_request.is_none() {
                 state.chat_actions.refresh_shared_pins(&mut state.workspace);
+                state.mark_visible_chat();
             }
             let overlay_task = update_overlay(state, None);
             state.settings.set_in_voice(state.voice.channel.is_some());

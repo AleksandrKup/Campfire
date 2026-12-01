@@ -184,7 +184,12 @@ impl Session {
         }
     }
 
-    pub(super) fn poll_changes(&mut self, history: &HistoryService, output: &Output<RoomEvent>) {
+    pub(super) fn poll_changes(
+        &mut self,
+        history: &HistoryService,
+        output: &Output<RoomEvent>,
+    ) -> Option<campfire_application::room::TextChannel> {
+        let mut deleted_channel = None;
         if let Some((local, event)) = self
             .message_changes
             .active
@@ -193,7 +198,10 @@ impl Session {
         {
             self.message_changes.active = None;
             match event {
-                SaveEvent::Saved(message) => self.finish_change(output, *message, local),
+                SaveEvent::Saved(message) => {
+                    deleted_channel = message.is_deleted().then_some(message.channel);
+                    self.finish_change(output, *message, local);
+                }
                 SaveEvent::Failed(error) => report_change_error(output, local, &error),
             }
         }
@@ -212,6 +220,7 @@ impl Session {
             }
         }
         self.publish_changes(output);
+        deleted_channel
     }
 
     fn finish_change(&mut self, output: &Output<RoomEvent>, message: ChatMessage, local: bool) {

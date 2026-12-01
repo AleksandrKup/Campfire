@@ -105,6 +105,39 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
         center = center.push(super::call_panel::inline(state, height, modal_visible));
     }
     if state.call_chat_visible() {
+        let channel = state.drafts.channel();
+        if room_ready
+            && let Some(unread) = state
+                .unread
+                .get(&room.id)
+                .map(|unread| unread.channel(channel))
+            && let Some(target) = &unread.first
+        {
+            center = center.push(
+                row![
+                    text(format!(
+                        "{} · {}",
+                        crate::localization::tr!(chat_unread),
+                        unread.count
+                    ))
+                    .size(12),
+                    iced::widget::Space::new().width(Length::Fill),
+                    button(crate::localization::tr!(chat_first_unread))
+                        .style(appearance::quiet)
+                        .on_press(Message::JumpToChat(super::timeline::Jump {
+                            room: room.id.clone(),
+                            channel,
+                            target: target.clone(),
+                        })),
+                    button(crate::localization::tr!(chat_mark_read))
+                        .style(appearance::quiet)
+                        .on_press(Message::MarkChatRead(room.id.clone(), Some(channel))),
+                ]
+                .spacing(4)
+                .padding([0, 10])
+                .align_y(iced::Alignment::Center),
+            );
+        }
         center = center.push(
             iced::widget::keyed_column([(
                 (room.session_id, state.drafts.channel()),

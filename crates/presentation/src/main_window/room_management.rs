@@ -14,6 +14,7 @@ pub(super) enum Action {
     Open,
     Close,
     Key(String),
+    Nickname(String),
     Lifetime(Lifetime),
     Request(Request),
 }
@@ -24,6 +25,7 @@ pub(super) struct Panel {
     pub snapshot: Option<Snapshot>,
     pub error: Option<Error>,
     key: String,
+    nickname: Option<String>,
     lifetime: Lifetime,
 }
 
@@ -36,9 +38,13 @@ pub(super) fn update<Workspace: RoomWorkspace, Exporter>(
         Action::Open if state.transition.is_none() && state.room.is_some() => {
             panel.open = true;
             panel.error = None;
+            panel.nickname = None;
         }
         Action::Close => panel.open = false,
         Action::Key(key) if panel.open => panel.key = key.chars().take(64).collect(),
+        Action::Nickname(nickname) if panel.open => {
+            panel.nickname = Some(nickname.chars().take(40).collect());
+        }
         Action::Lifetime(lifetime) if panel.open => panel.lifetime = lifetime,
         Action::Request(request) if state.transition.is_none() => {
             if let Some(room) = state.room.as_ref() {
@@ -76,17 +82,36 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         body = body.push(text(tr!(room_policy_expired)).size(13));
     }
     if !snapshot.private_call {
-        body = body.push(
-            row![
-                control(tr!(copy_invite), valid.then_some(Request::CopyInvitation)),
-                control(
-                    tr!(room_policy_prepare),
-                    (valid && snapshot.may_prepare_invitation)
-                        .then_some(Request::PrepareInvitationHere)
-                ),
-            ]
-            .spacing(8),
-        );
+        let nickname = panel.nickname.as_deref().unwrap_or(&snapshot.nickname);
+        body = body
+            .push(
+                row![
+                    control(tr!(copy_invite), valid.then_some(Request::CopyInvitation)),
+                    control(
+                        tr!(room_policy_prepare),
+                        (valid && snapshot.may_prepare_invitation)
+                            .then_some(Request::PrepareInvitationHere)
+                    ),
+                ]
+                .spacing(8),
+            )
+            .push(rule::horizontal(1))
+            .push(text(tr!(room_policy_nickname)).size(16))
+            .push(
+                row![
+                    text_input(state.settings.profile_name(), nickname)
+                        .style(appearance::fields::text_input)
+                        .on_input(|nickname| Message::RoomManagement(Action::Nickname(nickname))),
+                    control(
+                        tr!(save),
+                        (nickname.trim() != snapshot.nickname)
+                            .then(|| Request::SetNickname(nickname.to_owned()))
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .push(text(tr!(room_policy_nickname_hint)).size(12));
     }
     if snapshot.owner && !snapshot.private_call {
         let selected = panel.lifetime;
@@ -214,6 +239,8 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             Error::Permission => tr!(room_policy_permission),
             Error::InvalidMember => tr!(room_policy_invalid_key),
             Error::InvitationUnavailable => tr!(room_policy_unavailable),
+            Error::InvalidNickname => tr!(room_policy_nickname_invalid),
+            Error::SaveNickname => tr!(room_policy_nickname_failed),
             Error::Queue => tr!(room_policy_queue),
         };
         body = body.push(text(label).size(14).color(appearance::DANGER));

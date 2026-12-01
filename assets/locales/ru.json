@@ -842,7 +842,14 @@
     "room_policy_queue": "Комната занята. Попробуйте ещё раз.",
     "timeline_jump": "К сообщению",
     "timeline_unavailable": "Не удалось открыть этот фрагмент истории чата.",
-    "timeline_latest": "К последним сообщениям"
+    "timeline_latest": "К последним сообщениям",
+    "chat_unread": "Непрочитанные",
+    "chat_first_unread": "К первому",
+    "chat_mark_read": "Прочитано",
+    "room_policy_nickname": "Имя в этой комнате",
+    "room_policy_nickname_hint": "Чтобы использовать своё имя в Campfire, очистите поле и сохраните.",
+    "room_policy_nickname_invalid": "Введите допустимое имя.",
+    "room_policy_nickname_failed": "Не удалось сохранить имя для этой комнаты."
   },
   "name": "Русский"
 }

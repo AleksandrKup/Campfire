@@ -17,6 +17,7 @@ pub enum Request {
     CopyInvitation,
     CreateInvitation(Lifetime),
     PrepareInvitationHere,
+    SetNickname(String),
     SetAccess { member: String, revoked: bool },
     SetOrganizer { member: String, may_admit: bool },
 }
@@ -43,6 +44,7 @@ pub struct Snapshot {
     pub may_prepare_invitation: bool,
     pub mapping_pending: bool,
     pub invitation_expires_at: u64,
+    pub nickname: String,
     pub revoked: Vec<MemberAccess>,
     pub organizers: Vec<Organizer>,
 }
@@ -53,5 +55,7 @@ pub enum Error {
     Permission,
     InvalidMember,
     InvitationUnavailable,
+    InvalidNickname,
+    SaveNickname,
     Queue,
 }

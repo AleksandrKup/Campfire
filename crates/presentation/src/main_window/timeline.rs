@@ -98,6 +98,7 @@ impl Timeline {
 
     pub(super) fn window_visible_at_bottom(&self) -> bool {
         !self.positioning
+            && self.pending.is_none()
             && self.placement.is_none()
             && self.loaded.as_ref().is_none_or(|window| !window.newer)
             && self.position.is_none_or(|position| position <= 2.0)
@@ -265,7 +266,7 @@ impl Timeline {
         if let Some(y) = offset {
             scroll_to(scroll_id(), AbsoluteOffset { x: 0.0, y })
         } else {
-            snap_to(scroll_id(), RelativeOffset::END)
+            snap_to(scroll_id(), RelativeOffset::START)
         }
     }
 }

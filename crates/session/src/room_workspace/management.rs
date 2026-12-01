@@ -10,7 +10,7 @@ pub(super) struct Policy {
 }
 
 impl Session {
-    pub(super) fn policy_snapshot(&self) -> Option<Snapshot> {
+    pub(super) fn policy_snapshot(&self, settings: &super::Settings) -> Option<Snapshot> {
         let invite = self.invite.as_ref()?;
         let owner = invite.host.id.to_string() == self.own_id;
         let organizer = self.policy.organizers.iter().any(|entry| {
@@ -26,6 +26,13 @@ impl Session {
                 && (invite.validity.automatic_admission() || owner || organizer),
             mapping_pending: self.mapping_pending,
             invitation_expires_at: invite.validity.expires_at,
+            nickname: self
+                .room
+                .as_ref()
+                .filter(|room| !room.private_call)
+                .and_then(|room| settings.room_nicknames.get(&room.id))
+                .cloned()
+                .unwrap_or_default(),
             revoked: self.policy.revoked.clone(),
             organizers: self.policy.organizers.clone(),
         })
@@ -38,9 +45,61 @@ impl Controller {
         identity: campfire_application::session::SessionId,
         request: Request,
     ) {
-        if let Err(error) = self.apply_management(identity, request) {
+        let result = match request {
+            Request::SetNickname(nickname) => self.set_room_nickname(identity, nickname),
+            request => self.apply_management(identity, request),
+        };
+        if let Err(error) = result {
             self.output.send(RoomEvent::ManagementFailed(error));
         }
+    }
+
+    fn set_room_nickname(
+        &mut self,
+        identity: campfire_application::session::SessionId,
+        nickname: String,
+    ) -> Result<(), Error> {
+        let session = self
+            .room
+            .as_mut()
+            .filter(|session| session.connection.identity() == identity)
+            .ok_or(Error::RoomChanged)?;
+        let room = session
+            .room
+            .as_ref()
+            .filter(|room| !room.private_call)
+            .ok_or(Error::Permission)?;
+        let room_id = room.id.clone();
+        let nickname = if nickname.trim().is_empty() {
+            None
+        } else {
+            Some(
+                campfire_networking::contact_model::normalized_display_name(&nickname)
+                    .ok_or(Error::InvalidNickname)?,
+            )
+        };
+        let names = &mut self.settings.room_nicknames;
+        if names.get(&room_id) != nickname.as_ref() {
+            let previous = names.remove(&room_id);
+            if let Some(nickname) = nickname {
+                names.insert(room_id.clone(), nickname);
+            }
+            if let Err(error) =
+                super::profile_settings::persist_preferences(&self.paths.settings, &self.settings)
+            {
+                eprintln!("room nickname: {error:#}");
+                self.settings.room_nicknames.remove(&room_id);
+                if let Some(previous) = previous {
+                    self.settings.room_nicknames.insert(room_id, previous);
+                }
+                return Err(Error::SaveNickname);
+            }
+            session.room_name_pending = true;
+        }
+        if let Some(snapshot) = session.policy_snapshot(&self.settings) {
+            self.output.send(RoomEvent::Management(snapshot));
+        }
+        Ok(())
     }
 
     fn apply_management(
@@ -53,7 +112,9 @@ impl Controller {
             .as_ref()
             .filter(|session| session.room.is_some() && session.connection.identity() == identity)
             .ok_or(Error::RoomChanged)?;
-        let policy = active.policy_snapshot().ok_or(Error::RoomChanged)?;
+        let policy = active
+            .policy_snapshot(&self.settings)
+            .ok_or(Error::RoomChanged)?;
         let invitation = active.invite.as_ref().ok_or(Error::InvitationUnavailable)?;
         let valid_invitation =
             !policy.mapping_pending && policy.invitation_expires_at > crate::clock::timestamp();

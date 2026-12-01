@@ -29,6 +29,7 @@ pub fn preferences(settings: &Settings) -> Preferences {
 
 impl Controller {
     pub(super) fn leave_room(&mut self) {
+        self.clear_pending_admission();
         self.cancel_calls();
         self.cancel_share_preview();
         self.room.take();

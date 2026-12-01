@@ -47,12 +47,23 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
             || "?".into(),
             |character| character.to_uppercase().collect::<String>(),
         );
+        let unread = state.unread.get(&room.id).map_or(0, |room| room.total());
         let tile = button(
             container(text(initial).size(17).font(Font {
                 weight: font::Weight::Semibold,
                 ..Font::DEFAULT
             }))
-            .center(40),
+            .center(40)
+            .style(move |_| {
+                appearance::rounded(
+                    if unread > 0 && !selected {
+                        Color::from_rgba(0.94, 0.53, 0.25, 0.18)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    8.0,
+                )
+            }),
         )
         .padding(0)
         .style(if selected {
@@ -62,10 +73,14 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
         })
         .on_press_maybe((available && !selected).then(|| Message::OpenSaved(room.id.clone())));
         rooms = rooms.push(
-            tooltip(tile, text(&room.title).size(13), tooltip::Position::Right)
-                .delay(Duration::from_millis(350))
-                .gap(6)
-                .style(|theme| appearance::card(theme, 8.0)),
+            tooltip(
+                tile,
+                text(unread_label(&room.title, unread)).size(13),
+                tooltip::Position::Right,
+            )
+            .delay(Duration::from_millis(350))
+            .gap(6)
+            .style(|theme| appearance::card(theme, 8.0)),
         );
     }
     rooms = rooms.push(appearance::icon_button(
@@ -272,6 +287,7 @@ fn room_library<Workspace: RoomWorkspace, Exporter>(
     }
     for room in rooms {
         let favorite = state.library.favorite_rooms.contains(&room.id);
+        let unread = state.unread.get(&room.id).map_or(0, |room| room.total());
         let selected = state
             .room
             .as_ref()
@@ -279,9 +295,13 @@ fn room_library<Workspace: RoomWorkspace, Exporter>(
         items = items.push(
             row![
                 button(
-                    container(text(&room.title).size(13).wrapping(Wrapping::None))
-                        .width(Length::Fill)
-                        .clip(true)
+                    container(
+                        text(unread_label(&room.title, unread))
+                            .size(13)
+                            .wrapping(Wrapping::None)
+                    )
+                    .width(Length::Fill)
+                    .clip(true)
                 )
                 .width(Length::Fill)
                 .style(if selected {
@@ -291,6 +311,16 @@ fn room_library<Workspace: RoomWorkspace, Exporter>(
                 })
                 .on_press_maybe(
                     (available && !selected).then(|| Message::OpenSaved(room.id.clone()))
+                ),
+                tooltip(
+                    button(text("✓").size(14))
+                        .style(appearance::quiet)
+                        .on_press_maybe(
+                            (available && unread > 0)
+                                .then(|| Message::MarkChatRead(room.id.clone(), None))
+                        ),
+                    text(crate::localization::tr!(chat_mark_read)),
+                    tooltip::Position::Right,
                 ),
                 tooltip(
                     button(text(if favorite { "★" } else { "☆" }).size(15))
@@ -386,14 +416,19 @@ fn channels<Workspace: RoomWorkspace, Exporter>(
     ]
     .spacing(2);
     let accent = state.settings.theme().palette().primary;
+    let unread = state
+        .room
+        .as_ref()
+        .and_then(|room| state.unread.get(&room.id));
     for channel in TextChannel::ALL {
         let active = !state.call_panel.voice_page && channel == state.drafts.channel();
+        let count = unread.map_or(0, |room| room.channel(channel).count);
         let color = if active { accent } else { MUTED };
         channels = channels.push(channel_button(
             container(text("#").size(15).color(color))
                 .center_x(17)
                 .into(),
-            state.copy.channels[channel_index(channel)].into(),
+            unread_label(state.copy.channels[channel_index(channel)], count),
             active,
             accent,
             (available && !state.sending && !active).then_some(Message::Channel(channel)),
@@ -460,6 +495,14 @@ fn channels<Workspace: RoomWorkspace, Exporter>(
         }
     }
     channels
+}
+
+fn unread_label(title: &str, count: u64) -> std::borrow::Cow<'_, str> {
+    match count {
+        0 => title.into(),
+        1..=99 => format!("{title} · {count}").into(),
+        _ => format!("{title} · 99+").into(),
+    }
 }
 
 fn channel_button(

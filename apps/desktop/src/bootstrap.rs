@@ -249,6 +249,7 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         show_call_chat: loaded.value.show_call_chat,
         overlay_platform: Arc::new(DesktopOverlay::default()),
         saved,
+        unread: room_workspace::read_unread_rooms(&loaded.value),
         library: room_workspace::read_library_preferences(&loaded.value),
         geometry: room_workspace::read_window_geometry(&paths.settings),
         #[cfg(windows)]

@@ -842,7 +842,14 @@
     "room_policy_queue": "The room is busy. Try again.",
     "timeline_jump": "Jump to message",
     "timeline_unavailable": "Could not open this part of the chat history.",
-    "timeline_latest": "Jump to latest messages"
+    "timeline_latest": "Jump to latest messages",
+    "chat_unread": "Unread",
+    "chat_first_unread": "First unread",
+    "chat_mark_read": "Mark as read",
+    "room_policy_nickname": "Room nickname",
+    "room_policy_nickname_hint": "Clear the field and save to use your Campfire name.",
+    "room_policy_nickname_invalid": "Enter a valid nickname.",
+    "room_policy_nickname_failed": "Could not save your room nickname."
   },
   "name": "English"
 }
