@@ -23,6 +23,9 @@ pub(in crate::main_window) enum Icon {
     More,
     ScreenShare,
     StopSharing,
+    StreamFilter,
+    Overlay,
+    Grid,
     Headphones,
     Mic,
     MicOff,
@@ -160,6 +163,22 @@ impl IconDrawing {
                 line(frame, &[(-4.0, 8.0), (4.0, 8.0)]);
                 if self.kind == Icon::StopSharing {
                     line(frame, &[(-9.0, -9.0), (9.0, 9.0)]);
+                }
+            }
+            Icon::StreamFilter => {
+                frame.stroke(&rounded_rectangle(-9.0, -6.0, 18.0, 12.0, 2.0), stroke);
+                line(
+                    frame,
+                    &[(-2.0, -3.0), (3.0, 0.0), (-2.0, 3.0), (-2.0, -3.0)],
+                );
+            }
+            Icon::Overlay => {
+                frame.stroke(&rounded_rectangle(-9.0, -7.0, 15.0, 12.0, 2.0), stroke);
+                line(frame, &[(9.0, -3.0), (9.0, 8.0), (-5.0, 8.0)]);
+            }
+            Icon::Grid => {
+                for (x, y) in [(-8.0, -8.0), (2.0, -8.0), (-8.0, 2.0), (2.0, 2.0)] {
+                    frame.stroke(&rounded_rectangle(x, y, 6.0, 6.0, 1.0), stroke);
                 }
             }
             Icon::Search => {

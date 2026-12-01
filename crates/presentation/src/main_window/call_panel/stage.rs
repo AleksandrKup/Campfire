@@ -341,14 +341,27 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             .into();
         }
 
-        let (columns, size) = fit(tiles.len(), available);
+        let separate_chrome = show_video
+            && state.live_video.uses_native_composition()
+            && tiles.iter().any(|tile| {
+                matches!(tile, Tile::Stream(member)
+                    if state.screen_share.is_watching(&member.id)
+                        && !state.stream_window.is_detached(&member.id))
+            });
+        let (columns, size) = fit(tiles.len(), available, separate_chrome);
+        let (columns, size, separate_chrome) = if separate_chrome && size.width < 160.0 {
+            let (columns, size) = fit(tiles.len(), available, false);
+            (columns, size, false)
+        } else {
+            (columns, size, separate_chrome)
+        };
         let mut grid = Column::with_capacity(tiles.len().div_ceil(columns))
             .spacing(GAP)
             .align_x(Alignment::Center);
         for tiles in tiles.chunks(columns) {
             let mut row = Row::with_capacity(tiles.len()).spacing(GAP);
             for tile in tiles {
-                row = row.push(tile_view(state, tile, size, show_video));
+                row = row.push(tile_view(state, tile, size, show_video, separate_chrome));
             }
             grid = grid.push(row);
         }
@@ -362,15 +375,23 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         .into()
 }
 
-fn fit(tiles: usize, available: Size) -> (usize, Size) {
+const VIDEO_HEADER: f32 = 30.0;
+const VIDEO_FOOTER: f32 = 42.0;
+
+fn fit(tiles: usize, available: Size, separate_chrome: bool) -> (usize, Size) {
+    let chrome = if separate_chrome {
+        VIDEO_HEADER + VIDEO_FOOTER
+    } else {
+        0.0
+    };
     let mut best = (1, Size::ZERO);
     for columns in 1..=tiles {
         let rows = tiles.div_ceil(columns);
         let width = (available.width - (columns - 1) as f32 * GAP) / columns as f32;
         let height = (available.height - (rows - 1) as f32 * GAP) / rows as f32;
-        let width = width.min(height * ASPECT_RATIO);
+        let width = width.min((height - chrome) * ASPECT_RATIO);
         if width > best.1.width {
-            best = (columns, Size::new(width, width / ASPECT_RATIO));
+            best = (columns, Size::new(width, width / ASPECT_RATIO + chrome));
         }
     }
     best
@@ -474,6 +495,7 @@ fn tile_view<'a, Workspace, Exporter>(
     tile: &Tile<'a>,
     size: Size,
     show_video: bool,
+    separate_chrome: bool,
 ) -> Element<'a, Message> {
     let (member, stream) = match *tile {
         Tile::Stream(member) => (member, true),
@@ -516,8 +538,8 @@ fn tile_view<'a, Workspace, Exporter>(
     } else if painting {
         // Native Windows composition paints over the GUI. Reserve the chrome
         // strips there so that it leaves the controls reachable and visible.
-        let padding = if cfg!(windows) && large {
-            Padding::ZERO.top(35).bottom(42)
+        let padding = if separate_chrome {
+            Padding::ZERO.top(VIDEO_HEADER).bottom(VIDEO_FOOTER)
         } else {
             Padding::ZERO
         };
@@ -647,4 +669,19 @@ fn badge(label: iced::widget::Text<'_>) -> Element<'_, Message> {
         .clip(true)
         .style(|_| appearance::rounded(Color::from_rgba8(0, 0, 0, 170.0 / 255.0), 4.0))
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_video_uses_the_full_width_between_its_controls() {
+        let available = Size::new(828.0, 465.0);
+        let (columns, tile) = fit(1, available, true);
+        let playback_height = tile.height - VIDEO_HEADER - VIDEO_FOOTER;
+        assert_eq!(columns, 1);
+        assert!(tile.width <= available.width && tile.height <= available.height);
+        assert!((tile.width / playback_height - ASPECT_RATIO).abs() < 0.001);
+    }
 }

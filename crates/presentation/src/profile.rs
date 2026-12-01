@@ -32,6 +32,7 @@ pub fn run_profile_editor<Repository>(
 where
     Repository: Store + Clone + Send + 'static,
 {
+    appearance::configure_system_fonts();
     let theme = appearance::theme(saved_appearance);
     iced::application(
         move || Desktop {

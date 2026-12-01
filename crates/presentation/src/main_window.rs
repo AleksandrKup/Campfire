@@ -1,6 +1,6 @@
 use crate::system_tray::{SystemTray, Visibility};
 use crate::{VoiceCopy, WindowActivation, WindowActivationEvent};
-use campfire_application::profile::preferences::{Appearance, ShortcutAction};
+use campfire_application::profile::preferences::{Appearance, ShortcutAction, ShortcutBinding};
 use campfire_application::{
     build_information::ReportExporter,
     calls::{self as call_workspace, Request as CallRequest},
@@ -49,6 +49,7 @@ mod chat_web;
 mod contacts;
 mod game_overlay;
 mod history_search;
+mod local_shortcuts;
 mod navigation;
 mod panel_focus;
 mod participant_voice;
@@ -71,6 +72,7 @@ mod timeline;
 mod ui_fixture;
 mod welcome_fire;
 mod window_geometry;
+mod workspace_layer;
 pub use call_panel::CallCopy;
 pub use chat_actions::ChatActionsCopy;
 pub use contacts::ContactsCopy;
@@ -204,6 +206,7 @@ pub fn run_main_window<
     activation: WindowActivation,
     icon: &[u8; 64 * 64 * 4],
 ) -> iced::Result {
+    appearance::configure_system_fonts();
     let window_icon = window::icon::from_rgba(icon.to_vec(), 64, 64).ok();
     let time_zone = jiff::tz::TimeZone::system();
     // Calls share the main window. Only explicit pop-outs and the overlay have their own windows.
@@ -554,6 +557,8 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
 
     fn go_to_message(&mut self, jump: timeline::Jump) {
         if self.room.as_ref().is_some_and(|room| room.id == jump.room) {
+            self.contacts.close_page();
+            self.overlay.reveal_chat();
             self.select_channel(jump.channel);
             timeline::jump(self, jump.target, jump.channel);
         } else if self.can_change_room() && self.saved.iter().any(|room| room.id == jump.room) {
@@ -667,6 +672,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         } else {
             return Task::none();
         };
+        if !all_rooms {
+            self.overlay.reveal_chat();
+        }
         self.history_search.open(scope).map(Message::HistorySearch)
     }
 
@@ -900,6 +908,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 }
             }
             RoomEvent::Members(mut members) => {
+                if let Some(local) = members.iter_mut().find(|member| member.local) {
+                    local.sync_local_voice(self.voice);
+                }
                 if let Some(peer) = self
                     .profile_card
                     .as_ref()
@@ -944,7 +955,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             }
             RoomEvent::MemberActivity { peer, activity } => {
                 if let Some(member) = self.members.iter_mut().find(|member| member.id == peer) {
-                    member.apply_activity(activity);
+                    member.apply_activity(activity, self.voice);
                 }
             }
             RoomEvent::Message(message) => {
@@ -1099,7 +1110,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                         self.call_panel.reset_stage();
                     }
                 }
-                self.voice = voice;
+                self.set_confirmed_voice(voice);
                 self.status = None;
             }
             RoomEvent::ScreenShare { session, event } => {
@@ -1130,7 +1141,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 if self.voice.channel.is_some() && state.channel.is_none() {
                     self.call_panel.reset_stage();
                 }
-                self.voice = state;
+                self.set_confirmed_voice(state);
                 self.status = Some(Status::error(error, self.copy.room_status));
             }
             RoomEvent::ChatAction(result) => self.chat_actions.complete(result),
@@ -1196,6 +1207,13 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         self.files.set_destination(None);
         self.sending = false;
         self.reset_room_call_state();
+    }
+
+    fn set_confirmed_voice(&mut self, voice: VoiceState) {
+        self.voice = voice;
+        if let Some(local) = self.members.iter_mut().find(|member| member.local) {
+            local.sync_local_voice(voice);
+        }
     }
 
     fn reset_room_call_state(&mut self) {
@@ -1344,8 +1362,7 @@ enum Message {
     OpenHistory {
         all_rooms: bool,
     },
-    FindInRoom(window::Id),
-    CyclePanels(window::Id, bool),
+    LocalShortcut(window::Id, local_shortcuts::Action, ShortcutBinding),
     DismissHistory(window::Id),
     HistorySearch(history_search::Message),
     OpenSaved(String),
@@ -1414,6 +1431,7 @@ impl Message {
                 | Self::Contacts(contacts::Message::Web(..))
                 | Self::Overlay(..)
                 | Self::ShortcutKey(..)
+                | Self::LocalShortcut(..)
                 | Self::ToggleMenu(_)
                 | Self::EventsReady
                 | Self::Tick
@@ -1532,29 +1550,7 @@ fn subscriptions<Workspace: RoomWorkspace, Exporter>(
                 key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                 ..
             }) => Some(Message::CallEscape(id)),
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::F6),
-                modifiers,
-                repeat: false,
-                ..
-            }) if !modifiers.control() && !modifiers.alt() && !modifiers.logo() => {
-                Some(Message::CyclePanels(id, modifiers.shift()))
-            }
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key,
-                physical_key,
-                modifiers,
-                repeat: false,
-                ..
-            }) if modifiers.control()
-                && !modifiers.alt()
-                && !modifiers.shift()
-                && (physical_key == iced::keyboard::key::Code::KeyF
-                    || matches!(&key, iced::keyboard::Key::Character(name) if name.eq_ignore_ascii_case("f"))) =>
-            {
-                Some(Message::FindInRoom(id))
-            }
-            _ => None,
+            event => local_shortcuts::listen(event, id),
         }),
         window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
         time::every(Duration::from_millis(350)).map(|_| Message::GeometryTick),
@@ -1775,12 +1771,18 @@ fn update<
                 return Task::none();
             }
             let previous = state.settings.interface_preferences().appearance;
+            let was_open = state.settings.is_open();
             let task = state
                 .settings
                 .update(&mut state.workspace, message, state.messages.len());
             return Task::batch([
                 task.map(Message::Settings),
                 state.sync_desktop_palette(previous),
+                if was_open && !state.settings.is_open() {
+                    state.timeline.position_after_layout()
+                } else {
+                    Task::none()
+                },
                 state.close_when_idle(),
             ]);
         }
@@ -1946,23 +1948,36 @@ fn update<
         Message::OpenHistory { all_rooms } if state.room_input_available() => {
             return state.open_history(all_rooms);
         }
-        Message::CyclePanels(id, reverse)
+        Message::LocalShortcut(id, action, chord)
             if state.window == Some(id)
                 && state.room_input_available()
                 && state.menu.is_none()
-                && !state.call_panel.grid.is_fullscreen()
-                && !state.history_search.is_open()
-                && !state.chat_mentions.is_open()
-                && !state.chat_media.is_open() =>
+                && !local_shortcuts::reserved_for_talk(chord, state.settings.talk_binding())
+                && !state.overlay.uses_binding(chord) =>
         {
-            return panel_focus::cycle(reverse);
-        }
-        Message::FindInRoom(id)
-            if state.window == Some(id)
-                && !state.call_panel.grid.is_fullscreen()
-                && state.room_input_available() =>
-        {
-            return state.open_history(false);
+            use local_shortcuts::Action;
+            let fullscreen = state.call_panel.grid.is_fullscreen();
+            match action {
+                Action::Settings if !fullscreen && !state.history_search.is_open() => {
+                    return state.settings.open_profile().map(Message::Settings);
+                }
+                Action::Find { all_rooms } if !fullscreen => return state.open_history(all_rooms),
+                Action::Panels { reverse }
+                    if !fullscreen
+                        && !state.history_search.is_open()
+                        && !state.chat_mentions.is_open()
+                        && !state.chat_media.is_open() =>
+                {
+                    return panel_focus::cycle(reverse);
+                }
+                Action::Call(ShortcutAction::Fullscreen) if state.call_stage_active() => {
+                    return state.call_fullscreen(crate::calls::Message::ToggleFullscreen);
+                }
+                Action::Call(action @ (ShortcutAction::Mute | ShortcutAction::Deafen)) => {
+                    return apply_shortcut(state, action);
+                }
+                _ => {}
+            }
         }
         Message::DismissHistory(id) if state.window == Some(id) && state.room_input_available() => {
             state.history_search.close();
@@ -1983,6 +1998,7 @@ fn update<
             if state.transition.is_none() && !state.chat_actions.is_busy() =>
         {
             state.chat_actions.update(chat_actions::Message::Cancel);
+            state.overlay.reveal_chat();
             state.select_channel(channel);
             timeline::jump(state, target, channel);
         }
@@ -2368,7 +2384,11 @@ fn update<
             let stream_window = stream_window::sync(state);
             return Task::batch([
                 state.deliver_notification(delivery),
-                state.timeline.position_after_layout(),
+                if state.settings.is_open() {
+                    Task::none()
+                } else {
+                    state.timeline.position_after_layout()
+                },
                 state
                     .clipboard_invitation
                     .take()
@@ -2538,6 +2558,9 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
         .dialog(scale)
         .map(|dialog| dialog.map(Message::ChatWeb));
     let incoming = call_panel::incoming(state);
+    let settings_visible = state.settings.is_open() && incoming.is_none() && web.is_none();
+    #[cfg(windows)]
+    state.live_video.set_native_visibility(!settings_visible);
     let dialog = if incoming.is_some() {
         None
     } else {
@@ -2556,20 +2579,24 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
         }
         _ => None,
     };
-    let content = if fullscreen {
-        let panel = call_panel::fullscreen_view(state, modal_visible);
-        if let Some(notice) = state.screen_share.notice() {
-            column![chat::notice(notice, state.copy.dismiss_notice), panel]
-                .height(Length::Fill)
-                .into()
+    let content = (!settings_visible).then(|| {
+        if fullscreen {
+            let panel = call_panel::fullscreen_view(state, modal_visible);
+            if let Some(notice) = state.screen_share.notice() {
+                column![chat::notice(notice, state.copy.dismiss_notice), panel]
+                    .height(Length::Fill)
+                    .into()
+            } else {
+                panel
+            }
         } else {
-            panel
+            view(state, modal_visible || drawer.is_some(), placement)
         }
-    } else {
-        view(state, modal_visible || drawer.is_some(), placement)
-    };
-    let mut layers = stack![content].width(Length::Fill).height(Length::Fill);
-    if let Some(drawer) = drawer {
+    });
+    let mut layers = stack![container(workspace_layer::view(content)).style(appearance::workspace)]
+        .width(Length::Fill)
+        .height(Length::Fill);
+    if !settings_visible && let Some(drawer) = drawer {
         layers = layers.push(container(iced::widget::opaque(drawer)).align_right(Length::Fill));
     }
     if let Some(outgoing) = call_panel::outgoing(state) {

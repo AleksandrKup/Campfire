@@ -42,6 +42,8 @@ pub struct BackupCopy {
 
 #[derive(Clone, Debug)]
 pub(in crate::main_window) enum Message {
+    #[cfg(windows)]
+    KeyProtection(Option<bool>),
     ExportPassword(Passphrase),
     RepeatPassword(Passphrase),
     RestorePassword(Passphrase),
@@ -55,6 +57,8 @@ pub(in crate::main_window) enum Message {
 
 pub(super) struct Panel {
     copy: BackupCopy,
+    #[cfg(windows)]
+    protection: Option<bool>,
     export_password: Passphrase,
     confirmation: Passphrase,
     restore_password: Passphrase,
@@ -68,6 +72,8 @@ pub(super) struct Panel {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pending {
+    #[cfg(windows)]
+    KeyProtection,
     Export,
     FileAction,
     Inspect,
@@ -78,6 +84,8 @@ impl Panel {
     pub(super) fn new(copy: BackupCopy) -> Self {
         Self {
             copy,
+            #[cfg(windows)]
+            protection: None,
             export_password: Passphrase::default(),
             confirmation: Passphrase::default(),
             restore_password: Passphrase::default(),
@@ -87,6 +95,13 @@ impl Panel {
             pending: None,
             error: None,
             restore_scheduled: false,
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn open(&mut self, workspace: &mut impl Workspace) {
+        if self.protection.is_none() && !matches!(self.error, Some(Error::KeyProtection)) {
+            self.update(workspace, Message::KeyProtection(None));
         }
     }
 
@@ -101,7 +116,12 @@ impl Panel {
     }
 
     pub(super) fn is_writing(&self) -> bool {
-        matches!(self.pending, Some(Pending::Export | Pending::Restore))
+        match self.pending {
+            #[cfg(windows)]
+            Some(Pending::KeyProtection) => true,
+            Some(Pending::Export | Pending::Restore) => true,
+            _ => false,
+        }
     }
 
     pub(super) fn is_pending(&self) -> bool {
@@ -127,6 +147,13 @@ impl Panel {
         };
         self.pending = None;
         match result {
+            #[cfg(windows)]
+            Ok(Event::KeyProtection(enabled)) => self.protection = Some(enabled),
+            #[cfg(windows)]
+            Err(Error::KeyProtection) => {
+                self.protection = None;
+                self.error = Some(Error::KeyProtection);
+            }
             Ok(Event::Exported) => self.exported = true,
             Ok(Event::Revealed | Event::PreviewCleared) => {}
             Ok(Event::Picked(name)) => self.selected = name,
@@ -146,6 +173,15 @@ impl Panel {
             return;
         }
         match message {
+            #[cfg(windows)]
+            Message::KeyProtection(requested) => {
+                self.start(
+                    workspace,
+                    Request::KeyProtection(requested),
+                    Pending::KeyProtection,
+                    Error::KeyProtection,
+                );
+            }
             Message::ExportPassword(value) => self.export_password = value,
             Message::RepeatPassword(value) => self.confirmation = value,
             Message::RestorePassword(value) => self.restore_password = value,
@@ -239,7 +275,34 @@ impl Panel {
     pub(super) fn view(&self) -> Element<'_, Message> {
         let copy = self.copy;
         let enabled = self.pending.is_none() && !self.restore_scheduled;
+        use crate::localization::tr;
+
+        let mut protection = column![text(tr!(key_protection)).size(20)].spacing(8);
+        #[cfg(windows)]
+        {
+            protection = protection.push(text(tr!(key_protection_windows_description)));
+            let (label, requested) = match self.protection {
+                Some(true) => (tr!(disable_key_protection), Some(false)),
+                Some(false) => (tr!(enable_key_protection), Some(true)),
+                None => (tr!(refresh), None),
+            };
+            protection = protection.push(
+                button(label)
+                    .style(appearance::quiet)
+                    .on_press_maybe(enabled.then_some(Message::KeyProtection(requested))),
+            );
+            if self.pending == Some(Pending::KeyProtection) {
+                protection = protection.push(text(tr!(checking_key_protection)));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            protection = protection.push(text(tr!(key_protection_linux_description)));
+        }
+
         let mut controls = column![
+            protection,
+            rule::horizontal(1).style(appearance::rule_style),
             text(copy.title).size(25),
             text(copy.export_description),
             text(copy.export_password),
@@ -345,6 +408,8 @@ impl Panel {
                 Error::Inspect => copy.inspect_failed,
                 Error::Restore => copy.stage_failed,
                 Error::FileAction => copy.file_failed,
+                #[cfg(windows)]
+                Error::KeyProtection => tr!(key_protection_failed),
             };
             controls = controls.push(text(message));
         }

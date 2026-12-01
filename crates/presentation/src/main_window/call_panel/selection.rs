@@ -45,7 +45,7 @@ fn candidates<Workspace, Exporter>(state: &MainWindow<Workspace, Exporter>) -> V
     let mut candidates: Vec<_> = state
         .members
         .iter()
-        .filter(|member| member.can_ring)
+        .filter(|member| member.can_ring())
         .map(|member| Candidate {
             recipient: Recipient::Room(member.id.clone()),
             name: &member.name,

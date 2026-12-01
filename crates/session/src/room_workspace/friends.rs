@@ -164,9 +164,7 @@ impl Controller {
                                 .min(campfire_application::voice::MAX_PEER_GAIN_PERCENT),
                         },
                         local: id == session.own_id,
-                        can_ring: id != session.own_id
-                            && !member.presence.voice
-                            && !self.settings.blocks_room_peer(&id),
+                        ring_allowed: !self.settings.blocks_room_peer(&id),
                         contact: self
                             .settings
                             .friends

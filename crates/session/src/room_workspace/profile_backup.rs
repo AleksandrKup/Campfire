@@ -20,6 +20,11 @@ use zeroize::Zeroizing;
 pub(super) struct Command(OwnerRequest);
 
 enum OwnerRequest {
+    #[cfg(windows)]
+    KeyProtection {
+        requested: Option<bool>,
+        complete: Reply,
+    },
     Export {
         passphrase: Passphrase,
         complete: Reply,
@@ -36,6 +41,8 @@ enum OwnerRequest {
 type Reply = SyncSender<Result<Outcome, Error>>;
 
 enum Outcome {
+    #[cfg(windows)]
+    KeyProtection(bool),
     Exported(PathBuf),
     Revealed,
     Picked(Option<PathBuf>),
@@ -69,6 +76,16 @@ impl Workspace for DesktopRoomWorkspace {
         }
         let (complete, result) = mpsc::sync_channel(1);
         let (failure, preview) = match request {
+            #[cfg(windows)]
+            Request::KeyProtection(requested) => {
+                self.queue(Intent::ProfileBackup(Command(
+                    OwnerRequest::KeyProtection {
+                        requested,
+                        complete,
+                    },
+                )))?;
+                (Error::KeyProtection, false)
+            }
             Request::Export(passphrase) => {
                 self.queue(Intent::ProfileBackup(Command(OwnerRequest::Export {
                     passphrase,
@@ -171,6 +188,8 @@ impl Requests {
             return Some(Ok(Event::PreviewCleared));
         }
         Some(outcome.map(|outcome| match outcome {
+            #[cfg(windows)]
+            Outcome::KeyProtection(enabled) => Event::KeyProtection(enabled),
             Outcome::Exported(path) => {
                 self.exported = Some(path);
                 Event::Exported
@@ -207,6 +226,26 @@ impl Requests {
 impl Controller {
     pub(super) fn apply_profile_backup(&mut self, command: Command) {
         match command.0 {
+            #[cfg(windows)]
+            OwnerRequest::KeyProtection {
+                requested,
+                complete,
+            } => {
+                use campfire_infrastructure::profile_keys;
+                let directory = &self.paths.settings;
+                let result = requested
+                    .map_or_else(
+                        || profile_keys::resume(directory),
+                        |enabled| profile_keys::set_enabled(directory, enabled),
+                    )
+                    .and_then(|()| profile_keys::enabled(directory))
+                    .map(Outcome::KeyProtection)
+                    .map_err(|error| {
+                        eprintln!("key protection: {error:#}");
+                        Error::KeyProtection
+                    });
+                let _ = complete.try_send(result);
+            }
             OwnerRequest::Export {
                 passphrase,
                 complete,

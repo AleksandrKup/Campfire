@@ -153,6 +153,23 @@ impl Panel {
         }
     }
 
+    pub(super) fn reveal_chat(&mut self) {
+        if !self.show_call_chat {
+            self.show_call_chat = true;
+            self.changed();
+        }
+    }
+
+    pub(super) fn uses_binding(
+        &self,
+        binding: campfire_application::profile::preferences::ShortcutBinding,
+    ) -> bool {
+        ShortcutAction::ALL.iter().any(|&action| {
+            let entry = self.shortcuts.entry(action);
+            entry.enabled && entry.binding == binding
+        })
+    }
+
     pub(super) fn event_signal(&self) -> Arc<dyn EventSignal> {
         self.platform.event_signal()
     }

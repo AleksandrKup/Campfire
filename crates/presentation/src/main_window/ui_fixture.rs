@@ -51,7 +51,7 @@ pub(super) fn crowded_room<Workspace: RoomWorkspace, Exporter>(
                 gain_percent: 100,
             },
             local: number == 1,
-            can_ring: false,
+            ring_allowed: false,
             contact: None,
             can_add_friend: false,
             sharing: false,
