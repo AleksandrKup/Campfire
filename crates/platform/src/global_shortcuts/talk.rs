@@ -3,11 +3,14 @@
 use super::TalkShortcut;
 
 #[cfg(windows)]
-#[derive(Default)]
 pub(crate) struct TalkInput;
 
 #[cfg(windows)]
 impl TalkInput {
+    pub(crate) fn new(_: &'static str) -> Self {
+        Self
+    }
+
     pub(crate) fn pressed(&mut self, shortcut: TalkShortcut) -> bool {
         let down = |key: u16| {
             // GetAsyncKeyState's high bit is the current state of this virtual key.
@@ -21,11 +24,12 @@ impl TalkInput {
             && (!shortcut.shift || down(0x10))
     }
     pub(crate) fn release(&mut self) {}
+    pub(crate) fn set_label(&mut self, _: &'static str) {}
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::super::{ACTION_COUNT, TalkShortcut, portal, x11_talk};
+    use super::super::{Binding, TalkShortcut, portal, x11_talk};
 
     enum Source {
         X11(Box<x11_talk::Keyboard>),
@@ -35,13 +39,26 @@ mod linux {
         },
     }
 
-    #[derive(Default)]
     pub(crate) struct TalkInput {
+        label: &'static str,
         shortcut: Option<TalkShortcut>,
         source: Option<Source>,
     }
 
     impl TalkInput {
+        pub(crate) fn new(label: &'static str) -> Self {
+            Self {
+                label,
+                shortcut: None,
+                source: None,
+            }
+        }
+
+        pub(crate) fn set_label(&mut self, label: &'static str) {
+            // Keep any active portal binding and use the new label on the next registration.
+            self.label = label;
+        }
+
         pub(crate) fn pressed(&mut self, shortcut: TalkShortcut) -> bool {
             if self.shortcut != Some(shortcut) {
                 self.release();
@@ -49,17 +66,20 @@ mod linux {
                 self.source = if matches!(shortcut.virtual_key, 0x05 | 0x06) {
                     None
                 } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                    portal::Registration::start(
-                        [None; ACTION_COUNT],
-                        Some(shortcut),
-                        std::sync::Arc::new(|| {}),
-                    )
-                    .ok()
-                    .flatten()
-                    .map(|registration| Source::Portal {
-                        registration,
-                        down: false,
-                    })
+                    let binding = Binding {
+                        virtual_key: shortcut.virtual_key,
+                        control: shortcut.control,
+                        alt: shortcut.alt,
+                        shift: shortcut.shift,
+                    };
+                    let shortcuts = [(portal::TALK, self.label, binding)];
+                    portal::Registration::start(shortcuts, std::sync::Arc::new(|| {}))
+                        .ok()
+                        .flatten()
+                        .map(|registration| Source::Portal {
+                            registration,
+                            down: false,
+                        })
                 } else {
                     x11_talk::Keyboard::new(shortcut)
                         .ok()

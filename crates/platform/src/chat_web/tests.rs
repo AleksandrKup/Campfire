@@ -18,7 +18,7 @@ fn private_page_only_serves_the_selected_video() -> Result<()> {
         .enable_all()
         .build()?
         .block_on(async {
-            let (url, server) = serve_player(video()).await?;
+            let (url, server) = serve_player(video(), Language::English).await?;
             let (address, route) = url
                 .strip_prefix("http://")
                 .unwrap()
@@ -41,6 +41,7 @@ fn private_page_only_serves_the_selected_video() -> Result<()> {
             assert!(content.starts_with("HTTP/1.1 200 OK"));
             assert!(content.contains("Referrer-Policy: strict-origin-when-cross-origin"));
             assert!(content.contains("https://www.youtube-nocookie.com/embed/M7lc1UVf-VE"));
+            assert!(content.contains("<html lang=\"en\">"));
             assert!(get("other".into()).await?.starts_with("HTTP/1.1 404"));
             drop(Page {
                 url,
@@ -72,7 +73,7 @@ fn embedded_video_reaches_playing() -> Result<()> {
                 !preview.title.is_empty() && !preview.channel.is_empty() && preview.cover.is_some(),
                 "Incomplete public video preview"
             );
-            let (url, server) = serve_player(id).await?;
+            let (url, server) = serve_player(id, Language::Russian).await?;
             let (_owner, handle) = fixture_window()?;
             let page = Arc::new(Page {
                 url,

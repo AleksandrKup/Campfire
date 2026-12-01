@@ -17,17 +17,31 @@ pub fn generate(workspace: &Path, output: &Path) -> Result<(), Box<dyn std::erro
             })?;
         let mut catalog: Value = serde_json::from_str(&fs::read_to_string(&path)?)
             .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
-        catalog["name"]
+        let name = catalog["name"]
             .as_str()
             .filter(|name| !name.trim().is_empty())
-            .ok_or_else(|| io::Error::other(format!("{code}: missing language name")))?;
+            .ok_or_else(|| io::Error::other(format!("{code}: missing language name")))?
+            .to_owned();
         let messages: BTreeMap<String, String> = serde_json::from_value(catalog["messages"].take())
             .map_err(|error| io::Error::other(format!("{code}: {error}")))?;
-        catalogs.insert(code.to_owned(), messages);
+        catalogs.insert(code.to_owned(), (name, messages));
     }
-    let russian = catalogs.remove("ru").ok_or("Missing Russian catalog")?;
+    let (russian_name, russian) = catalogs.remove("ru").ok_or("Missing Russian catalog")?;
+    let (_, english) = catalogs.get("en").ok_or("Missing English catalog")?;
+    for (key, default) in &russian {
+        if default.trim().is_empty() {
+            return Err(format!("ru: empty message {key}").into());
+        }
+        if english
+            .get(key)
+            .is_none_or(|message| message.trim().is_empty())
+        {
+            return Err(format!("en: missing or empty message {key}").into());
+        }
+    }
+
     let mut source = String::from("pub(crate) const LANGUAGE_CODES: &[&str] = &[\"ru\",\n");
-    for (code, messages) in &catalogs {
+    for (code, (_, messages)) in &catalogs {
         for key in messages.keys() {
             if !russian.contains_key(key) {
                 return Err(format!("{code}: unknown message key {key}").into());
@@ -35,7 +49,15 @@ pub fn generate(workspace: &Path, output: &Path) -> Result<(), Box<dyn std::erro
         }
         writeln!(source, "{code:?},")?;
     }
-    source.push_str("];\n\n#[macro_export]\nmacro_rules! tr {\n");
+    source.push_str("];\n");
+    let names: Vec<_> = std::iter::once(russian_name.as_str())
+        .chain(catalogs.values().map(|(name, _)| name.as_str()))
+        .collect();
+    writeln!(
+        source,
+        "pub(crate) const LANGUAGE_NAMES: &[&str] = &{names:?};"
+    )?;
+    source.push_str("\n#[macro_export]\nmacro_rules! tr {\n");
     // Keep each translation a Rust literal so Rust can validate format strings
     // and their arguments at the call site.
     for (key, default) in &russian {
@@ -49,7 +71,7 @@ pub fn generate(workspace: &Path, output: &Path) -> Result<(), Box<dyn std::erro
         let translations = catalogs
             .values()
             .enumerate()
-            .filter_map(|(index, messages)| Some((index + 1, messages.get(key)?)))
+            .filter_map(|(index, (_, messages))| Some((index + 1, messages.get(key)?)))
             .filter(|(_, message)| *message != default)
             .collect::<Vec<_>>();
         writeln!(source, "({key} $(, $($arguments:tt)+)?) => {{")?;

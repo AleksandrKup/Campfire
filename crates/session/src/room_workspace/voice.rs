@@ -377,6 +377,10 @@ impl WorkspaceVoice {
         feedback.error
     }
 
+    pub(crate) fn set_talk_label(&mut self, label: &'static str) {
+        self.talk_input.set_label(label);
+    }
+
     pub(crate) fn speaking(&self) -> bool {
         self.state.channel.is_some()
             && !self.state.muted
@@ -492,6 +496,7 @@ pub(in crate::room_workspace) mod tests {
                 false
             }
             fn release(&mut self) {}
+            fn set_label(&mut self, _: &'static str) {}
         }
         let workspace = WorkspaceVoice::with_idle_state(VoiceState::default(), Box::new(NoTalk));
         assert!(workspace.audio.is_none());

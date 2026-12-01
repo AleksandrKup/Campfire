@@ -2,7 +2,7 @@ use super::{Choice, Message, Panel};
 use crate::localization::tr;
 use crate::main_window::appearance::{self, Icon, call_icon};
 use campfire_application::{
-    capture_catalog::ScreenSource,
+    capture_catalog::{ScreenSource, SourceLabel},
     contacts::RoomParticipant,
     screen_share::{EncoderMode, Outgoing, ScreenAudioSelection, ShareResolution},
 };
@@ -633,15 +633,15 @@ fn field_label(label: &'static str) -> iced::widget::Text<'static> {
 }
 
 fn options_list<'a, Value: Clone + PartialEq + 'a>(
-    options: &'a [Choice<Value>],
-    selected: Option<&Choice<Value>>,
-    on_selected: impl Fn(Choice<Value>) -> Message,
+    options: &'a [Choice<Value, SourceLabel>],
+    selected: Option<&Choice<Value, SourceLabel>>,
+    on_selected: impl Fn(Choice<Value, SourceLabel>) -> Message,
 ) -> Element<'a, Message> {
     let mut rows = column![].spacing(2);
     for choice in options {
         let selected = selected == Some(choice);
         rows = rows.push(
-            button(text(&choice.name))
+            button(text(choice.to_string()))
                 .style(if selected {
                     appearance::selected_tab
                 } else {

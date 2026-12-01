@@ -1,4 +1,5 @@
 use super::super::appearance;
+use crate::localization::tr;
 use campfire_application::{
     devices::{AudioDevice, AudioDevices},
     voice::settings::{
@@ -29,7 +30,7 @@ pub struct VoiceSettingsCopy {
     pub automatic_gain: &'static str,
     pub activation: &'static str,
     pub threshold: &'static str,
-    pub release: &'static str,
+    pub release: fn(u16) -> String,
     pub save: &'static str,
     pub saving: &'static str,
     pub saved: &'static str,
@@ -426,23 +427,20 @@ impl Panel {
                     iced::widget::row![
                         checkbox(binding.control)
                             .style(appearance::fields::checkbox)
-                            .label("Ctrl")
+                            .label(tr!(shortcut_key_ctrl))
                             .on_toggle(Message::TalkCtrl),
                         checkbox(binding.alt)
                             .style(appearance::fields::checkbox)
-                            .label("Alt")
+                            .label(tr!(shortcut_key_alt))
                             .on_toggle(Message::TalkAlt),
                         checkbox(binding.shift)
                             .style(appearance::fields::checkbox)
-                            .label("Shift")
+                            .label(tr!(shortcut_key_shift))
                             .on_toggle(Message::TalkShift),
                     ]
                     .spacing(12),
                 )
-                .push(text(format!(
-                    "{} · {} ms",
-                    copy.release, binding.release_delay_milliseconds
-                )))
+                .push(text((copy.release)(binding.release_delay_milliseconds)))
                 .push(
                     slider(
                         0..=500,
@@ -472,11 +470,7 @@ impl Panel {
                     )
                     .style(appearance::fields::slider)
                     .into(),
-                    text(format!(
-                        "{} · {} ms",
-                        copy.release, processing.activation.release_milliseconds
-                    ))
-                    .into(),
+                    text((copy.release)(processing.activation.release_milliseconds)).into(),
                     slider(
                         0..=VoiceActivation::MAX_RELEASE_MILLISECONDS,
                         processing.activation.release_milliseconds,

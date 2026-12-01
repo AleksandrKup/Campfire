@@ -64,7 +64,14 @@ impl fmt::Display for Filter {
         formatter.write_str(match self {
             Self::All => tr!(all_packs),
             Self::Pack(None) => tr!(no_pack),
-            Self::Pack(Some(name)) => name,
+            Self::Pack(Some(name)) => match name.as_str() {
+                "Костёр" => tr!(chat_pack_campfire),
+                "Лесные друзья" => tr!(chat_pack_forest_friends),
+                "Игровой вечер" => tr!(chat_pack_game_night),
+                "Связь у костра" => tr!(chat_pack_around_the_campfire),
+                "Зверские эмоции" => tr!(chat_pack_wild_emotions),
+                _ => name,
+            },
         })
     }
 }
@@ -182,7 +189,7 @@ impl Picker {
             pick_list(&self.filters[..], Some(&self.filter), Message::Filter)
                 .style(appearance::fields::pick_list)
                 .menu_style(appearance::fields::pick_menu)
-                .width(137),
+                .width(175),
             text_input(tr!(search_by_name), &self.query)
                 .on_input(Message::Search)
                 .style(appearance::fields::text_input)

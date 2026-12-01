@@ -14,7 +14,7 @@ pub(super) fn available() -> bool {
 mod platform {
     use super::*;
     use campfire_application::{
-        capture_catalog::CaptureJob,
+        capture_catalog::{CaptureJob, SourceLabel},
         devices::{ScreenAudioApplication, ScreenAudioCatalog},
     };
     use campfire_audio::desktop_capture::{
@@ -59,7 +59,10 @@ mod platform {
                         .enumerate()
                         .map(|(index, app)| {
                             (
-                                app.name().to_owned(),
+                                SourceLabel::AudioApplication {
+                                    name: app.name().map(str::to_owned),
+                                    process: app.process_id(),
+                                },
                                 AudioApplicationId {
                                     revision: self.revision,
                                     index,

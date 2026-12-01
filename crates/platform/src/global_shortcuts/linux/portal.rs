@@ -1,4 +1,4 @@
-use super::{ACTION_COUNT, Action, Binding, TalkShortcut, Wakeup, label};
+use super::{ACTION_COUNT, Binding, Wakeup};
 use anyhow::{Context, Result};
 use ashpd::desktop::{
     CreateSessionOptions,
@@ -34,29 +34,13 @@ pub(in crate::global_shortcuts) struct Registration {
 
 impl Registration {
     pub(in crate::global_shortcuts) fn start(
-        active: [Option<Binding>; ACTION_COUNT],
-        talk: Option<TalkShortcut>,
+        bindings: impl IntoIterator<Item = (usize, &'static str, Binding)>,
         wakeup: Wakeup,
     ) -> Result<Option<Self>> {
-        let mut shortcuts: Vec<_> = active
+        let shortcuts: Vec<_> = bindings
             .into_iter()
-            .enumerate()
-            .filter_map(|(index, binding)| {
-                Some(shortcut(index, label(Action::ALL[index]), binding?))
-            })
+            .map(|(index, label, binding)| shortcut(index, label, binding))
             .collect();
-        if let Some(talk) = talk.filter(|talk| !matches!(talk.virtual_key, 0x05 | 0x06)) {
-            shortcuts.push(shortcut(
-                TALK,
-                "Push-to-Talk",
-                Binding {
-                    virtual_key: talk.virtual_key,
-                    control: talk.control,
-                    alt: talk.alt,
-                    shift: talk.shift,
-                },
-            ));
-        }
         if shortcuts.is_empty() {
             return Ok(None);
         }

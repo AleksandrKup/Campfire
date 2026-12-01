@@ -37,12 +37,14 @@ impl OverlayPlatform for DesktopOverlay {
         window: RawWindowHandle,
         preferences: &GlobalShortcuts,
         talk: Option<TalkShortcut>,
+        labels: [&'static str; campfire_application::desktop::shortcuts::ACTION_COUNT],
     ) -> ShortcutStatus {
         let wake = self.wake.clone();
         crate::global_shortcuts::configure_shortcuts(
             window,
             preferences,
             talk,
+            labels,
             Arc::new(move || wake.0.notify_one()),
         )
     }

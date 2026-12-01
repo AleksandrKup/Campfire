@@ -1,8 +1,11 @@
 //! Browser and native player adapters. Each player owns its private loopback server.
 use anyhow::Result;
-use campfire_application::chat::web::{
-    ChatWeb, PlayerBounds, PlayerLayout, PlayerPage, PlayingVideo, VideoId, VideoPreview, WebError,
-    WebLink, WebTask,
+use campfire_application::{
+    chat::web::{
+        ChatWeb, PlayerBounds, PlayerLayout, PlayerPage, PlayingVideo, VideoId, VideoPreview,
+        WebError, WebLink, WebTask,
+    },
+    profile::Language,
 };
 use std::{
     net::Ipv4Addr,
@@ -58,10 +61,12 @@ impl ChatWeb for DesktopChatWeb {
             .map_err(|_| WebError::Browser)
         })
     }
-    fn prepare_player(&self, video: VideoId) -> WebTask<Arc<dyn PlayerPage>> {
+    fn prepare_player(&self, video: VideoId, language: Language) -> WebTask<Arc<dyn PlayerPage>> {
         let profile = self.profile.clone();
         Box::pin(async move {
-            let (url, server) = serve_player(video).await.map_err(|_| WebError::Player)?;
+            let (url, server) = serve_player(video, language)
+                .await
+                .map_err(|_| WebError::Player)?;
             Ok(Arc::new(Page {
                 url,
                 profile,
@@ -184,13 +189,14 @@ impl PlayingVideo for Player {
     }
 }
 
-async fn serve_player(video: VideoId) -> Result<(String, JoinHandle<()>)> {
+async fn serve_player(video: VideoId, language: Language) -> Result<(String, JoinHandle<()>)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let path = format!("/play/{:032x}", rand::random::<u128>());
     let address = listener.local_addr()?;
     let url = format!("http://{address}{path}");
     let page = include_str!("player.html")
         .replace("VIDEO_ID", video.as_str())
+        .replace("PLAYER_LANGUAGE", language.code())
         .replace("TEST_PLAYBACK", if cfg!(test) { "true" } else { "false" });
     let task = tokio::spawn(async move {
         while let Ok((client, _)) = listener.accept().await {

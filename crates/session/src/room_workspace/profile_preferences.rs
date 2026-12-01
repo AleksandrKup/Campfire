@@ -112,6 +112,9 @@ impl Controller {
             })?;
         if effect.language_updated {
             self.copy.select_language(&self.settings.interface_language);
+            if let Some(room) = &mut self.room {
+                room.voice.set_talk_label(self.copy.talk_shortcut_label());
+            }
         }
         if effect.publish_profile {
             self.publish_profile_change();

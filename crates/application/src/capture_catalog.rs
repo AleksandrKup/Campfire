@@ -13,7 +13,23 @@ pub struct PreviewFrame {
     pub rgba: Vec<u8>,
 }
 
-pub type SourceList<Source> = Vec<(String, Source)>;
+/// Structured names for a capture picker. Window and application titles come from the OS.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SourceLabel {
+    SystemPicker,
+    Display {
+        index: usize,
+        width: u32,
+        height: u32,
+    },
+    Window(String),
+    AudioApplication {
+        name: Option<String>,
+        process: u32,
+    },
+}
+
+pub type SourceList<Source> = Vec<(SourceLabel, Source)>;
 
 /// A request whose result is produced outside the UI thread.
 pub trait CaptureJob {
@@ -146,13 +162,20 @@ mod tests {
         assert!(sources.is_loading());
         assert_eq!(sources.poll(), Ok(None));
         sources.refresh().unwrap();
-        assert!(first.send(vec![("stale".into(), 1)]).is_err());
-        newest.send(vec![("screen".into(), 2)]).unwrap();
-        assert_eq!(sources.poll(), Ok(Some(vec![("screen".into(), 2)])));
+        assert!(first.send(vec![(SourceLabel::SystemPicker, 1)]).is_err());
+        newest.send(vec![(SourceLabel::SystemPicker, 2)]).unwrap();
+        assert_eq!(
+            sources.poll(),
+            Ok(Some(vec![(SourceLabel::SystemPicker, 2)]))
+        );
         assert!(!sources.is_loading());
         sources.refresh().unwrap();
         sources.cancel();
-        assert!(cancelled.send(vec![("cancelled".into(), 3)]).is_err());
+        assert!(
+            cancelled
+                .send(vec![(SourceLabel::SystemPicker, 3)])
+                .is_err()
+        );
         assert_eq!(sources.poll(), Ok(None));
     }
 }

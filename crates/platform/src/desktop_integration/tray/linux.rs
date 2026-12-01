@@ -11,6 +11,7 @@ pub(super) struct Worker {
 impl Worker {
     pub(super) fn start(state: Arc<State>) -> anyhow::Result<Self> {
         let (stop, mut stopped) = oneshot::channel();
+        let mut labels = state.labels.subscribe();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -33,11 +34,19 @@ impl Worker {
                         tokio::time::sleep(Duration::from_secs(1)).await;
                     }
                 };
+                let update_labels = async {
+                    while labels.changed().await.is_ok() {
+                        if handle.update(|_| ()).await.is_none() {
+                            break;
+                        }
+                    }
+                };
                 tokio::select! {
                     _ = &mut stopped => {
                         let _ = tokio::time::timeout(Duration::from_secs(1), handle.shutdown()).await;
                     }
                     _ = wait_closed => state.send(TrayEvent::Availability(false)),
+                    _ = update_labels => state.send(TrayEvent::Availability(false)),
                 }
             });
         })?;
@@ -90,6 +99,7 @@ impl ksni::Tray for Indicator {
     fn menu_about_to_show(&mut self) {}
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        let labels = self.0.labels();
         let item = |label: &str, event| {
             ksni::menu::StandardItem {
                 label: label.into(),
@@ -99,16 +109,16 @@ impl ksni::Tray for Indicator {
             .into()
         };
         vec![
-            item("Открыть Campfire", TrayEvent::Show),
+            item(labels.open, TrayEvent::Show),
             ksni::menu::CheckmarkItem {
-                label: "Запускать при входе".into(),
+                label: labels.startup.into(),
                 checked: self.0.startup(),
                 activate: Box::new(|tray: &mut Self| tray.0.send(TrayEvent::ToggleStartup)),
                 ..Default::default()
             }
             .into(),
             ksni::MenuItem::Separator,
-            item("Выйти из Campfire", TrayEvent::Exit),
+            item(labels.exit, TrayEvent::Exit),
         ]
     }
 

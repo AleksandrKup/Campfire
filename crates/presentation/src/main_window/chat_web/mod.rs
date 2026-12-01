@@ -3,9 +3,12 @@ mod formatted;
 mod surface;
 use super::appearance;
 use crate::localization::tr;
-use campfire_application::chat::web::{
-    ChatWeb, PlayerBounds, PlayerLayout, PlayerPage, PlayingVideo, VideoId, VideoPreview, WebError,
-    WebLink,
+use campfire_application::{
+    chat::web::{
+        ChatWeb, PlayerBounds, PlayerLayout, PlayerPage, PlayingVideo, VideoId, VideoPreview,
+        WebError, WebLink,
+    },
+    profile::Language,
 };
 pub(super) use formatted::Formatted;
 use iced::{
@@ -105,7 +108,12 @@ impl Panel {
         })
     }
 
-    pub(super) fn update(&mut self, action: Action, owner: Option<window::Id>) -> Task<Action> {
+    pub(super) fn update(
+        &mut self,
+        action: Action,
+        owner: Option<window::Id>,
+        language: Language,
+    ) -> Task<Action> {
         match action {
             Action::Copy(code) => return clipboard::write(code),
             Action::OpenLink(link) => {
@@ -147,7 +155,7 @@ impl Panel {
                 self.generation = self.generation.wrapping_add(1);
                 let generation = self.generation;
                 self.player = Some(Player::Preparing);
-                return Task::perform(self.web.prepare_player(id), move |result| {
+                return Task::perform(self.web.prepare_player(id, language), move |result| {
                     Action::Prepared(generation, result)
                 });
             }

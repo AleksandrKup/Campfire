@@ -1,5 +1,7 @@
 use crate::{WindowActivation, WindowActivationEvent, main_window::appearance};
-use campfire_application::profile::{Language, Preferences, Store, preferences::Appearance};
+use campfire_application::profile::{
+    Language, Preferences, StartupNotice, Store, preferences::Appearance,
+};
 use iced::widget::{Id, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task, window};
 
@@ -12,6 +14,7 @@ pub struct ProfileCopy {
     pub name: &'static str,
     pub name_placeholder: &'static str,
     pub language: &'static str,
+    pub language_name: &'static str,
     pub save: &'static str,
     pub saved: &'static str,
     pub save_failed: &'static str,
@@ -23,7 +26,7 @@ pub fn run_profile_editor<Repository>(
     store: Repository,
     copy: [ProfileCopy; 2],
     saved_appearance: Appearance,
-    notice: Option<String>,
+    notice: Option<StartupNotice>,
     activation: WindowActivation,
 ) -> iced::Result
 where
@@ -32,7 +35,7 @@ where
     let theme = appearance::theme(saved_appearance);
     iced::application(
         move || Desktop {
-            model: Model::new(initial.clone(), copy, notice.clone()),
+            model: Model::new(initial.clone(), copy, notice),
             store: store.clone(),
             activation: activation.clone(),
         },
@@ -64,13 +67,13 @@ struct Desktop<Repository> {
 
 struct Model {
     form: Form,
-    notice: Option<String>,
+    notice: Option<StartupNotice>,
     close_after_save: Option<window::Id>,
     window: Option<window::Id>,
 }
 
 impl Model {
-    fn new(initial: Preferences, copy: [ProfileCopy; 2], notice: Option<String>) -> Self {
+    fn new(initial: Preferences, copy: [ProfileCopy; 2], notice: Option<StartupNotice>) -> Self {
         Self {
             form: Form::new(initial, copy),
             notice,
@@ -175,7 +178,7 @@ impl Form {
             .on_input_maybe(editable.then_some(FormMessage::NameChanged))
             .on_submit_maybe(save.clone());
         let languages = row([
-            button("Русский")
+            button(self.copy[0].language_name)
                 .style(if self.draft.language == Language::Russian {
                     appearance::selected_tab
                 } else {
@@ -187,7 +190,7 @@ impl Form {
                         .then_some(FormMessage::LanguageSelected(Language::Russian)),
                 )
                 .into(),
-            button("English")
+            button(self.copy[1].language_name)
                 .style(if self.draft.language == Language::English {
                     appearance::selected_tab
                 } else {
@@ -310,8 +313,11 @@ fn transition(state: &mut Model, message: Message) -> Option<Effect> {
 fn desktop_view<Repository>(desktop: &Desktop<Repository>) -> Element<'_, Message> {
     let state = &desktop.model;
     let mut form = column![state.form.view().map(Message::Form)].spacing(12);
-    if let Some(notice) = &state.notice {
-        form = form.push(text(notice));
+    if let Some(notice) = state.notice {
+        form = form.push(text(crate::localization::startup_notice_in_language(
+            notice,
+            state.form.draft.language,
+        )));
     }
     container(
         container(scrollable(form).style(appearance::fields::scrollable))
@@ -336,6 +342,7 @@ mod tests {
             name: "",
             name_placeholder: "",
             language: "",
+            language_name: "",
             save: "",
             saved: "",
             save_failed: "",

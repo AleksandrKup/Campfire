@@ -722,11 +722,18 @@ impl State {
 }
 
 pub(super) fn size(bytes: u64) -> String {
-    const UNITS: [(u64, &str); 3] = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
-    UNITS.iter().find(|(unit, _)| bytes >= *unit).map_or_else(
-        || format!("{bytes} B"),
-        |(unit, label)| format!("{:.1} {label}", bytes as f64 / *unit as f64),
-    )
+    use crate::localization::tr;
+
+    const KIBIBYTE: u64 = 1 << 10;
+    const MEBIBYTE: u64 = 1 << 20;
+    const GIBIBYTE: u64 = 1 << 30;
+    let amount = |unit| bytes as f64 / unit as f64;
+    match bytes {
+        GIBIBYTE.. => tr!(file_size_gib, amount = amount(GIBIBYTE)),
+        MEBIBYTE.. => tr!(file_size_mib, amount = amount(MEBIBYTE)),
+        KIBIBYTE.. => tr!(file_size_kib, amount = amount(KIBIBYTE)),
+        _ => tr!(file_size_bytes, bytes = bytes),
+    }
 }
 
 pub(super) fn file_drop() -> Subscription<super::Message> {

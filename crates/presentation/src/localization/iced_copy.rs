@@ -6,18 +6,22 @@ use campfire_application::profile::Language;
 /// Returns the profile editor labels in language selection order.
 pub fn profile_copy() -> [crate::ProfileCopy; 2] {
     use crate::localization::{self, tr};
-    [Language::Russian, Language::English].map(|language| {
+    let previous = localization::current();
+    let copy = [Language::Russian, Language::English].map(|language| {
         localization::select(language.code());
         crate::ProfileCopy {
             title: tr!(profile),
             name: tr!(campfire_name),
             name_placeholder: tr!(enter_your_name),
             language: tr!(interface_language),
+            language_name: localization::LANGUAGE_NAMES[localization::current()],
             save: tr!(save),
             saved: tr!(profile_settings_saved),
             save_failed: tr!(could_not_save_settings),
         }
-    })
+    });
+    super::CURRENT.set(previous);
+    copy
 }
 
 /// Selects the interface language and resolves the labels for the main window.
@@ -38,13 +42,7 @@ pub fn main_window_copy(language: Language) -> crate::MainWindowCopy {
             reset_position: tr!(move_overlay_back_to_the_main_window),
             reset_hint: tr!(iced_overlay_position_hint),
             shortcuts: tr!(iced_global_shortcuts),
-            shortcut_labels: [
-                tr!(toggle_microphone_2),
-                tr!(toggle_call_audio),
-                tr!(full_screen_2),
-                tr!(show_call_chat),
-                tr!(game_overlay),
-            ],
+            shortcut_labels: super::shortcut_labels(),
             show_call_chat: tr!(show_call_chat),
             shortcut_issue: |copy, issue| {
                 use campfire_application::desktop::shortcuts::ShortcutIssue::*;
@@ -61,15 +59,14 @@ pub fn main_window_copy(language: Language) -> crate::MainWindowCopy {
                         iced_shortcut_duplicate,
                         copy.shortcut_labels[*action as usize]
                     ),
-                    RegistrationFailed(action, detail) => tr!(
+                    RegistrationFailed(action) => tr!(
                         iced_shortcut_registration_failed,
-                        copy.shortcut_labels[*action as usize],
-                        detail
+                        copy.shortcut_labels[*action as usize]
                     ),
                     NoNativeWindow => tr!(iced_shortcuts_no_window).into(),
                     WindowHookUnavailable => tr!(iced_shortcuts_window_hook_failed).into(),
-                    BackendUnavailable(error) => tr!(global_shortcuts_unavailable, error = error),
-                    PortalStartFailed(detail) => tr!(iced_shortcuts_portal_start_failed, detail),
+                    BackendUnavailable => tr!(global_shortcuts_unavailable).into(),
+                    PortalStartFailed => tr!(iced_shortcuts_portal_start_failed).into(),
                     PortalUnavailable => tr!(iced_shortcuts_portal_unavailable).into(),
                     PortalIncomplete => tr!(iced_shortcuts_portal_incomplete).into(),
                 }
@@ -414,6 +411,7 @@ fn call_copy() -> crate::CallCopy {
         no_missed: tr!(no_missed_calls_yet),
         missed_contact: tr!(friends_list),
         missed_room: tr!(room_2),
+        missed_datetime_format: tr!(missed_call_datetime_format),
         member: tr!(member),
         missed_reason: |reason| match reason {
             MissedReason::Expired => tr!(timed_out),
@@ -487,7 +485,7 @@ fn voice_settings_copy() -> crate::VoiceSettingsCopy {
         automatic_gain: tr!(automatic_gain),
         activation: tr!(voice_level_activation),
         threshold: tr!(threshold_dbfs),
-        release: tr!(release_delay),
+        release: |milliseconds| tr!(release_delay, milliseconds = milliseconds),
         save: tr!(save),
         saving: tr!(waiting_to_be_saved),
         saved: tr!(profile_settings_saved),
@@ -750,6 +748,7 @@ fn history_search_copy() -> crate::HistorySearchCopy {
         author: tr!(author_name_or_id),
         from: tr!(from),
         to: tr!(to),
+        date_placeholder: tr!(history_date_placeholder),
         all_messages: tr!(all_messages),
         with_files: tr!(with_files),
         without_files: tr!(without_files),

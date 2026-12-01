@@ -9,7 +9,7 @@ mod install;
 mod package;
 
 pub use command::run_command;
-pub use install::remove_installer;
+pub use install::{InstallerFailure, installer_settings_directory, remove_installer};
 
 #[cfg(feature = "test-support")]
 #[path = "tests.rs"]

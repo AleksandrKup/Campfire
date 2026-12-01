@@ -4,7 +4,10 @@ use crate::media::video::{
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
-use campfire_application::screen_share::{CaptureError, CaptureFailure};
+use campfire_application::{
+    capture_catalog::{SourceLabel, SourceList},
+    screen_share::{CaptureError, CaptureFailure},
+};
 use campfire_networking::video_wire::VideoSendPressure;
 use moq_video::Size;
 use std::sync::{Arc, atomic::Ordering, mpsc};
@@ -41,13 +44,10 @@ fn supports_preview(_source: &Source) -> bool {
     true
 }
 
-fn sources() -> Result<Vec<(String, Source)>> {
+fn sources() -> Result<SourceList<Source>> {
     #[cfg(target_os = "linux")]
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        return Ok(vec![(
-            "Выбрать экран в системе…".into(),
-            Source::Display(None),
-        )]);
+        return Ok(vec![(SourceLabel::SystemPicker, Source::Display(None))]);
     }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -60,13 +60,17 @@ fn sources() -> Result<Vec<(String, Source)>> {
             .enumerate()
         {
             result.push((
-                format!("Экран {} · {}×{}", index + 1, display.width, display.height),
+                SourceLabel::Display {
+                    index: index + 1,
+                    width: display.width,
+                    height: display.height,
+                },
                 Source::Display(Some(display.id)),
             ));
         }
         for window in moq_video::capture::windows().await? {
             if !window.title.is_empty() {
-                result.push((format!("Окно: {}", window.title), Source::Window(window.id)));
+                result.push((SourceLabel::Window(window.title), Source::Window(window.id)));
             }
         }
         Ok(result)

@@ -13,7 +13,7 @@ use campfire_application::{
     network_settings::Workspace as NetworkWorkspace,
     notifications::{self, Workspace as NotificationWorkspace},
     profile::{
-        Avatar, Language, Workspace as ProfileWorkspace,
+        Avatar, Language, StartupNotice, Workspace as ProfileWorkspace,
         avatar_settings::Workspace as AvatarWorkspace, backup::Workspace as BackupWorkspace,
     },
     room::{
@@ -139,7 +139,7 @@ pub struct MainWindowSetup {
     pub overlay_platform: Arc<dyn OverlayPlatform>,
     pub screen_share: campfire_application::screen_share::Preferences,
     pub saved: Vec<SavedRoom>,
-    pub notice: Option<String>,
+    pub notice: Option<StartupNotice>,
     pub settings: SettingsSetup,
     pub local_avatar: Option<Avatar>,
     pub participants_visible: bool,
@@ -228,7 +228,7 @@ pub fn run_main_window<
                 contacts: contacts::Panel::default(),
                 history_search: history_search::Panel::new(setup.history_search),
                 room_entry: room_entry::Dialog::default(),
-                status: setup.notice.map(Status::Text),
+                status: setup.notice.map(Status::Startup),
                 transition: None,
                 sending: false,
                 voice: VoiceState::default(),
@@ -1231,7 +1231,7 @@ fn update<
         | Message::HistorySearch(history_search::Message::Web(action)) => {
             return state
                 .chat_web
-                .update(action, state.window)
+                .update(action, state.window, state.settings.profile_language())
                 .map(Message::ChatWeb);
         }
         Message::CallEscape(id) if state.window == Some(id) && state.chat_web.is_open() => {
@@ -1720,6 +1720,7 @@ fn update<
             let profile_focus = match state.settings.poll_profile(&mut state.workspace) {
                 Some(Ok(language)) => {
                     state.copy = (state.copy_for_language)(language);
+                    state.tray.refresh_labels();
                     state.status = state
                         .status
                         .take()

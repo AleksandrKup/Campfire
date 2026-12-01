@@ -1,5 +1,6 @@
+use crate::localization::tr;
 use campfire_application::{
-    capture_catalog::ScreenSource,
+    capture_catalog::{ScreenSource, SourceLabel},
     devices::GraphicsAdapter,
     media_statistics::VideoSummary,
     screen_share::{
@@ -78,8 +79,8 @@ pub(super) enum Message {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Choice<Value> {
-    name: String,
+pub(super) struct Choice<Value, Label = String> {
+    name: Label,
     value: Value,
 }
 
@@ -89,8 +90,32 @@ impl<Value> fmt::Display for Choice<Value> {
     }
 }
 
-type SourceChoice = Choice<ScreenSource>;
-type ApplicationChoice = Choice<AudioApplicationId>;
+impl<Value> fmt::Display for Choice<Value, SourceLabel> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.name {
+            SourceLabel::SystemPicker => formatter.write_str(tr!(iced_share_system_picker)),
+            SourceLabel::Display {
+                index,
+                width,
+                height,
+            } => formatter.write_str(&tr!(iced_share_display_label, index, width, height)),
+            SourceLabel::Window(title) => formatter.write_str(&tr!(iced_share_window_label, title)),
+            SourceLabel::AudioApplication {
+                name: Some(name),
+                process,
+            } => {
+                write!(formatter, "{name} · {process}")
+            }
+            SourceLabel::AudioApplication {
+                name: None,
+                process,
+            } => formatter.write_str(&tr!(iced_share_process_label, process)),
+        }
+    }
+}
+
+type SourceChoice = Choice<ScreenSource, SourceLabel>;
+type ApplicationChoice = Choice<AudioApplicationId, SourceLabel>;
 
 pub(super) struct Panel {
     copy: ScreenShareCopy,
@@ -535,5 +560,34 @@ impl Panel {
         workspace.request_share_preview(preview)?;
         self.previewing = true;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::localization::select;
+
+    #[test]
+    fn existing_sources_use_the_active_language_without_renaming_native_titles() {
+        let screen = Choice {
+            name: SourceLabel::Display {
+                index: 2,
+                width: 3840,
+                height: 2160,
+            },
+            value: ScreenSource::Display(Some("HDMI-2".into())),
+        };
+        let window = Choice {
+            name: SourceLabel::Window("Мой документ".into()),
+            value: ScreenSource::Window("42".into()),
+        };
+
+        select("ru");
+        assert_eq!(screen.to_string(), "Экран 2 · 3840×2160");
+        assert_eq!(window.to_string(), "Окно: Мой документ");
+        select("en");
+        assert_eq!(screen.to_string(), "Screen 2 · 3840×2160");
+        assert_eq!(window.to_string(), "Window: Мой документ");
     }
 }

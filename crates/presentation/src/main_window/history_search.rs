@@ -46,6 +46,7 @@ pub struct HistorySearchCopy {
     pub author: &'static str,
     pub from: &'static str,
     pub to: &'static str,
+    pub date_placeholder: &'static str,
     pub all_messages: &'static str,
     pub with_files: &'static str,
     pub without_files: &'static str,
@@ -431,7 +432,7 @@ impl Panel {
             row![
                 column![
                     text(copy.from).size(13).color(appearance::MUTED),
-                    text_input("YYYY-MM-DD", &self.filters.after)
+                    text_input(copy.date_placeholder, &self.filters.after)
                         .style(appearance::fields::text_input)
                         .size(14)
                         .on_input(Message::After),
@@ -439,7 +440,7 @@ impl Panel {
                 .spacing(4),
                 column![
                     text(copy.to).size(13).color(appearance::MUTED),
-                    text_input("YYYY-MM-DD", &self.filters.before)
+                    text_input(copy.date_placeholder, &self.filters.before)
                         .style(appearance::fields::text_input)
                         .size(14)
                         .on_input(Message::Before),

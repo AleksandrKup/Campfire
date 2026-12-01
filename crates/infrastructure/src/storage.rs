@@ -1,3 +1,4 @@
+use campfire_application::profile::StartupNotice;
 use std::{fs, io, path::PathBuf};
 
 #[cfg(any(test, feature = "test-support", feature = "ui-fixture"))]
@@ -162,7 +163,7 @@ pub fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<
 
 pub struct LoadedJson<T> {
     pub value: T,
-    pub notice: Option<String>,
+    pub notice: Option<StartupNotice>,
 }
 
 pub fn load_json_recover<T>(
@@ -205,23 +206,20 @@ where
         Err(error) => return Err(error.into()),
     };
     let (value, notice) = match backup {
-        Some(value) => (value, "Настройки восстановлены из резервной копии."),
+        Some(value) => (value, StartupNotice::SettingsRecovered),
         None if bytes.is_none() && !corrupt_backup => {
             return Ok(LoadedJson {
                 value: T::default(),
                 notice: None,
             });
         }
-        None => (
-            T::default(),
-            "Настройки повреждены. Исходный файл сохранён в Settings/Recovery; загружены начальные настройки.",
-        ),
+        None => (T::default(), StartupNotice::DefaultsAfterRecovery),
     };
     validate(&value)?;
     save_json(path, &value)?;
     Ok(LoadedJson {
         value,
-        notice: Some(notice.into()),
+        notice: Some(notice),
     })
 }
 

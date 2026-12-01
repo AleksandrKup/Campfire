@@ -16,6 +16,10 @@ impl Hash for SystemTray {
 }
 
 impl SystemTray {
+    pub fn refresh_labels(&self) {
+        self.0.set_labels(crate::localization::tray_labels());
+    }
+
     pub fn subscription(&self) -> Subscription<TrayEvent> {
         Subscription::run_with(self.clone(), |tray| {
             stream::unfold(tray.clone(), |tray| async {

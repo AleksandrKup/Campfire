@@ -25,17 +25,6 @@ type Wakeup = Arc<dyn Fn() + Send + Sync>;
 use campfire_application::profile::preferences::ShortcutAction as Action;
 
 #[cfg(target_os = "linux")]
-fn label(action: Action) -> &'static str {
-    match action {
-        Action::Mute => "Микрофон",
-        Action::Deafen => "Весь звук",
-        Action::Fullscreen => "Полный экран",
-        Action::Chat => "Чат во время звонка",
-        Action::Overlay => "Игровой оверлей",
-    }
-}
-
-#[cfg(target_os = "linux")]
 fn key_label(key: u16) -> String {
     if (0x70..=0x87).contains(&key) {
         format!("F{}", key - 0x6f)
@@ -55,8 +44,11 @@ pub(crate) fn configure_shortcuts(
     window: raw_window_handle::RawWindowHandle,
     preferences: &Preferences,
     talk: Option<TalkShortcut>,
+    labels: [&'static str; ACTION_COUNT],
     wakeup: Wakeup,
 ) -> ShortcutStatus {
+    #[cfg(windows)]
+    let _ = labels;
     REGISTRATION.with_borrow_mut(|slot| {
         *slot = None;
         let (active, errors) = validated(preferences, talk);
@@ -75,7 +67,10 @@ pub(crate) fn configure_shortcuts(
                 };
             }
         };
+        #[cfg(windows)]
         registration.configure(preferences, talk);
+        #[cfg(target_os = "linux")]
+        registration.configure(preferences, talk, labels);
         let status = status(&registration);
         *slot = Some(registration);
         status

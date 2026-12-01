@@ -313,6 +313,44 @@ pub fn open_on_startup(
     Ok((load(directory)?, restore))
 }
 
+/// Read the saved language for an error dialog when normal profile loading fails.
+/// Does not resume journals, recover files, or require acquiring the profile lock.
+pub fn startup_language(directory: &Path) -> Option<campfire_application::profile::Language> {
+    use campfire_application::profile::Language;
+
+    #[derive(Deserialize)]
+    struct Header {
+        #[serde(default)]
+        interface_language: String,
+    }
+
+    ["settings.json", "settings.backup.json"]
+        .into_iter()
+        .find_map(|filename| {
+            let bytes = crate::profile_keys::read_secret_file(
+                &directory.join(filename),
+                campfire_infrastructure::profile_backup::MAX_PROFILE_PLAINTEXT_BYTES as usize,
+            )
+            .ok()??;
+            let header = serde_json::from_slice::<Header>(&bytes).ok()?;
+            Some(match header.interface_language.as_str() {
+                "en" => Language::English,
+                _ => Language::Russian,
+            })
+        })
+}
+
+#[derive(Debug)]
+pub struct NewerProfile;
+
+impl std::fmt::Display for NewerProfile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("profile schema requires a newer version of Campfire")
+    }
+}
+
+impl std::error::Error for NewerProfile {}
+
 pub fn load(directory: &Path) -> anyhow::Result<crate::storage::LoadedJson<Settings>> {
     // Check the version before decoding fields whose types a future release may
     // change. Otherwise an unsupported profile could be mistaken for corruption.
@@ -327,10 +365,7 @@ pub fn load(directory: &Path) -> anyhow::Result<crate::storage::LoadedJson<Setti
             if filename == "settings.json" {
                 published_schema = Some(version);
             }
-            anyhow::ensure!(
-                version <= u64::from(SETTINGS_SCHEMA_VERSION),
-                "Профиль создан более новой версией Campfire. Обновите приложение; настройки сохранены без изменений."
-            );
+            anyhow::ensure!(version <= u64::from(SETTINGS_SCHEMA_VERSION), NewerProfile);
         }
     }
     let mut loaded = crate::storage::load_json_recover::<Settings>(
@@ -338,7 +373,7 @@ pub fn load(directory: &Path) -> anyhow::Result<crate::storage::LoadedJson<Setti
         |settings| {
             anyhow::ensure!(
                 settings.schema_version <= SETTINGS_SCHEMA_VERSION,
-                "Профиль создан более новой версией Campfire. Обновите приложение; настройки сохранены без изменений."
+                NewerProfile
             );
             Ok(())
         },
@@ -364,7 +399,7 @@ pub fn validate_import(json: &str) -> anyhow::Result<String> {
     let settings: Settings = serde_json::from_str(json)?;
     anyhow::ensure!(
         settings.schema_version <= SETTINGS_SCHEMA_VERSION,
-        "Профиль создан более новой версией Campfire. Обновите приложение"
+        NewerProfile
     );
     Ok(settings.name)
 }

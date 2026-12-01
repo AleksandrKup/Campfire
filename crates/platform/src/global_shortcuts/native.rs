@@ -102,10 +102,11 @@ impl Registration {
                     u32::from(selected.virtual_key),
                 )
             } {
-                errors.push(ShortcutIssue::RegistrationFailed(
-                    Action::ALL[index],
-                    error.to_string(),
-                ));
+                eprintln!(
+                    "Registering global shortcut {:?}: {error}",
+                    Action::ALL[index]
+                );
+                errors.push(ShortcutIssue::RegistrationFailed(Action::ALL[index]));
                 *binding = None;
             }
         }

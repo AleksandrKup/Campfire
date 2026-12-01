@@ -6,7 +6,7 @@ use std::{
     ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
     process::Command,
 };
 #[cfg(windows)]
@@ -29,6 +29,44 @@ pub(super) const PREVIOUS_EXECUTABLE: &str = "Campfire.previous.exe";
 #[cfg(target_os = "linux")]
 pub(super) const PREVIOUS_EXECUTABLE: &str = "Campfire.previous";
 const EXIT_TIMEOUT_MS: u32 = 20_000;
+
+#[derive(Clone, Copy, Debug)]
+pub enum InstallerFailure {
+    SettingsRequired,
+    RequiresClosedApp,
+    Relaunch,
+}
+
+impl std::fmt::Display for InstallerFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::SettingsRequired => "the installer must be launched from Campfire settings",
+            Self::RequiresClosedApp => "Campfire is still running",
+            Self::Relaunch => "the update was applied but Campfire could not restart",
+        })
+    }
+}
+
+impl std::error::Error for InstallerFailure {}
+
+fn installation_paths(installer: &Path) -> anyhow::Result<(&Path, &Path)> {
+    let updates = installer.parent().context("No update directory")?;
+    let data = updates.parent().context("No data directory")?;
+    ensure!(
+        installer.file_name() == Some(OsStr::new(INSTALLER_NAME))
+            && updates.file_name() == Some(OsStr::new(UPDATE_DIRECTORY))
+            && data.file_name() == Some(OsStr::new("DataCampfire")),
+        InstallerFailure::SettingsRequired
+    );
+    Ok((updates, data))
+}
+
+/// Locates the portable profile for an error dialog in a validated installer layout.
+pub fn installer_settings_directory() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let (_, data) = installation_paths(&executable).ok()?;
+    Some(data.join("Settings"))
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -162,14 +200,7 @@ pub(super) fn run_installer<Guard>(
     lock_installation: impl FnOnce(&Path) -> anyhow::Result<Guard>,
 ) -> anyhow::Result<()> {
     let installer = std::env::current_exe()?;
-    let updates = installer.parent().context("Не найдена папка обновлений")?;
-    let data = updates.parent().context("Не найдена папка данных")?;
-    ensure!(
-        installer.file_name() == Some(OsStr::new(INSTALLER_NAME))
-            && updates.file_name() == Some(OsStr::new(UPDATE_DIRECTORY))
-            && data.file_name() == Some(OsStr::new("DataCampfire")),
-        "Запустите установку из настроек Campfire"
-    );
+    let (updates, data) = installation_paths(&installer)?;
     let install_directory = data.parent().context("Не найдена папка Campfire")?;
     let executable_name = Path::new(installed_name);
     let mut components = executable_name.components();
@@ -188,7 +219,7 @@ pub(super) fn run_installer<Guard>(
     Command::new(executable)
         .current_dir(install_directory)
         .spawn()
-        .context("Обновление установлено, но не удалось перезапустить Campfire")?;
+        .context(InstallerFailure::Relaunch)?;
     Ok(())
 }
 
@@ -203,10 +234,7 @@ fn wait_for_exit(running_pid: u32) -> anyhow::Result<()> {
     };
     let status = unsafe { WaitForSingleObject(process, EXIT_TIMEOUT_MS) };
     unsafe { CloseHandle(process) }?;
-    ensure!(
-        status == WAIT_OBJECT_0,
-        "Закройте Campfire перед обновлением"
-    );
+    ensure!(status == WAIT_OBJECT_0, InstallerFailure::RequiresClosedApp);
     Ok(())
 }
 
@@ -233,7 +261,7 @@ fn wait_for_exit(running_pid: u32) -> anyhow::Result<()> {
     ensure!(
         poll(&mut poll_descriptors, Some(&timeout))? > 0
             && poll_descriptors[0].revents().contains(PollFlags::IN),
-        "Закройте Campfire перед обновлением"
+        InstallerFailure::RequiresClosedApp
     );
     Ok(())
 }

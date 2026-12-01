@@ -20,9 +20,18 @@ pub enum TrayEvent {
 pub type TrayEvents<'a> = Pin<Box<dyn Future<Output = Option<TrayEvent>> + Send + 'a>>;
 pub type StartupChange<'a> = Pin<Box<dyn Future<Output = Result<(), ()>> + Send + 'a>>;
 
+#[derive(Clone, Copy)]
+pub struct TrayLabels {
+    pub open: &'static str,
+    pub startup: &'static str,
+    pub exit: &'static str,
+    pub fixture_title: &'static str,
+}
+
 pub trait TrayPlatform: Send + Sync {
     /// Connect to the main window and report whether its backend supports hiding.
     fn attach(&self, window: RawWindowHandle) -> bool;
+    fn set_labels(&self, labels: TrayLabels);
     fn next_event(&self) -> TrayEvents<'_>;
     fn toggle_startup(&self) -> StartupChange<'_>;
 }
@@ -35,6 +44,7 @@ pub trait OverlayPlatform: Send + Sync {
         window: RawWindowHandle,
         preferences: &GlobalShortcuts,
         talk: Option<TalkShortcut>,
+        labels: [&'static str; shortcuts::ACTION_COUNT],
     ) -> ShortcutStatus;
     fn shortcut_events(&self) -> (Vec<ShortcutAction>, ShortcutStatus);
     /// Prepare a hidden overlay before it becomes visible. Returns the work-area height if known.
@@ -53,10 +63,11 @@ pub struct ShortcutStatus {
 pub trait TalkInput {
     fn pressed(&mut self, shortcut: TalkShortcut) -> bool;
     fn release(&mut self);
+    fn set_label(&mut self, label: &'static str);
 }
 
 pub trait DesktopUi: Send + Sync + 'static {
-    fn talk_input(&self) -> Box<dyn TalkInput>;
+    fn talk_input(&self, label: &'static str) -> Box<dyn TalkInput>;
     fn pick_update(&self, label: &str, extension: &str) -> Option<PathBuf>;
     fn pick_attachments(&self, title: &str) -> Vec<PathBuf>;
     fn pick_avatar(&self, title: &str, filter: &str) -> Option<PathBuf>;

@@ -13,6 +13,62 @@ const BUILD_MANIFEST: &str = include_str!(concat!(env!("OUT_DIR"), "/build-manif
 static BUILD_INFORMATION: LazyLock<BuildInformation> =
     LazyLock::new(|| reports::build_information(BUILD_MANIFEST));
 
+#[derive(Clone, Copy, Debug)]
+enum StartupFailure {
+    #[cfg(feature = "ui-fixture")]
+    FixtureLocation,
+    #[cfg(feature = "ui-fixture")]
+    FixtureProfile,
+    DataDirectory,
+    ProfileLocked,
+    ProfileOpen,
+    ProfileWindow,
+    MainWindow,
+    UpdateInstall,
+    UpdateRequiresClosedApp,
+}
+
+impl std::fmt::Display for StartupFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+
+fn startup_message(error: &anyhow::Error) -> &'static str {
+    use campfire_updater::InstallerFailure;
+
+    if error.is::<profile_settings::NewerProfile>() {
+        return tr!(iced_startup_profile_newer_version);
+    }
+    if let Some(failure) = error.downcast_ref::<InstallerFailure>() {
+        return match failure {
+            InstallerFailure::SettingsRequired => tr!(iced_startup_update_settings_required),
+            InstallerFailure::RequiresClosedApp => tr!(iced_startup_update_close_app),
+            InstallerFailure::Relaunch => tr!(iced_startup_update_relaunch_failed),
+        };
+    }
+    match error.downcast_ref::<StartupFailure>() {
+        #[cfg(feature = "ui-fixture")]
+        Some(StartupFailure::FixtureLocation) => tr!(iced_startup_fixture_location),
+        #[cfg(feature = "ui-fixture")]
+        Some(StartupFailure::FixtureProfile) => tr!(iced_startup_fixture_profile),
+        Some(StartupFailure::DataDirectory) => tr!(iced_startup_data_directory),
+        Some(StartupFailure::ProfileLocked) => tr!(iced_startup_profile_locked),
+        Some(StartupFailure::ProfileOpen) => tr!(iced_startup_profile_open_failed),
+        Some(StartupFailure::ProfileWindow) => tr!(iced_startup_profile_window),
+        Some(StartupFailure::MainWindow) => tr!(iced_startup_main_window),
+        Some(StartupFailure::UpdateInstall) => tr!(iced_startup_update_failed),
+        Some(StartupFailure::UpdateRequiresClosedApp) => tr!(iced_startup_update_close_app),
+        None => tr!(iced_startup_error),
+    }
+}
+
+fn select_saved_language(directory: &Path) {
+    if let Some(language) = profile_settings::startup_language(directory) {
+        localization::select(language.code());
+    }
+}
+
 pub(crate) fn run() {
     if std::env::args_os()
         .nth(1)
@@ -31,13 +87,20 @@ pub(crate) fn run() {
     if let Err(error) = launch() {
         eprintln!("Campfire: {error:#}");
         let command = std::env::args_os().nth(1);
+        if command
+            .as_deref()
+            .is_some_and(|argument| argument == "--apply-portable-update")
+            && let Some(directory) = campfire_updater::installer_settings_directory()
+        {
+            select_saved_language(&directory);
+        }
         if !matches!(
             command.as_deref().and_then(|argument| argument.to_str()),
             Some("--create-update-key" | "--sign-portable-update")
         ) {
             campfire_platform::desktop_ui::show_startup_error(
                 tr!(iced_startup_error_title),
-                &format!("{error:#}"),
+                startup_message(&error),
             );
         }
         std::process::exit(1);
@@ -47,16 +110,19 @@ pub(crate) fn run() {
 fn launch() -> anyhow::Result<()> {
     #[cfg(feature = "ui-fixture")]
     {
-        storage::validate_ui_fixture_directory()?;
+        storage::validate_ui_fixture_directory().context(StartupFailure::FixtureLocation)?;
         anyhow::ensure!(
             std::env::var_os("CAMPFIRE_TEST_PROFILE").is_some(),
-            "Тестовому окну нужен отдельный профиль CAMPFIRE_TEST_PROFILE"
+            StartupFailure::FixtureProfile
         );
     }
-    if !cfg!(feature = "ui-fixture")
-        && campfire_updater::run_command(std::env::args_os().skip(1), lock_installation)?
-    {
-        return Ok(());
+    if !cfg!(feature = "ui-fixture") {
+        match campfire_updater::run_command(std::env::args_os().skip(1), lock_installation) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) if error.is::<StartupFailure>() => return Err(error),
+            Err(error) => return Err(error.context(StartupFailure::UpdateInstall)),
+        }
     }
     let _session_instance = if cfg!(feature = "ui-fixture") {
         None
@@ -67,9 +133,9 @@ fn launch() -> anyhow::Result<()> {
         Some(instance)
     };
     #[cfg(feature = "ui-fixture")]
-    let paths = storage::initialize_fixture()?;
+    let paths = storage::initialize_fixture().context(StartupFailure::DataDirectory)?;
     #[cfg(not(feature = "ui-fixture"))]
-    let paths = storage::initialize()?;
+    let paths = storage::initialize().context(StartupFailure::DataDirectory)?;
     match std::env::args_os()
         .nth(1)
         .as_deref()
@@ -82,7 +148,7 @@ fn launch() -> anyhow::Result<()> {
 
 fn lock_installation(directory: &Path) -> anyhow::Result<(std::fs::File, InstanceGuard)> {
     let session =
-        InstanceGuard::acquire_for_update()?.context("Закройте Campfire перед обновлением")?;
+        InstanceGuard::acquire_for_update()?.context(StartupFailure::UpdateRequiresClosedApp)?;
     let paths = storage::DataPaths::in_directory(directory)?;
     Ok((paths.lock_instance()?, session))
 }
@@ -90,18 +156,33 @@ fn lock_installation(directory: &Path) -> anyhow::Result<(std::fs::File, Instanc
 fn load_profile(
     directory: &Path,
 ) -> anyhow::Result<storage::LoadedJson<profile_settings::Settings>> {
-    let (mut loaded, restore) = profile_settings::open_on_startup(directory)?;
+    use campfire_application::profile::StartupNotice;
+
+    let (mut loaded, restore) = profile_settings::open_on_startup(directory).map_err(|error| {
+        select_saved_language(directory);
+        error.context(StartupFailure::ProfileOpen)
+    })?;
     localization::select(&loaded.value.interface_language);
     match restore {
-        ImportOutcome::Restored => loaded.notice = Some(tr!(iced_profile_restored).into()),
-        ImportOutcome::KeptCurrent(notice) => loaded.notice = Some(notice),
+        ImportOutcome::Restored => loaded.notice = Some(StartupNotice::ProfileRestored),
+        ImportOutcome::KeptCurrent(detail) => {
+            eprintln!("profile restoration cancelled: {detail}");
+            loaded.notice = Some(StartupNotice::RestoreCancelled);
+        }
         ImportOutcome::Idle => {}
     }
     Ok(loaded)
 }
 
+fn lock_profile(paths: &storage::DataPaths) -> anyhow::Result<std::fs::File> {
+    paths.lock_instance().map_err(|error| {
+        select_saved_language(&paths.settings);
+        error.context(StartupFailure::ProfileLocked)
+    })
+}
+
 fn run_iced_profile(paths: storage::DataPaths) -> anyhow::Result<()> {
-    let _instance_lock = paths.lock_instance()?;
+    let _instance_lock = lock_profile(&paths)?;
     let loaded = load_profile(&paths.settings)?;
     campfire_presentation::run_profile_editor(
         loaded.value.identity_preferences(),
@@ -111,14 +192,14 @@ fn run_iced_profile(paths: storage::DataPaths) -> anyhow::Result<()> {
         loaded.notice,
         iced_activation(None),
     )
-    .map_err(|error| anyhow::anyhow!("Не удалось открыть редактор профиля: {error}"))
+    .context(StartupFailure::ProfileWindow)
 }
 
 fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
     use campfire_presentation::{MainWindowSetup, SavedRoom, SettingsSetup};
     use campfire_session::room_workspace::{self, DesktopRoomWorkspace};
 
-    let _profile_lock = paths.lock_instance()?;
+    let _profile_lock = lock_profile(&paths)?;
     let mut loaded = load_profile(&paths.settings)?;
     campfire_updater::remove_installer(&paths.root);
     loaded
@@ -161,7 +242,7 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
         chat_web: Arc::new(campfire_platform::chat_web::DesktopChatWeb::new(
             paths.root.clone(),
         )),
-        tray: Arc::new(DesktopTray::new()),
+        tray: Arc::new(DesktopTray::new(localization::tray_labels())),
         overlay: loaded.value.game_overlay.clone(),
         global_shortcuts: loaded.value.global_shortcuts.clone(),
         show_call_chat: loaded.value.show_call_chat,
@@ -239,7 +320,7 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
             "/../../assets/Campfire.rgba"
         )),
     )
-    .map_err(|error| anyhow::anyhow!("Не удалось открыть окно Campfire на Iced: {error}"))
+    .context(StartupFailure::MainWindow)
 }
 
 fn iced_activation(

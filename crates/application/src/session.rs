@@ -82,6 +82,7 @@ pub struct DialogLabels {
 pub trait DesktopCopy: Send + Sync {
     fn select_language(&self, code: &str);
     fn dialog_labels(&self) -> DialogLabels;
+    fn talk_shortcut_label(&self) -> &'static str;
     fn chat_media_caption(
         &self,
         text: &str,

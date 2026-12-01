@@ -1,7 +1,8 @@
 //! Localized Iced labels and captions used by the system dialogs.
 
 mod desktop_copy;
-pub use desktop_copy::DesktopCopy;
+pub(crate) use desktop_copy::shortcut_labels;
+pub use desktop_copy::{DesktopCopy, tray_labels};
 mod iced_copy;
 mod room_notice;
 mod settings_copy;
@@ -38,6 +39,27 @@ pub fn select(code: &str) {
 #[doc(hidden)]
 pub fn current() -> usize {
     CURRENT.get()
+}
+
+pub(crate) fn startup_notice(notice: campfire_application::profile::StartupNotice) -> &'static str {
+    use campfire_application::profile::StartupNotice::*;
+    match notice {
+        SettingsRecovered => tr!(iced_settings_recovered),
+        DefaultsAfterRecovery => tr!(iced_settings_defaults_after_recovery),
+        ProfileRestored => tr!(iced_profile_restored),
+        RestoreCancelled => tr!(iced_profile_restore_cancelled),
+    }
+}
+
+pub(crate) fn startup_notice_in_language(
+    notice: campfire_application::profile::StartupNotice,
+    language: campfire_application::profile::Language,
+) -> &'static str {
+    let previous = current();
+    select(language.code());
+    let label = startup_notice(notice);
+    CURRENT.set(previous);
+    label
 }
 
 /// Localizes an empty or legacy media caption.

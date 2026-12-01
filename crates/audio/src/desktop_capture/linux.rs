@@ -209,7 +209,7 @@ impl SinkInput {
 }
 
 pub struct AudioApplication {
-    name: String,
+    name: Option<String>,
     target: ProcessTarget,
 }
 
@@ -217,8 +217,12 @@ impl campfire_application::devices::ScreenAudioApplication for AudioApplication 
     type Preparation = PreparedSource;
     type Error = anyhow::Error;
 
-    fn name(&self) -> &str {
-        &self.name
+    fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    fn process_id(&self) -> u32 {
+        self.target.process
     }
 
     fn prepare(&self) -> Result<PreparedSource> {
@@ -288,16 +292,21 @@ fn applications_from_inputs(inputs: Vec<SinkInput>) -> Vec<AudioApplication> {
                         .take(100)
                         .collect::<String>()
                 })
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| format!("Процесс {process}"));
+                .filter(|name| !name.trim().is_empty());
             Some(AudioApplication {
-                name: format!("{name} · {process}"),
+                name,
                 target: ProcessTarget::open(process).ok()?,
             })
         })
         .take(MAX_CAPTURE_STREAMS)
         .collect();
-    applications.sort_by(|left, right| left.name.cmp(&right.name));
+    applications.sort_by(|left, right| {
+        left.name
+            .is_none()
+            .cmp(&right.name.is_none())
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.target.process.cmp(&right.target.process))
+    });
     applications
 }
 
@@ -474,7 +483,8 @@ pub(super) mod fixture_cases {
             input(&process, "player"),
         ]);
         assert_eq!(applications.len(), 1);
-        assert_eq!(applications[0].name, format!("Test player · {process}"));
+        assert_eq!(applications[0].name(), Some("Test player"));
+        assert_eq!(applications[0].process_id(), child.0.id());
         let PreparedSource(prepared) = applications[0].prepare()?;
         let prepared = prepared.context("Expected one selected process")?;
         assert_eq!(prepared.process, child.0.id());

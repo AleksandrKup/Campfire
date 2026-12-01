@@ -334,6 +334,10 @@ impl<Exporter> Panels<Exporter> {
         self.profile.saved_name()
     }
 
+    pub(super) fn profile_language(&self) -> Language {
+        self.profile.saved_language()
+    }
+
     pub(super) fn profile_status(&self) -> &'static str {
         self.copy.status.mode(self.status.mode())
     }

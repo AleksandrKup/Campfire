@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 pub struct DesktopUi;
 
 impl platform::DesktopUi for DesktopUi {
-    fn talk_input(&self) -> Box<dyn platform::TalkInput> {
-        Box::new(TalkInput::default())
+    fn talk_input(&self, label: &'static str) -> Box<dyn platform::TalkInput> {
+        Box::new(TalkInput::new(label))
     }
 
     fn pick_update(&self, label: &str, extension: &str) -> Option<PathBuf> {
@@ -46,6 +46,9 @@ impl platform::TalkInput for TalkInput {
     }
     fn release(&mut self) {
         Self::release(self);
+    }
+    fn set_label(&mut self, label: &'static str) {
+        Self::set_label(self, label);
     }
 }
 

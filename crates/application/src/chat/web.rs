@@ -1,5 +1,6 @@
 //! Browser-safe chat links, YouTube previews and the native player boundary.
 use super::ImagePixels;
+use crate::profile::Language;
 use std::{fmt, future::Future, pin::Pin, sync::Arc};
 use url::Url;
 
@@ -81,7 +82,7 @@ pub type WebTask<T> = Pin<Box<dyn Future<Output = Result<T, WebError>> + Send>>;
 pub trait ChatWeb: Send + Sync {
     fn open_link(&self, link: WebLink) -> WebTask<()>;
     fn preview(&self, video: VideoId) -> WebTask<VideoPreview>;
-    fn prepare_player(&self, video: VideoId) -> WebTask<Arc<dyn PlayerPage>>;
+    fn prepare_player(&self, video: VideoId, language: Language) -> WebTask<Arc<dyn PlayerPage>>;
 }
 
 /// Location allocated by the renderer in physical pixels, relative to the parent window.

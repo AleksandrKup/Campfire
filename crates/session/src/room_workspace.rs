@@ -634,7 +634,10 @@ impl Controller {
             shared_pins: Vec::new(),
             message_changes: chat_actions::Changes::default(),
             reactions: crate::chat::reactions::ReactionState::default(),
-            voice: WorkspaceVoice::with_idle_state(self.idle_voice, self.ui.talk_input()),
+            voice: WorkspaceVoice::with_idle_state(
+                self.idle_voice,
+                self.ui.talk_input(self.copy.talk_shortcut_label()),
+            ),
             sharing: screen_share::Session::new(self.media.room_media()),
             published_voice: None,
             room_name_pending: false,
@@ -783,8 +786,10 @@ impl Controller {
                 }
             }
             if let Some(opening) = &mut self.room {
-                opening.voice =
-                    WorkspaceVoice::with_idle_state(self.idle_voice, self.ui.talk_input());
+                opening.voice = WorkspaceVoice::with_idle_state(
+                    self.idle_voice,
+                    self.ui.talk_input(self.copy.talk_shortcut_label()),
+                );
             }
             self.output.send(RoomEvent::VoiceChanged(self.idle_voice));
             return;

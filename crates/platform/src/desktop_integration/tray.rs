@@ -1,10 +1,12 @@
-use campfire_application::desktop::{StartupChange, TrayEvent, TrayEvents, TrayPlatform};
+use campfire_application::desktop::{
+    StartupChange, TrayEvent, TrayEvents, TrayLabels, TrayPlatform,
+};
 use raw_window_handle::RawWindowHandle;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 
 #[cfg(target_os = "linux")]
 #[path = "tray/linux.rs"]
@@ -23,6 +25,7 @@ pub struct DesktopTray {
 struct State {
     events: mpsc::Sender<TrayEvent>,
     startup: AtomicBool,
+    labels: watch::Sender<TrayLabels>,
 }
 
 impl State {
@@ -33,20 +36,19 @@ impl State {
     fn startup(&self) -> bool {
         self.startup.load(Ordering::Relaxed)
     }
-}
 
-impl Default for DesktopTray {
-    fn default() -> Self {
-        Self::new()
+    fn labels(&self) -> TrayLabels {
+        *self.labels.borrow()
     }
 }
 
 impl DesktopTray {
-    pub fn new() -> Self {
+    pub fn new(labels: TrayLabels) -> Self {
         let (sender, events) = mpsc::channel(32);
         let shared = Arc::new(State {
             events: sender,
             startup: AtomicBool::new(crate::desktop_integration::startup_enabled()),
+            labels: watch::Sender::new(labels),
         });
         Self {
             #[cfg(target_os = "linux")]
@@ -79,6 +81,10 @@ impl TrayPlatform for DesktopTray {
 
     fn next_event(&self) -> TrayEvents<'_> {
         Box::pin(async { self.events.lock().await.recv().await })
+    }
+
+    fn set_labels(&self, labels: TrayLabels) {
+        self.shared.labels.send_replace(labels);
     }
 
     fn toggle_startup(&self) -> StartupChange<'_> {

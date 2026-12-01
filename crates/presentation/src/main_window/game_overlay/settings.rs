@@ -1,4 +1,5 @@
 use super::{Action, OverlayCopy, Panel};
+use crate::localization::tr;
 use crate::main_window::{
     appearance::{self, fields},
     settings::Message,
@@ -126,15 +127,15 @@ fn shortcut_editor(
             }),
         checkbox(binding.control)
             .style(fields::checkbox)
-            .label("Ctrl")
+            .label(tr!(shortcut_key_ctrl))
             .on_toggle(move |control| change_binding(ShortcutBinding { control, ..binding })),
         checkbox(binding.alt)
             .style(fields::checkbox)
-            .label("Alt")
+            .label(tr!(shortcut_key_alt))
             .on_toggle(move |alt| change_binding(ShortcutBinding { alt, ..binding })),
         checkbox(binding.shift)
             .style(fields::checkbox)
-            .label("Shift")
+            .label(tr!(shortcut_key_shift))
             .on_toggle(move |shift| change_binding(ShortcutBinding { shift, ..binding })),
         pick_list(keys, Some(KeyChoice(binding.virtual_key)), move |key| {
             change_binding(ShortcutBinding {

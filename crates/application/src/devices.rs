@@ -34,7 +34,8 @@ pub trait ScreenAudioApplication {
     type Preparation;
     type Error;
 
-    fn name(&self) -> &str;
+    fn name(&self) -> Option<&str>;
+    fn process_id(&self) -> u32;
     fn prepare(&self) -> Result<Self::Preparation, Self::Error>;
 }
 

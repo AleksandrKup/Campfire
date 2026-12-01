@@ -25,8 +25,10 @@ pub(crate) struct Registration {
 impl Registration {
     pub fn new(window: RawWindowHandle, wakeup: Wakeup) -> Result<Self, ShortcutIssue> {
         let manager = if matches!(window, RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) {
-            let manager = GlobalHotKeyManager::new()
-                .map_err(|error| ShortcutIssue::BackendUnavailable(error.to_string()))?;
+            let manager = GlobalHotKeyManager::new().map_err(|error| {
+                eprintln!("Global shortcuts: {error}");
+                ShortcutIssue::BackendUnavailable
+            })?;
             let wakeup = wakeup.clone();
             GlobalHotKeyEvent::set_event_handler(Some(move |event| {
                 let _ = HOTKEYS
@@ -73,7 +75,12 @@ impl Registration {
         self.pressed.set([false; ACTION_COUNT]);
     }
 
-    pub fn configure(&mut self, preferences: &Preferences, talk: Option<TalkShortcut>) {
+    pub fn configure(
+        &mut self,
+        preferences: &Preferences,
+        talk: Option<TalkShortcut>,
+        labels: [&'static str; ACTION_COUNT],
+    ) {
         if self
             .previous
             .as_ref()
@@ -89,20 +96,26 @@ impl Registration {
                 match register(manager, selected) {
                     Ok(hotkey) => self.native[index] = Some(hotkey),
                     Err(error) => {
-                        errors.push(ShortcutIssue::RegistrationFailed(
-                            Action::ALL[index],
-                            error.to_string(),
-                        ));
+                        eprintln!(
+                            "Registering global shortcut {:?}: {error}",
+                            Action::ALL[index]
+                        );
+                        errors.push(ShortcutIssue::RegistrationFailed(Action::ALL[index]));
                         *binding = None;
                     }
                 }
             }
         }
         if self.manager.is_none() {
-            match portal::Registration::start(active, None, self.wakeup.clone()) {
+            let shortcuts = active
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, binding)| Some((index, labels[index], binding?)));
+            match portal::Registration::start(shortcuts, self.wakeup.clone()) {
                 Ok(portal) => self.portal = portal,
                 Err(error) => {
-                    errors.push(ShortcutIssue::PortalStartFailed(error.to_string()));
+                    eprintln!("Global shortcuts portal: {error:#}");
+                    errors.push(ShortcutIssue::PortalStartFailed);
                 }
             }
         }

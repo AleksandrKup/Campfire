@@ -6,6 +6,14 @@ pub mod backup;
 pub mod preferences;
 pub mod status;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartupNotice {
+    SettingsRecovered,
+    DefaultsAfterRecovery,
+    ProfileRestored,
+    RestoreCancelled,
+}
+
 /// Validated, tightly packed RGBA pixels ready for display.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Avatar {

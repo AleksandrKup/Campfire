@@ -83,7 +83,7 @@ pub(super) fn attach(handle: RawWindowHandle, shared: Arc<State>) -> anyhow::Res
     };
     icon_data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
     let title = if cfg!(any(test, feature = "ui-fixture")) {
-        "Campfire · проверка"
+        shared.labels().fixture_title
     } else {
         "Campfire"
     };
@@ -137,7 +137,9 @@ unsafe extern "system" fn callback(
                     // event sender alive across that call.
                     let shared = registration.shared.clone();
                     let position = modern.then_some(word);
-                    if let Some(event) = show_menu(window, position, shared.startup()) {
+                    if let Some(event) =
+                        show_menu(window, position, shared.startup(), shared.labels())
+                    {
                         shared.send(event);
                     }
                 }
@@ -158,19 +160,28 @@ impl Drop for Menu {
     }
 }
 
-fn show_menu(window: HWND, position: Option<WPARAM>, startup: bool) -> Option<TrayEvent> {
+fn show_menu(
+    window: HWND,
+    position: Option<WPARAM>,
+    startup: bool,
+    labels: super::TrayLabels,
+) -> Option<TrayEvent> {
+    let wide = |label: &str| label.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let open = wide(labels.open);
+    let start = wide(labels.startup);
+    let exit = wide(labels.exit);
     unsafe {
         let menu = Menu(CreatePopupMenu().ok()?);
-        AppendMenuW(menu.0, MF_STRING, OPEN, w!("Открыть Campfire")).ok()?;
+        AppendMenuW(menu.0, MF_STRING, OPEN, PCWSTR(open.as_ptr())).ok()?;
         AppendMenuW(
             menu.0,
             MF_STRING | if startup { MF_CHECKED } else { MF_UNCHECKED },
             STARTUP,
-            w!("Запускать с Windows"),
+            PCWSTR(start.as_ptr()),
         )
         .ok()?;
         AppendMenuW(menu.0, MF_SEPARATOR, 0, PCWSTR::null()).ok()?;
-        AppendMenuW(menu.0, MF_STRING, EXIT, w!("Выйти из Campfire")).ok()?;
+        AppendMenuW(menu.0, MF_STRING, EXIT, PCWSTR(exit.as_ptr())).ok()?;
         let point = match position {
             Some(position) if position.0 != usize::MAX && position.0 != 0xFFFF_FFFF => POINT {
                 x: i32::from(position.0 as i16),

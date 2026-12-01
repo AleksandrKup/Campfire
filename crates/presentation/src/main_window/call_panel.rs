@@ -60,6 +60,7 @@ pub struct CallCopy {
     pub no_missed: &'static str,
     pub missed_contact: &'static str,
     pub missed_room: &'static str,
+    pub missed_datetime_format: &'static str,
     pub member: &'static str,
     pub missed_reason: fn(MissedReason) -> &'static str,
     pub phase: fn(CallPhase) -> &'static str,
@@ -111,7 +112,7 @@ pub(super) fn missed_calls<Workspace, Exporter>(
                     .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
                     .map(|at| {
                         at.to_zoned(state.time_zone.clone())
-                            .strftime("%d.%m.%Y %H:%M")
+                            .strftime(copy.missed_datetime_format)
                             .to_string()
                     })
                     .unwrap_or_default();

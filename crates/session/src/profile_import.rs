@@ -132,9 +132,7 @@ pub fn apply_pending(directory: &Path) -> Result<ImportOutcome> {
             // Nothing has been written. The encrypted backup chosen by the user stays intact.
             fs::remove_file(&scheduled)
                 .context("Не удалось отменить запланированное восстановление")?;
-            return Ok(ImportOutcome::KeptCurrent(format!(
-                "Восстановление отменено. Сохранён текущий профиль. {error:#}"
-            )));
+            return Ok(ImportOutcome::KeptCurrent(format!("{error:#}")));
         }
         Err(error) => return Err(error),
     };

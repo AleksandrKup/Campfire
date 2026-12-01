@@ -322,6 +322,7 @@ impl Panel {
             return Task::none();
         }
         let shortcut = (self.shortcuts.clone(), talk);
+        // Portal consent stays active across language changes; descriptions are sent on registration.
         let configure = if self.configured.as_ref() != Some(&shortcut) {
             self.configured = Some(shortcut);
             self.generation = self.generation.wrapping_add(1);
@@ -329,16 +330,16 @@ impl Panel {
             let platform = self.platform.clone();
             let shortcuts = self.shortcuts.clone();
             let generation = self.generation;
+            let labels = crate::localization::shortcut_labels();
             window::run(main, move |window| match window.window_handle() {
-                Ok(handle) => platform.configure_shortcut(handle.as_raw(), &shortcuts, talk),
-                Err(error) => ShortcutStatus {
-                    errors: vec![
-                        campfire_application::desktop::shortcuts::ShortcutIssue::BackendUnavailable(
-                            error.to_string(),
-                        ),
-                    ],
-                    ..ShortcutStatus::default()
-                },
+                Ok(handle) => platform.configure_shortcut(handle.as_raw(), &shortcuts, talk, labels),
+                Err(error) => {
+                    eprintln!("Global shortcuts window: {error}");
+                    ShortcutStatus {
+                        errors: vec![campfire_application::desktop::shortcuts::ShortcutIssue::BackendUnavailable],
+                        ..ShortcutStatus::default()
+                    }
+                }
             })
             .map(move |status| Message::Overlay(Action::ShortcutConfigured(generation, status)))
         } else {
