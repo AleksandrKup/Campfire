@@ -171,7 +171,7 @@ impl Form {
         let name_input = text_input(copy.name_placeholder, &self.draft.name)
             .id(Id::new(NAME_FIELD_ID))
             .style(appearance::fields::text_input)
-            .padding([8, 10])
+            .padding(appearance::fields::FORM_PADDING)
             .on_input_maybe(editable.then_some(FormMessage::NameChanged))
             .on_submit_maybe(save.clone());
         let languages = row([

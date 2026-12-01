@@ -3,13 +3,37 @@
 use iced::{
     Border, Color, Theme, border,
     theme::palette::mix,
-    widget::{self, overlay::menu},
+    widget::{self, overlay::menu, text_input::Status as InputStatus},
 };
 
-fn field_border(theme: &Theme, hovered: bool, focused: bool) -> Border {
+pub(crate) const FORM_PADDING: [u16; 2] = [8, 10];
+
+fn field_surface(theme: &Theme, status: InputStatus) -> (Color, Border) {
+    let palette = theme.palette();
+    let fill = mix(super::input(theme), palette.text, 0.014);
+    let edge = super::divider(theme);
+    let (background, outline) = match status {
+        InputStatus::Active => (fill, mix(fill, edge, 0.65)),
+        InputStatus::Hovered => (
+            mix(fill, palette.text, 0.018),
+            mix(edge, palette.text, 0.07),
+        ),
+        InputStatus::Focused { .. } => (
+            mix(fill, palette.primary, 0.035),
+            mix(edge, palette.primary, 0.58),
+        ),
+        InputStatus::Disabled => (
+            theme.extended_palette().background.weak.color,
+            Color::TRANSPARENT,
+        ),
+    };
+    (background, border::rounded(10).width(1).color(outline))
+}
+
+fn choice_border(theme: &Theme, hovered: bool, selected: bool) -> Border {
     let well_edge = mix(super::divider(theme), super::MUTED, 0.30);
     let accent = theme.palette().primary;
-    let color = if focused {
+    let color = if selected {
         accent
     } else if hovered {
         mix(well_edge, accent, 0.23)
@@ -19,30 +43,20 @@ fn field_border(theme: &Theme, hovered: bool, focused: bool) -> Border {
     border::rounded(8).width(1).color(color)
 }
 
-pub(crate) fn text_input(
-    theme: &Theme,
-    status: widget::text_input::Status,
-) -> widget::text_input::Style {
-    let focused = matches!(status, widget::text_input::Status::Focused { .. });
-    let hovered = matches!(status, widget::text_input::Status::Hovered);
-    let disabled = status == widget::text_input::Status::Disabled;
+pub(crate) fn text_input(theme: &Theme, status: InputStatus) -> widget::text_input::Style {
     let palette = theme.palette();
-    let well = if disabled {
-        theme.extended_palette().background.weak.color
-    } else {
-        super::input(theme)
-    };
+    let (background, border) = field_surface(theme, status);
     widget::text_input::Style {
-        background: well.into(),
-        border: field_border(theme, hovered, focused),
+        background: background.into(),
+        border,
         icon: palette.primary,
         placeholder: super::MUTED,
-        value: if disabled {
+        value: if status == InputStatus::Disabled {
             super::DISABLED
         } else {
             palette.text
         },
-        selection: mix(well, palette.primary, 0.27),
+        selection: mix(background, palette.primary, 0.27),
     }
 }
 
@@ -51,12 +65,10 @@ pub(crate) fn text_editor(
     status: widget::text_editor::Status,
 ) -> widget::text_editor::Style {
     let input_status = match status {
-        widget::text_editor::Status::Active => widget::text_input::Status::Active,
-        widget::text_editor::Status::Hovered => widget::text_input::Status::Hovered,
-        widget::text_editor::Status::Focused { is_hovered } => {
-            widget::text_input::Status::Focused { is_hovered }
-        }
-        widget::text_editor::Status::Disabled => widget::text_input::Status::Disabled,
+        widget::text_editor::Status::Active => InputStatus::Active,
+        widget::text_editor::Status::Hovered => InputStatus::Hovered,
+        widget::text_editor::Status::Focused { is_hovered } => InputStatus::Focused { is_hovered },
+        widget::text_editor::Status::Disabled => InputStatus::Disabled,
     };
     let input = text_input(theme, input_status);
     widget::text_editor::Style {
@@ -73,16 +85,22 @@ pub(crate) fn pick_list(
     status: widget::pick_list::Status,
 ) -> widget::pick_list::Style {
     let palette = theme.palette();
+    let input_status = match status {
+        widget::pick_list::Status::Active => InputStatus::Active,
+        widget::pick_list::Status::Hovered => InputStatus::Hovered,
+        widget::pick_list::Status::Opened { is_hovered } => InputStatus::Focused { is_hovered },
+    };
+    let (background, border) = field_surface(theme, input_status);
     widget::pick_list::Style {
         text_color: palette.text,
         placeholder_color: super::MUTED,
-        handle_color: super::MUTED,
-        background: super::input(theme).into(),
-        border: field_border(
-            theme,
-            status == widget::pick_list::Status::Hovered,
-            matches!(status, widget::pick_list::Status::Opened { .. }),
-        ),
+        handle_color: if matches!(status, widget::pick_list::Status::Opened { .. }) {
+            palette.primary
+        } else {
+            super::MUTED
+        },
+        background: background.into(),
+        border,
     }
 }
 
@@ -122,7 +140,7 @@ pub(crate) fn checkbox(theme: &Theme, status: widget::checkbox::Status) -> widge
         } else {
             super::ACCENT_INK
         },
-        border: field_border(theme, hovered, checked && !disabled).rounded(5),
+        border: choice_border(theme, hovered, checked && !disabled).rounded(5),
         text_color: disabled.then_some(super::DISABLED),
     }
 }
@@ -136,7 +154,7 @@ pub(crate) fn radio(theme: &Theme, status: widget::radio::Status) -> widget::rad
         background: super::input(theme).into(),
         dot_color: mix(theme.palette().primary, theme.palette().text, 0.14),
         border_width: 1.0,
-        border_color: field_border(theme, hovered, selected).color,
+        border_color: choice_border(theme, hovered, selected).color,
         text_color: None,
     }
 }
