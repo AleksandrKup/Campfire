@@ -22,12 +22,14 @@ fn main() {
     )
     .expect("Could not write the bundled media catalog");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=windows.manifest");
         winresource::WindowsResource::new()
             .set_icon("../../assets/Campfire.ico")
+            .set_manifest(include_str!("windows.manifest"))
             .set("ProductName", "Campfire")
             .set("FileDescription", "Campfire — общение с друзьями")
             .compile()
-            .expect("Could not embed Campfire icon");
+            .expect("Could not embed Campfire Windows resources");
     }
 }
 

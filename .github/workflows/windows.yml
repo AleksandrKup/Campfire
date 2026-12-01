@@ -74,6 +74,18 @@ jobs:
         run: cargo test --workspace --locked
       - name: Build portable executable
         run: ./build.ps1 -SkipInstall
+      - name: Verify the portable executable starts
+        run: |
+          $buildInfoPath = Join-Path $env:RUNNER_TEMP 'campfire-build-info.json'
+          $process = Start-Process -FilePath 'dist/Campfire.exe' -ArgumentList '--build-info' `
+            -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $buildInfoPath
+          if ($process.ExitCode -ne 0) { throw "Campfire failed to start (exit $($process.ExitCode))" }
+          $buildInfo = Get-Content -LiteralPath $buildInfoPath -Raw | ConvertFrom-Json
+          $manifest = Get-Content -LiteralPath 'dist/Campfire.manifest.json' -Raw | ConvertFrom-Json
+          if ($buildInfo.git_revision -cne $manifest.build.git_revision -or
+              $buildInfo.version -cne $manifest.build.version -or $buildInfo.modified_checkout) {
+            throw 'The portable executable reported unexpected build information'
+          }
       - name: Upload executable
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
