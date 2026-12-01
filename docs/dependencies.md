@@ -8,6 +8,7 @@
 | pulldown-cmark и url | Presentation разбирает оформление сообщений, Application проверяет HTTP(S)-адреса и распознаёт ссылки на видео YouTube. |
 | Iroh и Tokio | P2P-транспорт, асинхронное I/O и очереди акторов `campfire-networking`. |
 | CPAL, Sonora и Opus | Устройства, обработка микрофона и кодирование в `campfire-audio`. |
+| PulseAudio и ALSA | На Linux каталог читает доступные входы и выходы PulseAudio или pipewire-pulse. CPAL открывает потоки через тот же сервер. При отсутствии сервера каталог показывает аппаратные устройства ALSA. |
 | WASAPI | Нативный backend CPAL на Windows и системный захват звука трансляций в `campfire-audio`. |
 | moq-video | Захват и платформенные видеокодеки. |
 | serde и serde_json | Общие правила представления данных и существующий JSON профиля. |

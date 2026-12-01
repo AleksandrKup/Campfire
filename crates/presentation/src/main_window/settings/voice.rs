@@ -18,6 +18,7 @@ pub struct VoiceSettingsCopy {
     pub input: &'static str,
     pub output: &'static str,
     pub default_device: &'static str,
+    pub unavailable_device: &'static str,
     pub refresh: &'static str,
     pub scanning: &'static str,
     pub scan_failed: &'static str,
@@ -278,6 +279,11 @@ impl Panel {
         let processing = self.draft.processing;
         let saving = self.save_status == SaveStatus::Saving;
         let editable = !saving;
+        let missing_device = if self.scanning {
+            copy.scanning
+        } else {
+            copy.unavailable_device
+        };
         let selected_noise = self
             .noise_levels
             .iter()
@@ -285,11 +291,17 @@ impl Panel {
         let mut form = column![
             text(copy.title).size(25),
             text(copy.input),
-            device_picker(&self.inputs, &self.draft.input_device, Message::SelectInput),
+            device_picker(
+                &self.inputs,
+                &self.draft.input_device,
+                missing_device,
+                Message::SelectInput
+            ),
             text(copy.output),
             device_picker(
                 &self.outputs,
                 &self.draft.output_device,
+                missing_device,
                 Message::SelectOutput
             ),
             button(if self.scanning {
@@ -522,7 +534,8 @@ fn device_choices(default_device: &'static str, devices: Vec<AudioDevice>) -> Ve
 
 fn device_picker<'a>(
     choices: &'a [DeviceChoice],
-    selected: &'a str,
+    selected: &str,
+    missing_device: &str,
     on_select: fn(String) -> Message,
 ) -> Element<'a, Message> {
     pick_list(
@@ -532,7 +545,7 @@ fn device_picker<'a>(
     )
     .style(appearance::fields::pick_list)
     .menu_style(appearance::fields::pick_menu)
-    .placeholder(selected)
+    .placeholder(missing_device)
     .width(Length::Fill)
     .into()
 }

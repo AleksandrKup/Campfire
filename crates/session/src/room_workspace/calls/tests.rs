@@ -136,6 +136,15 @@ fn create_peers(root: &Path, platform: Platform) -> Result<(Peer, Peer, RoomInfo
     ensure!(std::env::var("CAMPFIRE_TEST_WORKSPACE_VOICE").as_deref() == Ok("1"));
     let alsa = std::env::var_os("ALSA_CONFIG_PATH").context("Provide a null ALSA configuration")?;
     ensure!(std::fs::read_to_string(alsa)?.trim() == "pcm.!default { type null }");
+    let pulse_server =
+        std::env::var("PULSE_SERVER").context("Disable PulseAudio for this fixture")?;
+    ensure!(
+        pulse_server.strip_prefix("unix:").is_some_and(|socket| {
+            let path = Path::new(socket);
+            path.is_absolute() && !path.exists()
+        }),
+        "PULSE_SERVER must point to a nonexistent absolute socket path"
+    );
     let root = root.join(crate::identifiers::random_id());
     let mut host = Peer::start(&root.join("host"), "Call host", platform.clone())?;
     let mut guest = Peer::start(&root.join("guest"), "Call guest", platform.clone())?;

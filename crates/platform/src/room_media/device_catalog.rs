@@ -15,7 +15,7 @@ impl DeviceCatalog for DesktopDeviceCatalog {
     type GraphicsScan = DeviceScan<Vec<GraphicsAdapter>>;
 
     fn scan_audio(&self) -> Result<Self::AudioScan> {
-        start_scan("campfire-audio-devices", || Ok(campfire_audio::devices()))
+        start_scan("campfire-audio-devices", campfire_audio::devices)
     }
 
     fn scan_graphics(&self) -> Result<Self::GraphicsScan> {

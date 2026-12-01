@@ -1,8 +1,8 @@
 use super::voice_output::VoiceOutputRate;
 use anyhow::{Context, Result, bail};
-use campfire_application::devices::{AudioDevice, AudioDevices};
+use campfire_application::devices::AudioDevices;
 use cpal::{
-    InputCallbackInfo, OutputCallbackInfo, SampleFormat, Stream,
+    Device, Host, InputCallbackInfo, OutputCallbackInfo, SampleFormat, Stream,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use std::sync::{
@@ -14,6 +14,11 @@ use super::Audio;
 use super::capture::MicrophonePacketizer;
 use super::echo::{EchoReference, EchoRender};
 use super::playback::{Mixer, MixerControl, OutputMixer};
+
+#[cfg(target_os = "linux")]
+#[path = "devices/linux.rs"]
+mod linux;
+
 pub(super) struct PreparedOutput {
     pub(super) stream: Stream,
     pub(super) enabled: Arc<AtomicBool>,
@@ -28,13 +33,8 @@ impl PreparedOutput {
         echo_reference: Arc<EchoReference>,
         error_sender: &std::sync::mpsc::Sender<String>,
     ) -> Result<Self> {
-        let host = cpal::default_host();
-        let output = if output_id.is_empty() {
-            host.default_output_device()
-        } else {
-            host.device_by_id(&output_id.parse()?)
-        }
-        .context("Наушники или колонки не найдены")?;
+        let output = find_device(output_id, Host::default_output_device)?
+            .context("Наушники или колонки не найдены")?;
         let config = output.default_output_config()?;
         let sender = error_sender.clone();
         let enabled = Arc::new(AtomicBool::new(false));
@@ -57,7 +57,7 @@ impl PreparedOutput {
                     sender.send("Не удалось воспроизвести звук. Проверь устройство вывода".into());
             }
         };
-        let stream = match config.sample_format() {
+        let stream = match stream_format(&output, config.sample_format()) {
             SampleFormat::F32 => output.build_output_stream(
                 config.config(),
                 move |data: &mut [f32], info: &OutputCallbackInfo| {
@@ -109,13 +109,8 @@ impl Audio {
         sender: impl super::AudioPacketSender,
         input_id: &str,
     ) -> Result<Stream> {
-        let host = cpal::default_host();
-        let input = if input_id.is_empty() {
-            host.default_input_device()
-        } else {
-            host.device_by_id(&input_id.parse()?)
-        }
-        .context("Микрофон не найден")?;
+        let input =
+            find_device(input_id, Host::default_input_device)?.context("Микрофон не найден")?;
         let config = input.default_input_config()?;
         let mut capture = MicrophonePacketizer::new(
             self,
@@ -129,7 +124,7 @@ impl Audio {
                 let _ = sender.send("Микрофон недоступен. Проверь подключение устройства".into());
             }
         };
-        let stream = match config.sample_format() {
+        let stream = match stream_format(&input, config.sample_format()) {
             SampleFormat::F32 => input.build_input_stream(
                 config.config(),
                 move |data: &[f32], info: &InputCallbackInfo| {
@@ -164,6 +159,27 @@ impl Audio {
     }
 }
 
+fn find_device(id: &str, system_default: fn(&Host) -> Option<Device>) -> Result<Option<Device>> {
+    if id.is_empty() {
+        return Ok(system_default(&cpal::default_host()));
+    }
+    // The stored ID includes its host, so earlier ALSA selections can still be opened.
+    let id: cpal::DeviceId = id.parse()?;
+    Ok(cpal::host_from_id(id.host())?.device_by_id(&id))
+}
+
+fn stream_format(_device: &Device, native_format: SampleFormat) -> SampleFormat {
+    #[cfg(target_os = "linux")]
+    if matches!(
+        _device.as_inner(),
+        cpal::platform::DeviceInner::PulseAudio(_)
+    ) {
+        // The server negotiates sample conversion, including for 24- and 32-bit endpoints.
+        return SampleFormat::F32;
+    }
+    native_format
+}
+
 fn playback_delay(info: &OutputCallbackInfo) -> i32 {
     let timestamps = info.timestamp();
     timestamps
@@ -181,34 +197,43 @@ fn capture_delay(info: &InputCallbackInfo) -> i32 {
         .as_millis()
         .min(500) as i32
 }
-/// Returns the input and output devices exposed by the platform audio host.
-pub fn devices() -> AudioDevices {
-    let host = cpal::default_host();
-    let inputs = host
-        .input_devices()
-        .map(|available_devices| {
-            available_devices
-                .filter_map(|device| {
-                    Some(AudioDevice {
-                        id: device.id().ok()?.to_string(),
-                        name: device.to_string(),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let outputs = host
-        .output_devices()
-        .map(|available_devices| {
-            available_devices
-                .filter_map(|device| {
-                    Some(AudioDevice {
-                        id: device.id().ok()?.to_string(),
-                        name: device.to_string(),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    AudioDevices { inputs, outputs }
+
+/// Scans the platform audio catalog on the caller's worker thread.
+pub fn devices() -> Result<AudioDevices> {
+    #[cfg(target_os = "linux")]
+    return linux::devices();
+    #[cfg(not(target_os = "linux"))]
+    cpal_devices(&cpal::default_host(), |_| true)
+}
+
+fn cpal_devices(host: &Host, include: impl Fn(&cpal::DeviceId) -> bool) -> Result<AudioDevices> {
+    use campfire_application::devices::AudioDevice;
+
+    let mut catalog = AudioDevices::default();
+    for device in host.devices()? {
+        let Ok(id) = device.id() else { continue };
+        if !include(&id) {
+            continue;
+        }
+        let input = device.supports_input();
+        let output = device.supports_output();
+        if !input && !output {
+            continue;
+        }
+        let id = id.to_string();
+        let name = device.to_string();
+        if input && output {
+            catalog.inputs.push(AudioDevice {
+                id: id.clone(),
+                name: name.clone(),
+            });
+        }
+        let devices = if output {
+            &mut catalog.outputs
+        } else {
+            &mut catalog.inputs
+        };
+        devices.push(AudioDevice { id, name });
+    }
+    Ok(catalog)
 }
