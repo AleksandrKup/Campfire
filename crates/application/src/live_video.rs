@@ -29,11 +29,11 @@ pub trait NativeScene {
 #[cfg(windows)]
 pub trait NativeLayer {
     /// Presents the newest native texture at logical window coordinates.
-    fn paint(&mut self, peer: &str, bounds: TileBounds, zoom: f32);
+    fn paint(&mut self, peer: &str, bounds: TileBounds, occlusions: &[TileBounds], zoom: f32);
 }
 
 #[cfg(windows)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TileBounds {
     pub x: f32,
     pub y: f32,
