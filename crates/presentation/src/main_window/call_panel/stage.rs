@@ -712,6 +712,7 @@ fn tile_view<'a, Workspace, Exporter>(
                 .spacing(4)
                 .align_y(Alignment::Center),
             )
+            .padding(Padding::ZERO.right(8.0))
             .style(move |_| appearance::rounded(controls_background, 9.0))
             .into();
             #[cfg(windows)]
