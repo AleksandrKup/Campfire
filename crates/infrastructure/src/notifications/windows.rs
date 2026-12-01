@@ -376,3 +376,45 @@ fn avatar_icon(
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::{
+        Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW},
+        UI::WindowsAndMessaging::{GetIconInfo, ICONINFO},
+    };
+
+    #[test]
+    fn native_friend_avatar_keeps_the_cached_dimensions() -> anyhow::Result<()> {
+        let side = 96;
+        let avatar = image::RgbaImage::from_pixel(side, side, image::Rgba([245, 128, 32, 255]));
+        let icon = avatar_icon(&avatar)?;
+        let mut info = ICONINFO::default();
+        // GetIconInfo gives the caller independent copies of the icon bitmaps.
+        unsafe {
+            let result = GetIconInfo(icon, &mut info);
+            let _ = DestroyIcon(icon);
+            result?;
+        }
+
+        let mut bitmap = BITMAP::default();
+        let bitmap_size = std::mem::size_of::<BITMAP>() as i32;
+        let read = unsafe {
+            let read = GetObjectW(
+                info.hbmColor.into(),
+                bitmap_size,
+                Some((&mut bitmap as *mut BITMAP).cast()),
+            );
+            let _ = DeleteObject(info.hbmColor.into());
+            let _ = DeleteObject(info.hbmMask.into());
+            read
+        };
+        assert_eq!(read, bitmap_size);
+        assert_eq!(
+            (bitmap.bmWidth, bitmap.bmHeight),
+            (side as i32, side as i32)
+        );
+        Ok(())
+    }
+}

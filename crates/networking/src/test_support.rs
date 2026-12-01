@@ -55,13 +55,3 @@ pub(crate) fn identity_store() -> Arc<dyn IdentityStore> {
 }
 
 pub use crate::parser_mutations::{MAX_CASE_BYTES, MutationCorpus};
-
-pub(crate) fn load_fixture_key(
-    directory: &std::path::Path,
-    identity: campfire_application::session::Identity,
-) -> anyhow::Result<iroh::SecretKey> {
-    let key = PortableIdentityStore
-        .load_or_create(directory, identity)
-        .map_err(anyhow::Error::from_boxed)?;
-    Ok(iroh::SecretKey::from_bytes(&key))
-}

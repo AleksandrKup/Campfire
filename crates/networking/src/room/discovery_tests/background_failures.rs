@@ -1,36 +1,29 @@
 use super::*;
-use crate::test_support::load_fixture_key as load_or_create;
 use campfire_application::{room::notice::Notice, session::Identity};
+use campfire_infrastructure::profile_keys;
 use std::{net::UdpSocket, time::Instant};
 
 pub(crate) fn an_offline_discovery_peer_does_not_report_room_failure_while_the_creator_is_connected()
  {
     let fixture = Fixture::new();
+    let guest_settings = fixture.settings("healthy-guest");
+    let departed_settings = fixture.settings("departed");
+    let mut identities = [iroh::SecretKey::generate(), iroh::SecretKey::generate()];
+    identities.sort_by_key(iroh::SecretKey::public);
+    // Make the healthy guest the preferred initiator so this test measures
+    // the transport deadline without waiting for the separate reverse dial.
+    let key_name = profile_keys::filename(Identity::Room);
+    std::fs::write(departed_settings.join(key_name), identities[0].to_bytes()).unwrap();
+    std::fs::write(guest_settings.join(key_name), identities[1].to_bytes()).unwrap();
+
     let host = connect(&fixture.settings("healthy-host"), "Host", None);
     let (invitation, _) = ready(&host);
-    let guest = connect(
-        &fixture.settings("healthy-guest"),
-        "Guest",
-        Some(invitation.clone()),
-    );
+    let guest = connect(&guest_settings, "Guest", Some(invitation.clone()));
     let (_, guest_id) = ready(&guest);
     approve(&host, &guest_id);
     members(&host, 2);
     members(&guest, 2);
 
-    // Make the healthy guest the preferred initiator so this test measures
-    // the transport deadline without waiting for the separate reverse dial.
-    let departed_settings = (0..64)
-        .find_map(|index| {
-            let settings = fixture.settings(&format!("departed-{index}"));
-            (load_or_create(&settings, Identity::Room)
-                .unwrap()
-                .public()
-                .to_string()
-                < guest_id)
-                .then_some(settings)
-        })
-        .expect("Could not prepare the synthetic discovery ordering");
     let departed = connect(&departed_settings, "Departed", Some(invitation));
     let (_, departed_id) = ready(&departed);
     approve(&host, &departed_id);
