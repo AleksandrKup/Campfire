@@ -1,7 +1,7 @@
 use super::{
     call_panel, chat_actions, chat_media, chat_mentions, chat_web, contacts, game_overlay,
-    history_search, local_shortcuts, navigation, pane_resize, participant_voice, reactions,
-    room_entry, room_files, room_management, screen_share, settings, talk_input, timeline,
+    history_search, local_shortcuts, navigation, participant_voice, reactions, room_entry,
+    room_files, room_management, screen_share, settings, sidebar_resize, talk_input, timeline,
 };
 use crate::WindowActivationEvent;
 use campfire_application::{
@@ -63,7 +63,7 @@ pub(super) enum Message {
     ToggleMenu(navigation::Menu),
     DismissMenu,
     ToggleParticipants,
-    ResizeSidebar(pane_resize::Side, f32),
+    ResizeSidebar(sidebar_resize::Side, f32),
     SaveSidebar,
     DismissStatus,
     Voice(VoiceRequest),

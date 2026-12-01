@@ -1,7 +1,7 @@
 use super::{
     MainWindow, Message, RoomTransition, Status, appearance, call_panel, channel_index, chat,
-    contacts, game_overlay, history_search, navigation, pane_resize, panel_focus, profile_card,
-    room_entry, room_management, stream_window, welcome_fire, workspace_layer,
+    contacts, game_overlay, history_search, navigation, panel_focus, profile_card, room_entry,
+    room_management, sidebar_resize, stream_window, welcome_fire, workspace_layer,
 };
 use campfire_application::room::RoomWorkspace;
 use iced::{
@@ -252,7 +252,7 @@ fn view<Workspace: RoomWorkspace, Exporter>(
         panel_focus::Panel::Rooms.wrap(navigation::room_rail(state)),
         navigation::separator(),
         panel_focus::Panel::Channels.wrap(navigation::sidebar(state)),
-        pane_resize::sidebar(pane_resize::Side::Channels),
+        sidebar_resize::divider(sidebar_resize::Side::Channels),
         content,
     ]
     .width(Length::Fill)

@@ -9,11 +9,13 @@ use campfire_application::{
     },
 };
 use iced::{
-    Alignment, Color, Element, Font, Length, Padding, Size, font,
+    Alignment, Color, Element, Font, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
+    font, mouse,
     widget::{
-        Column, Row, button, column, container, mouse_area, responsive, row, scrollable, space,
-        stack, text, tooltip,
+        Action as CanvasAction, Column, Row, button, canvas, column, container, mouse_area,
+        responsive, row, scrollable, space, stack, text, tooltip,
     },
+    window,
 };
 
 const GAP: f32 = 8.0;
@@ -393,6 +395,99 @@ fn fit(tiles: usize, available: Size, separate_chrome: bool) -> (usize, Size) {
         }
     }
     best
+}
+
+pub(super) const DIVIDER_HEIGHT: f32 = 5.0;
+
+pub(super) fn divider() -> Element<'static, Message> {
+    canvas::Canvas::new(StageDivider)
+        .width(Length::Fill)
+        .height(DIVIDER_HEIGHT)
+        .into()
+}
+
+struct StageDivider;
+
+impl canvas::Program<Message> for StageDivider {
+    type State = Option<f32>;
+
+    fn update(
+        &self,
+        previous_y: &mut Self::State,
+        event: &canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<CanvasAction<Message>> {
+        match event {
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                if cursor.is_over(bounds) =>
+            {
+                *previous_y = cursor.position().map(|position| position.y);
+                Some(CanvasAction::capture())
+            }
+            canvas::Event::Mouse(mouse::Event::CursorMoved { position })
+                if previous_y.is_some() =>
+            {
+                let old_y = previous_y.replace(position.y)?;
+                Some(
+                    CanvasAction::publish(Message::CallStageResize(position.y - old_y))
+                        .and_capture(),
+                )
+            }
+            canvas::Event::Mouse(
+                mouse::Event::ButtonReleased(mouse::Button::Left) | mouse::Event::CursorLeft,
+            )
+            | canvas::Event::Window(window::Event::Unfocused) => {
+                previous_y.take().map(|_| CanvasAction::capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let separator = appearance::divider(theme);
+        let color = if state.is_some() || cursor.is_over(bounds) {
+            theme.palette().primary
+        } else {
+            appearance::MUTED.scale_alpha(0.42)
+        };
+        frame.fill_rectangle(
+            Point::new(0.0, 2.0),
+            Size::new(bounds.width, 1.0),
+            separator,
+        );
+        let handle_width = bounds.width.min(30.0);
+        frame.fill(
+            &canvas::Path::rounded_rectangle(
+                Point::new((bounds.width - handle_width) * 0.5, 1.0),
+                Size::new(handle_width, 3.0),
+                1.5.into(),
+            ),
+            color,
+        );
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if state.is_some() || cursor.is_over(bounds) {
+            mouse::Interaction::ResizingRow
+        } else {
+            mouse::Interaction::default()
+        }
+    }
 }
 
 fn tile_view<'a, Workspace, Exporter>(
