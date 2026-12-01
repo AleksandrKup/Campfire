@@ -56,6 +56,7 @@ impl Session {
             audio_statistics: None,
             connection: ViewerConnection::default(),
             previous_drops: None,
+            last_diagnostics: None,
             volume: config.map_or(100, |value| {
                 (value.volume.clamp(0.0, 2.0) * 100.0).round() as u16
             }),
@@ -164,7 +165,13 @@ impl Session {
                 .map_or_else(ViewerConnection::default, |status| {
                     status.viewer_connection(now)
                 });
-            let diagnostics = stream.diagnostics();
+            let raw = stream.diagnostics();
+            let previous = stream.last_diagnostics.replace(raw).unwrap_or(raw);
+            let mut diagnostics = raw;
+            diagnostics.playback.dropped = raw.playback.dropped.since(previous.playback.dropped);
+            diagnostics.audio = raw
+                .audio
+                .map(|audio| audio.since(previous.audio.unwrap_or(audio)));
             let fingerprint = (frames, decoded, stream.source, diagnostics);
             if stream.reported != Some(fingerprint) {
                 stream.reported = Some(fingerprint);
@@ -196,6 +203,7 @@ pub(super) struct WatchedStream {
     source: Option<SourceRates>,
     connection: ViewerConnection,
     audio_statistics: Option<campfire_application::media_statistics::ScreenAudioStatistics>,
+    last_diagnostics: Option<ViewerSample>,
     pub(super) previous_drops: Option<campfire_application::media_statistics::VideoDropCounts>,
     pub(super) volume: u16,
     pub(super) muted: bool,
@@ -213,7 +221,16 @@ impl WatchedStream {
     }
 
     pub(super) fn snapshot(&self, peer: &str) -> Incoming {
-        self.snapshot_with_summary(peer, self.player.summary(), self.diagnostics())
+        let diagnostics = self.reported.map_or_else(
+            || {
+                let mut initial = self.diagnostics();
+                initial.playback.dropped = Default::default();
+                initial.audio = initial.audio.map(|audio| audio.since(audio));
+                initial
+            },
+            |(_, _, _, diagnostics)| diagnostics,
+        );
+        self.snapshot_with_summary(peer, self.player.summary(), diagnostics)
     }
 
     pub(super) fn diagnostics(&self) -> ViewerSample {
@@ -239,8 +256,6 @@ impl WatchedStream {
             volume: self.volume,
             muted: self.muted,
             audio_available: self.audio_attached,
-            frames: self.monitor.frames.load(Relaxed),
-            bytes: self.monitor.bytes.load(Relaxed),
         }
     }
 }
@@ -248,7 +263,6 @@ impl WatchedStream {
 pub(in super::super) struct Monitor {
     decoder: Weak<dyn VideoPacketSink>,
     frames: AtomicU64,
-    bytes: AtomicU64,
     waiting: AtomicBool,
     preview: Mutex<Option<SyncSender<Bytes>>>,
 }
@@ -258,7 +272,6 @@ impl Monitor {
         Self {
             decoder,
             frames: 0.into(),
-            bytes: 0.into(),
             waiting: false.into(),
             preview: Mutex::new(None),
         }
@@ -277,7 +290,6 @@ impl Monitor {
 
 impl VideoPacketSink for Monitor {
     fn submit(&self, packet: Bytes) -> bool {
-        self.bytes.fetch_add(packet.len() as u64, Relaxed);
         self.frames.fetch_add(1, Relaxed);
         if self.waiting.load(Relaxed)
             && EncodedVideoPacket::is_queue_keyframe(&packet)

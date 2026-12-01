@@ -1,10 +1,19 @@
 use iced::{
-    Color, Element, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
-    widget::canvas::{self, Frame, Geometry, LineCap, LineJoin, Path, Stroke},
+    Color, Element, Point, Size,
+    widget::canvas::{LineCap, LineJoin, Path, Stroke},
 };
-use std::cell::Cell;
+#[cfg(not(target_os = "linux"))]
+use {
+    iced::{
+        Rectangle, Renderer, Theme, mouse,
+        widget::canvas::{self, Frame, Geometry},
+    },
+    std::cell::Cell,
+};
+#[cfg(target_os = "linux")]
+mod raster;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::main_window) enum Icon {
     Chat,
     Search,
@@ -39,10 +48,18 @@ pub(in crate::main_window) fn icon<'a, Message: 'a>(
     size: f32,
     color: Color,
 ) -> Element<'a, Message> {
-    canvas::Canvas::new(IconDrawing { kind, color })
-        .width(size)
-        .height(size)
-        .into()
+    let drawing = IconDrawing { kind, color };
+    #[cfg(target_os = "linux")]
+    {
+        iced::widget::image(raster::handle(drawing))
+            .width(size)
+            .height(size)
+            .into()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        canvas::Canvas::new(drawing).width(size).height(size).into()
+    }
 }
 
 struct IconDrawing {
@@ -51,11 +68,13 @@ struct IconDrawing {
 }
 
 #[derive(Default)]
+#[cfg(not(target_os = "linux"))]
 struct IconCache {
     geometry: canvas::Cache,
     style: Cell<Option<(Icon, Color)>>,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl<Message> canvas::Program<Message> for IconDrawing {
     type State = IconCache;
 
@@ -67,11 +86,11 @@ impl<Message> canvas::Program<Message> for IconDrawing {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
+        let size = bounds.size();
         let style = Some((self.kind, self.color));
         if state.style.replace(style) != style {
             state.geometry.clear();
         }
-        let size = bounds.size();
         vec![
             state
                 .geometry
@@ -80,29 +99,54 @@ impl<Message> canvas::Program<Message> for IconDrawing {
     }
 }
 
+trait Surface {
+    fn stroke(&mut self, path: &Path, style: Stroke<'_>);
+    fn fill(&mut self, path: &Path, color: Color);
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Surface for Frame {
+    fn stroke(&mut self, path: &Path, style: Stroke<'_>) {
+        Frame::stroke(self, path, style);
+    }
+
+    fn fill(&mut self, path: &Path, color: Color) {
+        Frame::fill(self, path, color);
+    }
+}
+
 impl IconDrawing {
-    fn paint(&self, frame: &mut Frame, size: Size) {
-        frame.translate(Vector::new(size.width * 0.5, size.height * 0.5));
-        frame.scale(size.width.min(size.height) / 22.0);
+    fn paint<Drawer: Surface>(&self, frame: &mut Drawer, size: Size) {
+        let scale = size.width.min(size.height) / 22.0;
+        let point = |x: f32, y: f32| {
+            Point::new(
+                (x + 11.0) * scale + (size.width - 22.0 * scale) * 0.5,
+                (y + 11.0) * scale + (size.height - 22.0 * scale) * 0.5,
+            )
+        };
         let stroke = Stroke::default()
-            .with_width(1.8)
+            .with_width(1.8 * scale)
             .with_color(self.color)
             .with_line_cap(LineCap::Round)
             .with_line_join(LineJoin::Round);
-        let line = |frame: &mut Frame, points: &[(f32, f32)]| {
+        let line = |frame: &mut Drawer, points: &[(f32, f32)]| {
             let path = Path::new(|builder| {
-                builder.move_to(points[0].into());
-                for &point in &points[1..] {
-                    builder.line_to(point.into());
+                builder.move_to(point(points[0].0, points[0].1));
+                for &(x, y) in &points[1..] {
+                    builder.line_to(point(x, y));
                 }
             });
             frame.stroke(&path, stroke);
         };
-        let circle = |frame: &mut Frame, point: (f32, f32), radius| {
-            frame.stroke(&Path::circle(point.into(), radius), stroke);
+        let circle = |frame: &mut Drawer, (x, y), radius| {
+            frame.stroke(&Path::circle(point(x, y), radius * scale), stroke);
         };
         let rounded_rectangle = |x, y, width, height, radius: f32| {
-            Path::rounded_rectangle(Point::new(x, y), Size::new(width, height), radius.into())
+            Path::rounded_rectangle(
+                point(x, y),
+                Size::new(width * scale, height * scale),
+                (radius * scale).into(),
+            )
         };
 
         match self.kind {
@@ -140,7 +184,7 @@ impl IconDrawing {
             }
             Icon::More => {
                 for x in [-6.0, 0.0, 6.0] {
-                    frame.fill(&Path::circle(Point::new(x, 0.0), 1.4), self.color);
+                    frame.fill(&Path::circle(point(x, 0.0), 1.4 * scale), self.color);
                 }
             }
             Icon::Headphones | Icon::AudioOff => {
@@ -207,21 +251,21 @@ impl IconDrawing {
             }
             Icon::Attachment => {
                 let path = Path::new(|builder| {
-                    builder.move_to(Point::new(2.0, -4.0));
-                    builder.line_to(Point::new(-3.0, 1.0));
-                    builder.quadratic_curve_to(Point::new(-5.0, 3.0), Point::new(-3.0, 5.0));
-                    builder.quadratic_curve_to(Point::new(-1.0, 7.0), Point::new(1.0, 5.0));
-                    builder.line_to(Point::new(7.0, -1.0));
-                    builder.quadratic_curve_to(Point::new(10.0, -4.0), Point::new(7.0, -7.0));
-                    builder.quadratic_curve_to(Point::new(4.0, -10.0), Point::new(1.0, -7.0));
-                    builder.line_to(Point::new(-7.0, 1.0));
+                    builder.move_to(point(2.0, -4.0));
+                    builder.line_to(point(-3.0, 1.0));
+                    builder.quadratic_curve_to(point(-5.0, 3.0), point(-3.0, 5.0));
+                    builder.quadratic_curve_to(point(-1.0, 7.0), point(1.0, 5.0));
+                    builder.line_to(point(7.0, -1.0));
+                    builder.quadratic_curve_to(point(10.0, -4.0), point(7.0, -7.0));
+                    builder.quadratic_curve_to(point(4.0, -10.0), point(1.0, -7.0));
+                    builder.line_to(point(-7.0, 1.0));
                 });
                 frame.stroke(&path, stroke);
             }
             Icon::Emoji => {
                 circle(frame, (0.0, 0.0), 9.0);
                 for x in [-3.0, 3.0] {
-                    frame.fill(&Path::circle(Point::new(x, -2.0), 1.1), self.color);
+                    frame.fill(&Path::circle(point(x, -2.0), 1.1 * scale), self.color);
                 }
                 line(frame, &[(-4.0, 2.0), (-2.0, 4.0), (2.0, 4.0), (4.0, 2.0)]);
             }
@@ -239,30 +283,30 @@ impl IconDrawing {
                         (-10.0, 0.0),
                     ],
                 );
-                frame.fill(&Path::circle(Point::ORIGIN, 2.3), self.color);
+                frame.fill(&Path::circle(point(0.0, 0.0), 2.3 * scale), self.color);
             }
             Icon::Phone => {
                 let handset = Path::new(|path| {
-                    path.move_to(Point::new(-6.0, -8.0));
-                    path.quadratic_curve_to(Point::new(-10.0, -7.0), Point::new(-7.5, -1.0));
-                    path.quadratic_curve_to(Point::new(-4.0, 5.5), Point::new(2.0, 8.0));
-                    path.quadratic_curve_to(Point::new(7.0, 10.0), Point::new(8.0, 5.0));
-                    path.line_to(Point::new(4.0, 2.0));
-                    path.line_to(Point::new(1.5, 4.0));
-                    path.quadratic_curve_to(Point::new(-2.0, 2.0), Point::new(-4.0, -1.5));
-                    path.line_to(Point::new(-2.0, -4.0));
+                    path.move_to(point(-6.0, -8.0));
+                    path.quadratic_curve_to(point(-10.0, -7.0), point(-7.5, -1.0));
+                    path.quadratic_curve_to(point(-4.0, 5.5), point(2.0, 8.0));
+                    path.quadratic_curve_to(point(7.0, 10.0), point(8.0, 5.0));
+                    path.line_to(point(4.0, 2.0));
+                    path.line_to(point(1.5, 4.0));
+                    path.quadratic_curve_to(point(-2.0, 2.0), point(-4.0, -1.5));
+                    path.line_to(point(-2.0, -4.0));
                     path.close();
                 });
                 frame.stroke(&handset, stroke);
             }
             Icon::Hangup => {
                 let handset = Path::new(|path| {
-                    path.move_to(Point::new(-9.0, 4.0));
-                    path.line_to(Point::new(-8.0, 0.0));
-                    path.quadratic_curve_to(Point::new(0.0, -6.0), Point::new(8.0, 0.0));
-                    path.line_to(Point::new(9.0, 4.0));
+                    path.move_to(point(-9.0, 4.0));
+                    path.line_to(point(-8.0, 0.0));
+                    path.quadratic_curve_to(point(0.0, -6.0), point(8.0, 0.0));
+                    path.line_to(point(9.0, 4.0));
                 });
-                frame.stroke(&handset, stroke.with_width(4.0));
+                frame.stroke(&handset, stroke.with_width(4.0 * scale));
             }
             Icon::Fullscreen => {
                 for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {

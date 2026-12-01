@@ -84,6 +84,20 @@ try {
         }
     )
     if ($artifacts.Count -ne 1) { throw 'Expected exactly one compiled test executable' }
+    if ($IcedFixture) {
+        $binary = [IO.BinaryReader]::new([IO.File]::OpenRead($artifacts[0]))
+        try {
+            # PE optional header's Subsystem field. A GUI fixture must never spawn a console.
+            $binary.BaseStream.Position = 0x3c
+            $header = $binary.ReadUInt32()
+            $binary.BaseStream.Position = $header
+            if ($binary.ReadUInt32() -ne 0x4550) { throw 'Invalid Windows fixture executable' }
+            $binary.BaseStream.Position = $header + 92
+            if ($binary.ReadUInt16() -ne 2) { throw 'Iced fixture must use the GUI subsystem' }
+        } finally {
+            $binary.Dispose()
+        }
+    }
     [IO.File]::WriteAllText($stampPath, (@{project=$projectRoot;head=$head;profile=$BuildProfile;kind=$buildKind} | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
     $dataDirectory = Join-Path $slotDirectory "DataCampfire\Profiles\$FixtureName\DataCampfire"
     $settings = Join-Path $dataDirectory 'Settings'

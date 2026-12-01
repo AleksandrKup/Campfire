@@ -7,6 +7,17 @@ use std::path::{Path, PathBuf};
 pub struct DesktopUi;
 
 impl platform::DesktopUi for DesktopUi {
+    fn pick_game(
+        &self,
+        title: &str,
+        #[cfg_attr(not(windows), allow(unused_variables))] executable_label: &str,
+    ) -> Option<PathBuf> {
+        let dialog = rfd::FileDialog::new().set_title(title);
+        #[cfg(windows)]
+        let dialog = dialog.add_filter(executable_label, &["exe"]);
+        dialog.pick_file()
+    }
+
     fn talk_input(&self, label: &'static str) -> Box<dyn platform::TalkInput> {
         Box::new(TalkInput::new(label))
     }

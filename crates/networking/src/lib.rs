@@ -51,7 +51,6 @@ pub(crate) mod udp_source_retry_tests;
 
 #[cfg(feature = "test-support")]
 pub(crate) mod load_profile;
-#[cfg(feature = "test-support")]
 pub(crate) mod network_resume;
 #[cfg(feature = "test-support")]
 mod parser_mutations;

@@ -22,6 +22,7 @@ pub struct InterfaceCopy {
     pub scale_hint: &'static str,
     pub density: &'static str,
     pub densities: [&'static str; 2],
+    pub reduced_motion: &'static str,
     pub close_to_tray: &'static str,
     pub close_to_tray_hint: &'static str,
     pub density_hint: &'static str,
@@ -34,6 +35,7 @@ pub(in crate::main_window) enum Message {
     Accent(AccentChoice),
     Scale(InterfaceScale),
     Density(ChatDensity),
+    ReducedMotion(bool),
     CloseToTray(bool),
     ZoomIn,
     ZoomOut,
@@ -86,6 +88,7 @@ impl Editor {
             Message::Accent(accent) => preferences.appearance.accent = accent,
             Message::Scale(scale) => preferences.scale = scale,
             Message::Density(density) => preferences.chat_density = density,
+            Message::ReducedMotion(value) => preferences.reduced_motion = value,
             Message::CloseToTray(enabled) => preferences.close_to_tray = enabled,
             Message::ZoomIn => preferences.scale = preferences.scale.increased(),
             Message::ZoomOut => preferences.scale = preferences.scale.decreased(),
@@ -177,6 +180,10 @@ impl Editor {
                     text(copy.density).size(14),
                     density,
                     hint(copy.density_hint),
+                    checkbox(preferences.reduced_motion)
+                        .label(copy.reduced_motion)
+                        .style(appearance::fields::checkbox)
+                        .on_toggle_maybe(editable.then_some(Message::ReducedMotion)),
                 ]
                 .spacing(9)
                 .into()

@@ -28,6 +28,34 @@ enum Updated {
 }
 
 impl Controller {
+    pub(super) fn send_profile_fingerprints(&self, peer: Option<String>) {
+        use campfire_infrastructure::profile_fingerprint::public_key;
+        let local = peer.as_ref().is_none_or(|peer| {
+            self.room
+                .as_ref()
+                .is_some_and(|session| &session.own_id == peer)
+        });
+        let room = self.room.as_ref().and_then(|session| {
+            let id = peer.as_deref().unwrap_or(&session.own_id);
+            session
+                .members
+                .iter()
+                .find(|member| member.address.id.to_string() == id)
+                .map(|member| public_key(member.address.id.as_bytes()))
+        });
+        let contact = local
+            .then_some(self.contact_address.as_ref())
+            .flatten()
+            .map(|address| public_key(address.id.as_bytes()));
+        self.output.send(RoomEvent::ProfileFingerprints(
+            campfire_application::profile::fingerprints::Fingerprints {
+                peer,
+                room,
+                contact,
+            },
+        ));
+    }
+
     pub(super) fn manage_friend(&mut self, request: ManagementRequest) {
         let result = match request {
             ManagementRequest::Add { room_id, peer } => self.request_friend(&room_id, &peer),
@@ -120,6 +148,7 @@ impl Controller {
                             self.can_request_friend(session, &id, address.id).is_ok()
                         });
                     RoomParticipant {
+                        presence: member.presence.profile.in_shared_room(),
                         advertises_avatar: member.presence.avatar_digest().is_some(),
                         voice_channel: activity.channel,
                         voice_activity: campfire_application::voice::PeerActivity {
@@ -218,7 +247,12 @@ impl Controller {
                 Instant::now(),
             );
         }
-        if !routes_changed && !names_changed && !avatars_changed {
+        let profiles_changed = !session
+            .members
+            .iter()
+            .map(|member| &member.presence.profile)
+            .eq(members.iter().map(|member| &member.presence.profile));
+        if !routes_changed && !names_changed && !avatars_changed && !profiles_changed {
             for (previous, current) in session.members.iter().zip(&members) {
                 let activity = member_activity(current);
                 if activity != member_activity(previous) {

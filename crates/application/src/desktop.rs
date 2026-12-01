@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::{future::Future, pin::Pin, sync::Arc};
 
 pub mod shortcuts;
+pub mod window_geometry;
 
 #[derive(Clone, Copy, Debug)]
 pub enum TrayEvent {
@@ -71,5 +72,6 @@ pub trait DesktopUi: Send + Sync + 'static {
     fn pick_update(&self, label: &str, extension: &str) -> Option<PathBuf>;
     fn pick_attachments(&self, title: &str) -> Vec<PathBuf>;
     fn pick_avatar(&self, title: &str, filter: &str) -> Option<PathBuf>;
+    fn pick_game(&self, title: &str, executable_label: &str) -> Option<PathBuf>;
     fn pick_backup(&self, directory: &Path, title: &str, filter: &str) -> Option<PathBuf>;
 }

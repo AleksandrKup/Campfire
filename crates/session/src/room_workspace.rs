@@ -42,26 +42,37 @@ mod diagnostics;
 mod files;
 mod friend_online;
 mod friends;
+mod library;
+mod management;
+pub use library::preferences as read_library_preferences;
 mod network_settings;
 mod notifications;
+mod pending_admission;
 mod profile_backup;
 mod profile_preferences;
+mod quality;
 mod reactions;
 mod retention;
 pub mod screen_share;
 #[cfg(feature = "test-support")]
 mod tests;
+mod timeline;
+mod unread;
+pub use unread::saved as read_unread_rooms;
 mod updates;
 mod voice;
 use voice::WorkspaceVoice;
 mod voice_preferences;
+mod window_geometry;
 use crate::worker::{Output, Worker};
 use campfire_infrastructure::{attachments::LocalAttachments, history::JsonHistory};
 use campfire_networking::mode::EndpointMode;
 use campfire_networking::session::{ContactsConnection, RoomConnection};
 pub use network_settings::read as read_network_preferences;
 pub use notifications::read as read_notification_preferences;
-pub use profile_preferences::{interface_preferences, status_preferences};
+pub use profile_preferences::{
+    game_activity_preferences, interface_preferences, status_preferences,
+};
 use std::{
     sync::{
         Arc,
@@ -71,6 +82,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub use voice_preferences::read as read_voice_preferences;
+pub use window_geometry::read as read_window_geometry;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const EVENTS_PER_TICK: usize = 24;
@@ -104,6 +116,9 @@ pub struct DesktopRoomWorkspace {
         Option<campfire_application::profile::preferences::TalkShortcut>,
     >,
     media: Arc<dyn Media>,
+    window_geometry: tokio::sync::watch::Sender<
+        Option<campfire_application::desktop::window_geometry::Geometry>,
+    >,
     preferences_save: Option<profile_preferences::Pending>,
     avatar_result: Option<avatar_settings::PendingResult>,
     profile_backup: profile_backup::Requests,
@@ -124,6 +139,12 @@ enum Intent {
     Notifications(campfire_application::notifications::Request),
     Open(RoomRequest),
     Leave,
+    ProfileFingerprints(Option<String>),
+    Library(campfire_application::room::library::Request),
+    ManageRoom(
+        campfire_application::session::SessionId,
+        campfire_application::room::management::Request,
+    ),
     SaveDrafts {
         room_id: String,
         drafts: RoomDraftSnapshot,
@@ -135,6 +156,8 @@ enum Intent {
         Option<MessageTarget>,
     ),
     ChatAction(ChatAction),
+    ReadTimeline(campfire_application::chat::timeline::Request),
+    MarkRead(String, Option<TextChannel>),
     Reaction(ReactionRequest),
     Files(FileRequest),
     Voice(VoiceRequest),
@@ -196,6 +219,7 @@ impl DesktopRoomWorkspace {
         } = setup;
         let (publish_level, input_level) = tokio::sync::watch::channel(Default::default());
         let (focused_talk, held_talk) = tokio::sync::watch::channel(None);
+        let (window_geometry, latest_geometry) = tokio::sync::watch::channel(None);
         let worker_media = platform.media.clone();
         let ui = platform.ui;
         let copy = platform.copy;
@@ -217,10 +241,14 @@ impl DesktopRoomWorkspace {
                 Arc::new(JsonHistory::new(paths.settings.join("DirectMessages"))),
                 identity_store.clone(),
             );
+            let resume_monitor = campfire_infrastructure::network_resume::Monitor::new(|_| {})
+                .inspect_err(|error| eprintln!("network resume monitor: {error:#}"))
+                .ok();
             Controller {
                 idle_voice: VoiceState::default(),
                 input_level: publish_level,
                 focused_talk: held_talk,
+                window_geometry: window_geometry::Writer::new(latest_geometry),
                 media: worker_media.clone(),
                 ui,
                 copy,
@@ -239,10 +267,13 @@ impl DesktopRoomWorkspace {
                 last_ringtone: None,
                 retention,
                 contacts,
+                resume_monitor,
                 contact_address: None,
                 contact_profile_pending: false,
+                game_activity: Default::default(),
                 contact_list_pending: false,
                 drafts_need_write: false,
+                unread_pending: None,
                 file_jobs: files::FileJobs::default(),
                 history,
                 attachment_files,
@@ -259,6 +290,7 @@ impl DesktopRoomWorkspace {
         Ok(Self {
             input_level,
             focused_talk,
+            window_geometry,
             media: platform.media.clone(),
             worker,
             preferences_save: None,
@@ -275,6 +307,10 @@ impl DesktopRoomWorkspace {
 }
 
 impl RoomWorkspace for DesktopRoomWorkspace {
+    fn profile_fingerprints(&mut self, peer: Option<String>) -> Result<(), QueueUnavailable> {
+        self.queue(Intent::ProfileFingerprints(peer))
+    }
+
     fn request_update(
         &mut self,
         request: campfire_application::updates::Request,
@@ -291,6 +327,43 @@ impl RoomWorkspace for DesktopRoomWorkspace {
 
     fn leave(&mut self) -> Result<(), RoomError> {
         self.queue(Intent::Leave).map_err(RoomError::Queue)
+    }
+
+    fn remember_window_geometry(
+        &self,
+        geometry: campfire_application::desktop::window_geometry::Geometry,
+    ) {
+        self.window_geometry.send_replace(Some(geometry));
+    }
+
+    fn change_library(
+        &mut self,
+        request: campfire_application::room::library::Request,
+    ) -> Result<(), QueueUnavailable> {
+        self.queue(Intent::Library(request))
+    }
+
+    fn manage_room(
+        &mut self,
+        session: campfire_application::session::SessionId,
+        request: campfire_application::room::management::Request,
+    ) -> Result<(), QueueUnavailable> {
+        self.queue(Intent::ManageRoom(session, request))
+    }
+
+    fn read_timeline(
+        &mut self,
+        request: campfire_application::chat::timeline::Request,
+    ) -> Result<(), QueueUnavailable> {
+        self.queue(Intent::ReadTimeline(request))
+    }
+
+    fn mark_read(
+        &mut self,
+        room: String,
+        channel: Option<TextChannel>,
+    ) -> Result<(), QueueUnavailable> {
+        self.queue(Intent::MarkRead(room, channel))
     }
 
     fn files(&mut self, request: FileRequest) -> Result<(), FileError> {
@@ -352,6 +425,8 @@ impl RoomWorkspace for DesktopRoomWorkspace {
 }
 
 struct Controller {
+    game_activity: campfire_infrastructure::game_activity::Activity,
+    window_geometry: window_geometry::Writer,
     idle_voice: VoiceState,
     input_level: tokio::sync::watch::Sender<campfire_application::voice::settings::MicrophoneLevel>,
     focused_talk: tokio::sync::watch::Receiver<
@@ -375,10 +450,12 @@ struct Controller {
     last_ringtone: Option<std::time::Instant>,
     retention: RetentionController,
     contacts: ContactsConnection,
+    resume_monitor: Option<campfire_infrastructure::network_resume::Monitor>,
     contact_address: Option<campfire_networking::identity::EndpointAddr>,
     contact_profile_pending: bool,
     contact_list_pending: bool,
     drafts_need_write: bool,
+    unread_pending: Option<Instant>,
     file_jobs: files::FileJobs,
     history: HistoryService,
     attachment_files: LocalAttachments,
@@ -392,6 +469,9 @@ struct Controller {
 }
 
 struct Session {
+    policy: management::Policy,
+    timeline: timeline::Reads,
+    quality: quality::Report,
     connection: RoomConnection,
     name: Option<String>,
     private_call: bool,
@@ -405,6 +485,7 @@ struct Session {
     publish_avatar: bool,
     friend_deliveries: std::collections::HashMap<String, std::time::Instant>,
     index: Index,
+    history_available: bool,
     publish_invitation: bool,
     transfers: files::Transfers,
     shared_pins: Vec<MessageKey>,
@@ -428,6 +509,7 @@ impl Controller {
         self.send_management_snapshot();
         self.publish_retention();
         self.publish_updates();
+        self.resume_pending_admission();
         let mut monitor: Option<voice_preferences::LocalMonitor> = None;
         while !self.output.stopping() {
             let timeout = if self
@@ -458,13 +540,10 @@ impl Controller {
                         self.output.send(RoomEvent::OpenFailed(error));
                     }
                 }
-                Ok(Intent::Leave) => {
-                    self.cancel_calls();
-                    self.cancel_share_preview();
-                    self.room.take();
-                    self.send_management_snapshot();
-                    self.output.send(RoomEvent::Left);
-                }
+                Ok(Intent::Leave) => self.leave_room(),
+                Ok(Intent::ProfileFingerprints(peer)) => self.send_profile_fingerprints(peer),
+                Ok(Intent::Library(request)) => self.change_library(request),
+                Ok(Intent::ManageRoom(session, request)) => self.manage_room(session, request),
                 Ok(Intent::SaveDrafts { room_id, drafts }) => {
                     self.remember_drafts(room_id, drafts);
                     self.persist_drafts();
@@ -477,6 +556,8 @@ impl Controller {
                     self.output.send(event);
                 }
                 Ok(Intent::ChatAction(action)) => self.apply_chat_action(action),
+                Ok(Intent::ReadTimeline(request)) => self.read_timeline(request),
+                Ok(Intent::MarkRead(room, channel)) => self.mark_read(room, channel),
                 Ok(Intent::Reaction(request)) => self.react(request),
                 Ok(Intent::Files(request)) => self.apply_file_request(request),
                 Ok(Intent::Voice(request)) => {
@@ -532,8 +613,25 @@ impl Controller {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
+            if self.game_activity.poll(
+                &self.settings.game_activity,
+                self.settings.profile_presence.mode
+                    != campfire_application::profile::status::Mode::Invisible,
+            ) {
+                self.publish_profile_change();
+                self.output
+                    .send(RoomEvent::GameActivity(self.public_game()));
+            }
+            if let Some(monitor) = &self.resume_monitor {
+                self.contacts.resume_pending(
+                    monitor,
+                    self.room.as_ref().map(|session| &session.connection),
+                );
+            }
             self.poll_contacts();
             self.poll_room();
+            self.poll_timeline();
+            self.persist_unread(false);
             let level = self
                 .room
                 .as_ref()
@@ -562,11 +660,13 @@ impl Controller {
             }
             self.poll_attention_sound();
             self.poll_retention();
+            self.window_geometry.poll(&self.paths.settings, false);
         }
         // Native close may follow immediately after accepting a draft or report request.
         for request in requests.try_iter() {
             match request {
                 Intent::SaveDrafts { room_id, drafts } => self.remember_drafts(room_id, drafts),
+                Intent::MarkRead(room, channel) => self.mark_read(room, channel),
                 Intent::Diagnostics(command @ diagnostics::Command::Export { .. }) => {
                     self.request_diagnostics(command, monitor.is_some());
                 }
@@ -574,6 +674,8 @@ impl Controller {
             }
         }
         self.persist_drafts();
+        self.persist_unread(true);
+        self.window_geometry.poll(&self.paths.settings, true);
         self.diagnostics.finish_export();
         self.stop_retention();
         self.cancel_calls();
@@ -586,6 +688,16 @@ impl Controller {
             return Err(RoomError::Queue(QueueUnavailable::Closed));
         }
         let entry = crate::room_entry::resolve(request, &self.settings.rooms)?;
+        if let Some(invite) = entry
+            .invitation
+            .as_ref()
+            .filter(|invite| pending_admission::may_wait(invite))
+        {
+            let id = invite.room_id();
+            self.remember_pending_admission(id, invite);
+        } else {
+            self.clear_pending_admission();
+        }
         self.cancel_calls();
         self.open_session(entry.invitation, entry.name, None);
         Ok(())
@@ -621,6 +733,9 @@ impl Controller {
             private_call,
             invite: None,
             mapping_pending: false,
+            policy: Default::default(),
+            timeline: Default::default(),
+            quality: Default::default(),
             room: None,
             terminal_failure: None,
             own_id: String::new(),
@@ -629,6 +744,7 @@ impl Controller {
             publish_avatar: self.settings.avatar.is_some(),
             friend_deliveries: Default::default(),
             index: Default::default(),
+            history_available: false,
             publish_invitation: false,
             transfers: files::Transfers::default(),
             shared_pins: Vec::new(),
@@ -726,9 +842,12 @@ impl Controller {
     fn poll_contacts(&mut self) {
         self.publish_pending_friends();
         if self.contact_profile_pending {
+            let activity = self.public_game();
             self.contact_profile_pending = matches!(
                 self.contacts.commands().try_send_with(&mut || {
-                    contacts_actor::Command::Profile(self.settings.contact_profile())
+                    let mut profile = self.settings.contact_profile();
+                    profile.presence.activity = activity.clone();
+                    contacts_actor::Command::Profile(profile)
                 }),
                 Err(QueueUnavailable::Full)
             );
@@ -761,6 +880,14 @@ impl Controller {
         }
     }
 
+    fn public_game(&self) -> Option<String> {
+        self.game_activity.public_name(
+            &self.settings.game_activity,
+            self.settings.profile_presence.mode
+                != campfire_application::profile::status::Mode::Invisible,
+        )
+    }
+
     fn in_voice(&self) -> bool {
         self.room
             .as_ref()
@@ -768,6 +895,7 @@ impl Controller {
     }
 
     fn apply_voice(&mut self, request: VoiceRequest) {
+        let activity = self.public_game();
         if matches!(request, VoiceRequest::Join(_)) {
             self.notification_audio = None;
         }
@@ -798,7 +926,7 @@ impl Controller {
             .voice
             .apply(request, &session.connection, &self.settings)
             .map_err(RoomError::Voice);
-        session.publish_presence(&self.settings);
+        session.publish_presence(&self.settings, activity.as_deref());
         let state = session.voice.state();
         self.idle_voice = VoiceState {
             channel: None,
@@ -866,6 +994,11 @@ impl Controller {
             };
             match event {
                 Event::AccessRevoked => {
+                    if session.room.as_ref().is_some_and(|room| {
+                        self.settings.pending_room_admission.as_ref() == Some(&room.id)
+                    }) {
+                        self.clear_pending_admission();
+                    }
                     self.cancel_calls();
                     self.cancel_share_preview();
                     self.room.take();
@@ -878,6 +1011,7 @@ impl Controller {
             }
         }
         self.poll_friend_requests();
+        let activity = self.public_game();
         if let Some(session) = &mut self.room {
             session.flush_admissions();
             session.flush_avatars(&self.settings);
@@ -917,8 +1051,20 @@ impl Controller {
                     event: campfire_application::screen_share::Event::Failed(error),
                 });
             }
-            session.publish_presence(&self.settings);
-            session.poll_changes(&self.history, &self.output);
+            session.publish_presence(&self.settings, activity.as_deref());
+            session.publish_quality(&self.output);
+            if let Some(channel) = session.poll_changes(&self.history, &self.output)
+                && let Some(room) = session.room.as_ref().filter(|room| !room.private_call)
+                && session.history_available
+                && self.settings.read_markers.count(&channel.scope(&room.id)) > 0
+                && unread::reconcile_channel(&mut self.settings, session, &room.id, channel)
+            {
+                unread::schedule(&mut self.unread_pending);
+                self.output.send(RoomEvent::Unread(unread::snapshot(
+                    &self.settings,
+                    &room.id,
+                )));
+            }
             session.transfers.poll(&self.output);
             if !self.updates.installing() {
                 session.start_next_image(&self.attachment_files, &self.output);
@@ -927,10 +1073,30 @@ impl Controller {
     }
 
     fn apply_event(&mut self, event: Event) {
+        let policy_changed = matches!(
+            &event,
+            Event::Ready { .. }
+                | Event::InvitationUpdated(_)
+                | Event::MemberAccess(_)
+                | Event::AdmissionDelegations(_)
+                | Event::RouterMapping(_)
+        );
         let Some(session) = &mut self.room else {
             return;
         };
         match event {
+            Event::MemberAccess(decisions) => {
+                session.policy.revoked = decisions
+                    .iter()
+                    .filter_map(|decision| decision.revoked_member())
+                    .collect();
+            }
+            Event::AdmissionDelegations(decisions) => {
+                session.policy.organizers = decisions
+                    .iter()
+                    .map(|decision| decision.organizer())
+                    .collect();
+            }
             Event::Ready { mut invite, own_id } => {
                 if let Some(address) = &self.contact_address {
                     session.connection.publish_contact(address.clone());
@@ -940,6 +1106,12 @@ impl Controller {
                     invite.name = name;
                 }
                 let id = invite.room_id();
+                if !session.private_call
+                    && invite.host.id.to_string() == session.own_id
+                    && self.settings.pending_room_admission.as_ref() == Some(&id)
+                {
+                    self.settings.pending_room_admission = None;
+                }
                 let can_manage_shared_pins =
                     !session.private_call && invite.host.id.to_string() == session.own_id;
                 session.publish_invitation =
@@ -992,12 +1164,21 @@ impl Controller {
                     None => (Default::default(), None),
                 };
                 let reaction_notice = session.load_reactions(&self.history, &id);
+                session.history_available = history_error.is_none();
+                if !session.private_call && session.history_available {
+                    if unread::reconcile(&mut self.settings, session, &id) {
+                        unread::schedule(&mut self.unread_pending);
+                    }
+                    self.output
+                        .send(RoomEvent::Unread(unread::snapshot(&self.settings, &id)));
+                }
                 let history = records
                     .into_iter()
                     .flatten()
                     .map(|record| session.message_view(record.message))
                     .collect();
                 session.room = Some(room.clone());
+                session.room_name_pending = true;
                 let selected = self
                     .settings
                     .selected_text_channels
@@ -1088,6 +1269,14 @@ impl Controller {
             }
             Event::ConnectionStatus(status) => session.sharing.set_connections(status),
             Event::Members(members) => {
+                if members.len() > 1
+                    && session.room.as_ref().is_some_and(|room| {
+                        !room.private_call
+                            && self.settings.pending_room_admission.as_ref() == Some(&room.id)
+                    })
+                {
+                    self.clear_pending_admission();
+                }
                 self.update_friend_members(members);
                 self.call_members_changed();
             }
@@ -1151,6 +1340,19 @@ impl Controller {
                     location.and_then(|(offset, _)| offset),
                     received_at,
                 ) {
+                    if let Some(room) = session.room.as_ref().filter(|room| !room.private_call)
+                        && self.settings.read_markers.receive(
+                            &message.channel.scope(&room.id),
+                            &message,
+                            &session.own_id,
+                        )
+                    {
+                        unread::schedule(&mut self.unread_pending);
+                        self.output.send(RoomEvent::Unread(unread::snapshot(
+                            &self.settings,
+                            &room.id,
+                        )));
+                    }
                     session.transfers.enqueue_images(&message, &session.own_id);
                     let attention = notifications::message_attention(
                         &*self.copy,
@@ -1200,18 +1402,33 @@ impl Controller {
                 session.queue_change(author, change);
             }
             Event::Status(status) => {
+                let settled = session.room.as_ref().is_some_and(|room| {
+                    !room.private_call
+                        && self.settings.pending_room_admission.as_ref() == Some(&room.id)
+                }) && matches!(status, Notice::Reconnecting);
                 if let Notice::Connection(Operation::Room, cause) = &status {
                     session.terminal_failure = Some(cause.clone());
+                }
+                if settled {
+                    self.clear_pending_admission();
                 }
                 self.output.send(RoomEvent::Status(status));
             }
             _ => {}
         }
+        if policy_changed
+            && let Some(snapshot) = self
+                .room
+                .as_ref()
+                .and_then(|session| session.policy_snapshot(&self.settings))
+        {
+            self.output.send(RoomEvent::Management(snapshot));
+        }
     }
 }
 
 impl Session {
-    fn publish_presence(&mut self, settings: &Settings) {
+    fn publish_presence(&mut self, settings: &Settings, activity: Option<&str>) {
         let state = self.voice.state();
         let speaking = self.voice.speaking();
         let advertised = (state, speaking);
@@ -1230,7 +1447,7 @@ impl Session {
             .commands()
             .try_send_with(&mut || {
                 let mut profile = settings.profile_presence.clone();
-                profile.activity = None;
+                profile.activity = activity.map(str::to_owned);
                 let mut presence = Presence::profile_update(
                     profile,
                     named_room.map(|room| settings.room_display_name(Some(&room.id))),

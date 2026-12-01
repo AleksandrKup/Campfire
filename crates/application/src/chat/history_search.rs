@@ -66,6 +66,9 @@ impl From<ArchiveReadError> for SearchError {
 }
 
 pub struct Match {
+    pub room_id: String,
+    pub channel: crate::room::TextChannel,
+    pub target: crate::chat::room_actions::MessageTarget,
     pub room_name: String,
     pub snippet: String,
     pub message: ArchivedMessage,

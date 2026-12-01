@@ -1,4 +1,7 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(windows, any(not(debug_assertions), feature = "ui-fixture")),
+    windows_subsystem = "windows"
+)]
 
 mod bootstrap;
 

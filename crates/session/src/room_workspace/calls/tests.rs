@@ -336,6 +336,7 @@ pub fn loopback_workspaces_cancel_and_confirm_private_contact_calls(
         contacts::Event::Online {
             contact,
             online: true,
+            ..
         } => Some(contact),
         _ => None,
     })?;

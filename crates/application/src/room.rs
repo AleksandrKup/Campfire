@@ -15,6 +15,8 @@ use std::{error::Error, fmt, sync::Arc};
 
 pub mod admission;
 pub mod layout;
+pub mod library;
+pub mod management;
 pub mod notice;
 
 /// The portable profile's room entry, shared by the desktop shells.
@@ -141,12 +143,19 @@ impl Error for RoomError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RoomEvent {
+    ResumingAdmission,
     Opened {
         room: RoomInfo,
         history: Vec<RoomMessage>,
         drafts: RoomDraftSnapshot,
     },
     OpenFailed(RoomError),
+    Library(Result<library::Changed, crate::profile::SaveError>),
+    GameActivity(Option<String>),
+    ProfileFingerprints(crate::profile::fingerprints::Fingerprints),
+    Management(management::Snapshot),
+    ManagementFailed(management::Error),
+    InvitationCopied(String),
     Invitation(String),
     Members(Vec<crate::contacts::RoomParticipant>),
     MemberActivity {
@@ -155,6 +164,11 @@ pub enum RoomEvent {
     },
     /// Insert or replace a message by its authenticated author and message ID.
     Message(RoomMessage),
+    Unread(crate::chat::unread::Room),
+    Timeline {
+        request: crate::chat::timeline::Request,
+        result: Result<crate::chat::timeline::Window, crate::chat::timeline::Error>,
+    },
     SendAccepted,
     SendFailed(RoomError),
     ChatAction(Result<ChatActionResult, ChatActionError>),
@@ -166,6 +180,10 @@ pub enum RoomEvent {
     Files(FileEvent),
     SharedPins(Vec<MessageTarget>),
     VoiceChanged(VoiceState),
+    VoiceQuality {
+        session: SessionId,
+        snapshot: crate::voice::quality::Snapshot,
+    },
     VoiceFailed {
         error: RoomError,
         state: VoiceState,
@@ -194,6 +212,14 @@ pub trait RoomWorkspace: crate::diagnostics::Workspace {
     /// Queue an open request. Completion is reported as a room event.
     fn open(&mut self, request: RoomRequest) -> Result<(), RoomError>;
     fn leave(&mut self) -> Result<(), RoomError>;
+    fn profile_fingerprints(&mut self, peer: Option<String>) -> Result<(), QueueUnavailable>;
+    fn remember_window_geometry(&self, geometry: crate::desktop::window_geometry::Geometry);
+    fn change_library(&mut self, request: library::Request) -> Result<(), QueueUnavailable>;
+    fn manage_room(
+        &mut self,
+        session: SessionId,
+        request: management::Request,
+    ) -> Result<(), QueueUnavailable>;
 
     /// Queue a snapshot for the profile owner, including when replacing a room.
     fn save_drafts(
@@ -213,6 +239,15 @@ pub trait RoomWorkspace: crate::diagnostics::Workspace {
 
     /// A completed action is delivered as `RoomEvent::ChatAction`.
     fn chat_action(&mut self, action: ChatAction) -> Result<(), ChatActionError>;
+    fn read_timeline(
+        &mut self,
+        request: crate::chat::timeline::Request,
+    ) -> Result<(), QueueUnavailable>;
+    fn mark_read(
+        &mut self,
+        room: String,
+        channel: Option<TextChannel>,
+    ) -> Result<(), QueueUnavailable>;
 
     /// Queue a reaction for the authenticated local actor of the open room.
     fn react(&mut self, request: ReactionRequest) -> Result<(), ReactionError>;

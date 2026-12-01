@@ -229,6 +229,12 @@ fn view_page<R: Reply>(
                     })
                     .collect();
                 Match {
+                    room_id: hit.room_id().to_owned(),
+                    channel: message.channel,
+                    target: campfire_application::chat::room_actions::MessageTarget {
+                        author_id: message.author.clone(),
+                        message_id: message.id.clone(),
+                    },
                     room_name: if names.contains_key(hit.room_id()) {
                         hit.room_name.clone()
                     } else {

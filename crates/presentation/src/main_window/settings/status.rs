@@ -19,7 +19,7 @@ pub struct StatusCopy {
 }
 
 impl StatusCopy {
-    pub(super) fn mode(self, mode: Mode) -> &'static str {
+    pub(in crate::main_window) fn mode(self, mode: Mode) -> &'static str {
         self.modes[match mode {
             Mode::Online => 0,
             Mode::Away => 1,
@@ -68,6 +68,19 @@ impl Panel {
 
     pub(super) fn mode(&self) -> Mode {
         self.saved.mode
+    }
+
+    pub(super) fn saved_text(&self) -> &str {
+        &self.saved.text
+    }
+
+    pub(super) fn set_mode(&mut self, workspace: &mut impl Workspace, mode: Mode) {
+        if self.saving || self.saved.mode == mode {
+            return;
+        }
+        self.draft.clone_from(&self.saved);
+        self.draft.mode = mode;
+        self.update(workspace, Message::Save);
     }
 
     pub(super) fn reset(&mut self) {

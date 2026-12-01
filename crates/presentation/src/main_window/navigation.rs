@@ -2,23 +2,28 @@
 
 use super::{MainWindow, Message, appearance, channel_index, contacts, room_entry, settings};
 use appearance::{Icon, MUTED, ONLINE, TEXT};
-use campfire_application::room::{RoomWorkspace, TextChannel, VoiceChannel, VoiceRequest};
+use campfire_application::{
+    profile::preferences::RoomFilter,
+    room::{RoomWorkspace, TextChannel, VoiceChannel, VoiceRequest, library::Request},
+};
 use iced::{
     Alignment, Color, Element, Font, Length, font,
     widget::{
-        Space, button, column, container, row, rule, scrollable, text, text::Wrapping, tooltip,
+        Space, button, column, container, row, rule, scrollable, text, text::Wrapping, text_input,
+        tooltip,
     },
 };
 use std::time::Duration;
 
 pub(super) const RAIL_WIDTH: f32 = 64.0;
-pub(super) const SIDEBAR_WIDTH: f32 = 240.0;
 pub(super) const DIVIDER_WIDTH: f32 = 1.0;
 pub(super) const HEADER_HEIGHT: f32 = 58.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Menu {
     Room,
+    Library,
+    Status,
 }
 
 pub(super) fn separator<'a>() -> Element<'a, Message> {
@@ -34,7 +39,7 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
 ) -> Element<'_, Message> {
     let available = state.can_change_room() && state.room_input_available();
     let mut rooms = column![].spacing(8).align_x(Alignment::Center);
-    for (index, room) in state.saved.iter().enumerate() {
+    for room in visible_rooms(&state.saved, &state.library, "") {
         let selected = state
             .room
             .as_ref()
@@ -43,12 +48,23 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
             || "?".into(),
             |character| character.to_uppercase().collect::<String>(),
         );
+        let unread = state.unread.get(&room.id).map_or(0, |room| room.total());
         let tile = button(
             container(text(initial).size(17).font(Font {
                 weight: font::Weight::Semibold,
                 ..Font::DEFAULT
             }))
-            .center(40),
+            .center(40)
+            .style(move |_| {
+                appearance::rounded(
+                    if unread > 0 && !selected {
+                        Color::from_rgba(0.94, 0.53, 0.25, 0.18)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    8.0,
+                )
+            }),
         )
         .padding(0)
         .style(if selected {
@@ -56,12 +72,16 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
         } else {
             appearance::quiet
         })
-        .on_press_maybe((available && !selected).then_some(Message::OpenSaved(index)));
+        .on_press_maybe((available && !selected).then(|| Message::OpenSaved(room.id.clone())));
         rooms = rooms.push(
-            tooltip(tile, text(&room.title).size(13), tooltip::Position::Right)
-                .delay(Duration::from_millis(350))
-                .gap(6)
-                .style(|theme| appearance::card(theme, 8.0)),
+            tooltip(
+                tile,
+                text(unread_label(&room.title, unread)).size(13),
+                tooltip::Position::Right,
+            )
+            .delay(Duration::from_millis(350))
+            .gap(6)
+            .style(|theme| appearance::card(theme, 8.0)),
         );
     }
     rooms = rooms.push(appearance::icon_button(
@@ -104,17 +124,29 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
     };
     let header = container(
         row![
-            container(
-                text(title)
-                    .size(16)
-                    .font(Font {
-                        weight: font::Weight::Semibold,
-                        ..Font::DEFAULT
-                    })
-                    .wrapping(Wrapping::None)
+            tooltip(
+                container(
+                    text(title)
+                        .size(16)
+                        .font(Font {
+                            weight: font::Weight::Semibold,
+                            ..Font::DEFAULT
+                        })
+                        .wrapping(Wrapping::None)
+                )
+                .width(Length::Fill)
+                .clip(true),
+                text(title).size(13),
+                tooltip::Position::Bottom
             )
-            .width(Length::Fill)
-            .clip(true),
+            .delay(Duration::from_millis(450))
+            .style(|theme| appearance::card(theme, 8.0)),
+            appearance::icon_button(
+                Icon::Search,
+                MUTED,
+                copy.rooms,
+                input.then_some(Message::ToggleMenu(Menu::Library)),
+            ),
             appearance::icon_button(
                 Icon::More,
                 MUTED,
@@ -129,6 +161,9 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
     .width(Length::Fill)
     .center_y(HEADER_HEIGHT);
     let mut main = column![].width(Length::Fill);
+    if state.menu == Some(Menu::Library) {
+        main = main.push(room_library(state));
+    }
     if state.menu == Some(Menu::Room)
         && let Some(room) = room
     {
@@ -138,6 +173,21 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
                     menu_item(
                         copy.copy_invite,
                         room.invitation.as_ref().map(|_| Message::CopyInvitation)
+                    ),
+                    menu_item(
+                        crate::localization::tr!(room_policy_title),
+                        state.room_management.snapshot.as_ref().map(|_| {
+                            Message::RoomManagement(super::room_management::Action::Open)
+                        })
+                    ),
+                    menu_item(
+                        crate::localization::tr!(room_quality_title),
+                        Some(Message::OpenQuality)
+                    ),
+                    menu_item(
+                        copy.library.leave_and_remove_room,
+                        (!room.private_call && state.can_change_room())
+                            .then(|| Message::Library(Request::RemoveRoom(room.id.clone())))
                     ),
                     button(text(copy.leave).size(14))
                         .padding([8, 10])
@@ -175,6 +225,9 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
     };
     main = main.push(
         scrollable(channels)
+            .direction(iced::widget::scrollable::Direction::Vertical(
+                appearance::fields::sidebar_scrollbar(),
+            ))
             .style(appearance::fields::scrollable)
             .height(Length::Fill)
             .width(Length::Fill),
@@ -187,10 +240,150 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
         account(state),
     ];
     container(controls)
-        .width(SIDEBAR_WIDTH)
+        .width(state.channels_width())
         .height(Length::Fill)
         .style(appearance::sidebar)
         .into()
+}
+
+fn visible_rooms<'a>(
+    saved: &'a [super::SavedRoom],
+    preferences: &campfire_application::room::library::Preferences,
+    query: &str,
+) -> Vec<&'a super::SavedRoom> {
+    let query = query.trim().to_lowercase();
+    let mut rooms: Vec<_> = saved
+        .iter()
+        .filter(|room| {
+            (preferences.room_filter == RoomFilter::All
+                || preferences.favorite_rooms.contains(&room.id))
+                && room.title.to_lowercase().contains(&query)
+        })
+        .collect();
+    rooms.sort_by_cached_key(|room| {
+        (
+            !preferences.favorite_rooms.contains(&room.id),
+            room.title.to_lowercase(),
+            room.id.as_str(),
+        )
+    });
+    rooms
+}
+
+fn room_library<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+) -> Element<'_, Message> {
+    let copy = state.copy.library;
+    let available = state.can_change_room() && state.room_input_available();
+    let tabs = row([
+        (RoomFilter::All, copy.all),
+        (RoomFilter::Favorites, copy.favorites),
+    ]
+    .into_iter()
+    .map(|(filter, label)| {
+        button(text(label).size(12))
+            .style(if state.library.room_filter == filter {
+                appearance::selected
+            } else {
+                appearance::quiet
+            })
+            .on_press_maybe(
+                (available && state.library.room_filter != filter)
+                    .then_some(Message::Library(Request::RoomFilter(filter))),
+            )
+            .into()
+    }))
+    .spacing(5);
+    let mut items = column![].width(Length::Fill).spacing(4);
+    let rooms = visible_rooms(&state.saved, &state.library, &state.room_search);
+    if rooms.is_empty() {
+        items = items.push(text(copy.no_rooms_found).size(12).color(MUTED));
+    }
+    for room in rooms {
+        let favorite = state.library.favorite_rooms.contains(&room.id);
+        let unread = state.unread.get(&room.id).map_or(0, |room| room.total());
+        let selected = state
+            .room
+            .as_ref()
+            .is_some_and(|active| active.id == room.id);
+        items = items.push(
+            row![
+                button(
+                    container(
+                        text(unread_label(&room.title, unread))
+                            .size(13)
+                            .wrapping(Wrapping::None)
+                    )
+                    .width(Length::Fill)
+                    .clip(true)
+                )
+                .width(Length::Fill)
+                .style(if selected {
+                    appearance::selected
+                } else {
+                    appearance::quiet
+                })
+                .on_press_maybe(
+                    (available && !selected).then(|| Message::OpenSaved(room.id.clone()))
+                ),
+                tooltip(
+                    button(text("✓").size(14))
+                        .style(appearance::quiet)
+                        .on_press_maybe(
+                            (available && unread > 0)
+                                .then(|| Message::MarkChatRead(room.id.clone(), None))
+                        ),
+                    text(crate::localization::tr!(chat_mark_read)),
+                    tooltip::Position::Right,
+                ),
+                tooltip(
+                    button(text(if favorite { "★" } else { "☆" }).size(15))
+                        .style(appearance::quiet)
+                        .on_press_maybe(available.then(|| Message::Library(
+                            Request::ToggleRoomFavorite(room.id.clone())
+                        ))),
+                    text(if favorite {
+                        copy.remove_favorite
+                    } else {
+                        copy.add_favorite
+                    }),
+                    tooltip::Position::Right,
+                ),
+                tooltip(
+                    button(text("×").size(15))
+                        .style(appearance::quiet)
+                        .on_press_maybe(
+                            available
+                                .then(|| Message::Library(Request::RemoveRoom(room.id.clone())))
+                        ),
+                    text(if selected {
+                        copy.leave_and_remove_room
+                    } else {
+                        copy.remove_room
+                    }),
+                    tooltip::Position::Right,
+                ),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+    container(
+        column![
+            tabs,
+            text_input(copy.find_room, &state.room_search)
+                .on_input(Message::RoomSearch)
+                .size(13),
+            scrollable(items)
+                .style(appearance::fields::scrollable)
+                .height(Length::Shrink),
+        ]
+        .spacing(6),
+    )
+    .max_height(240)
+    .padding(6)
+    .width(Length::Fill)
+    .style(|theme| appearance::card(theme, 9.0))
+    .into()
 }
 
 fn menu_item(label: &'static str, action: Option<Message>) -> Element<'static, Message> {
@@ -237,14 +430,19 @@ fn channels<Workspace: RoomWorkspace, Exporter>(
     ]
     .spacing(2);
     let accent = state.settings.theme().palette().primary;
+    let unread = state
+        .room
+        .as_ref()
+        .and_then(|room| state.unread.get(&room.id));
     for channel in TextChannel::ALL {
         let active = !state.call_panel.voice_page && channel == state.drafts.channel();
+        let count = unread.map_or(0, |room| room.channel(channel).count);
         let color = if active { accent } else { MUTED };
         channels = channels.push(channel_button(
             container(text("#").size(15).color(color))
                 .center_x(17)
                 .into(),
-            state.copy.channels[channel_index(channel)],
+            unread_label(state.copy.channels[channel_index(channel)], count),
             active,
             accent,
             (available && !state.sending && !active).then_some(Message::Channel(channel)),
@@ -252,23 +450,78 @@ fn channels<Workspace: RoomWorkspace, Exporter>(
     }
     channels = channels.push(Space::new().height(5));
     for (channel, label) in VoiceChannel::ALL.into_iter().zip(state.copy.voice.channels) {
+        let members: Vec<_> = state
+            .members
+            .iter()
+            .filter(|member| member.voice_channel == Some(channel))
+            .collect();
+        let channel_label = if members.is_empty() {
+            label.into()
+        } else {
+            format!("{label} ({})", members.len())
+        };
         let active = state.voice.channel == Some(channel)
             || (state.call_panel.voice_page && state.selected_voice_channel() == channel);
         channels = channels.push(channel_button(
             appearance::icon(Icon::Headphones, 17.0, if active { accent } else { MUTED }),
-            label,
+            channel_label.into(),
             active,
             accent,
             (available && !state.voice_pending)
                 .then_some(Message::Voice(VoiceRequest::Join(channel))),
         ));
+        if !members.is_empty() {
+            let mut list = column![].spacing(4);
+            for member in members {
+                let avatar = appearance::avatar(
+                    &member.id,
+                    &member.name,
+                    state.member_avatars.get(&member.id),
+                    20.0,
+                );
+                let badge =
+                    container(avatar)
+                        .padding(2)
+                        .style(move |_| iced::widget::container::Style {
+                            border: iced::Border {
+                                color: if member.voice_activity.speaking {
+                                    ONLINE
+                                } else {
+                                    Color::TRANSPARENT
+                                },
+                                width: 1.5,
+                                radius: 12.0.into(),
+                            },
+                            ..Default::default()
+                        });
+                list = list.push(
+                    row![
+                        badge,
+                        container(text(&member.name).size(12).wrapping(Wrapping::None))
+                            .width(Length::Fill)
+                            .clip(true),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                );
+            }
+            channels = channels.push(list.padding(iced::Padding::new(0.0).left(28).bottom(4)));
+        }
     }
     channels
 }
 
+fn unread_label(title: &str, count: u64) -> std::borrow::Cow<'_, str> {
+    match count {
+        0 => title.into(),
+        1..=99 => format!("{title} · {count}").into(),
+        _ => format!("{title} · 99+").into(),
+    }
+}
+
 fn channel_button(
     symbol: Element<'static, Message>,
-    label: &'static str,
+    label: std::borrow::Cow<'static, str>,
     active: bool,
     accent: Color,
     action: Option<Message>,
@@ -315,6 +568,9 @@ fn account<Workspace: RoomWorkspace, Exporter>(
         && !state.voice_pending
         && state.transition.is_none();
     let voice = state.voice;
+    let (mode, custom_status, available) = state.settings.quick_status();
+    use campfire_application::profile::status::Mode;
+    let status_color = appearance::presence_color(mode);
     let controls = row![
         appearance::icon_button(
             if voice.muted { Icon::MicOff } else { Icon::Mic },
@@ -342,32 +598,83 @@ fn account<Workspace: RoomWorkspace, Exporter>(
         ),
     ]
     .spacing(8);
-    container(
-        column![
-            row![
-                appearance::avatar(name, name, state.account_avatar.as_ref(), 32.0),
-                column![
+    let mut dock = column![
+        row![
+            appearance::avatar(name, name, state.account_avatar.as_ref(), 32.0),
+            column![
+                button(
                     text(name)
                         .size(14)
                         .font(Font {
                             weight: font::Weight::Semibold,
                             ..Font::DEFAULT
                         })
-                        .wrapping(Wrapping::None),
-                    text(state.settings.profile_status()).size(12).color(ONLINE)
-                ]
-                .spacing(4),
+                        .wrapping(Wrapping::WordOrGlyph)
+                )
+                .padding(0)
+                .style(appearance::quiet)
+                .on_press_maybe(input.then_some(Message::OpenProfileCard(None))),
+                button(
+                    text(state.settings.profile_status())
+                        .size(12)
+                        .color(status_color)
+                )
+                .padding(0)
+                .style(appearance::quiet)
+                .on_press_maybe(input.then_some(Message::ToggleMenu(Menu::Status)))
             ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            controls,
+            .spacing(4)
+            .width(Length::Fill)
+            .clip(true),
         ]
-        .spacing(8),
-    )
-    .padding([12, 16])
-    .width(Length::Fill)
-    .clip(true)
-    .into()
+        .spacing(10)
+        .align_y(Alignment::Center),
+        controls,
+    ]
+    .spacing(8);
+    if state.menu == Some(Menu::Status) {
+        let mut choices = column![].spacing(3);
+        for choice in Mode::ALL {
+            choices = choices.push(
+                button(text(copy.settings.status.mode(choice)).size(13))
+                    .width(Length::Fill)
+                    .style(if choice == mode {
+                        appearance::selected
+                    } else {
+                        appearance::quiet
+                    })
+                    .on_press_maybe(
+                        (choice != mode && available)
+                            .then_some(Message::Settings(settings::Message::QuickStatus(choice))),
+                    ),
+            );
+        }
+        if !custom_status.is_empty() {
+            choices = choices.push(
+                text(custom_status)
+                    .size(12)
+                    .color(MUTED)
+                    .wrapping(Wrapping::WordOrGlyph),
+            );
+        }
+        choices = choices.push(menu_item(
+            crate::localization::tr!(quick_edit_status),
+            Some(Message::Settings(settings::Message::Open(
+                settings::Screen::Profile,
+            ))),
+        ));
+        dock = dock.push(
+            container(choices)
+                .width(Length::Fill)
+                .padding(5)
+                .style(|theme| appearance::card(theme, 8.0)),
+        );
+    }
+    container(dock)
+        .padding([12, 16])
+        .width(Length::Fill)
+        .clip(true)
+        .into()
 }
 
 fn voice_color(disabled: bool) -> Color {

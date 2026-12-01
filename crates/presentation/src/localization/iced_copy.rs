@@ -109,6 +109,20 @@ pub fn main_window_copy(language: Language) -> crate::MainWindowCopy {
         copy_invite: tr!(copy_invite),
         invite_copied: tr!(invite_copied),
         room_menu: tr!(iced_room_menu),
+        library: crate::main_window::LibraryCopy {
+            all: tr!(library_all),
+            favorites: tr!(library_favorites),
+            find_room: tr!(library_find_room),
+            find_friend: tr!(library_find_friend),
+            no_rooms_found: tr!(library_no_rooms_found),
+            no_friends_found: tr!(library_no_friends_found),
+            add_favorite: tr!(library_add_favorite),
+            remove_favorite: tr!(library_remove_favorite),
+            remove_room: tr!(library_remove_room),
+            leave_and_remove_room: tr!(library_leave_and_remove_room),
+            room_removed: tr!(library_room_removed),
+            save_failed: tr!(library_save_failed),
+        },
         channel_list: tr!(channels),
         settings_menu: tr!(settings),
         choose_room: tr!(create_a_room_or_join_with_an_invite),
@@ -151,6 +165,23 @@ pub fn main_window_copy(language: Language) -> crate::MainWindowCopy {
                 save: tr!(save),
                 saved: tr!(profile_settings_saved),
                 save_failed: tr!(could_not_save_settings),
+            },
+            game_activity: crate::main_window::GameActivityCopy {
+                title: tr!(game_activity_title),
+                hidden: tr!(game_activity_hidden),
+                steam: tr!(game_activity_steam),
+                manual: tr!(game_activity_manual),
+                choose: tr!(game_activity_choose),
+                executable: tr!(game_activity_executable),
+                name: tr!(game_activity_name),
+                remove: tr!(game_activity_remove),
+                save: tr!(save),
+                saved: tr!(profile_settings_saved),
+                failed: tr!(could_not_save_settings),
+                waiting: tr!(game_activity_waiting),
+                unavailable: tr!(game_activity_unavailable),
+                invisible: tr!(game_activity_invisible),
+                playing: |name| tr!(game_activity_playing, name = name),
             },
             voice: voice_settings_copy(),
             storage: storage_settings_copy(),
@@ -243,7 +274,6 @@ fn screen_share_copy() -> crate::ScreenShareCopy {
                 viewers = viewers,
             )
         },
-        received: |frames, bytes| tr!(iced_share_received, frames = frames, bytes = bytes),
         decoded: |video| {
             tr!(
                 iced_share_decoded,
@@ -318,7 +348,8 @@ fn screen_share_copy() -> crate::ScreenShareCopy {
                 result.push_str(&tr!(iced_share_route_sample, route, rtt, loss));
             }
             if let Some(a) = sample.audio {
-                let ms = |v: Option<u64>| v.map_or_else(|| "—".to_string(), |n| n.to_string());
+                let ms =
+                    |v: Option<u64>| v.map_or_else(|| "—".to_string(), |value| value.to_string());
                 result.push('\n');
                 result.push_str(&tr!(
                     iced_share_audio_playout,
@@ -459,6 +490,7 @@ fn interface_settings_copy() -> crate::InterfaceCopy {
         scale_hint: tr!(message_100_follows_the_system_display_scale),
         density: tr!(message_density),
         densities: [tr!(comfortable), tr!(compact)],
+        reduced_motion: tr!(interface_reduced_motion),
         close_to_tray: tr!(minimize_to_tray),
         close_to_tray_hint: tr!(closing_the_window_keeps_your_call_connected),
         density_hint: tr!(compact_mode_hides_avatars_and_reduces_spacing),

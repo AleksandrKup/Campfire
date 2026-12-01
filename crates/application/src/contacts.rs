@@ -18,6 +18,7 @@ pub struct RoomParticipant {
     pub advertises_avatar: bool,
     pub id: String,
     pub name: String,
+    pub presence: crate::profile::status::ProfilePresence,
     pub avatar: Option<Avatar>,
     pub voice_channel: Option<crate::room::VoiceChannel>,
     pub voice_activity: crate::voice::PeerActivity,
@@ -115,6 +116,7 @@ pub enum Event {
     Online {
         contact: ContactId,
         online: bool,
+        presence: crate::profile::status::ProfilePresence,
     },
     History {
         contact: ContactId,

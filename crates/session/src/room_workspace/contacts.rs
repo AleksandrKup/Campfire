@@ -125,6 +125,14 @@ impl Controller {
                 Event::Online {
                     contact: *contact.as_bytes(),
                     online,
+                    presence: if online {
+                        presence.for_contacts()
+                    } else {
+                        campfire_application::profile::status::ProfilePresence {
+                            mode: presence.mode,
+                            ..Default::default()
+                        }
+                    },
                 }
             }
             actor::Event::Avatar { id, avatar } if self.settings.accepts_contact(&id) => {

@@ -182,6 +182,13 @@ pub(crate) fn slider(theme: &Theme, status: widget::slider::Status) -> widget::s
     }
 }
 
+pub(in crate::main_window) fn sidebar_scrollbar() -> widget::scrollable::Scrollbar {
+    widget::scrollable::Scrollbar::new()
+        .width(6)
+        .scroller_width(6)
+        .spacing(5)
+}
+
 pub(crate) fn scrollable(
     theme: &Theme,
     status: widget::scrollable::Status,

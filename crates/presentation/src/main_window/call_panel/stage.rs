@@ -13,7 +13,7 @@ use iced::{
     font, mouse,
     widget::{
         Action as CanvasAction, Column, Row, button, canvas, column, container, mouse_area,
-        responsive, row, space, stack, text, tooltip,
+        responsive, row, scrollable, space, stack, text, tooltip,
     },
     window,
 };
@@ -253,6 +253,12 @@ pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
                 )),
         );
     }
+    if let Tile::Person(member) | Tile::Stream(member) = tile
+        && let Some((label, action)) =
+            super::super::room_management::organizer_action(state, member)
+    {
+        controls = controls.push(button(label).style(appearance::quiet).on_press(action));
+    }
     controls = controls
         .push(
             button(if pinned {
@@ -288,8 +294,9 @@ pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
                 .on_press(Message::CallStage(Action::Dismiss)),
         );
     Some(
-        container(controls)
+        container(scrollable(controls).style(appearance::fields::scrollable))
             .width(420)
+            .max_height(560)
             .padding(18)
             .style(appearance::dialog)
             .into(),
@@ -485,13 +492,16 @@ fn tile_view<'a, Workspace, Exporter>(
         && !detached
         && size.width >= 180.0
         && size.height >= 140.0;
-    let avatar_size = (size.height * 0.3).clamp(8.0, 90.0);
+    let show_chrome = size.height >= 42.0 && size.width >= 60.0;
+    let compact_footer = if show_chrome && !large { 20.0 } else { 0.0 };
+    let avatar_size = ((size.height - compact_footer) * 0.3).clamp(8.0, 90.0);
     let avatar = container(appearance::avatar(
         &member.id,
         &member.name,
         state.member_avatars.get(&member.id),
         avatar_size,
     ))
+    .padding(Padding::ZERO.bottom(compact_footer))
     .center(Length::Fill);
     let body: Element<'_, Message> = if detached {
         container(
@@ -553,16 +563,37 @@ fn tile_view<'a, Workspace, Exporter>(
             content.on_double_click(Message::CallStage(Action::FocusStream(member.id.clone())));
     }
     let mut layers = stack![content];
-    if size.height >= 24.0 && size.width >= 24.0 {
+    if show_chrome {
         let name = if member.local {
             std::borrow::Cow::Owned(tr!(you, member.name))
         } else {
             std::borrow::Cow::Borrowed(member.name.as_str())
         };
         let title = badge(text(name).wrapping(text::Wrapping::None).size(13));
-        let mut footer = row![title, space().width(Length::Fill)]
-            .spacing(4)
-            .align_y(Alignment::Center);
+        let audio = if stream && size.width >= 200.0 && large {
+            state.screen_share.stream_audio_controls(&member.id)
+        } else {
+            None
+        };
+        let title = if audio.is_some() {
+            container(title).width(Length::Fill).clip(true).into()
+        } else {
+            title
+        };
+        let mut footer = row![title].spacing(4).align_y(Alignment::Center);
+        if !stream
+            && size.width >= 300.0
+            && let Some(game) = member.presence.activity.as_deref()
+        {
+            footer = footer.push(badge(
+                text((state.copy.settings.game_activity.playing)(game))
+                    .size(11)
+                    .wrapping(text::Wrapping::None),
+            ));
+        }
+        if audio.is_none() {
+            footer = footer.push(space().width(Length::Fill));
+        }
         if stream && large {
             footer = footer.push(appearance::call_icon(
                 appearance::Icon::PopOut,
@@ -574,14 +605,7 @@ fn tile_view<'a, Workspace, Exporter>(
                 },
                 Some(Message::OpenStreamWindow(member.id.clone())),
             ));
-            if size.width >= 220.0 {
-                footer = footer.push(
-                    state
-                        .screen_share
-                        .stream_audio_controls(&member.id)
-                        .map(|controls| controls.map(Message::ScreenShare)),
-                );
-            }
+            footer = footer.push(audio.map(|controls| controls.map(Message::ScreenShare)));
         }
         let header = row![
             options,

@@ -26,14 +26,14 @@ impl ChatDensity {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RoomFilter {
     #[default]
     All,
     Favorites,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FriendFilter {
     Online,
@@ -239,6 +239,7 @@ pub struct InterfacePreferences {
     pub appearance: Appearance,
     pub scale: InterfaceScale,
     pub chat_density: ChatDensity,
+    pub reduced_motion: bool,
     pub close_to_tray: bool,
 }
 

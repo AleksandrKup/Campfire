@@ -255,6 +255,7 @@ pub(super) struct Session {
     pending_unwatch: Vec<String>,
     next_sample: Instant,
     last_reported: Outgoing,
+    previous_audio_drops: Option<(u64, u64)>,
     pub(super) advertised: (bool, bool),
 }
 
@@ -275,6 +276,7 @@ impl Session {
             pending_unwatch: Vec::new(),
             next_sample: Instant::now(),
             last_reported: Outgoing::Idle,
+            previous_audio_drops: None,
             advertised: (false, false),
         }
     }
@@ -384,6 +386,7 @@ impl Session {
                         let video = pending.into_preparation().0.activate();
                         self.active = Some((video, audio.map(|start| start())));
                         self.applied_preferences = Some(preferences);
+                        self.previous_audio_drops = None;
                         self.next_sample = now;
                     }
                 }
@@ -432,13 +435,18 @@ impl Session {
         if let Some((video, audio)) = &self.active
             && self.pending.is_none()
         {
+            let totals = (
+                audio
+                    .as_ref()
+                    .map_or(0, |capture| capture.dropped_packets()),
+                connection.system_audio_rejected(),
+            );
+            let previous = self.previous_audio_drops.replace(totals).unwrap_or(totals);
             let state = Outgoing::Live {
                 video: video.summary(),
                 rates: video.rates(),
-                capture_audio_drops: audio
-                    .as_ref()
-                    .map_or(0, |capture| capture.dropped_packets()),
-                network_audio_drops: connection.system_audio_rejected(),
+                capture_audio_drops: totals.0.saturating_sub(previous.0),
+                network_audio_drops: totals.1.saturating_sub(previous.1),
                 viewers: connection.sharing_output().2.feedback().viewers,
                 audio: audio.is_some(),
             };
@@ -448,7 +456,11 @@ impl Session {
             }
         }
         self.poll_monitors(connection, members, voice, &mut publish);
-        self.sample_streams(now, members, own_id, voice, &mut publish);
+        let pressure = self
+            .active
+            .as_ref()
+            .map(|_| connection.sharing_output().2.sample());
+        self.sample_streams(now, members, own_id, voice, pressure, &mut publish);
     }
 }
 

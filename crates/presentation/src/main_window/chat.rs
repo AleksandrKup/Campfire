@@ -13,11 +13,12 @@ use campfire_application::{
 };
 use iced::{
     Alignment, Element, Font, Length, Padding, font,
-    widget::{Id, button, column, container, row, rule, scrollable, text, text_input, tooltip},
+    widget::{
+        button, column, container, responsive, row, rule, scrollable, text, text_input, tooltip,
+    },
 };
 use std::borrow::Cow;
 
-const PARTICIPANTS_WIDTH: f32 = 212.0;
 const CONVERSATION_WIDTH: f32 = 860.0;
 const CONVERSATION_GUTTER: u16 = 24;
 
@@ -106,6 +107,39 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
         center = center.push(super::call_panel::inline(state, height, modal_visible));
     }
     if state.call_chat_visible() {
+        let channel = state.drafts.channel();
+        if room_ready
+            && let Some(unread) = state
+                .unread
+                .get(&room.id)
+                .map(|unread| unread.channel(channel))
+            && let Some(target) = &unread.first
+        {
+            center = center.push(
+                row![
+                    text(format!(
+                        "{} · {}",
+                        crate::localization::tr!(chat_unread),
+                        unread.count
+                    ))
+                    .size(12),
+                    button(crate::localization::tr!(chat_first_unread))
+                        .style(appearance::quiet)
+                        .on_press(Message::JumpToChat(super::timeline::Jump {
+                            room: room.id.clone(),
+                            channel,
+                            target: target.clone(),
+                        })),
+                    button(crate::localization::tr!(chat_mark_read))
+                        .style(appearance::quiet)
+                        .on_press(Message::MarkChatRead(room.id.clone(), Some(channel))),
+                ]
+                .spacing(4)
+                .padding([0, 10])
+                .wrap()
+                .align_x(iced::Alignment::Center),
+            );
+        }
         center = center.push(
             iced::widget::keyed_column([(
                 (room.session_id, state.drafts.channel()),
@@ -114,6 +148,16 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
             .width(Length::Fill)
             .height(Length::Fill),
         );
+        if state.timeline.browsing_archive() {
+            center = center.push(
+                button(crate::localization::tr!(timeline_latest))
+                    .style(appearance::quiet)
+                    .on_press(Message::TimelineLatest),
+            );
+        }
+        if state.timeline.failed {
+            center = center.push(error_notice(crate::localization::tr!(timeline_unavailable)));
+        }
         if let Some(error) = state.chat_actions.error() {
             center = center.push(error_notice((copy.chat_actions.error)(error)));
         }
@@ -129,11 +173,18 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
         .width(Length::Fill)
         .height(Length::Fill)
         .style(appearance::workspace);
-    let mut workspace = row![center].height(Length::Fill);
-    if state.participants_visible && !state.history_search.is_open() {
+    use super::panel_focus::Panel;
+    let mut workspace = row![Panel::Content.wrap(center)].height(Length::Fill);
+    if state.quality_open {
         workspace = workspace
-            .push(rule::vertical(navigation::DIVIDER_WIDTH).style(appearance::rule_style))
-            .push(participants(state, room, room_ready));
+            .push(navigation::separator())
+            .push(Panel::Members.wrap(super::quality::view(state)));
+    } else if state.participants_visible && !state.history_search.is_open() {
+        workspace = workspace
+            .push(super::sidebar_resize::divider(
+                super::sidebar_resize::Side::Members,
+            ))
+            .push(Panel::Members.wrap(participants(state, room, room_ready)));
     }
     workspace.into()
 }
@@ -154,23 +205,30 @@ pub(super) fn notice<'a>(status: &'a str, close: &'static str) -> Element<'a, Me
 
 fn header<'a, Workspace: RoomWorkspace, Exporter>(
     state: &'a MainWindow<Workspace, Exporter>,
+    room: &'a RoomInfo,
+    room_ready: bool,
+) -> Element<'a, Message> {
+    container(responsive(move |available| {
+        header_contents(state, room, room_ready, available.width)
+    }))
+    .height(navigation::HEADER_HEIGHT)
+    .width(Length::Fill)
+    .style(appearance::workspace)
+    .into()
+}
+
+fn header_contents<'a, Workspace: RoomWorkspace, Exporter>(
+    state: &'a MainWindow<Workspace, Exporter>,
     room: &RoomInfo,
     room_ready: bool,
+    available_width: f32,
 ) -> Element<'a, Message> {
     let copy = state.copy;
     let channel = copy.channels[channel_index(state.drafts.channel())].to_lowercase();
-    let sidebars =
-        navigation::RAIL_WIDTH + navigation::SIDEBAR_WIDTH + 2.0 * navigation::DIVIDER_WIDTH;
-    let side_panel_width = match state.history_search_placement() {
-        Some(super::history_search::Placement::Beside(width)) => width + navigation::DIVIDER_WIDTH,
-        Some(super::history_search::Placement::Drawer(_)) => 0.0,
-        None if state.participants_visible => PARTICIPANTS_WIDTH + navigation::DIVIDER_WIDTH,
-        None => 0.0,
-    };
-    let width = state.window_width / state.settings.interface_preferences().scale.factor();
-    let compact = width - sidebars - side_panel_width < 690.0;
+    let compact = available_width < 690.0;
     let accent = state.settings.theme().palette().primary;
-    let participants_visible = state.participants_visible && !state.history_search.is_open();
+    let participants_visible =
+        state.participants_visible && !state.quality_open && !state.history_search.is_open();
     let tools = row![
         icon_button(
             Icon::Search,
@@ -226,28 +284,37 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
     ]
     .spacing(4)
     .align_y(Alignment::Center);
-    let toolbar = row![
-        container(
-            row![
-                icon(Icon::Chat, 20.0, appearance::MUTED),
-                text(format!("# {channel}"))
-                    .size(17)
-                    .font(Font {
-                        weight: font::Weight::Semibold,
-                        ..Font::DEFAULT
-                    })
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .clip(true),
-        tools,
-        call_button(copy.place_call, accent, compact, room_ready),
-    ]
-    .align_y(Alignment::Center)
-    .spacing(12);
+    let title = container(
+        row![
+            icon(Icon::Chat, 20.0, appearance::MUTED),
+            text(format!("# {channel}"))
+                .size(17)
+                .font(Font {
+                    weight: font::Weight::Semibold,
+                    ..Font::DEFAULT
+                })
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .clip(true);
+    let call = call_button(copy.place_call, accent, compact, room_ready);
+    let toolbar: Element<'_, Message> = if available_width < 390.0 {
+        column![
+            title,
+            container(row![tools, call].spacing(8).align_y(Alignment::Center))
+                .center_x(Length::Fill),
+        ]
+        .spacing(3)
+        .into()
+    } else {
+        row![title, tools, call]
+            .align_y(Alignment::Center)
+            .spacing(12)
+            .into()
+    };
     container(toolbar)
         .padding([0, if compact { 10 } else { 18 }])
         .width(Length::Fill)
@@ -310,7 +377,8 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
 ) -> Element<'_, Message> {
     let selected = state.drafts.channel();
     let mut messages = state
-        .messages
+        .timeline
+        .rows(&state.messages)
         .iter()
         .filter(|entry| {
             let message = &entry.message;
@@ -338,11 +406,19 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
         );
     }
     for entry in messages {
-        entries = entries.push(timeline_entry(state, entry, room_ready, density));
+        let id = super::timeline::row_id(
+            &campfire_application::chat::room_actions::MessageTarget::from(&entry.message),
+        );
+        entries = entries.push(
+            container(timeline_entry(state, entry, room_ready, density))
+                .id(id)
+                .width(Length::Fill),
+        );
     }
     scrollable(conversation(entries))
         .style(appearance::fields::scrollable)
-        .id(Id::new("chat"))
+        .id(super::timeline::scroll_id())
+        .on_scroll(Message::TimelineScroll)
         .anchor_bottom()
         .width(Length::Fill)
         .height(Length::Fill)
@@ -358,10 +434,15 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
     let copy = state.copy;
     let message = &entry.message;
     let can_act = room_ready && !state.sending;
-    let mut title = row![text(&message.author).size(15).font(Font {
-        weight: font::Weight::Semibold,
-        ..Font::DEFAULT
-    })]
+    let mut title = row![
+        text(&message.author)
+            .size(15)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .font(Font {
+                weight: font::Weight::Semibold,
+                ..Font::DEFAULT
+            })
+    ]
     .align_y(Alignment::Center)
     .spacing(8);
     if let Some(time) = entry.time.as_deref() {
@@ -378,7 +459,8 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
         .width(Length::Fill);
     if let Some(target) = &message.reply_to {
         let original = state
-            .messages
+            .timeline
+            .rows(&state.messages)
             .iter()
             .map(|entry| &entry.message)
             .find(|original| target.matches(original));
@@ -407,7 +489,11 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
                     Cow::Borrowed(body) => {
                         entry.body.view(body, &state.chat_web).map(Message::ChatWeb)
                     }
-                    Cow::Owned(caption) => text(caption).size(15).line_height(1.42).into(),
+                    Cow::Owned(caption) => text(caption)
+                        .size(15)
+                        .line_height(1.42)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .into(),
                 },
             );
         }
@@ -616,17 +702,75 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                 32.0
             ),
             column![
-                text(&member.name)
-                    .size(15)
-                    .wrapping(iced::widget::text::Wrapping::None),
-                text(copy.online).size(12).color(appearance::ONLINE),
+                button(
+                    text(&member.name)
+                        .size(15)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                )
+                .padding(0)
+                .style(appearance::quiet)
+                .on_press_maybe(
+                    room_ready.then(|| Message::OpenProfileCard(Some(member.id.clone())))
+                ),
+                text(copy.settings.status.mode(member.presence.mode))
+                    .size(12)
+                    .color(appearance::presence_color(member.presence.mode)),
             ]
+            .extend(member.presence.activity.as_deref().map(|title| {
+                text((copy.settings.game_activity.playing)(title))
+                    .size(12)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                    .into()
+            }))
+            .extend((!member.presence.status.is_empty()).then(|| {
+                text(&member.presence.status)
+                    .size(12)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                    .into()
+            }))
+            .extend(
+                (if member.sharing {
+                    Some(crate::localization::tr!(profile_sharing_screen))
+                } else if member.voice_channel.is_some() && member.voice_activity.muted {
+                    Some(crate::localization::tr!(profile_muted))
+                } else if member.voice_channel.is_some() {
+                    Some(crate::localization::tr!(profile_in_voice))
+                } else {
+                    None
+                })
+                .map(|activity| text(activity)
+                    .size(11)
+                    .color(if member.sharing {
+                        appearance::ONLINE
+                    } else {
+                        appearance::MUTED
+                    })
+                    .into())
+            )
+            .extend(
+                state
+                    .quality
+                    .connections
+                    .iter()
+                    .find(|connection| connection.peer == member.id)
+                    .map(|connection| {
+                        let (loss, color) = super::quality::loss_text(connection.network);
+                        column![
+                            text(super::quality::connection_text(connection.network))
+                                .size(11)
+                                .color(appearance::MUTED),
+                            text(loss).size(11).color(color),
+                        ]
+                        .spacing(3)
+                        .into()
+                    })
+            )
             .spacing(3)
             .width(Length::Fill)
             .clip(true),
         ]
         .spacing(10)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Start);
         if member.can_add_friend {
             let control = button(icon(Icon::Invite, 17.0, appearance::MUTED))
                 .style(appearance::link)
@@ -649,7 +793,14 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                 tooltip::Position::Bottom,
             ));
         }
-        members = members.push(item);
+        if room_ready {
+            members = members.push(
+                iced::widget::mouse_area(item)
+                    .on_right_press(Message::OpenProfileCard(Some(member.id.clone()))),
+            );
+        } else {
+            members = members.push(item);
+        }
     }
     let content = column![
         container(
@@ -666,6 +817,9 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
         rule::horizontal(1).style(appearance::rule_style),
         container(
             scrollable(members)
+                .direction(iced::widget::scrollable::Direction::Vertical(
+                    appearance::fields::sidebar_scrollbar()
+                ))
                 .height(Length::Fill)
                 .style(appearance::fields::scrollable),
         )
@@ -673,7 +827,7 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
         .height(Length::Fill)
     ];
     container(content)
-        .width(PARTICIPANTS_WIDTH)
+        .width(state.members_width())
         .height(Length::Fill)
         .style(appearance::sidebar)
         .into()

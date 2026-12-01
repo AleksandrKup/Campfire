@@ -80,6 +80,16 @@ pub struct SendPressureSample {
     pub loss_samples: u64,
 }
 
+impl SendPressureSample {
+    pub fn since(self, previous: Self) -> Self {
+        Self {
+            blocked_writes: self.blocked_writes.saturating_sub(previous.blocked_writes),
+            delay_samples: self.delay_samples.saturating_sub(previous.delay_samples),
+            loss_samples: self.loss_samples.saturating_sub(previous.loss_samples),
+        }
+    }
+}
+
 /// Statistics can refresh an elapsed rate window without exposing mutable counters.
 pub trait VideoStatistics {
     fn summary(&self) -> VideoSummary;
@@ -115,6 +125,22 @@ pub struct ScreenAudioStatistics {
     pub longest_recovery_ms: Option<u64>,
     pub input_drops: u64,
     pub late_or_repeated_packets: u64,
+}
+
+impl ScreenAudioStatistics {
+    pub fn since(self, previous: Self) -> Self {
+        Self {
+            underruns: self.underruns.saturating_sub(previous.underruns),
+            concealed_packets: self
+                .concealed_packets
+                .saturating_sub(previous.concealed_packets),
+            input_drops: self.input_drops.saturating_sub(previous.input_drops),
+            late_or_repeated_packets: self
+                .late_or_repeated_packets
+                .saturating_sub(previous.late_or_repeated_packets),
+            ..self
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -155,4 +181,74 @@ pub struct VoicePlayoutStatistics {
     pub late_packets: u64,
     pub concealed_frames: u64,
     pub trimmed_packets: u64,
+}
+
+impl VoicePlayoutStatistics {
+    pub fn since(self, previous: Self) -> Self {
+        Self {
+            late_packets: self.late_packets.saturating_sub(previous.late_packets),
+            concealed_frames: self
+                .concealed_frames
+                .saturating_sub(previous.concealed_frames),
+            trimmed_packets: self
+                .trimmed_packets
+                .saturating_sub(previous.trimmed_packets),
+            ..self
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_measurements_preserve_timing_and_ignore_counter_resets() {
+        let old_audio = ScreenAudioStatistics {
+            underruns: 120_000,
+            concealed_packets: 160_000,
+            input_drops: 18_000,
+            ..Default::default()
+        };
+        let current_audio = ScreenAudioStatistics {
+            underruns: 120_002,
+            concealed_packets: 160_005,
+            input_drops: 1,
+            current_gap_ms: 60,
+            last_recovery_ms: Some(31),
+            ..old_audio
+        };
+        assert_eq!(
+            current_audio.since(old_audio),
+            ScreenAudioStatistics {
+                underruns: 2,
+                concealed_packets: 5,
+                input_drops: 0,
+                ..current_audio
+            }
+        );
+        let old_voice = VoicePlayoutStatistics {
+            late_packets: 125_000,
+            concealed_frames: 80_000,
+            trimmed_packets: 16_000,
+            ..Default::default()
+        };
+        let current_voice = VoicePlayoutStatistics {
+            late_packets: 125_001,
+            concealed_frames: 80_002,
+            trimmed_packets: 16_001,
+            target_buffer_ms: 40,
+            queued_ms: 46,
+            ..old_voice
+        };
+        assert_eq!(
+            current_voice.since(old_voice),
+            VoicePlayoutStatistics {
+                late_packets: 1,
+                concealed_frames: 2,
+                trimmed_packets: 1,
+                ..current_voice
+            }
+        );
+    }
 }

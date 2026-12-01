@@ -396,7 +396,12 @@ impl Formatted {
         fallback: Cow<'a, str>,
     ) -> Element<'a, Action> {
         if self.blocks.is_empty() {
-            return text(fallback).size(15).line_height(1.42).into();
+            return text(fallback)
+                .size(15)
+                .line_height(1.42)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .width(Length::Fill)
+                .into();
         }
         let mut content = column![].spacing(4).width(Length::Fill);
         for block in &self.blocks {
@@ -405,6 +410,8 @@ impl Formatted {
                     rich_text(spans.as_slice())
                         .size(15)
                         .line_height(1.42)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .width(Length::Fill)
                         .on_link_click(Action::OpenLink),
                 ),
                 RenderBlock::Code(language, code) => content.push(
@@ -416,7 +423,11 @@ impl Formatted {
                                     .style(appearance::quiet)
                                     .on_press_with(|| Action::Copy(code.clone()))
                             ],
-                            text(code).font(Font::MONOSPACE).size(14)
+                            text(code)
+                                .font(Font::MONOSPACE)
+                                .size(14)
+                                .wrapping(text::Wrapping::WordOrGlyph)
+                                .width(Length::Fill)
                         ]
                         .spacing(4),
                     )
