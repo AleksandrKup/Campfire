@@ -57,7 +57,7 @@ impl platform::Media for DesktopMedia {
     }
 
     fn audio_applications(&self) -> Box<dyn platform::AudioApplications> {
-        Box::new(audio_sources::Applications::default())
+        audio_sources::applications()
     }
 
     fn room_media(&self) -> Box<dyn platform::RoomMedia> {

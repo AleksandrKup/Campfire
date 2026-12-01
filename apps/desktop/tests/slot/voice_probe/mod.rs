@@ -1,5 +1,6 @@
 //! Explicitly opted-in voice transport + process-only playback loopback checks.
 use anyhow::{Context, Result, ensure};
+use campfire_application::voice::AudioOutput;
 use campfire_audio::Audio;
 use campfire_networking::{mode::EndpointMode, room};
 use std::{
@@ -265,8 +266,7 @@ fn run_peer() -> Result<()> {
             Ok(room::Event::Members(members)) => {
                 if let Some(peer) = members.iter().find(|member| {
                     member.name == peer_name
-                        && member.presence.voice
-                        && member.presence.voice_channel
+                        && member.presence.voice_route().channel()
                             == Some(crate::voice_channels::VoiceChannel::General)
                 }) {
                     break peer.address.id.to_string();
@@ -407,7 +407,9 @@ fn run_peer() -> Result<()> {
             score > 0.1 && rms > 0.0001,
             "Test tone not detected in this process's audio output"
         );
-        ensure!(output.errors.try_recv().is_err(), "Playback error");
+        if let Some(error) = output.take_error() {
+            anyhow::bail!("Playback error: {error}");
+        }
         Ok(())
     })();
     let result = serde_json::json!({

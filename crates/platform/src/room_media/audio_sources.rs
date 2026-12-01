@@ -10,6 +10,14 @@ pub(super) fn available() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 
+pub(super) fn applications() -> Box<dyn AudioApplications> {
+    #[cfg(target_os = "linux")]
+    let applications = platform::Applications::default();
+    #[cfg(not(target_os = "linux"))]
+    let applications = platform::Applications;
+    Box::new(applications)
+}
+
 #[cfg(target_os = "linux")]
 mod platform {
     use super::*;
@@ -103,7 +111,6 @@ mod platform {
 mod platform {
     use super::*;
 
-    #[derive(Default)]
     pub(in crate::room_media) struct Applications;
 
     impl AudioApplications for Applications {
@@ -118,5 +125,3 @@ mod platform {
         }
     }
 }
-
-pub(super) use platform::Applications;
