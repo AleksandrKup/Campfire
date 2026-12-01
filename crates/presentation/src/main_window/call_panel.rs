@@ -305,7 +305,7 @@ fn toolbar<Workspace: RoomWorkspace, Exporter>(
                 .call_controls(&state.members, connected)
                 .map(Message::ScreenShare),
         );
-    if voice.channel.is_some() || state.screen_share.is_sharing() {
+    if voice.channel.is_some() {
         controls = controls.push(call_icon(
             Icon::Hangup,
             true,
