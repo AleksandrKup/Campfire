@@ -8,6 +8,8 @@ use iced::{
 };
 #[cfg(any(windows, test))]
 use iced::{Rectangle, advanced::Layout};
+#[cfg(windows)]
+use std::cell::Cell;
 #[cfg(any(windows, test))]
 use std::{cell::RefCell, rc::Rc};
 
@@ -49,19 +51,31 @@ pub(super) fn overlay<'a, Message: 'a>(
     }
     let content = layers.into();
     #[cfg(windows)]
-    return Element::new(Occluded { content, registry });
+    return Element::new(Occluded {
+        content,
+        registry,
+        popups: super::popup::Cache::default(),
+    });
     #[cfg(not(windows))]
     content
 }
 
 #[cfg(any(windows, test))]
 #[derive(Clone, Default)]
-pub(super) struct Registry(Rc<RefCell<Vec<Rectangle>>>);
+pub(super) struct Registry {
+    bounds: Rc<RefCell<Vec<Rectangle>>>,
+    #[cfg(windows)]
+    collecting_popups: Rc<Cell<bool>>,
+}
 
 #[cfg(any(windows, test))]
 impl Registry {
     fn enter(&self, bounds: Option<Rectangle>) -> Scope {
-        let mut current = self.0.borrow_mut();
+        self.enter_many(bounds)
+    }
+
+    fn enter_many(&self, bounds: impl IntoIterator<Item = Rectangle>) -> Scope {
+        let mut current = self.bounds.borrow_mut();
         let previous_count = current.len();
         current.extend(bounds);
         Scope {
@@ -71,7 +85,28 @@ impl Registry {
     }
 
     pub(super) fn with_bounds(&self, paint: impl FnOnce(&[Rectangle])) {
-        paint(&self.0.borrow());
+        paint(&self.bounds.borrow());
+    }
+
+    #[cfg(windows)]
+    fn discover_popups(&self) -> PopupDiscovery {
+        PopupDiscovery {
+            previous: self.collecting_popups.replace(true),
+            active: self.collecting_popups.clone(),
+        }
+    }
+}
+
+#[cfg(windows)]
+struct PopupDiscovery {
+    previous: bool,
+    active: Rc<Cell<bool>>,
+}
+
+#[cfg(windows)]
+impl Drop for PopupDiscovery {
+    fn drop(&mut self) {
+        self.active.set(self.previous);
     }
 }
 
@@ -84,7 +119,10 @@ struct Scope {
 #[cfg(any(windows, test))]
 impl Drop for Scope {
     fn drop(&mut self) {
-        self.registry.0.borrow_mut().truncate(self.previous_count);
+        self.registry
+            .bounds
+            .borrow_mut()
+            .truncate(self.previous_count);
     }
 }
 
@@ -105,6 +143,7 @@ fn panel_bounds(layout: Layout<'_>, viewport: &Rectangle) -> Option<Rectangle> {
 struct Occluded<'a, Message> {
     content: Element<'a, Message>,
     registry: Registry,
+    popups: super::popup::Cache,
 }
 
 #[cfg(windows)]
@@ -122,6 +161,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Occluded<'_, Mess
     }
 
     fn diff(&self, tree: &mut Tree) {
+        self.popups.clear();
         self.content.as_widget().diff(tree);
     }
 
@@ -183,6 +223,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Occluded<'_, Mess
         // All final positions, including parent alignment and padding, are now
         // known. Enter before the base draw; nested overlays add their masks.
         let _scope = self.registry.enter(panel_bounds(layout, viewport));
+        let _popups = self
+            .popups
+            .with_bounds(|bounds| self.registry.enter_many(bounds.iter().copied()));
         self.content
             .as_widget()
             .draw(tree, renderer, theme, style, layout, cursor, viewport);
@@ -209,9 +252,22 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Occluded<'_, Mess
         viewport: &iced::Rectangle,
         translation: iced::Vector,
     ) -> Option<iced::advanced::overlay::Element<'a, Message, iced::Theme, iced::Renderer>> {
-        self.content
-            .as_widget_mut()
-            .overlay(tree, layout, renderer, viewport, translation)
+        // Only the outer wrapper collects the descendant Group. Inner wrappers
+        // still mask their own panels, but do not duplicate popup geometry.
+        let discovery = self.registry.discover_popups();
+        let popups = self.popups.clone();
+        if discovery.previous {
+            popups.clear();
+        }
+        let overlay =
+            self.content
+                .as_widget_mut()
+                .overlay(tree, layout, renderer, viewport, translation);
+        if discovery.previous {
+            overlay
+        } else {
+            popups.wrap(overlay)
+        }
     }
 }
 

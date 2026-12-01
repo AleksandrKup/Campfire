@@ -15,6 +15,8 @@ mod chrome;
 pub(crate) use chrome::Chrome;
 mod occlusion;
 pub(crate) use occlusion::OverlayPlacement;
+#[cfg(any(windows, test))]
+mod popup;
 
 /// Owned by the Iced daemon. Native layers are owned by their canvas widget state.
 pub(crate) struct LiveVideo {
