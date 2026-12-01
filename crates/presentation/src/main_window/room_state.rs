@@ -23,7 +23,6 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && self.call_panel.selection.is_none()
             && self.call_panel.tile_menu.is_none()
             && !self.call_panel.missed_open
-            && !self.participant_voice.is_open()
             && self.panels_are_closed()
             && !self.chat_actions.dialog_open()
             && !self.files.dialog_open()

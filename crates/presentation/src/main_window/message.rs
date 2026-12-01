@@ -59,6 +59,7 @@ pub(super) enum Message {
     CloseQuality,
     OpenProfileCard(Option<String>),
     CloseProfileCard,
+    ToggleProfileFingerprints,
     CopyFingerprint(String),
     ToggleMenu(navigation::Menu),
     DismissMenu,

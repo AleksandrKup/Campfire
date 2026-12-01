@@ -323,10 +323,11 @@ impl Panel {
         let mut body = column![
             row![
                 text(title).size(19).width(Length::Fill),
-                tooltip(
-                    button("×").style(appearance::quiet).on_press(Action::Close),
-                    text(tr!(close)),
-                    tooltip::Position::Left
+                appearance::icon_button(
+                    appearance::Icon::Close,
+                    appearance::MUTED,
+                    tr!(close),
+                    Some(Action::Close),
                 )
             ]
             .align_y(Alignment::Center)

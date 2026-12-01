@@ -15,7 +15,7 @@ use campfire_application::{
 };
 use iced::{
     Alignment, Element, Length, Subscription,
-    widget::{button, column, container, row, scrollable, text, text_editor, text_input},
+    widget::{button, column, container, row, scrollable, space, text, text_editor, text_input},
 };
 use std::{collections::HashMap, path::PathBuf};
 
@@ -445,11 +445,15 @@ impl State {
                                 .to_string_lossy()
                         )
                         .width(Length::Fill),
-                        button(copy.remove)
-                            .style(appearance::quiet)
-                            .on_press_maybe(editable.then_some(Message::Remove(index))),
+                        appearance::icon_button(
+                            appearance::Icon::Close,
+                            appearance::MUTED,
+                            copy.remove,
+                            editable.then_some(Message::Remove(index)),
+                        ),
                     ]
-                    .spacing(7),
+                    .spacing(7)
+                    .align_y(Alignment::Center),
                 );
             }
             let caption = text_editor(&selection.caption)
@@ -462,15 +466,27 @@ impl State {
                 caption
             };
             let mut dialog = column![
-                text(copy.title).size(21),
-                text(format!("{room_title} / #{channel_label}")),
+                row![
+                    text(copy.title).size(21).width(Length::Fill),
+                    appearance::icon_button(
+                        appearance::Icon::Close,
+                        appearance::MUTED,
+                        copy.close,
+                        editable.then_some(Message::Close),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                text(format!("{room_title} / #{channel_label}"))
+                    .size(13)
+                    .color(appearance::MUTED),
                 scrollable(paths)
                     .style(appearance::fields::scrollable)
                     .height(140),
                 caption,
             ]
             .spacing(10)
-            .width(520);
+            .width(Length::Fill);
             if let Some(error) = &self.error {
                 dialog = dialog.push(text((copy.error)(error)));
             }
@@ -484,18 +500,21 @@ impl State {
                             button(copy.attach).style(appearance::quiet).on_press_maybe(
                                 (editable && self.picker.is_none()).then_some(Message::Pick)
                             ),
+                            space::horizontal(),
+                            button(copy.cancel)
+                                .style(appearance::quiet)
+                                .on_press_maybe(editable.then_some(Message::Close)),
                             button(copy.send).style(appearance::accent).on_press_maybe(
                                 (editable && self.picker.is_none() && !selection.paths.is_empty())
                                     .then_some(Message::Send)
                             ),
-                            button(copy.cancel)
-                                .style(appearance::quiet)
-                                .on_press_maybe(editable.then_some(Message::Close)),
                         ]
                         .spacing(8),
                     ),
                 )
                 .padding(20)
+                .width(Length::Fill)
+                .max_width(560)
                 .style(appearance::dialog)
                 .into(),
             );
@@ -503,7 +522,17 @@ impl State {
         let catalog = self.catalog.as_ref()?;
         let ready = catalog.reading.is_none();
         let mut panel = column![
-            text(copy.room_files).size(21),
+            row![
+                text(copy.room_files).size(21).width(Length::Fill),
+                appearance::icon_button(
+                    appearance::Icon::Close,
+                    appearance::MUTED,
+                    copy.close,
+                    Some(Message::Close),
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
             row![
                 text_input(copy.query, &catalog.query)
                     .style(appearance::fields::text_input)
@@ -515,7 +544,7 @@ impl State {
             ]
             .spacing(8),
         ]
-        .width(600)
+        .width(Length::Fill)
         .spacing(10);
         if let Some(error) = &self.error {
             panel = panel.push(text((copy.error)(error)));
@@ -545,6 +574,7 @@ impl State {
                 )
                 .push(
                     row![
+                        space::horizontal(),
                         button(copy.previous)
                             .style(appearance::quiet)
                             .on_press_maybe(
@@ -554,22 +584,19 @@ impl State {
                         button(copy.next).style(appearance::quiet).on_press_maybe(
                             (ready && page.number + 1 < page.pages).then_some(Message::Next)
                         ),
+                        space::horizontal(),
                     ]
                     .align_y(Alignment::Center)
                     .spacing(8),
                 );
         }
         Some(
-            container(
-                panel.push(
-                    button(copy.close)
-                        .style(appearance::quiet)
-                        .on_press(Message::Close),
-                ),
-            )
-            .padding(20)
-            .style(appearance::dialog)
-            .into(),
+            container(panel)
+                .padding(20)
+                .width(Length::Fill)
+                .max_width(640)
+                .style(appearance::dialog)
+                .into(),
         )
     }
 

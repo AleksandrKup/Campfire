@@ -197,9 +197,13 @@ pub(super) fn notice<'a>(status: &'a str, close: &'static str) -> Element<'a, Me
     appearance::notice_frame(
         row![
             text(status).size(14).width(Length::Fill),
-            button(text(close).size(14))
-                .style(appearance::link)
-                .on_press(Message::DismissStatus),
+            appearance::sized_call_icon(
+                Icon::Close,
+                false,
+                close,
+                Some(Message::DismissStatus),
+                24.0
+            ),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -520,22 +524,6 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
         if let Some(reactions) = state.reactions.view(message, copy.reactions, room_ready) {
             details = details.push(reactions.map(Message::Reactions));
         }
-        if let Some(actions) =
-            chat_actions::message_controls(message, &state.chat_actions, copy.chat_actions, can_act)
-        {
-            details = details.push(
-                row![
-                    actions.map(Message::ChatActions),
-                    state
-                        .reactions
-                        .add_button(message, copy.reactions, room_ready)
-                        .map(Message::Reactions),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center)
-                .wrap(),
-            );
-        }
     }
     let highlight = !message.own && !message.deleted && entry.body.mentions_local;
     let mut entry = row![].spacing(12);
@@ -712,7 +700,7 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                 )
                 .padding(0)
-                .style(appearance::quiet)
+                .style(appearance::link)
                 .on_press_maybe(
                     room_ready.then(|| Message::OpenProfileCard(Some(member.id.clone())))
                 ),
@@ -737,8 +725,6 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                     Some(crate::localization::tr!(profile_sharing_screen))
                 } else if member.voice_channel.is_some() && member.voice_activity.muted {
                     Some(crate::localization::tr!(profile_muted))
-                } else if member.voice_channel.is_some() {
-                    Some(crate::localization::tr!(profile_in_voice))
                 } else {
                     None
                 })
@@ -759,13 +745,13 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                     .find(|connection| connection.peer == member.id)
                     .map(|connection| {
                         let (loss, color) = super::quality::loss_text(connection.network);
-                        column![
+                        tooltip(
                             text(super::quality::connection_text(connection.network))
                                 .size(11)
-                                .color(appearance::MUTED),
-                            text(loss).size(11).color(color),
-                        ]
-                        .spacing(3)
+                                .color(color),
+                            text(loss).size(12),
+                            tooltip::Position::Left,
+                        )
                         .into()
                     })
             )

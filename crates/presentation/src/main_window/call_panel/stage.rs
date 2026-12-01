@@ -13,7 +13,7 @@ use iced::{
     font, mouse,
     widget::{
         Action as CanvasAction, Column, Row, button, canvas, column, container, mouse_area,
-        responsive, row, scrollable, space, stack, text, tooltip,
+        responsive, row, rule, scrollable, space, stack, text, tooltip,
     },
     window,
 };
@@ -199,10 +199,24 @@ pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
         .and_then(|index| tiles.get(index))
         .is_some_and(can_move);
     let later = tiles.get(position + 1).is_some_and(can_move);
-    let mut controls = column![text(tile.name()).size(21)].spacing(10);
+    let header = row![
+        text(tile.name())
+            .size(18)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::WordOrGlyph),
+        appearance::icon_button(
+            appearance::Icon::Close,
+            appearance::MUTED,
+            tr!(close),
+            Some(Message::CallStage(Action::Dismiss)),
+        ),
+    ]
+    .align_y(Alignment::Center)
+    .spacing(8);
+    let mut controls = column![].spacing(8);
     if let TileKey::Stream(peer) = key {
-        if let Some(statistics) = state.screen_share.playback_statistics(peer) {
-            controls = controls.push(statistics.map(Message::ScreenShare));
+        if let Some(audio) = state.screen_share.stream_audio_controls(peer) {
+            controls = controls.push(audio.map(Message::ScreenShare));
         }
         let detached = state.stream_window.is_detached(peer);
         controls = controls.push(
@@ -212,12 +226,14 @@ pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
                 copy.open_stream_window
             })
             .style(appearance::quiet)
+            .width(Length::Fill)
             .on_press(Message::OpenStreamWindow(peer.clone())),
         );
         if !detached && state.screen_share.is_watching(peer) {
             controls = controls.push(
                 button(copy.enlarge_stream)
                     .style(appearance::quiet)
+                    .width(Length::Fill)
                     .on_press(Message::CallStage(Action::Focus)),
             );
         }
@@ -231,35 +247,39 @@ pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
                 } else {
                     tr!(watch_stream)
                 };
-                controls = controls.push(button(label).style(appearance::quiet).on_press(
-                    Message::ScreenShare(super::super::screen_share::Message::Monitor(
-                        peer.clone(),
-                        !watching,
-                    )),
-                ));
+                controls = controls.push(
+                    button(label)
+                        .style(appearance::quiet)
+                        .width(Length::Fill)
+                        .on_press(Message::ScreenShare(
+                            super::super::screen_share::Message::Monitor(peer.clone(), !watching),
+                        )),
+                );
             }
         }
     } else if let Tile::Person(member) = tile
         && !member.local
     {
         controls = controls.push(
-            button(copy.participant_voice.gain)
-                .style(appearance::quiet)
-                .on_press(Message::ParticipantVoice(
-                    super::super::participant_voice::Message::Open(
-                        member.id.clone(),
-                        member.voice_activity.gain_percent,
-                    ),
-                )),
+            state
+                .participant_voice
+                .controls(member, copy.participant_voice, state.transition.is_none())
+                .map(Message::ParticipantVoice),
         );
     }
     if let Tile::Person(member) | Tile::Stream(member) = tile
         && let Some((label, action)) =
             super::super::room_management::organizer_action(state, member)
     {
-        controls = controls.push(button(label).style(appearance::quiet).on_press(action));
+        controls = controls.push(
+            button(label)
+                .style(appearance::quiet)
+                .width(Length::Fill)
+                .on_press(action),
+        );
     }
     controls = controls
+        .push(rule::horizontal(1).style(appearance::rule_style))
         .push(
             button(if pinned {
                 copy.unpin_tile
@@ -267,39 +287,53 @@ pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
                 copy.pin_tile
             })
             .style(appearance::quiet)
+            .width(Length::Fill)
             .on_press(Message::CallStage(Action::TogglePin)),
         )
         .push(
             row![
                 button(copy.move_earlier)
                     .style(appearance::quiet)
+                    .width(Length::Fill)
                     .on_press_maybe(earlier.then_some(Message::CallStage(Action::MoveEarlier))),
                 button(copy.move_later)
                     .style(appearance::quiet)
+                    .width(Length::Fill)
                     .on_press_maybe(later.then_some(Message::CallStage(Action::MoveLater))),
             ]
             .spacing(8),
         )
         .push(
             button(copy.reset_tiles)
-                .style(appearance::quiet)
+                .style(appearance::link)
+                .width(Length::Fill)
                 .on_press_maybe(
                     (room.call_layout != layout::CallLayout::default())
                         .then_some(Message::CallStage(Action::Reset)),
                 ),
-        )
-        .push(
-            button(state.copy.dismiss_notice)
-                .style(appearance::accent)
-                .on_press(Message::CallStage(Action::Dismiss)),
         );
+    if let TileKey::Stream(peer) = key
+        && let Some(statistics) = state.screen_share.playback_statistics(peer)
+    {
+        controls = controls
+            .push(rule::horizontal(1).style(appearance::rule_style))
+            .push(statistics.map(Message::ScreenShare));
+    }
     Some(
-        container(scrollable(controls).style(appearance::fields::scrollable))
-            .width(420)
-            .max_height(560)
-            .padding(18)
-            .style(appearance::dialog)
-            .into(),
+        container(
+            column![
+                header,
+                rule::horizontal(1).style(appearance::rule_style),
+                scrollable(controls).style(appearance::fields::scrollable),
+            ]
+            .spacing(10),
+        )
+        .width(Length::Fill)
+        .max_width(420)
+        .max_height(560)
+        .padding(18)
+        .style(appearance::dialog)
+        .into(),
     )
 }
 

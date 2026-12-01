@@ -6,9 +6,15 @@ use campfire_application::{
     voice::{MAX_PEER_GAIN_PERCENT, PeerGain, PeerGainError},
 };
 use iced::{
-    Element, Length,
-    widget::{button, column, container, row, slider, text},
+    Alignment, Element, Length,
+    widget::{button, column, container, progress_bar, row, slider, text, tooltip},
 };
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+const SAVE_DELAY: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy)]
 pub struct ParticipantVoiceCopy {
@@ -16,37 +22,36 @@ pub struct ParticipantVoiceCopy {
     pub speaking: &'static str,
     pub muted: &'static str,
     pub deafened: &'static str,
-    pub close: &'static str,
     pub failure: &'static str,
 }
 
 #[derive(Clone, Debug)]
 pub(super) enum Message {
-    Open(String, u16),
-    Edit(u16),
-    Save,
-    Close,
+    Edit(String, u16),
+    Save(String),
+    Reset(String),
 }
 
 #[derive(Default)]
 pub(super) struct Panel {
-    editor: Option<Editor>,
+    editors: BTreeMap<String, Editor>,
+    pending: Option<PeerGain>,
 }
 
 struct Editor {
-    peer: String,
     percent: u16,
-    pending: bool,
+    save_at: Option<Instant>,
     failed: bool,
 }
 
 impl Panel {
-    pub(super) fn is_open(&self) -> bool {
-        self.editor.is_some()
+    pub(super) fn close(&mut self) {
+        self.editors.clear();
+        self.pending = None;
     }
 
-    pub(super) fn close(&mut self) {
-        self.editor = None;
+    pub(super) fn needs_poll(&self) -> bool {
+        self.pending.is_none() && self.editors.values().any(|editor| editor.save_at.is_some())
     }
 
     pub(super) fn update(
@@ -55,39 +60,78 @@ impl Panel {
         session: Option<SessionId>,
         workspace: &mut impl RoomWorkspace,
     ) {
+        if session.is_none() {
+            return;
+        }
+        self.change(message, Instant::now());
+        self.poll(session, workspace);
+    }
+
+    fn change(&mut self, message: Message, now: Instant) {
         match message {
-            Message::Open(peer, percent) => {
-                self.editor = Some(Editor {
-                    peer,
-                    percent,
-                    pending: false,
-                    failed: false,
-                });
+            Message::Edit(peer, percent) => {
+                self.edit(peer, percent, now + SAVE_DELAY);
             }
-            Message::Edit(percent) => {
-                if let Some(editor) = self.editor.as_mut().filter(|editor| !editor.pending) {
-                    editor.percent = percent;
+            Message::Reset(peer) => {
+                self.edit(peer, 100, now);
+            }
+            Message::Save(peer) => {
+                if let Some(editor) = self.editors.get_mut(&peer) {
+                    editor.save_at = Some(now);
                     editor.failed = false;
                 }
             }
-            Message::Save => {
-                if let (Some(session), Some(editor)) = (
-                    session,
-                    self.editor.as_mut().filter(|editor| !editor.pending),
-                ) {
-                    editor.pending = workspace
-                        .set_peer_voice_gain(
-                            session,
-                            PeerGain {
-                                peer: editor.peer.clone(),
-                                percent: editor.percent,
-                            },
-                        )
-                        .is_ok();
-                    editor.failed = !editor.pending;
-                }
-            }
-            Message::Close => self.close(),
+        }
+    }
+
+    fn edit(&mut self, peer: String, percent: u16, save_at: Instant) {
+        self.editors.insert(
+            peer,
+            Editor {
+                percent: percent.min(MAX_PEER_GAIN_PERCENT),
+                save_at: Some(save_at),
+                failed: false,
+            },
+        );
+    }
+
+    pub(super) fn poll(&mut self, session: Option<SessionId>, workspace: &mut impl RoomWorkspace) {
+        let Some(session) = session else { return };
+        if let Some(gain) = self.next_gain(Instant::now())
+            && workspace.set_peer_voice_gain(session, gain).is_err()
+        {
+            self.fail_pending();
+        }
+    }
+
+    fn next_gain(&mut self, now: Instant) -> Option<PeerGain> {
+        if self.pending.is_some() {
+            return None;
+        }
+        let peer = self
+            .editors
+            .iter()
+            .filter_map(|(peer, editor)| editor.save_at.map(|time| (peer, time)))
+            .filter(|(_, time)| *time <= now)
+            .min_by_key(|(_, time)| *time)?
+            .0
+            .clone();
+        let editor = self.editors.get_mut(&peer)?;
+        editor.save_at = None;
+        editor.failed = false;
+        let gain = PeerGain {
+            peer,
+            percent: editor.percent,
+        };
+        self.pending = Some(gain.clone());
+        Some(gain)
+    }
+
+    fn fail_pending(&mut self) {
+        if let Some(pending) = self.pending.take()
+            && let Some(editor) = self.editors.get_mut(&pending.peer)
+        {
+            editor.failed = true;
         }
     }
 
@@ -101,57 +145,166 @@ impl Panel {
                 if let Some(member) = members.iter_mut().find(|member| member.id == gain.peer) {
                     member.voice_activity.gain_percent = gain.percent;
                 }
-                if let Some(editor) = self
-                    .editor
-                    .as_mut()
-                    .filter(|editor| editor.peer == gain.peer)
-                {
-                    editor.pending = false;
+                if self.pending.as_ref() == Some(&gain) {
+                    self.pending = None;
+                    if self
+                        .editors
+                        .get(&gain.peer)
+                        .is_some_and(|editor| editor.percent == gain.percent)
+                    {
+                        self.editors.remove(&gain.peer);
+                    }
                 }
             }
-            Err(_) => {
-                if let Some(editor) = &mut self.editor {
-                    editor.pending = false;
-                    editor.failed = true;
-                }
-            }
+            Err(_) => self.fail_pending(),
         }
     }
 
-    pub(super) fn dialog<'a>(
+    pub(super) fn controls<'a>(
         &'a self,
-        members: &'a [RoomParticipant],
+        member: &'a RoomParticipant,
         copy: ParticipantVoiceCopy,
-    ) -> Option<Element<'a, Message>> {
-        let editor = self.editor.as_ref()?;
-        let member = members.iter().find(|member| member.id == editor.peer)?;
-        let mut body = column![
-            text(copy.gain).size(21),
-            row![
-                text(&member.name).width(Length::Fill),
-                text(format!("{}%", editor.percent))
-            ]
-            .spacing(8),
-            slider(0..=MAX_PEER_GAIN_PERCENT, editor.percent, Message::Edit)
-                .style(appearance::fields::slider)
-                .on_release(Message::Save),
-        ]
-        .spacing(13);
-        if editor.failed {
-            body = body.push(text(copy.failure).color(appearance::DANGER));
-        }
-        Some(
+        enabled: bool,
+    ) -> Element<'a, Message> {
+        let editor = self.editors.get(&member.id);
+        let percent = editor.map_or(member.voice_activity.gain_percent, |editor| editor.percent);
+        let level: Element<'_, Message> = if enabled {
+            slider(0..=MAX_PEER_GAIN_PERCENT, percent, move |value| {
+                Message::Edit(member.id.clone(), value)
+            })
+            .height(18)
+            .width(Length::Fill)
+            .style(appearance::fields::slider)
+            .on_release(Message::Save(member.id.clone()))
+            .into()
+        } else {
             container(
-                body.push(
-                    button(copy.close)
-                        .style(appearance::quiet)
-                        .on_press_maybe((!editor.pending).then_some(Message::Close)),
-                ),
+                progress_bar(0.0..=f32::from(MAX_PEER_GAIN_PERCENT), f32::from(percent)).girth(4),
             )
-            .width(340)
-            .padding(17)
-            .style(appearance::dialog)
-            .into(),
-        )
+            .center_y(18)
+            .width(Length::Fill)
+            .into()
+        };
+        let controls = row![
+            tooltip(
+                appearance::icon(
+                    if percent == 0 {
+                        appearance::Icon::SpeakerMuted
+                    } else {
+                        appearance::Icon::Speaker
+                    },
+                    15.0,
+                    appearance::MUTED,
+                ),
+                text(copy.gain).size(12),
+                tooltip::Position::Top,
+            ),
+            level,
+            tooltip(
+                button(text(format!("{percent}%")).size(11))
+                    .width(43)
+                    .padding([2, 0])
+                    .style(appearance::link)
+                    .on_press_maybe(enabled.then(|| Message::Reset(member.id.clone()))),
+                text(crate::localization::tr!(voice_reset_volume)).size(12),
+                tooltip::Position::Top,
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let mut content = column![controls].spacing(3);
+        if editor.is_some_and(|editor| editor.failed) {
+            content = content.push(text(copy.failure).size(11).color(appearance::DANGER));
+        }
+        content.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edits_without_mouse_release_are_coalesced_and_saved_after_the_delay() {
+        let now = Instant::now();
+        let mut panel = Panel::default();
+        panel.change(Message::Edit("friend".into(), 110), now);
+        panel.change(
+            Message::Edit("friend".into(), 150),
+            now + Duration::from_millis(50),
+        );
+        assert!(panel.needs_poll());
+        assert!(panel.next_gain(now + SAVE_DELAY).is_none());
+        let gain = panel
+            .next_gain(now + Duration::from_millis(200))
+            .expect("debounced update");
+        assert_eq!(gain.percent, 150);
+        assert!(
+            !panel.needs_poll(),
+            "an acknowledgement wakes the UI while pending"
+        );
+        panel.apply(&mut [], Ok(gain));
+        assert!(panel.editors.is_empty());
+        assert!(!panel.needs_poll());
+    }
+
+    #[test]
+    fn delayed_acknowledgement_preserves_newer_edits_for_each_friend() {
+        let now = Instant::now();
+        let mut panel = Panel::default();
+        panel.change(Message::Edit("first".into(), 120), now);
+        panel.change(Message::Save("first".into()), now);
+        let initial = panel.next_gain(now).expect("first update");
+        panel.change(Message::Edit("first".into(), 180), now);
+        panel.change(
+            Message::Edit("second".into(), 60),
+            now + Duration::from_millis(1),
+        );
+        assert!(panel.next_gain(now + SAVE_DELAY * 2).is_none());
+
+        panel.apply(&mut [], Ok(initial));
+        assert_eq!(panel.editors["first"].percent, 180);
+        let updated = panel
+            .next_gain(now + SAVE_DELAY * 2)
+            .expect("latest first-friend update");
+        assert_eq!(updated.peer, "first");
+        assert_eq!(updated.percent, 180);
+        panel.apply(&mut [], Ok(updated));
+        let second = panel
+            .next_gain(now + SAVE_DELAY * 2)
+            .expect("second-friend update");
+        assert_eq!(second.peer, "second");
+        assert_eq!(second.percent, 60);
+        panel.apply(&mut [], Ok(second));
+        assert!(panel.editors.is_empty());
+        assert!(!panel.needs_poll());
+    }
+
+    #[test]
+    fn failed_updates_remain_retryable_and_do_not_discard_newer_edits() {
+        let now = Instant::now();
+        let mut panel = Panel::default();
+        panel.change(Message::Reset("friend".into()), now);
+        let _ = panel.next_gain(now).expect("reset is immediate");
+        panel.apply(&mut [], Err(PeerGainError::Save));
+        assert!(panel.editors["friend"].failed);
+        assert!(
+            !panel.needs_poll(),
+            "a failure must not trigger an endless retry"
+        );
+
+        panel.change(Message::Save("friend".into()), now);
+        let _ = panel.next_gain(now).expect("explicit retry");
+        panel.change(Message::Edit("friend".into(), 175), now);
+        panel.apply(&mut [], Err(PeerGainError::Save));
+        assert!(panel.needs_poll());
+        let latest = panel
+            .next_gain(now + SAVE_DELAY)
+            .expect("newer edit survives failure");
+        assert_eq!(latest.percent, 175);
+        panel.close();
+        assert!(panel.pending.is_none());
+        assert!(panel.editors.is_empty());
+        assert!(!panel.needs_poll());
     }
 }

@@ -151,7 +151,7 @@ pub fn main_window_copy(language: Language) -> crate::MainWindowCopy {
             profile: tr!(profile),
             application: tr!(application),
             storage_title: tr!(storage_and_files),
-            done: tr!(done),
+            done: tr!(close),
             interface: interface_settings_copy(),
             avatar: settings_copy::avatar(),
             backup: settings_copy::backup(),
@@ -200,7 +200,6 @@ pub fn main_window_copy(language: Language) -> crate::MainWindowCopy {
                 save: tr!(iced_license_export),
                 saved: tr!(license_catalog_saved),
                 save_failed: tr!(iced_license_export_failed),
-                close: tr!(close),
             },
             build: BuildInformationCopy {
                 title: tr!(build_information),
@@ -216,7 +215,6 @@ pub fn main_window_copy(language: Language) -> crate::MainWindowCopy {
                 save: tr!(save_build_information),
                 saved: tr!(build_information_saved),
                 save_failed: tr!(build_information_save_failed),
-                close: tr!(close),
             },
         },
         room_status: crate::RoomStatusCopy {
@@ -390,7 +388,6 @@ fn call_copy() -> crate::CallCopy {
             speaking: tr!(iced_peer_speaking),
             muted: tr!(microphone_muted),
             deafened: tr!(iced_peer_deafened),
-            close: tr!(close),
             failure: tr!(could_not_save_settings),
         },
         title: tr!(call),

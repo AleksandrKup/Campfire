@@ -10,7 +10,7 @@ use iced::{
     Alignment, Element, Font, Length, Size, font,
     widget::{
         Column, button, checkbox, column, container, image, pick_list, radio, responsive, row,
-        rule, scrollable, slider, text,
+        rule, scrollable, slider, space, text, tooltip,
     },
 };
 
@@ -125,7 +125,6 @@ impl Panel {
         &self,
         members: &[RoomParticipant],
         connected: bool,
-        compact: bool,
         button_size: f32,
     ) -> Element<'_, Message> {
         let copy = self.copy;
@@ -149,24 +148,10 @@ impl Panel {
                 }),
         ),]
         .align_y(Alignment::Center)
-        .spacing(if compact { 2 } else { 6 });
-        if self.outgoing == Outgoing::Starting
-            || self.pending_control && self.outgoing == Outgoing::Idle
-        {
-            if !compact {
-                controls = controls.push(text(copy.starting).size(13).color(appearance::MUTED));
-            }
-        } else if matches!(self.outgoing, Outgoing::Live { .. }) {
+        .spacing(3);
+        if matches!(self.outgoing, Outgoing::Live { .. }) {
             let change = (connected && !self.pending_control).then_some(Message::Open);
-            controls = if compact {
-                controls.push(icon(Icon::ScreenShare, false, copy.change_source, change))
-            } else {
-                controls.push(
-                    button(text(copy.change_source).size(15))
-                        .style(appearance::link)
-                        .on_press_maybe(change),
-                )
-            };
+            controls = controls.push(icon(Icon::ScreenShare, false, copy.change_source, change));
             if let Some(local) = members.iter().find(|member| member.local) {
                 let watching = self.is_watching(&local.id);
                 controls = controls.push(icon(
@@ -214,13 +199,11 @@ impl Panel {
             .clamp(320.0, 620.0)
             .min(available.width);
         let body_height = (available.height - 158.0).clamp(120.0, 540.0);
-        let mut body = self.source_options(available.height);
+        let mut body = column![section(self.source_options(available.height).into())];
         if self.selected.is_some() {
             body = body
-                .push(rule::horizontal(1).style(appearance::rule_style))
-                .push(self.quality_options(width))
-                .push(rule::horizontal(1).style(appearance::rule_style))
-                .push(self.audio_options());
+                .push(section(self.quality_options(width)))
+                .push(section(self.audio_options()));
         }
         if let Some(details) = self.stream_details(members) {
             body = body
@@ -244,32 +227,8 @@ impl Panel {
                 } else {
                     self.audio_window.is_some()
                 });
-        let mut footer = row![
-            button(tr!(cancel))
-                .padding([8, 12])
-                .style(appearance::link)
-                .on_press(Message::Close),
-        ]
-        .spacing(8);
-        if self.local_preview_available {
-            footer = footer.push(
-                button(if self.preview.is_some() {
-                    tr!(refresh_preview)
-                } else {
-                    copy.preview
-                })
-                .padding([8, 12])
-                .style(appearance::quiet)
-                .on_press_maybe(
-                    (!self.listing
-                        && !self.previewing
-                        && !self.pending_control
-                        && self.outgoing != Outgoing::Starting)
-                        .then_some(Message::LocalPreview),
-                ),
-            );
-        }
-        footer = footer.push(
+        let footer = row![
+            space::horizontal(),
             button(if replacing {
                 copy.change_source
             } else {
@@ -278,14 +237,29 @@ impl Panel {
             .padding([8, 12])
             .style(appearance::accent)
             .on_press_maybe(can_start.then_some(Message::Start)),
-        );
+        ];
 
         container(column![
-            container(text(title).size(22).font(Font {
-                weight: font::Weight::Semibold,
-                ..Font::DEFAULT
-            }))
-            .padding([16, 22])
+            container(
+                row![
+                    text(title)
+                        .size(20)
+                        .font(Font {
+                            weight: font::Weight::Semibold,
+                            ..Font::DEFAULT
+                        })
+                        .width(Length::Fill),
+                    appearance::icon_button(
+                        Icon::Close,
+                        appearance::MUTED,
+                        tr!(close),
+                        Some(Message::Close),
+                    ),
+                ]
+                .align_y(Alignment::Center)
+                .spacing(8)
+            )
+            .padding([12, 18])
             .width(Length::Fill),
             rule::horizontal(1).style(appearance::rule_style),
             container(
@@ -298,11 +272,11 @@ impl Panel {
                 )
                 .max_height(body_height)
             )
-            .padding([16, 22])
+            .padding([12, 18])
             .width(Length::Fill),
             rule::horizontal(1).style(appearance::rule_style),
-            container(footer.wrap().align_x(Alignment::End))
-                .padding([12, 22])
+            container(footer)
+                .padding([12, 18])
                 .align_right(Length::Fill)
         ])
         .width(width)
@@ -311,15 +285,23 @@ impl Panel {
     }
 
     fn source_options(&self, window_height: f32) -> Column<'_, Message> {
-        let mut body = column![field_label(tr!(what_do_you_want_to_share))];
+        let mut body = column![
+            row![
+                field_label(tr!(what_do_you_want_to_share)).width(Length::Fill),
+                button(text(self.copy.refresh).size(13))
+                    .style(appearance::link)
+                    .on_press_maybe(
+                        (!self.listing && !self.pending_control).then_some(Message::Refresh)
+                    ),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(8),
+        ]
+        .spacing(8);
         if self.listing {
             body = body.push(text(tr!(finding_screens_and_windows)));
         } else if self.sources.is_empty() {
-            body = body.push(text(tr!(no_screens_or_windows_available))).push(
-                button(self.copy.refresh)
-                    .style(appearance::quiet)
-                    .on_press(Message::Refresh),
-            );
+            body = body.push(text(tr!(no_screens_or_windows_available)));
         } else if matches!(
             self.sources.as_slice(),
             [Choice {
@@ -334,6 +316,26 @@ impl Panel {
                     .style(appearance::fields::pick_list)
                     .menu_style(appearance::fields::pick_menu)
                     .width(Length::Fill),
+            );
+        }
+        if self.local_preview_available {
+            body = body.push(
+                button(
+                    text(if self.preview.is_some() {
+                        tr!(refresh_preview)
+                    } else {
+                        self.copy.preview
+                    })
+                    .size(13),
+                )
+                .style(appearance::link)
+                .on_press_maybe(
+                    (!self.listing
+                        && !self.previewing
+                        && !self.pending_control
+                        && self.outgoing != Outgoing::Starting)
+                        .then_some(Message::LocalPreview),
+                ),
             );
         }
         if self.previewing {
@@ -364,11 +366,6 @@ impl Panel {
             .iter()
             .find(|choice| choice.value == self.quality.resolution)
             .cloned();
-        #[cfg(windows)]
-        let hardware = "Media Foundation";
-        #[cfg(windows)]
-        let hardware_name = format!("{} · {hardware}", copy.encoders[0]);
-        #[cfg(target_os = "linux")]
         let hardware_name = copy.encoders[0].to_owned();
         let encoders = [
             Choice {
@@ -376,7 +373,7 @@ impl Panel {
                 value: EncoderMode::Hardware,
             },
             Choice {
-                name: format!("{} · OpenH264", copy.encoders[1]),
+                name: copy.encoders[1].to_owned(),
                 value: EncoderMode::Software,
             },
         ];
@@ -397,8 +394,17 @@ impl Panel {
         ]
         .spacing(6)
         .width(Length::Fill);
+        #[cfg(windows)]
+        let encoder_help = tr!(windows_selects_the_hardware_encoder_software_encoding_uses_the);
+        #[cfg(target_os = "linux")]
+        let encoder_help = tr!(iced_share_encoder_limits);
         let encoder_field = column![
-            field_label(tr!(encoder)),
+            tooltip(
+                field_label(tr!(encoder)),
+                text(encoder_help).size(13).width(300),
+                tooltip::Position::Top
+            )
+            .style(|theme| appearance::card(theme, 8.0)),
             pick_list(encoders, encoder, |choice: Choice<EncoderMode>| {
                 Message::Encoder(choice.value)
             })
@@ -408,26 +414,18 @@ impl Panel {
         ]
         .spacing(6)
         .width(Length::Fill);
-        let format_fields: Element<'_, Message> = if dialog_width >= 540.0 {
+        let format_fields: Element<'_, Message> = if dialog_width >= 600.0 {
             row![resolution_field, encoder_field].spacing(12).into()
         } else {
             column![resolution_field, encoder_field].spacing(10).into()
         };
         let mut body = column![format_fields].spacing(10);
 
-        #[cfg(windows)]
-        let encoder_help = tr!(windows_selects_the_hardware_encoder_software_encoding_uses_the);
-        #[cfg(target_os = "linux")]
-        let encoder_help = tr!(iced_share_encoder_limits);
-        body = body
-            .push(text(encoder_help).size(13).color(appearance::MUTED))
-            .push(
-                button(tr!(show_graphics_adapters))
-                    .style(appearance::link)
-                    .on_press_maybe(
-                        (!self.scanning_graphics).then_some(Message::ScanGraphicsAdapters),
-                    ),
-            );
+        body = body.push(
+            button(text(tr!(show_graphics_adapters)).size(13))
+                .style(appearance::link)
+                .on_press_maybe((!self.scanning_graphics).then_some(Message::ScanGraphicsAdapters)),
+        );
         if self.scanning_graphics {
             body = body.push(text(tr!(iced_share_graphics_scanning)).color(appearance::MUTED));
         }
@@ -487,29 +485,25 @@ impl Panel {
         let floor = self.quality.minimum_bitrate_mbps;
         if let Some(limit) = self.quality.bitrate_limit_mbps {
             body = body.push(
-                row![
+                column![
+                    text((copy.bitrate_limit)(limit)).size(13),
                     slider(floor.max(5)..=100, limit, Message::BitrateLimit)
-                        .style(appearance::fields::slider)
-                        .width(160),
-                    text((copy.bitrate_limit)(limit)),
+                        .style(appearance::fields::slider),
                 ]
-                .spacing(8)
-                .align_y(Alignment::Center),
+                .spacing(5),
             );
         }
         body.push(
-            row![
+            column![
+                text((copy.bitrate_floor)(floor)).size(13),
                 slider(
                     0..=self.quality.bitrate_limit_mbps.unwrap_or(100),
                     floor,
                     Message::BitrateFloor
                 )
-                .style(appearance::fields::slider)
-                .width(160),
-                text((copy.bitrate_floor)(floor)),
+                .style(appearance::fields::slider),
             ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            .spacing(5),
         )
         .push(
             text(tr!(these_limits_apply_to_the_combined_target_video_bitrate))
@@ -658,6 +652,14 @@ fn field_label(label: &'static str) -> iced::widget::Text<'static> {
     })
 }
 
+fn section(content: Element<'_, Message>) -> Element<'_, Message> {
+    container(content)
+        .padding(12)
+        .width(Length::Fill)
+        .style(|theme| appearance::card(theme, 10.0))
+        .into()
+}
+
 fn options_list<'a, Value: Clone + PartialEq + 'a>(
     options: &'a [Choice<Value, SourceLabel>],
     selected: Option<&Choice<Value, SourceLabel>>,
@@ -667,7 +669,8 @@ fn options_list<'a, Value: Clone + PartialEq + 'a>(
     for choice in options {
         let selected = selected == Some(choice);
         rows = rows.push(
-            button(text(choice.to_string()))
+            button(text(choice.to_string()).wrapping(text::Wrapping::WordOrGlyph))
+                .width(Length::Fill)
                 .style(if selected {
                     appearance::selected_tab
                 } else {

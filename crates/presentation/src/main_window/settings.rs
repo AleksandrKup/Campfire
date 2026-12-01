@@ -100,18 +100,11 @@ pub(super) enum Screen {
 }
 
 impl Screen {
-    const ALL: [Self; 11] = [
-        Self::Profile,
-        Self::Interface,
-        Self::Network,
-        Self::Voice,
-        Self::Notifications,
-        Self::Updates,
-        Self::Storage,
-        Self::Backup,
-        Self::BuildInformation,
-        Self::Diagnostics,
-        Self::Licenses,
+    const GROUPS: [&[Self]; 4] = [
+        &[Self::Profile, Self::Voice, Self::Notifications],
+        &[Self::Interface, Self::Network, Self::Updates],
+        &[Self::Storage, Self::Backup],
+        &[Self::Diagnostics, Self::BuildInformation, Self::Licenses],
     ];
 
     fn label(self, copy: SettingsCopy) -> &'static str {
@@ -384,25 +377,45 @@ impl<Exporter> Panels<Exporter> {
     ) -> Option<Element<'a, Message>> {
         let screen = self.screen?;
         let copy = self.copy;
-        let navigation = Screen::ALL
-            .into_iter()
-            .filter(|screen| *screen != Screen::Updates || self.updates.available())
-            .fold(column![].spacing(4), |tabs, item| {
-                tabs.push(
-                    button(text(item.label(copy)).size(14))
-                        .padding([8, 12])
-                        .style(if item == screen {
-                            appearance::navigation_selection
-                        } else {
-                            appearance::link
-                        })
-                        .width(Length::Fill)
-                        .on_press_maybe(
-                            (item != screen && !self.backup.is_restoring())
-                                .then_some(Message::Select(item)),
-                        ),
-                )
-            });
+        let group_titles = [
+            crate::localization::tr!(settings_group_personal),
+            crate::localization::tr!(settings_group_application),
+            crate::localization::tr!(settings_group_data),
+            crate::localization::tr!(settings_group_information),
+        ];
+        let navigation = Screen::GROUPS.into_iter().zip(group_titles).fold(
+            column![].spacing(14),
+            |groups, (items, title)| {
+                let tabs = items
+                    .iter()
+                    .copied()
+                    .filter(|item| *item != Screen::Updates || self.updates.available())
+                    .fold(
+                        column![
+                            container(text(title).size(12).color(appearance::MUTED))
+                                .padding([0, 10])
+                        ]
+                        .spacing(3),
+                        |tabs, item| {
+                            tabs.push(
+                                button(text(item.label(copy)).size(14))
+                                    .padding([7, 10])
+                                    .style(if item == screen {
+                                        appearance::navigation_selection
+                                    } else {
+                                        appearance::link
+                                    })
+                                    .width(Length::Fill)
+                                    .on_press_maybe(
+                                        (item != screen && !self.backup.is_restoring())
+                                            .then_some(Message::Select(item)),
+                                    ),
+                            )
+                        },
+                    );
+                groups.push(tabs)
+            },
+        );
         let body = match screen {
             Screen::Profile => settings_scroll(
                 column![
@@ -438,9 +451,7 @@ impl<Exporter> Panels<Exporter> {
                 .padding(20),
             )
             .into(),
-            Screen::Voice => {
-                settings_scroll(container(self.voice.view().map(Message::Voice)).padding(20)).into()
-            }
+            Screen::Voice => self.voice.view().map(Message::Voice),
             Screen::Updates => self.updates.view().map(Message::Updates),
             Screen::Storage => settings_scroll(
                 column![
@@ -481,11 +492,18 @@ impl<Exporter> Panels<Exporter> {
                             weight: iced::font::Weight::Semibold,
                             ..iced::Font::DEFAULT
                         }),
+                        space::horizontal(),
+                        appearance::icon_button(
+                            appearance::Icon::Close,
+                            appearance::MUTED,
+                            copy.done,
+                            (!self.backup.is_restoring()).then_some(Message::Close),
+                        ),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center)
                 )
-                .padding([16, 24])
+                .padding([12, 20])
                 .width(Length::Fill)
                 .style(|theme| {
                     appearance::surface(theme).border(iced::border::rounded(iced::border::top(16)))
@@ -494,27 +512,13 @@ impl<Exporter> Panels<Exporter> {
                 row![
                     container(settings_scroll(navigation))
                         .padding(12)
-                        .width(192)
+                        .width(184)
                         .height(Length::Fill)
                         .style(appearance::sidebar),
                     rule::vertical(1).style(appearance::rule_style),
                     container(body).width(Length::Fill).height(Length::Fill),
                 ]
                 .height(Length::Fill),
-                rule::horizontal(1).style(appearance::rule_style),
-                container(row![
-                    space::horizontal(),
-                    button(copy.done)
-                        .padding([8, 16])
-                        .style(appearance::accent)
-                        .on_press_maybe((!self.backup.is_restoring()).then_some(Message::Close)),
-                ])
-                .width(Length::Fill)
-                .padding([12, 24])
-                .style(|theme| {
-                    appearance::surface(theme)
-                        .border(iced::border::rounded(iced::border::bottom(16)))
-                }),
             ])
             .width(Length::Fill)
             .height(Length::Fill)
@@ -624,11 +628,6 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
                 self.storage
                     .update(self.storage_workspace.as_mut(), message);
             }
-            Message::BuildInformation(build_information::Message::Close)
-                if self.screen == Some(Screen::BuildInformation) =>
-            {
-                self.close(workspace);
-            }
             Message::BuildInformation(message)
                 if self.screen == Some(Screen::BuildInformation)
                     || matches!(message, build_information::Message::Exported(_)) =>
@@ -637,11 +636,6 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
                     .build_information
                     .update(&self.exporter, message)
                     .map(Message::BuildInformation);
-            }
-            Message::Licenses(license_notices::Message::Close)
-                if self.screen == Some(Screen::Licenses) =>
-            {
-                self.close(workspace);
             }
             Message::Licenses(message)
                 if self.screen == Some(Screen::Licenses)

@@ -9,8 +9,8 @@ use campfire_application::{
 use iced::{
     Alignment, Element, Font, Length, Padding, font,
     widget::{
-        Column, button, checkbox, column, container, mouse_area, responsive, row, scrollable,
-        space, text,
+        Column, button, column, container, mouse_area, responsive, row, rule, scrollable, space,
+        text,
     },
 };
 
@@ -92,7 +92,20 @@ pub(super) fn missed_calls<Workspace, Exporter>(
         return None;
     }
     let copy = state.copy.call;
-    let mut body = column![text(copy.missed).size(23)].spacing(14);
+    let mut body = column![
+        row![
+            text(copy.missed).size(20).width(Length::Fill),
+            appearance::icon_button(
+                appearance::Icon::Close,
+                appearance::MUTED,
+                crate::localization::tr!(close),
+                Some(Message::CloseMissedCalls),
+            ),
+        ]
+        .align_y(Alignment::Center),
+        rule::horizontal(1).style(appearance::rule_style),
+    ]
+    .spacing(14);
     if let Some(calls) = &state.call_panel.missed {
         if calls.is_empty() {
             body = body.push(text(copy.no_missed).color(appearance::MUTED));
@@ -120,8 +133,9 @@ pub(super) fn missed_calls<Workspace, Exporter>(
                 entries = entries.push(
                     column![
                         row![
-                            text(name),
-                            space::horizontal(),
+                            text(name)
+                                .width(Length::Fill)
+                                .wrapping(text::Wrapping::WordOrGlyph),
                             text(date).size(13).color(appearance::MUTED)
                         ],
                         text(format!("{source} · {}", (copy.missed_reason)(call.reason)))
@@ -134,15 +148,10 @@ pub(super) fn missed_calls<Workspace, Exporter>(
             body = body.push(container(scrollable(entries).height(Length::Shrink)).max_height(350));
         }
     }
-    body = body.push(row![
-        space::horizontal(),
-        button(state.copy.settings.done)
-            .style(appearance::accent)
-            .on_press(Message::CloseMissedCalls)
-    ]);
     Some(
         container(body)
-            .width(490)
+            .width(Length::Fill)
+            .max_width(490)
             .padding(20)
             .style(appearance::dialog)
             .into(),
@@ -255,22 +264,21 @@ fn toolbar_dock<Workspace: RoomWorkspace, Exporter>(
     fullscreen: bool,
 ) -> Element<'_, Message> {
     responsive(move |available| {
-        let compact = available.width
-            < if state.screen_share.is_sharing() || state.call_panel.grid.focused_stream().is_some()
-            {
-                860.0
-            } else {
-                720.0
-            };
-        let button_size = if compact {
-            ((available.width - 40.0) / 11.0).clamp(16.0, 34.0)
-        } else {
-            34.0
-        };
+        let button_size = ((available.width - 52.0) / 12.0).clamp(24.0, 34.0);
         container(
-            container(toolbar(state, fullscreen, compact, button_size))
-                .padding([7, 10])
-                .style(|theme| appearance::surface(theme).border(iced::border::rounded(12))),
+            scrollable(
+                container(toolbar(state, fullscreen, button_size))
+                    .padding([7, 10])
+                    .style(|theme| appearance::surface(theme).border(iced::border::rounded(12))),
+            )
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new()
+                    .width(4)
+                    .scroller_width(4)
+                    .spacing(2),
+            ))
+            .height(Length::Shrink)
+            .style(appearance::fields::scrollable),
         )
         .center_x(Length::Fill)
         .into()
@@ -282,7 +290,6 @@ fn toolbar_dock<Workspace: RoomWorkspace, Exporter>(
 fn toolbar<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
     fullscreen: bool,
-    compact: bool,
     button_size: f32,
 ) -> Element<'_, Message> {
     use crate::localization::tr;
@@ -295,9 +302,7 @@ fn toolbar<Workspace: RoomWorkspace, Exporter>(
     let voice = state.voice;
     let connected = state.room.is_some() && state.transition.is_none();
     let available = voice.channel.is_some() && !state.voice_pending;
-    let mut controls = row![]
-        .spacing(if compact { 2 } else { 4 })
-        .align_y(Alignment::Center);
+    let mut controls = row![].spacing(3).align_y(Alignment::Center);
     if fullscreen {
         controls = controls.push(call_icon(
             Icon::Back,
@@ -328,7 +333,7 @@ fn toolbar<Workspace: RoomWorkspace, Exporter>(
         .push(
             state
                 .screen_share
-                .call_controls(&state.members, connected, compact, button_size)
+                .call_controls(&state.members, connected, button_size)
                 .map(Message::ScreenShare),
         );
     if voice.channel.is_some() {
@@ -342,80 +347,35 @@ fn toolbar<Workspace: RoomWorkspace, Exporter>(
         let join = (connected && !state.voice_pending).then_some(Message::Voice(
             VoiceRequest::Join(state.selected_voice_channel()),
         ));
-        controls = if compact {
-            controls.push(call_icon(Icon::Phone, false, copy.join_voice, join))
-        } else {
-            controls.push(
-                button(text(copy.join_voice).size(14))
-                    .style(appearance::accent)
-                    .on_press_maybe(join),
-            )
-        };
+        controls = controls.push(call_icon(Icon::Phone, false, copy.join_voice, join));
     }
 
-    let mut view_options = row![]
-        .spacing(if compact { 2 } else { 10 })
-        .align_y(Alignment::Center);
+    let mut view_options = row![].spacing(3).align_y(Alignment::Center);
     let chat = super::game_overlay::Action::ToggleChat;
     let overlay = super::game_overlay::Action::Toggle;
     let toggle_streams = (!state.call_panel.layout_pending)
         .then_some(Message::CallStreamsOnly(!state.call_panel.streams_only));
-    if compact {
-        if !fullscreen {
-            view_options = view_options.push(call_icon(
-                Icon::Chat,
-                state.overlay.show_call_chat,
-                state.copy.overlay.show_call_chat,
-                Some(Message::Overlay(chat)),
-            ));
-        }
-        view_options = view_options
-            .push(call_icon(
-                Icon::Overlay,
-                state.overlay.preferences.enabled,
-                state.copy.overlay.overlay,
-                Some(Message::Overlay(overlay)),
-            ))
-            .push(call_icon(
-                Icon::StreamFilter,
-                state.call_panel.streams_only,
-                copy.streams_only,
-                toggle_streams,
-            ));
-    } else {
-        if !fullscreen {
-            view_options = view_options.push(
-                checkbox(state.overlay.show_call_chat)
-                    .label(state.copy.overlay.show_call_chat)
-                    .size(16)
-                    .text_size(13)
-                    .spacing(6)
-                    .on_toggle(|_| Message::Overlay(super::game_overlay::Action::ToggleChat))
-                    .style(appearance::fields::checkbox),
-            );
-        }
-        view_options = view_options
-            .push(
-                button(text(state.copy.overlay.overlay).size(13))
-                    .style(if state.overlay.preferences.enabled {
-                        appearance::selected_tab
-                    } else {
-                        appearance::link
-                    })
-                    .on_press(Message::Overlay(super::game_overlay::Action::Toggle)),
-            )
-            .push(
-                checkbox(state.call_panel.streams_only)
-                    .label(copy.streams_only)
-                    .size(16)
-                    .text_size(13)
-                    .spacing(6)
-                    .style(appearance::fields::checkbox)
-                    .on_toggle_maybe(
-                        (!state.call_panel.layout_pending).then_some(Message::CallStreamsOnly),
-                    ),
-            );
+    if !fullscreen {
+        view_options = view_options.push(call_icon(
+            Icon::Chat,
+            state.overlay.show_call_chat,
+            state.copy.overlay.show_call_chat,
+            Some(Message::Overlay(chat)),
+        ));
     }
+    view_options = view_options
+        .push(call_icon(
+            Icon::Overlay,
+            state.overlay.preferences.enabled,
+            state.copy.overlay.overlay,
+            Some(Message::Overlay(overlay)),
+        ))
+        .push(call_icon(
+            Icon::StreamFilter,
+            state.call_panel.streams_only,
+            copy.streams_only,
+            toggle_streams,
+        ));
     let view_options = view_options
         .push(call_icon(
             Icon::Fullscreen,
@@ -429,34 +389,24 @@ fn toolbar<Workspace: RoomWorkspace, Exporter>(
         ))
         .push(state.call_panel.grid.focused_stream().map(|_| {
             let action = Message::CallStage(stage::Action::ShowAll);
-            if compact {
-                call_icon(Icon::Grid, false, copy.show_all, Some(action))
-            } else {
-                button(text(copy.show_all).size(13))
-                    .style(appearance::link)
-                    .on_press(action)
-                    .into()
-            }
+            call_icon(Icon::Grid, false, copy.show_all, Some(action))
         }));
 
-    row![controls, view_options]
-        .spacing(if compact { 4 } else { 12 })
-        .align_y(Alignment::Center)
-        .into()
+    row![
+        controls,
+        container(rule::vertical(1).style(appearance::rule_style)).height(22),
+        view_options
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 pub(super) fn dialog<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
 ) -> Option<Element<'_, Message>> {
     let copy = state.copy.call;
-    selection::view(state, copy)
-        .or_else(|| {
-            state
-                .participant_voice
-                .dialog(&state.members, copy.participant_voice)
-                .map(|dialog| dialog.map(Message::ParticipantVoice))
-        })
-        .or_else(|| stage::menu(state))
+    selection::view(state, copy).or_else(|| stage::menu(state))
 }
 
 pub(super) fn incoming<Workspace, Exporter>(
@@ -476,10 +426,15 @@ pub(super) fn incoming<Workspace, Exporter>(
     let mut details = column![
         text(copy.incoming).size(14).color(appearance::MUTED),
         appearance::avatar(&call.name, &call.name, None, 64.0),
-        text(&call.name).size(24).font(Font {
-            weight: font::Weight::Semibold,
-            ..Font::DEFAULT
-        }),
+        text(&call.name)
+            .size(24)
+            .width(Length::Fill)
+            .align_x(Alignment::Center)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .font(Font {
+                weight: font::Weight::Semibold,
+                ..Font::DEFAULT
+            }),
         text((copy.invitation_details)(room, channel))
             .size(14)
             .color(appearance::MUTED)
@@ -514,7 +469,8 @@ pub(super) fn incoming<Workspace, Exporter>(
     );
     Some(
         container(details)
-            .width(380)
+            .width(Length::Fill)
+            .max_width(380)
             .padding(24)
             .style(appearance::dialog)
             .into(),

@@ -19,6 +19,7 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
 ) -> Subscription<Message> {
     let pending_work = state.settings.needs_poll()
+        || state.participant_voice.needs_poll()
         || state.overlay.needs_poll()
         || state.history_search.is_busy()
         || state.chat_actions.needs_pin_refresh()
@@ -104,7 +105,6 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
             || state.call_panel.selection.is_some()
             || state.call_panel.tile_menu.is_some()
             || state.call_panel.missed_open
-            || state.participant_voice.is_open()
             || state.screen_share.dialog_open()
         {
             Subscription::none()

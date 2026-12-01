@@ -142,7 +142,11 @@ impl Panel {
         content = content.push(radio(copy.manual, Mode::SelectedGame, mode, Message::Mode));
         if self.draft.mode == Mode::SelectedGame {
             if let Some(path) = &self.draft.executable {
-                content = content.push(text(path.display().to_string()).size(12));
+                content = content.push(
+                    text(path.display().to_string())
+                        .size(12)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                );
             }
             content = content
                 .push(
@@ -155,13 +159,18 @@ impl Panel {
                                 .then_some(Message::Remove)
                         ),
                     ]
-                    .spacing(6),
+                    .spacing(6)
+                    .wrap(),
                 )
                 .push(
                     text_input(copy.name, &self.draft.name)
                         .style(appearance::fields::text_input)
                         .padding(appearance::fields::FORM_PADDING)
-                        .on_input_maybe((!self.saving).then_some(Message::Name)),
+                        .on_input_maybe((!self.saving).then_some(Message::Name))
+                        .on_submit_maybe(
+                            (!self.saving && !self.picking && self.draft != self.saved)
+                                .then_some(Message::Save),
+                        ),
                 );
         }
         if self.saved.mode != Mode::Hidden {

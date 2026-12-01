@@ -220,11 +220,14 @@ pub(super) fn stage_tile(_: &Theme) -> container::Style {
 }
 
 pub(super) fn notice_frame<'a, Message: 'a>(content: Element<'a, Message>) -> Element<'a, Message> {
-    container(content)
-        .width(Length::Fill)
-        .padding([3, 10])
-        .style(|theme| panel(mix(theme.palette().background, WARNING, 0.032)))
-        .into()
+    container(iced::widget::row![
+        iced::widget::space().height(29),
+        content
+    ])
+    .width(Length::Fill)
+    .padding([3, 10])
+    .style(|theme| panel(mix(theme.palette().background, WARNING, 0.032)))
+    .into()
 }
 
 pub(super) fn modal_overlay<'a, Message: 'a>(dialog: Element<'a, Message>) -> Element<'a, Message> {

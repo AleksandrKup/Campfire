@@ -94,7 +94,8 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                             .then_some(Request::PrepareInvitationHere)
                     ),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .wrap(),
             )
             .push(rule::horizontal(1))
             .push(text(tr!(room_policy_nickname)).size(16))
@@ -144,7 +145,8 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                         Some(Request::CreateInvitation(selected))
                     )
                 ]
-                .spacing(8),
+                .spacing(8)
+                .wrap(),
             )
             .push(rule::horizontal(1))
             .push(text(tr!(room_policy_keys)).size(17))
@@ -170,7 +172,8 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                         })
                     ),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .wrap(),
             );
     }
     if !snapshot.revoked.is_empty() {
@@ -253,18 +256,22 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         container(
             column![
                 row![
-                    text(tr!(room_policy_title)).size(22),
+                    text(tr!(room_policy_title)).size(21),
                     space::horizontal(),
-                    button(tr!(close))
-                        .style(appearance::quiet)
-                        .on_press(Message::RoomManagement(Action::Close)),
+                    appearance::icon_button(
+                        appearance::Icon::Close,
+                        appearance::MUTED,
+                        tr!(close),
+                        Some(Message::RoomManagement(Action::Close)),
+                    ),
                 ]
                 .align_y(Alignment::Center),
                 scrollable(body).style(appearance::fields::scrollable),
             ]
             .spacing(14),
         )
-        .width(620)
+        .width(Length::Fill)
+        .max_width(620)
         .max_height(640)
         .padding(18)
         .style(appearance::dialog)

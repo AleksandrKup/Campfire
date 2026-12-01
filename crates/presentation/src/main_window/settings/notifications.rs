@@ -1,8 +1,8 @@
 use super::super::appearance;
 use campfire_application::notifications::{Event, Kind, Preferences, Request, Sound, Workspace};
 use iced::{
-    Element, Length,
-    widget::{button, checkbox, column, container, row, scrollable, slider, text},
+    Alignment, Element, Length,
+    widget::{button, checkbox, column, container, row, rule, scrollable, slider, text},
 };
 
 #[derive(Clone, Copy)]
@@ -153,8 +153,7 @@ impl Panel {
                 control
             }
         };
-        let mut body = column![
-            text(copy.title).size(21),
+        let body = column![
             toggle(
                 copy.show_desktop,
                 desktop.enabled,
@@ -187,54 +186,85 @@ impl Panel {
                 Setting::FriendsOnline,
                 enabled
             ),
+            rule::horizontal(1).style(appearance::rule_style),
             text(copy.sounds).size(17),
-            toggle(copy.ringtone, sounds.ringtone, Setting::Ringtone, enabled),
-            toggle(
-                copy.activity,
-                sounds.participant_activity,
-                Setting::Activity,
-                enabled
-            ),
-            text(format!("{} · {}%", copy.volume, sounds.volume_percent)),
-            slider(0..=100, sounds.volume_percent, Message::SetVolume)
-                .style(appearance::fields::slider),
             row![
-                button(copy.preview_participant)
-                    .style(appearance::quiet)
-                    .on_press_maybe(
-                        (enabled && sounds.volume_percent != 0)
-                            .then_some(Message::Preview(Sound::Participant))
-                    ),
-                button(copy.preview_ringtone)
+                container(toggle(
+                    copy.ringtone,
+                    sounds.ringtone,
+                    Setting::Ringtone,
+                    enabled
+                ))
+                .width(Length::Fill),
+                button(text(copy.preview_ringtone).size(13))
                     .style(appearance::quiet)
                     .on_press_maybe(
                         (enabled && sounds.volume_percent != 0)
                             .then_some(Message::Preview(Sound::Ringtone))
                     ),
             ]
-            .spacing(8)
-            .wrap(),
-            button(copy.save)
-                .style(appearance::accent)
-                .on_press_maybe((enabled && self.draft != self.saved).then_some(Message::Save)),
+            .spacing(12)
+            .align_y(Alignment::Center),
+            row![
+                container(toggle(
+                    copy.activity,
+                    sounds.participant_activity,
+                    Setting::Activity,
+                    enabled,
+                ))
+                .width(Length::Fill),
+                button(text(copy.preview_participant).size(13))
+                    .style(appearance::quiet)
+                    .on_press_maybe(
+                        (enabled && sounds.volume_percent != 0)
+                            .then_some(Message::Preview(Sound::Participant))
+                    ),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+            row![
+                text(copy.volume).width(Length::Fill),
+                text(format!("{}%", sounds.volume_percent)).color(appearance::MUTED),
+            ]
+            .align_y(Alignment::Center),
+            slider(0..=100, sounds.volume_percent, Message::SetVolume)
+                .style(appearance::fields::slider),
         ]
-        .spacing(10)
+        .spacing(12)
         .width(Length::Fill);
-        if self.saving {
-            body = body.push(text(copy.saving).size(13));
+        let feedback = if self.saving {
+            copy.saving
         } else if let Some(feedback) = self.feedback {
-            body = body.push(
-                text(match feedback {
-                    Event::Saved(_) => copy.saved,
-                    Event::SaveFailed => copy.save_failed,
-                    Event::PreviewFailed => copy.preview_failed,
-                })
-                .size(13),
-            );
-        }
-        scrollable(container(body).padding(20))
-            .style(appearance::fields::scrollable)
-            .height(Length::Fill)
-            .into()
+            match feedback {
+                Event::Saved(_) => copy.saved,
+                Event::SaveFailed => copy.save_failed,
+                Event::PreviewFailed => copy.preview_failed,
+            }
+        } else {
+            ""
+        };
+        column![
+            container(text(copy.title).size(21)).padding([16, 20]),
+            scrollable(container(body).padding([0, 20]))
+                .style(appearance::fields::scrollable)
+                .height(Length::Fill),
+            rule::horizontal(1).style(appearance::rule_style),
+            container(
+                row![
+                    text(feedback).size(13).width(Length::Fill),
+                    button(if self.saving { copy.saving } else { copy.save })
+                        .style(appearance::accent)
+                        .padding([8, 14])
+                        .on_press_maybe(
+                            (enabled && self.draft != self.saved).then_some(Message::Save)
+                        ),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding([12, 20]),
+        ]
+        .height(Length::Fill)
+        .into()
     }
 }

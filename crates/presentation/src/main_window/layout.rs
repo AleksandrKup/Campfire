@@ -1,7 +1,7 @@
 use super::{
     MainWindow, Message, RoomTransition, Status, appearance, call_panel, channel_index, chat,
-    contacts, game_overlay, history_search, navigation, panel_focus, profile_card, room_entry,
-    room_management, sidebar_resize, stream_window, welcome_fire,
+    chat_actions, contacts, game_overlay, history_search, navigation, panel_focus, profile_card,
+    room_entry, room_management, sidebar_resize, stream_window, welcome_fire,
 };
 use campfire_application::room::RoomWorkspace;
 use iced::{
@@ -293,6 +293,8 @@ fn main_dialog<Workspace: RoomWorkspace, Exporter>(
         Some(dialog)
     } else if let Some(dialog) = state.chat_actions.view(copy.chat_actions) {
         Some(dialog.map(Message::ChatActions))
+    } else if let Some(menu) = message_menu(state) {
+        Some(menu)
     } else {
         state
             .room
@@ -306,6 +308,63 @@ fn main_dialog<Workspace: RoomWorkspace, Exporter>(
             })
             .map(|dialog| dialog.map(Message::Files))
     }
+}
+
+fn message_menu<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+) -> Option<Element<'_, Message>> {
+    let target = state.chat_actions.menu_target()?;
+    let copy = state.copy;
+    let message = state
+        .timeline
+        .rows(&state.messages)
+        .iter()
+        .map(|entry| &entry.message)
+        .find(|message| target.matches(message) && !message.deleted);
+    let can_act = state.transition.is_none() && !state.chat_actions.is_busy();
+    let mut header = row![
+        text(message.map_or(crate::localization::tr!(more), |message| {
+            message.author.as_str()
+        }))
+        .size(18)
+        .width(Length::Fill)
+        .wrapping(text::Wrapping::WordOrGlyph),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+    if let Some(message) = message {
+        header = header.push(
+            state
+                .reactions
+                .add_button(message, copy.reactions, can_act)
+                .map(Message::Reactions),
+        );
+    }
+    header = header.push(appearance::icon_button(
+        appearance::Icon::Close,
+        appearance::MUTED,
+        copy.chat_actions.close,
+        (!state.chat_actions.is_busy())
+            .then_some(Message::ChatActions(chat_actions::Message::Cancel)),
+    ));
+    let mut content = column![header].spacing(10);
+    if let Some(actions) = message.and_then(|message| {
+        chat_actions::menu_actions(message, &state.chat_actions, copy.chat_actions, can_act)
+    }) {
+        content = content.push(actions.map(Message::ChatActions));
+    } else {
+        content = content.push(text((copy.chat_actions.error)(
+            &campfire_application::chat::room_actions::ChatActionError::Unavailable,
+        )));
+    }
+    Some(
+        container(content)
+            .padding(14)
+            .width(Length::Fill)
+            .max_width(340)
+            .style(appearance::dialog)
+            .into(),
+    )
 }
 
 fn empty_workspace<'a, Workspace, Exporter>(

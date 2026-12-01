@@ -161,7 +161,7 @@ impl Editor {
             Message::Density,
         );
         let mut form = column![
-            text(copy.title).size(24),
+            text(copy.title).size(21),
             group(
                 column![
                     text(copy.theme).size(14),

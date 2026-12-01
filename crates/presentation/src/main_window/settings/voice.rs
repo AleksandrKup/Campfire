@@ -8,8 +8,11 @@ use campfire_application::{
     },
 };
 use iced::{
-    Element, Length,
-    widget::{button, checkbox, column, pick_list, progress_bar, slider, text},
+    Alignment, Element, Length,
+    widget::{
+        button, checkbox, column, container, pick_list, progress_bar, row, rule, scrollable,
+        slider, text,
+    },
 };
 use std::fmt;
 
@@ -290,43 +293,48 @@ impl Panel {
             .iter()
             .find(|choice| choice.value == processing.effects.noise_suppression);
         let mut form = column![
-            text(copy.title).size(25),
-            text(copy.input),
-            device_picker(
-                &self.inputs,
-                &self.draft.input_device,
-                missing_device,
-                Message::SelectInput
-            ),
-            text(copy.output),
-            device_picker(
-                &self.outputs,
-                &self.draft.output_device,
-                missing_device,
-                Message::SelectOutput
-            ),
-            button(if self.scanning {
-                copy.scanning
-            } else {
-                copy.refresh
-            })
-            .style(appearance::quiet)
-            .on_press_maybe((!self.scanning && editable).then_some(Message::Refresh)),
+            row![
+                text(copy.input).width(108),
+                device_picker(
+                    &self.inputs,
+                    &self.draft.input_device,
+                    missing_device,
+                    Message::SelectInput
+                ),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+            row![
+                text(copy.output).width(108),
+                device_picker(
+                    &self.outputs,
+                    &self.draft.output_device,
+                    missing_device,
+                    Message::SelectOutput
+                ),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+            rule::horizontal(1).style(appearance::rule_style),
         ]
         .spacing(12);
         form = form
-            .push(text(copy.monitor_label))
             .push(
-                button(if self.monitor.is_some() {
-                    copy.stop
-                } else {
-                    copy.check
-                })
-                .style(appearance::quiet)
-                .on_press_maybe(
-                    (!self.in_voice && (editable || self.monitor.is_some()))
-                        .then_some(Message::ToggleMonitor),
-                ),
+                row![
+                    text(copy.monitor_label).width(Length::Fill),
+                    button(if self.monitor.is_some() {
+                        copy.stop
+                    } else {
+                        copy.check
+                    })
+                    .style(appearance::quiet)
+                    .on_press_maybe(
+                        (!self.in_voice && (editable || self.monitor.is_some()))
+                            .then_some(Message::ToggleMonitor),
+                    ),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
             )
             .push(
                 text(if self.in_voice {
@@ -334,7 +342,8 @@ impl Panel {
                 } else {
                     copy.check_hint
                 })
-                .size(13),
+                .size(13)
+                .color(appearance::MUTED),
             );
         match self.monitor_state {
             Some(MonitorState::Listening(_)) => {}
@@ -373,7 +382,13 @@ impl Panel {
             form = form.push(text(copy.scan_failed));
         }
         form = form.extend([
-            text(format!("{} · {}%", copy.gain, processing.gain_percent)).into(),
+            rule::horizontal(1).style(appearance::rule_style).into(),
+            row![
+                text(copy.gain).width(Length::Fill),
+                text(format!("{}%", processing.gain_percent)).color(appearance::MUTED),
+            ]
+            .align_y(Alignment::Center)
+            .into(),
             slider(
                 0..=MAX_MICROPHONE_GAIN_PERCENT,
                 processing.gain_percent,
@@ -402,12 +417,14 @@ impl Panel {
                 .on_toggle_maybe(editable.then_some(Message::AutomaticGain))
                 .into(),
         ]);
-        form = form.push(
-            checkbox(self.draft.push_to_talk)
-                .style(appearance::fields::checkbox)
-                .label(copy.push_to_talk)
-                .on_toggle_maybe(editable.then_some(Message::PushToTalk)),
-        );
+        form = form
+            .push(rule::horizontal(1).style(appearance::rule_style))
+            .push(
+                checkbox(self.draft.push_to_talk)
+                    .style(appearance::fields::checkbox)
+                    .label(copy.push_to_talk)
+                    .on_toggle_maybe(editable.then_some(Message::PushToTalk)),
+            );
         if self.draft.push_to_talk {
             let binding = self.draft.shortcut;
             let selected = self
@@ -481,11 +498,6 @@ impl Panel {
                 ]);
             }
         }
-        form = form.push(
-            button(if saving { copy.saving } else { copy.save })
-                .style(appearance::accent)
-                .on_press_maybe((editable && self.draft != self.saved).then_some(Message::Save)),
-        );
         let feedback = match self.save_status {
             SaveStatus::Saved => Some(copy.saved),
             SaveStatus::Failed(SaveError::InputDevice) => Some(copy.input_failed),
@@ -494,10 +506,43 @@ impl Panel {
             | SaveStatus::QueueUnavailable => Some(copy.save_failed),
             SaveStatus::Editing | SaveStatus::Saving => None,
         };
-        if let Some(feedback) = feedback {
-            form = form.push(text(feedback));
-        }
-        form.max_width(540).width(Length::Fill).into()
+        column![
+            container(
+                row![
+                    text(copy.title).size(21).width(Length::Fill),
+                    button(if self.scanning {
+                        copy.scanning
+                    } else {
+                        copy.refresh
+                    })
+                    .style(appearance::quiet)
+                    .on_press_maybe((!self.scanning && editable).then_some(Message::Refresh)),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding([16, 20]),
+            scrollable(container(form.width(Length::Fill)).padding([0, 20]))
+                .style(appearance::fields::scrollable)
+                .height(Length::Fill),
+            rule::horizontal(1).style(appearance::rule_style),
+            container(
+                row![
+                    text(feedback.unwrap_or("")).size(13).width(Length::Fill),
+                    button(if saving { copy.saving } else { copy.save })
+                        .style(appearance::accent)
+                        .padding([8, 14])
+                        .on_press_maybe(
+                            (editable && self.draft != self.saved).then_some(Message::Save)
+                        ),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding([12, 20]),
+        ]
+        .height(Length::Fill)
+        .into()
     }
 }
 

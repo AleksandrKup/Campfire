@@ -9,6 +9,7 @@ use iced::{
 pub(super) struct Panel {
     pub peer: Option<String>,
     pub fingerprints: Option<Fingerprints>,
+    pub show_fingerprints: bool,
 }
 
 pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
@@ -48,26 +49,72 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         rule::horizontal(1),
     ]
     .spacing(12);
-    if let Some(keys) = &panel.fingerprints
-        && (keys.room.is_some() || keys.contact.is_some())
+    if let Some(member) = panel
+        .peer
+        .as_ref()
+        .and_then(|peer| state.members.iter().find(|member| &member.id == peer))
     {
         body = body.push(
-            text(tr!(profile_fingerprint_help))
+            text(state.copy.settings.status.mode(member.presence.mode))
                 .size(13)
-                .color(appearance::MUTED),
+                .color(appearance::presence_color(member.presence.mode)),
         );
-        if let Some(room) = &keys.room {
-            body = body.push(fingerprint(tr!(profile_room_fingerprint), room));
+        if !member.presence.status.is_empty() {
+            body = body.push(text(&member.presence.status).size(14));
         }
-        if let Some(contact) = &keys.contact {
-            body = body.push(fingerprint(tr!(profile_contact_fingerprint), contact));
+        if let Some(activity) = &member.presence.activity {
+            body = body.push(
+                text((state.copy.settings.game_activity.playing)(activity))
+                    .size(13)
+                    .color(appearance::MUTED),
+            );
         }
-    } else {
-        body = body.push(
-            text(tr!(profile_fingerprint_waiting))
-                .size(13)
-                .color(appearance::MUTED),
-        );
+        if !member.local && member.voice_channel.is_some() {
+            body = body.push(
+                column![
+                    text(state.copy.call.participant_voice.gain)
+                        .size(13)
+                        .color(appearance::MUTED),
+                    state
+                        .participant_voice
+                        .controls(
+                            member,
+                            state.copy.call.participant_voice,
+                            state.transition.is_none()
+                        )
+                        .map(Message::ParticipantVoice),
+                ]
+                .spacing(6),
+            );
+        }
+    }
+    body = body.push(
+        button(text(tr!(profile_security_keys)).size(13))
+            .style(appearance::link)
+            .on_press(Message::ToggleProfileFingerprints),
+    );
+    if panel.show_fingerprints {
+        if let Some(keys) = &panel.fingerprints
+            && (keys.room.is_some() || keys.contact.is_some())
+        {
+            body = body.push(
+                text(tr!(profile_fingerprint_help))
+                    .size(13)
+                    .color(appearance::MUTED),
+            );
+            if let Some(room) = &keys.room {
+                body = body.push(fingerprint(tr!(profile_room_fingerprint), room));
+            }
+            if let Some(contact) = &keys.contact {
+                body = body.push(fingerprint(tr!(profile_contact_fingerprint), contact));
+            }
+        } else {
+            body = body.push(
+                text(tr!(profile_fingerprint_waiting))
+                    .size(13)
+                    .color(appearance::MUTED),
+            );
+        }
     }
     if let Some(peer) = &panel.peer
         && let Some(member) = state.members.iter().find(|member| &member.id == peer)
@@ -78,8 +125,10 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             .push(button(label).style(appearance::quiet).on_press(action));
     }
     Some(
-        container(body)
-            .width(500)
+        container(iced::widget::scrollable(body).style(appearance::fields::scrollable))
+            .width(iced::Length::Fill)
+            .max_width(420)
+            .max_height(560)
             .padding(18)
             .style(appearance::dialog)
             .into(),

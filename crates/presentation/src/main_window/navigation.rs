@@ -494,15 +494,25 @@ fn channels<Workspace: RoomWorkspace, Exporter>(
                             },
                             ..Default::default()
                         });
-                list = list.push(
-                    row![
-                        badge,
+                let identity = row![
+                    badge,
+                    button(
                         container(text(&member.name).size(12).wrapping(Wrapping::None))
                             .width(Length::Fill)
-                            .clip(true),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
+                            .clip(true)
+                    )
+                    .padding(0)
+                    .width(Length::Fill)
+                    .style(appearance::link)
+                    .on_press_maybe(
+                        available.then(|| Message::OpenProfileCard(Some(member.id.clone())))
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+                list = list.push(
+                    iced::widget::mouse_area(identity)
+                        .on_right_press(Message::OpenProfileCard(Some(member.id.clone()))),
                 );
             }
             channels = channels.push(list.padding(iced::Padding::new(0.0).left(28).bottom(4)));

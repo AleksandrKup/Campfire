@@ -6,7 +6,7 @@ use campfire_application::build_information::{
 };
 use iced::{
     Element, Length, Task,
-    widget::{button, column, container, row, scrollable, space, text},
+    widget::{button, column, container, row, scrollable, text},
 };
 use std::path::PathBuf;
 
@@ -27,7 +27,6 @@ pub struct BuildInformationCopy {
     pub save: &'static str,
     pub saved: &'static str,
     pub save_failed: &'static str,
-    pub close: &'static str,
 }
 
 pub(crate) struct Page {
@@ -51,7 +50,6 @@ pub(crate) enum Message {
     NextPage,
     Export,
     Exported(Result<PathBuf, ExportError>),
-    Close,
 }
 
 impl Page {
@@ -111,16 +109,9 @@ impl Page {
         let information = (self.information)();
         let revision = information.revision.as_deref().unwrap_or(copy.unknown);
         let mut content = column![
-            row![
-                text(copy.title).size(24),
-                space::horizontal(),
-                button(copy.close)
-                    .style(appearance::quiet)
-                    .on_press(Message::Close),
-            ]
-            .align_y(iced::Alignment::Center),
+            text(copy.title).size(21),
             text(format!("Campfire {}", information.version)).size(20),
-            text((copy.commit)(revision)),
+            text((copy.commit)(revision)).wrapping(text::Wrapping::WordOrGlyph),
             text(&information.compiler),
             text((copy.platform)(&information.target, &information.profile)),
         ]
@@ -142,13 +133,14 @@ impl Page {
                     .style(appearance::accent)
                     .on_press_maybe((!self.is_saving()).then_some(Message::Export)),
             ]
-            .spacing(8),
+            .spacing(8)
+            .wrap(),
         );
         match &self.export {
             ExportState::Saved(path) => {
                 content = content
                     .push(text(copy.saved))
-                    .push(text(path.to_string_lossy()));
+                    .push(text(path.to_string_lossy()).wrapping(text::Wrapping::WordOrGlyph));
             }
             ExportState::Failed => {
                 content = content.push(text(copy.save_failed).color(appearance::DANGER));
@@ -159,7 +151,7 @@ impl Page {
             content = content.push(self.inventory(&information.packages, page));
         }
         container(content.width(Length::Fill))
-            .padding(24)
+            .padding(20)
             .width(Length::Fill)
             .height(Length::Fill)
             .into()

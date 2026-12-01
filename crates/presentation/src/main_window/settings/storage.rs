@@ -240,9 +240,10 @@ impl Panel {
                 .spacing(12),
             );
         }
-        content
-            .push(text(copy.match_limit).size(13).color(appearance::MUTED))
-            .into()
+        if self.matches.len() == MAX_VISIBLE_COPIES {
+            content = content.push(text(copy.match_limit).size(13).color(appearance::MUTED));
+        }
+        content.into()
     }
 }
 
