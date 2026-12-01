@@ -108,11 +108,10 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
     }
     if state.call_chat_visible() {
         let channel = state.drafts.channel();
-        if room_ready
-            && let Some(unread) = state
-                .unread
-                .get(&room.id)
-                .map(|unread| unread.channel(channel))
+        if let Some(unread) = state
+            .unread
+            .get(&room.id)
+            .map(|unread| unread.channel(channel))
             && let Some(target) = &unread.first
         {
             center = center.push(
@@ -125,14 +124,19 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
                     .size(12),
                     button(crate::localization::tr!(chat_first_unread))
                         .style(appearance::quiet)
-                        .on_press(Message::JumpToChat(super::timeline::Jump {
-                            room: room.id.clone(),
-                            channel,
-                            target: target.clone(),
+                        .on_press_maybe(room_ready.then(|| {
+                            Message::JumpToChat(super::timeline::Jump {
+                                room: room.id.clone(),
+                                channel,
+                                target: target.clone(),
+                            })
                         })),
                     button(crate::localization::tr!(chat_mark_read))
                         .style(appearance::quiet)
-                        .on_press(Message::MarkChatRead(room.id.clone(), Some(channel))),
+                        .on_press_maybe(
+                            room_ready
+                                .then(|| { Message::MarkChatRead(room.id.clone(), Some(channel)) })
+                        ),
                 ]
                 .spacing(4)
                 .padding([0, 10])
@@ -193,9 +197,13 @@ pub(super) fn notice<'a>(status: &'a str, close: &'static str) -> Element<'a, Me
     appearance::notice_frame(
         row![
             text(status).size(14).width(Length::Fill),
-            button(text(close).size(14))
-                .style(appearance::link)
-                .on_press(Message::DismissStatus),
+            appearance::sized_call_icon(
+                Icon::Close,
+                false,
+                close,
+                Some(Message::DismissStatus),
+                24.0
+            ),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -229,61 +237,76 @@ fn header_contents<'a, Workspace: RoomWorkspace, Exporter>(
     let accent = state.settings.theme().palette().primary;
     let participants_visible =
         state.participants_visible && !state.quality_open && !state.history_search.is_open();
-    let tools = row![
-        icon_button(
-            Icon::Search,
-            if state.history_search.is_open() {
-                accent
-            } else {
-                appearance::MUTED
-            },
-            crate::localization::tr!(search_history_ctrl_f),
-            room_ready.then_some(Message::OpenHistory { all_rooms: false }),
-        ),
-        toolbar_button(
-            Icon::Pin,
-            copy.room_pins_short,
-            compact,
-            room_ready.then_some(Message::ChatActions(chat_actions::Message::LoadPins(
-                PinScope::Shared,
-            ))),
-        ),
-        toolbar_button(
-            Icon::Attachment,
-            copy.room_attachments_short,
-            compact,
-            room_ready.then_some(Message::Files(room_files::Message::List)),
-        ),
-        icon_button(
-            Icon::Invite,
-            appearance::MUTED,
-            copy.copy_invite,
-            (room_ready && room.invitation.is_some()).then_some(Message::CopyInvitation),
-        ),
-        tooltip(
-            button(icon(
-                Icon::Friends,
-                18.0,
-                if participants_visible {
+    let tools =
+        row![
+            icon_button(
+                Icon::Search,
+                if state.history_search.is_open() {
                     accent
                 } else {
                     appearance::MUTED
                 },
-            ))
-            .padding(7)
-            .style(if participants_visible {
-                appearance::navigation_selection
-            } else {
-                appearance::link
-            })
-            .on_press(Message::ToggleParticipants),
-            text(copy.participants_toggle).size(13),
-            tooltip::Position::Bottom,
-        )
-        .style(|theme| appearance::card(theme, 8.0)),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center);
+                crate::localization::tr!(search_history_ctrl_f),
+                room_ready.then_some(Message::OpenHistory { all_rooms: false }),
+            ),
+            toolbar_button(
+                Icon::Pin,
+                copy.room_pins_short,
+                compact,
+                room_ready.then_some(Message::ChatActions(chat_actions::Message::LoadPins(
+                    PinScope::Shared,
+                ))),
+            ),
+            toolbar_button(
+                Icon::Attachment,
+                copy.room_attachments_short,
+                compact,
+                room_ready.then_some(Message::Files(room_files::Message::List)),
+            ),
+            icon_button(
+                Icon::Invite,
+                appearance::MUTED,
+                if room.invitation.is_some() {
+                    copy.copy_invite
+                } else {
+                    crate::localization::tr!(room_invitation_menu)
+                },
+                room_ready
+                    .then(|| {
+                        if room.invitation.is_some() {
+                            Some(Message::CopyInvitation)
+                        } else {
+                            state.room_management.snapshot.as_ref().map(|_| {
+                                Message::RoomManagement(super::room_management::Action::Open)
+                            })
+                        }
+                    })
+                    .flatten(),
+            ),
+            tooltip(
+                button(icon(
+                    Icon::Friends,
+                    18.0,
+                    if participants_visible {
+                        accent
+                    } else {
+                        appearance::MUTED
+                    },
+                ))
+                .padding(7)
+                .style(if participants_visible {
+                    appearance::navigation_selection
+                } else {
+                    appearance::link
+                })
+                .on_press(Message::ToggleParticipants),
+                text(copy.participants_toggle).size(13),
+                tooltip::Position::Bottom,
+            )
+            .style(|theme| appearance::card(theme, 8.0)),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
     let title = container(
         row![
             icon(Icon::Chat, 20.0, appearance::MUTED),
@@ -516,22 +539,6 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
         if let Some(reactions) = state.reactions.view(message, copy.reactions, room_ready) {
             details = details.push(reactions.map(Message::Reactions));
         }
-        if let Some(actions) =
-            chat_actions::message_controls(message, &state.chat_actions, copy.chat_actions, can_act)
-        {
-            details = details.push(
-                row![
-                    actions.map(Message::ChatActions),
-                    state
-                        .reactions
-                        .add_button(message, copy.reactions, room_ready)
-                        .map(Message::Reactions),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center)
-                .wrap(),
-            );
-        }
     }
     let highlight = !message.own && !message.deleted && entry.body.mentions_local;
     let mut entry = row![].spacing(12);
@@ -708,7 +715,7 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                 )
                 .padding(0)
-                .style(appearance::quiet)
+                .style(appearance::link)
                 .on_press_maybe(
                     room_ready.then(|| Message::OpenProfileCard(Some(member.id.clone())))
                 ),
@@ -733,8 +740,6 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                     Some(crate::localization::tr!(profile_sharing_screen))
                 } else if member.voice_channel.is_some() && member.voice_activity.muted {
                     Some(crate::localization::tr!(profile_muted))
-                } else if member.voice_channel.is_some() {
-                    Some(crate::localization::tr!(profile_in_voice))
                 } else {
                     None
                 })
@@ -755,13 +760,13 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                     .find(|connection| connection.peer == member.id)
                     .map(|connection| {
                         let (loss, color) = super::quality::loss_text(connection.network);
-                        column![
+                        tooltip(
                             text(super::quality::connection_text(connection.network))
                                 .size(11)
-                                .color(appearance::MUTED),
-                            text(loss).size(11).color(color),
-                        ]
-                        .spacing(3)
+                                .color(color),
+                            text(loss).size(12),
+                            tooltip::Position::Left,
+                        )
                         .into()
                     })
             )

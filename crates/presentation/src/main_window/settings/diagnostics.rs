@@ -109,7 +109,7 @@ impl Panel {
         let mut content = column![
             text(tr!(diagnostics)).size(21),
             text(tr!(app_version_media_settings_and_current_session_counters)),
-            actions,
+            actions.wrap(),
         ]
         .spacing(12);
         content = match self.state {
@@ -125,7 +125,7 @@ impl Panel {
                 if let Some(path) = self.report.as_ref() {
                     content = content
                         .push(text(tr!(diagnostics_saved)))
-                        .push(text(path.to_string_lossy()));
+                        .push(text(path.to_string_lossy()).wrapping(text::Wrapping::WordOrGlyph));
                 }
                 content
             }

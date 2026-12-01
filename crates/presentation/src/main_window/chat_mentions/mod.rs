@@ -199,9 +199,12 @@ impl Panel {
         let mut content = column![
             row![
                 text(tr!(mention_a_member)).width(Length::Fill),
-                button(text(tr!(close)).size(13))
-                    .style(appearance::quiet)
-                    .on_press(Message::Close),
+                appearance::icon_button(
+                    appearance::Icon::Close,
+                    appearance::MUTED,
+                    tr!(close),
+                    Some(Message::Close)
+                ),
             ]
             .align_y(Alignment::Center),
             text_input(tr!(name_or_public_key), &picker.query)

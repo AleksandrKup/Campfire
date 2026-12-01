@@ -491,11 +491,25 @@ impl Panel {
                         );
                     }
                     rows.push(
-                        button(summary.push(text(snippet).size(14)).spacing(4))
-                            .padding([9, 10])
-                            .style(appearance::quiet)
-                            .width(Length::Fill)
-                            .on_press_maybe((!self.busy).then_some(Message::Select(index))),
+                        row![
+                            button(summary.push(text(snippet).size(14)).spacing(4))
+                                .padding([9, 10])
+                                .style(appearance::quiet)
+                                .width(Length::Fill)
+                                .on_press_maybe((!self.busy).then_some(Message::Select(index))),
+                            appearance::icon_button(
+                                appearance::Icon::ArrowRight,
+                                appearance::MUTED,
+                                crate::localization::tr!(timeline_jump),
+                                (!self.busy).then(|| Message::Jump(super::timeline::Jump {
+                                    room: hit.room_id.clone(),
+                                    channel: hit.channel,
+                                    target: hit.target.clone(),
+                                })),
+                            ),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
                     )
                 });
         content

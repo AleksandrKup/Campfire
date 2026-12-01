@@ -92,6 +92,8 @@ pub(super) enum Message {
     ConfirmRemoval { contact: ContactId, block: bool },
     ApplyRemoval,
     CancelRemoval,
+    ToggleConversationActions,
+    BackToFriends,
     OpenRoom(String),
     Call(ContactId),
     MissedCalls,
@@ -118,6 +120,7 @@ pub(super) struct Panel {
     presence: HashMap<ContactId, ProfilePresence>,
     unread: HashSet<ContactId>,
     conversation: Option<Conversation>,
+    show_friend_list: bool,
     error: Option<Error>,
     requests: Vec<FriendRequest>,
     blocked: Vec<Friend>,
@@ -152,6 +155,7 @@ struct Conversation {
     draft: text_editor::Content,
     draft_state: DraftState,
     page: usize,
+    actions_open: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -178,6 +182,7 @@ impl Conversation {
             draft: text_editor::Content::new(),
             draft_state: DraftState::Empty,
             page: 0,
+            actions_open: false,
         }
     }
 
@@ -232,6 +237,9 @@ impl Panel {
     pub(super) fn close_page(&mut self) {
         self.open = false;
         self.removal = None;
+        if let Some(conversation) = &mut self.conversation {
+            conversation.actions_open = false;
+        }
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -240,6 +248,7 @@ impl Panel {
 
     pub(super) fn shows_conversation(&self, contact: &ContactId) -> bool {
         self.open
+            && !self.show_friend_list
             && self
                 .conversation
                 .as_ref()
@@ -261,13 +270,15 @@ impl Panel {
         match message {
             Message::Open => {
                 self.open = true;
-                if let Some(conversation) = &self.conversation {
+                if let Some(conversation) = &self.conversation
+                    && !self.show_friend_list
+                {
                     self.unread.remove(&conversation.contact);
                 }
             }
             Message::Close => {
                 if self.removal.take().is_none() {
-                    self.open = false;
+                    self.close_page();
                 }
             }
             Message::Manage(request @ ManagementRequest::Add { .. }) if !self.open => {
@@ -285,6 +296,20 @@ impl Panel {
             {
                 self.removal = Some(Removal { contact, block });
                 self.management_result = None;
+                if let Some(conversation) = &mut self.conversation {
+                    conversation.actions_open = false;
+                }
+            }
+            Message::ToggleConversationActions => {
+                if let Some(conversation) = &mut self.conversation {
+                    conversation.actions_open = !conversation.actions_open;
+                }
+            }
+            Message::BackToFriends if self.removal.is_none() => {
+                self.show_friend_list = true;
+                if let Some(conversation) = &mut self.conversation {
+                    conversation.actions_open = false;
+                }
             }
             Message::ApplyRemoval => {
                 if let Some(removal) = self.removal.take() {
@@ -305,6 +330,15 @@ impl Panel {
             | Message::Call(_)
             | Message::MissedCalls
             | Message::Library(_) => {}
+            Message::Select(contact)
+                if self.removal.is_none()
+                    && self.conversation.as_ref().is_some_and(|current| {
+                        current.contact == contact && !current.read_failed
+                    }) =>
+            {
+                self.show_friend_list = false;
+                self.unread.remove(&contact);
+            }
             Message::Select(contact) | Message::Reload(contact) => {
                 let can_open = self.removal.is_none()
                     && self.friends.iter().any(|friend| friend.id == contact)
@@ -317,6 +351,7 @@ impl Panel {
                             self.error = None;
                             self.unread.remove(&contact);
                             self.conversation = Some(Conversation::new(contact));
+                            self.show_friend_list = false;
                         }
                         Err(error) => self.error = Some(Error::Queue(error)),
                     }
@@ -468,7 +503,7 @@ impl Panel {
                     .filter(|conversation| conversation.contact == contact)
                 {
                     conversation.apply_entry(entry);
-                    if !self.open || conversation.page != 0 {
+                    if !self.open || self.show_friend_list || conversation.page != 0 {
                         self.unread.insert(contact);
                     }
                 } else {
@@ -537,11 +572,15 @@ impl Panel {
                 .conversation
                 .as_ref()
                 .is_none_or(|conversation| !conversation.busy());
-        let split = self.conversation.is_some();
+        let show_conversation = self.conversation.is_some() && !self.show_friend_list;
+        let split = show_conversation && width >= 760.0;
         let padding = if width >= 600.0 { 24 } else { 12 };
         let list_width = (width * 0.34).clamp(244.0, 360.0);
         let show_call_label = !split && width >= 470.0;
         let mut friends = column![].spacing(8).width(Length::Fill);
+        if !self.requests.is_empty() {
+            friends = friends.push(self.requests_view(copy));
+        }
         let effective_online: HashSet<_> = self
             .friends
             .iter()
@@ -563,7 +602,9 @@ impl Panel {
             &self.search,
         );
         if self.friends.is_empty() {
-            friends = friends.push(empty_list(copy.no_friends));
+            if self.requests.is_empty() {
+                friends = friends.push(empty_list(copy.no_friends));
+            }
         } else if visible.is_empty() {
             friends = friends.push(empty_list(library.copy.no_friends_found));
         }
@@ -581,10 +622,11 @@ impl Panel {
             } else {
                 None
             };
-            let selected = self
-                .conversation
-                .as_ref()
-                .is_some_and(|conversation| conversation.contact == friend.id);
+            let selected = show_conversation
+                && self
+                    .conversation
+                    .as_ref()
+                    .is_some_and(|conversation| conversation.contact == friend.id);
             let highlighted = selected || self.unread.contains(&friend.id);
             let status_color = if online {
                 presence.map_or(appearance::ONLINE, |presence| {
@@ -714,15 +756,14 @@ impl Panel {
                 .style(|theme| appearance::card(theme, 12.0)),
             );
         }
-        if !self.requests.is_empty() {
-            friends = friends.push(self.requests_view(copy));
-        }
         if !self.blocked.is_empty() {
             friends = friends.push(text((copy.blocked_contacts)(self.blocked.len())).size(17));
             for friend in &self.blocked {
                 friends = friends.push(
                     row![
-                        text(&friend.name),
+                        text(&friend.name)
+                            .width(Length::Fill)
+                            .wrapping(text::Wrapping::WordOrGlyph),
                         button(copy.unblock)
                             .style(appearance::quiet)
                             .on_press_maybe(
@@ -811,7 +852,7 @@ impl Panel {
         let body: Element<'_, Message> = if split {
             row![
                 list,
-                container(self.conversation_view(copy, web))
+                container(self.conversation_view(copy, web, call_label, &effective_online, false))
                     .padding(16)
                     .style(|theme| appearance::card(theme, 12.0))
                     .width(Length::Fill)
@@ -820,6 +861,8 @@ impl Panel {
             .spacing(16)
             .height(Length::Fill)
             .into()
+        } else if show_conversation {
+            self.conversation_view(copy, web, call_label, &effective_online, true)
         } else {
             list.into()
         };
@@ -861,16 +904,26 @@ impl Panel {
                     Direction::Outgoing => copy.outgoing,
                 })
                 .size(13),
-                text(&request.name),
-                text(request.room_name.as_deref().unwrap_or(copy.saved_room)).size(13),
+                text(&request.name).wrapping(text::Wrapping::WordOrGlyph),
+                text(request.room_name.as_deref().unwrap_or(copy.saved_room))
+                    .size(13)
+                    .wrapping(text::Wrapping::WordOrGlyph),
             ]
             .spacing(4);
             if request.direction == Direction::Incoming {
                 entry = entry
                     .push(text(copy.room_member_key).size(13))
-                    .push(text(&request.room_member_key).size(13))
+                    .push(
+                        text(&request.room_member_key)
+                            .size(13)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                    )
                     .push(text(copy.contact_key).size(13))
-                    .push(text(&request.contact_key).size(13))
+                    .push(
+                        text(&request.contact_key)
+                            .size(13)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                    )
                     .push(
                         row![
                             button(copy.accept)
@@ -884,7 +937,8 @@ impl Panel {
                                     ManagementRequest::Decline(request.id.clone())
                                 ))),
                         ]
-                        .spacing(6),
+                        .spacing(6)
+                        .wrap(),
                     );
             } else {
                 entry = entry.push(
@@ -910,6 +964,7 @@ impl Panel {
             requests = requests.push(
                 container(entry)
                     .padding(10)
+                    .width(Length::Fill)
                     .style(|theme| appearance::card(theme, 8.0)),
             );
         }
@@ -920,6 +975,9 @@ impl Panel {
         &'a self,
         copy: ContactsCopy,
         web: &'a super::chat_web::Panel,
+        call_label: &'static str,
+        online: &HashSet<ContactId>,
+        show_back: bool,
     ) -> Element<'a, Message> {
         let Some(conversation) = &self.conversation else {
             return container(text(copy.choose_friend))
@@ -933,30 +991,58 @@ impl Panel {
             .map_or(copy.direct_messages, |friend| friend.name.as_str());
         let mut page = column![
             row![
-                text(name).size(22),
-                row![
-                    button(copy.remove_friend)
-                        .style(appearance::danger)
-                        .on_press_maybe((!self.managing).then_some(Message::ConfirmRemoval {
-                            contact: conversation.contact,
-                            block: false,
-                        })),
-                    button(copy.block).style(appearance::danger).on_press_maybe(
-                        (!self.managing).then_some(Message::ConfirmRemoval {
-                            contact: conversation.contact,
-                            block: true,
-                        })
-                    ),
-                ]
-                .spacing(6)
-                .width(Length::Fill)
-                .wrap()
-                .align_x(iced::Alignment::End)
+                show_back.then(|| appearance::icon_button(
+                    appearance::Icon::Back,
+                    appearance::MUTED,
+                    copy.friends,
+                    self.removal.is_none().then_some(Message::BackToFriends),
+                )),
+                text(name)
+                    .size(20)
+                    .width(Length::Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                appearance::icon_button(
+                    appearance::Icon::Phone,
+                    appearance::ONLINE,
+                    call_label,
+                    (self.removal.is_none() && online.contains(&conversation.contact))
+                        .then_some(Message::Call(conversation.contact)),
+                ),
+                appearance::icon_button(
+                    appearance::Icon::More,
+                    appearance::MUTED,
+                    tr!(more),
+                    (!self.managing && self.removal.is_none())
+                        .then_some(Message::ToggleConversationActions),
+                ),
             ]
             .spacing(6)
             .align_y(iced::Alignment::Center)
         ]
         .spacing(10);
+        if conversation.actions_open {
+            page = page.push(
+                container(
+                    row![
+                        button(copy.remove_friend)
+                            .style(appearance::quiet)
+                            .on_press_maybe((!self.managing).then_some(Message::ConfirmRemoval {
+                                contact: conversation.contact,
+                                block: false,
+                            })),
+                        button(copy.block).style(appearance::danger).on_press_maybe(
+                            (!self.managing).then_some(Message::ConfirmRemoval {
+                                contact: conversation.contact,
+                                block: true,
+                            })
+                        ),
+                    ]
+                    .spacing(6)
+                    .wrap(),
+                )
+                .align_right(Length::Fill),
+            );
+        }
         if let Some(removal) = self.removal {
             let (title, hint, action) = if removal.block {
                 (copy.block_title, copy.block_hint, copy.block)
@@ -972,12 +1058,13 @@ impl Panel {
                             text(hint),
                             text(copy.preservation_hint),
                             row![
+                                space::horizontal(),
+                                button(copy.cancel)
+                                    .style(appearance::quiet)
+                                    .on_press(Message::CancelRemoval),
                                 button(action)
                                     .style(appearance::danger)
                                     .on_press(Message::ApplyRemoval),
-                                button(copy.cancel)
-                                    .style(appearance::quiet)
-                                    .on_press(Message::CancelRemoval)
                             ]
                             .spacing(6),
                         ]
@@ -1073,13 +1160,16 @@ impl Panel {
         )
         .push(draft)
         .push(
-            button(if conversation.sending.is_some() {
-                copy.sending
-            } else {
-                copy.send
-            })
-            .style(appearance::accent)
-            .on_press_maybe(ready.then_some(Message::Send)),
+            container(
+                button(if conversation.sending.is_some() {
+                    copy.sending
+                } else {
+                    copy.send
+                })
+                .style(appearance::accent)
+                .on_press_maybe(ready.then_some(Message::Send)),
+            )
+            .align_right(Length::Fill),
         )
         .height(Length::Fill)
         .into()
@@ -1134,4 +1224,74 @@ fn visible_friends<'a>(
         )
     });
     visible
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct ContactWorkspace {
+        requests: Vec<Request>,
+    }
+
+    impl Workspace for ContactWorkspace {
+        fn try_contact_request(
+            &mut self,
+            request: Request,
+        ) -> Result<(), campfire_application::session::QueueUnavailable> {
+            self.requests.push(request);
+            Ok(())
+        }
+
+        fn poll_contact_event(&mut self) -> Option<Event> {
+            None
+        }
+    }
+
+    #[test]
+    fn returning_to_friends_preserves_draft_and_marks_hidden_messages_unread() {
+        let contact = [7; 32];
+        let mut workspace = ContactWorkspace::default();
+        let mut panel = Panel::default();
+        panel.apply(Event::Friends(vec![Friend {
+            id: contact,
+            room_peer: "peer".into(),
+            name: "Friend".into(),
+            avatar: None,
+        }]));
+        let _ = panel.update(&mut workspace, Message::Open);
+        let _ = panel.update(&mut workspace, Message::Select(contact));
+        panel.apply(Event::History {
+            contact,
+            entries: Ok(Vec::new()),
+        });
+        let conversation = panel.conversation.as_mut().expect("selected conversation");
+        conversation.draft = text_editor::Content::with_text("Unsent draft");
+        conversation.draft_state = DraftState::Ready;
+        assert!(panel.shows_conversation(&contact));
+
+        let _ = panel.update(&mut workspace, Message::BackToFriends);
+        assert!(!panel.shows_conversation(&contact));
+        panel.apply(Event::Received {
+            contact,
+            entry: Entry {
+                message: campfire_application::contacts::Message {
+                    id: "abcdefghijklmnopqrstuv".into(),
+                    text: "New message".into(),
+                    timestamp: 1,
+                },
+                delivery: Delivery::Received,
+            },
+        });
+        assert!(panel.unread.contains(&contact));
+
+        let _ = panel.update(&mut workspace, Message::Select(contact));
+        assert!(panel.shows_conversation(&contact));
+        assert!(!panel.unread.contains(&contact));
+        let conversation = panel.conversation.as_ref().expect("preserved conversation");
+        assert_eq!(conversation.draft.text(), "Unsent draft");
+        assert_eq!(conversation.entries.len(), 1);
+        assert_eq!(workspace.requests.len(), 1, "history was loaded only once");
+    }
 }

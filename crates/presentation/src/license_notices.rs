@@ -7,7 +7,7 @@ use campfire_application::{
 };
 use iced::{
     Element, Font, Length, Task, clipboard,
-    widget::{button, column, container, row, scrollable, space, text, text_input},
+    widget::{button, column, container, row, scrollable, text, text_input},
 };
 use std::path::PathBuf;
 
@@ -29,7 +29,6 @@ pub struct LicenseNoticesCopy {
     pub save: &'static str,
     pub saved: &'static str,
     pub save_failed: &'static str,
-    pub close: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +47,6 @@ pub(crate) enum Message {
     Copy,
     Save,
     Saved(Result<PathBuf, ExportError>),
-    Close,
 }
 
 #[derive(Default)]
@@ -190,14 +188,18 @@ impl Page {
             let index = self.filtered.as_ref().map_or(row, |matches| matches[row]);
             let package = &catalog.packages[index];
             packages = packages.push(
-                button(text(format!("{} {}", package.name, package.version)))
-                    .width(Length::Fill)
-                    .style(if self.package == Some(index) {
-                        appearance::selected_tab
-                    } else {
-                        appearance::quiet
-                    })
-                    .on_press(Message::Select(index)),
+                button(
+                    text(format!("{} {}", package.name, package.version))
+                        .size(13)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                )
+                .width(Length::Fill)
+                .style(if self.package == Some(index) {
+                    appearance::selected_tab
+                } else {
+                    appearance::quiet
+                })
+                .on_press(Message::Select(index)),
             );
         }
         let pages = self.page_count(catalog);
@@ -217,22 +219,20 @@ impl Page {
                     .style(appearance::quiet)
                     .on_press_maybe((self.page + 1 < pages).then_some(Message::Next)),
             ]
-            .spacing(6),
+            .spacing(6)
+            .align_y(iced::Alignment::Center)
+            .wrap(),
         ]
-        .width(348)
+        .width(Length::FillPortion(2))
         .spacing(8);
         let mut content = column![
+            text(copy.title).size(21),
             row![
-                text(copy.title).size(24),
-                space::horizontal(),
-                button(copy.close)
-                    .style(appearance::quiet)
-                    .on_press(Message::Close)
+                list,
+                container(self.details(catalog)).width(Length::FillPortion(3))
             ]
-            .spacing(8),
-            row![list, self.details(catalog)]
-                .spacing(16)
-                .height(Length::Fill),
+            .spacing(12)
+            .height(Length::Fill),
             button(copy.save)
                 .style(appearance::accent)
                 .on_press_maybe((!self.is_saving()).then_some(Message::Save)),
@@ -242,7 +242,7 @@ impl Page {
             Export::Saved(path) => {
                 content = content
                     .push(text(copy.saved))
-                    .push(text(path.to_string_lossy()))
+                    .push(text(path.to_string_lossy()).wrapping(text::Wrapping::WordOrGlyph))
             }
             Export::Failed => {
                 content = content.push(text(copy.save_failed).color(appearance::DANGER));
@@ -250,7 +250,7 @@ impl Page {
             _ => {}
         }
         container(content)
-            .padding(24)
+            .padding(20)
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
@@ -261,8 +261,12 @@ impl Page {
         let Some(package) = self.package.and_then(|index| catalog.packages.get(index)) else {
             return text(copy.choose_package).into();
         };
-        let mut details =
-            column![text(format!("{} {}", package.name, package.version)).size(20)].spacing(8);
+        let mut details = column![
+            text(format!("{} {}", package.name, package.version))
+                .size(18)
+                .wrapping(text::Wrapping::WordOrGlyph)
+        ]
+        .spacing(8);
         if let Some(license) = &package.license_expression {
             details = details.push(text(license));
         }
@@ -303,7 +307,7 @@ impl Page {
         details = details.push(documents.wrap());
         if let Some((origin, body)) = self.document(catalog) {
             if let Some(origin) = origin {
-                details = details.push(text(origin));
+                details = details.push(text(origin).wrapping(text::Wrapping::WordOrGlyph));
             }
             details = details
                 .push(

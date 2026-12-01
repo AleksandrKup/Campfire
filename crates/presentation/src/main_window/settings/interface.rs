@@ -7,7 +7,7 @@ use campfire_application::profile::preferences::{
 use iced::{
     Alignment, Color, Element, Length, Subscription, Theme, border, event,
     keyboard::{Event, Key},
-    widget::{button, checkbox, column, container, row, space, text},
+    widget::{button, checkbox, column, container, row, rule, space, text},
 };
 
 /// Localized labels for the theme, scale and density settings.
@@ -161,48 +161,39 @@ impl Editor {
             Message::Density,
         );
         let mut form = column![
-            text(copy.title).size(24),
-            group(
-                column![
-                    text(copy.theme).size(14),
-                    themes,
-                    text(copy.accent).size(14),
-                    accents
-                ]
-                .spacing(9)
-                .into()
-            ),
-            group(
-                column![
-                    text(copy.scale).size(14),
-                    scales,
-                    hint(copy.scale_hint),
-                    text(copy.density).size(14),
-                    density,
-                    hint(copy.density_hint),
-                    checkbox(preferences.reduced_motion)
-                        .label(copy.reduced_motion)
-                        .style(appearance::fields::checkbox)
-                        .on_toggle_maybe(editable.then_some(Message::ReducedMotion)),
-                ]
-                .spacing(9)
-                .into()
-            ),
-            group(
-                column![
-                    checkbox(preferences.close_to_tray)
-                        .label(copy.close_to_tray)
-                        .style(appearance::fields::checkbox)
-                        .on_toggle_maybe(
-                            (editable && tray_available).then_some(Message::CloseToTray)
-                        ),
-                    hint(copy.close_to_tray_hint),
-                ]
-                .spacing(6)
-                .into()
-            ),
+            text(copy.title).size(21),
+            column![
+                text(copy.theme).size(14),
+                themes,
+                text(copy.accent).size(14),
+                accents
+            ]
+            .spacing(9),
+            rule::horizontal(1).style(appearance::rule_style),
+            column![
+                text(copy.scale).size(14),
+                scales,
+                hint(copy.scale_hint),
+                text(copy.density).size(14),
+                density,
+                hint(copy.density_hint),
+                checkbox(preferences.reduced_motion)
+                    .label(copy.reduced_motion)
+                    .style(appearance::fields::checkbox)
+                    .on_toggle_maybe(editable.then_some(Message::ReducedMotion)),
+            ]
+            .spacing(9),
+            rule::horizontal(1).style(appearance::rule_style),
+            column![
+                checkbox(preferences.close_to_tray)
+                    .label(copy.close_to_tray)
+                    .style(appearance::fields::checkbox)
+                    .on_toggle_maybe((editable && tray_available).then_some(Message::CloseToTray)),
+                hint(copy.close_to_tray_hint),
+            ]
+            .spacing(6),
         ]
-        .spacing(12)
+        .spacing(16)
         .width(Length::Fill);
         if self.save_failed {
             form = form.push(text(copy.save_failed).color(appearance::DANGER));
@@ -239,14 +230,6 @@ pub(super) fn zoom_shortcuts() -> Subscription<Message> {
 
 fn hint(label: &str) -> iced::widget::Text<'_> {
     text(label).size(13).color(appearance::MUTED)
-}
-
-fn group(content: Element<'_, Message>) -> Element<'_, Message> {
-    container(content)
-        .width(Length::Fill)
-        .padding(12)
-        .style(|theme| appearance::card(theme, 10.0))
-        .into()
 }
 
 fn swatch(color: Color, label: &'static str) -> Element<'static, Message> {

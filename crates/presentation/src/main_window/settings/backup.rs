@@ -277,10 +277,14 @@ impl Panel {
         let enabled = self.pending.is_none() && !self.restore_scheduled;
         use crate::localization::tr;
 
-        let mut protection = column![text(tr!(key_protection)).size(20)].spacing(8);
+        let mut protection = column![text(tr!(key_protection)).size(17)].spacing(8);
         #[cfg(windows)]
         {
-            protection = protection.push(text(tr!(key_protection_windows_description)));
+            protection = protection.push(
+                text(tr!(key_protection_windows_description))
+                    .size(13)
+                    .color(appearance::MUTED),
+            );
             let (label, requested) = match self.protection {
                 Some(true) => (tr!(disable_key_protection), Some(false)),
                 Some(false) => (tr!(enable_key_protection), Some(true)),
@@ -297,14 +301,18 @@ impl Panel {
         }
         #[cfg(not(windows))]
         {
-            protection = protection.push(text(tr!(key_protection_linux_description)));
+            protection = protection.push(
+                text(tr!(key_protection_linux_description))
+                    .size(13)
+                    .color(appearance::MUTED),
+            );
         }
 
         let mut controls = column![
-            protection,
-            rule::horizontal(1).style(appearance::rule_style),
-            text(copy.title).size(25),
-            text(copy.export_description),
+            text(copy.title).size(21),
+            text(copy.export_description)
+                .size(13)
+                .color(appearance::MUTED),
             text(copy.export_password),
             password_field(
                 &self.export_password,
@@ -313,7 +321,8 @@ impl Panel {
                 enabled
             ),
             text(copy.repeat_password),
-            password_field(&self.confirmation, "", Message::RepeatPassword, enabled),
+            password_field(&self.confirmation, "", Message::RepeatPassword, enabled)
+                .on_submit_maybe((enabled && self.can_export()).then_some(Message::Export)),
         ]
         .spacing(9);
         if !self.confirmation.as_str().is_empty()
@@ -338,9 +347,13 @@ impl Panel {
             );
         }
         controls = controls
-            .push(rule::horizontal(1))
-            .push(text(copy.restore_title).size(20))
-            .push(text(copy.restore_description));
+            .push(rule::horizontal(1).style(appearance::rule_style))
+            .push(text(copy.restore_title).size(17))
+            .push(
+                text(copy.restore_description)
+                    .size(13)
+                    .color(appearance::MUTED),
+            );
         if let Some(preview) = &self.preview {
             let name = if preview.name.is_empty() {
                 copy.unnamed
@@ -350,11 +363,18 @@ impl Panel {
             controls = controls.extend([
                 text((copy.profile)(name)).into(),
                 text(copy.room_identity).into(),
-                text(&preview.room_identity).into(),
+                text(&preview.room_identity)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .into(),
                 text(copy.contact_identity).into(),
-                text(&preview.contact_identity).into(),
+                text(&preview.contact_identity)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .into(),
                 text(copy.confirm_description).into(),
                 row![
+                    button(copy.cancel)
+                        .style(appearance::quiet)
+                        .on_press_maybe(enabled.then_some(Message::CancelRestore)),
                     button(if self.pending == Some(Pending::Restore) {
                         copy.staging
                     } else {
@@ -362,11 +382,11 @@ impl Panel {
                     })
                     .style(appearance::danger_button)
                     .on_press_maybe(enabled.then_some(Message::ConfirmRestore)),
-                    button(copy.cancel)
-                        .style(appearance::quiet)
-                        .on_press_maybe(enabled.then_some(Message::CancelRestore)),
                 ]
                 .spacing(8)
+                .width(Length::Fill)
+                .wrap()
+                .align_x(iced::Alignment::End)
                 .into(),
             ]);
         } else {
@@ -377,14 +397,20 @@ impl Panel {
             );
             if let Some(filename) = &self.selected {
                 controls = controls
-                    .push(text(filename))
+                    .push(text(filename).wrapping(text::Wrapping::WordOrGlyph))
                     .push(text(copy.restore_password))
-                    .push(password_field(
-                        &self.restore_password,
-                        copy.enter_password,
-                        Message::RestorePassword,
-                        enabled,
-                    ))
+                    .push(
+                        password_field(
+                            &self.restore_password,
+                            copy.enter_password,
+                            Message::RestorePassword,
+                            enabled,
+                        )
+                        .on_submit_maybe(
+                            (enabled && self.restore_password.supports_inspection())
+                                .then_some(Message::Verify),
+                        ),
+                    )
                     .push(
                         button(if self.pending == Some(Pending::Inspect) {
                             copy.verifying
@@ -402,6 +428,9 @@ impl Panel {
         if self.restore_scheduled {
             controls = controls.push(text(copy.confirm_description));
         }
+        controls = controls
+            .push(rule::horizontal(1).style(appearance::rule_style))
+            .push(protection);
         if let Some(error) = self.error {
             let message = match error {
                 Error::Export => copy.export_failed,
@@ -422,11 +451,10 @@ fn password_field<'a>(
     placeholder: &'static str,
     changed: fn(Passphrase) -> Message,
     enabled: bool,
-) -> Element<'a, Message> {
+) -> iced::widget::TextInput<'a, Message> {
     text_input(placeholder, passphrase.as_str())
         .style(appearance::fields::text_input)
         .secure(true)
         .on_input_maybe(enabled.then_some(move |value| changed(Passphrase::from_input(value))))
         .width(Length::Fill)
-        .into()
 }

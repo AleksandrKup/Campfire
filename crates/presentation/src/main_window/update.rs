@@ -179,18 +179,12 @@ pub(super) fn update<
                 return Task::none();
             }
             let previous = state.settings.interface_preferences().appearance;
-            let was_open = state.settings.is_open();
             let task = state
                 .settings
                 .update(&mut state.workspace, message, state.messages.len());
             return Task::batch([
                 task.map(Message::Settings),
                 state.sync_desktop_palette(previous),
-                if was_open && !state.settings.is_open() {
-                    state.timeline.position_after_layout()
-                } else {
-                    Task::none()
-                },
                 state.close_when_idle(),
             ]);
         }
@@ -309,10 +303,6 @@ pub(super) fn update<
                 );
                 return Task::none();
             }
-            if state.participant_voice.is_open() {
-                state.participant_voice.close();
-                return Task::none();
-            }
             if state.room_input_available() && state.call_panel.grid.is_fullscreen() {
                 return state.call_fullscreen(crate::calls::Message::ExitFullscreen);
             }
@@ -422,6 +412,21 @@ pub(super) fn update<
             {
                 state.chat_actions.complete(Err(error));
             }
+        }
+        Message::Reactions(super::reactions::Message::Open(target))
+            if state.chat_actions.menu_target() == Some(&target)
+                && !state.chat_actions.is_busy()
+                && state.panels_are_closed()
+                && !state.room_entry.is_open()
+                && !state.files.dialog_open()
+                && state.transition.is_none()
+                && state.room.is_some() =>
+        {
+            state.chat_actions.update(chat_actions::Message::Cancel);
+            state.reactions.update(
+                super::reactions::Message::Open(target),
+                &mut state.workspace,
+            );
         }
         Message::Reactions(message)
             if state.room_input_available()
@@ -627,12 +632,18 @@ pub(super) fn update<
         Message::OpenProfileCard(peer) if state.room_input_available() => {
             if state.workspace.profile_fingerprints(peer.clone()).is_ok() {
                 state.profile_card = Some(profile_card::Panel {
+                    show_fingerprints: false,
                     peer,
                     fingerprints: None,
                 });
             }
         }
         Message::CloseProfileCard => state.profile_card = None,
+        Message::ToggleProfileFingerprints => {
+            if let Some(panel) = &mut state.profile_card {
+                panel.show_fingerprints = !panel.show_fingerprints;
+            }
+        }
         Message::CopyFingerprint(hash) if state.profile_card.is_some() => {
             return clipboard::write(hash);
         }
@@ -700,6 +711,14 @@ pub(super) fn update<
         Message::Tick | Message::EventsReady => {
             let drain_events = matches!(message, Message::EventsReady);
             state.screen_share.poll(&mut state.workspace);
+            state.participant_voice.poll(
+                state
+                    .room
+                    .as_ref()
+                    .filter(|_| state.transition.is_none())
+                    .map(|room| room.session_id),
+                &mut state.workspace,
+            );
             if drain_events {
                 state.event_signal.0.begin_drain();
             }
@@ -801,11 +820,7 @@ pub(super) fn update<
             let stream_window = stream_window::sync(state);
             return Task::batch([
                 state.deliver_notification(delivery),
-                if state.settings.is_open() {
-                    Task::none()
-                } else {
-                    state.timeline.position_after_layout()
-                },
+                state.timeline.position_after_layout(),
                 state
                     .clipboard_invitation
                     .take()

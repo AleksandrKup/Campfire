@@ -1,8 +1,13 @@
 use super::{MainWindow, RoomParticipant};
 use campfire_application::{
     contacts::{Event as ContactEvent, Friend},
+    media_statistics::{
+        MediaRoute, PlaybackSample, RecentPresentation, ScreenAudioStatistics, SourceRates,
+        SourceStages, VideoDropCounts, VideoSummary, ViewerConnection, ViewerSample,
+    },
     profile::status::{Mode, ProfilePresence},
-    room::{RoomInfo, RoomWorkspace, VoiceChannel},
+    room::{RoomInfo, RoomWorkspace, VoiceChannel, layout::TileKey},
+    screen_share::{Event as ScreenShareEvent, Incoming},
     session::SessionId,
     voice::PeerActivity,
 };
@@ -96,5 +101,72 @@ pub(super) fn crowded_room<Workspace: RoomWorkspace, Exporter>(
         });
     }
     state.library.favorite_friends.insert([2; 32]);
+    state
+}
+
+/// Open the real stream controls with static samples, without capture or a remote connection.
+pub(super) fn stream_menu<Workspace: RoomWorkspace, Exporter>(
+    mut state: MainWindow<Workspace, Exporter>,
+) -> MainWindow<Workspace, Exporter> {
+    let member = state
+        .members
+        .get_mut(1)
+        .expect("the crowded-room fixture supplies remote participants");
+    member.name = "Тестовая трансляция".into();
+    member.sharing = true;
+    let peer = member.id.clone();
+    state
+        .screen_share
+        .apply(ScreenShareEvent::Incoming(Incoming {
+            peer: peer.clone(),
+            local: false,
+            volume: 100,
+            muted: false,
+            audio_available: true,
+            decoded: VideoSummary {
+                width: 3840,
+                height: 2160,
+                frames_per_second: 60,
+                bits_per_second: 38_000_000,
+            },
+            source: Some(SourceRates {
+                target_bps: 40_000_000,
+                encoded_bps: 38_000_000,
+                encoded_fps: 60,
+                captured_fps: Some(60),
+                stages: SourceStages {
+                    capture_wait_us: Some(1_200),
+                    encode_us: Some(4_600),
+                    enqueue_wait_us: Some(300),
+                },
+            }),
+            diagnostics: ViewerSample {
+                playback: PlaybackSample {
+                    received_fps: 60,
+                    decoded_fps: 60,
+                    presented_fps: 59,
+                    received_kbps: 38_000,
+                    dropped: VideoDropCounts {
+                        before_present: 1,
+                        ..VideoDropCounts::default()
+                    },
+                    recent: Some(RecentPresentation {
+                        replaced: 1,
+                        longest_gap_ms: 20,
+                    }),
+                },
+                connection: ViewerConnection {
+                    rtt_ms: Some(18),
+                    outbound_loss_basis_points: Some(0),
+                    route: Some(MediaRoute::Direct),
+                },
+                audio: Some(ScreenAudioStatistics {
+                    last_recovery_ms: Some(20),
+                    longest_recovery_ms: Some(20),
+                    ..ScreenAudioStatistics::default()
+                }),
+            },
+        }));
+    state.call_panel.tile_menu = Some(TileKey::Stream(peer));
     state
 }

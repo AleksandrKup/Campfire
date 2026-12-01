@@ -1,7 +1,7 @@
 use super::{
     MainWindow, Message, RoomTransition, Status, appearance, call_panel, channel_index, chat,
-    contacts, game_overlay, history_search, navigation, panel_focus, profile_card, room_entry,
-    room_management, sidebar_resize, stream_window, welcome_fire, workspace_layer,
+    chat_actions, contacts, game_overlay, history_search, navigation, panel_focus, profile_card,
+    room_entry, room_management, sidebar_resize, stream_window, welcome_fire,
 };
 use campfire_application::room::RoomWorkspace;
 use iced::{
@@ -120,9 +120,6 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
         .dialog(scale)
         .map(|dialog| dialog.map(Message::ChatWeb));
     let incoming = call_panel::incoming(state);
-    let settings_visible = state.settings.is_open() && incoming.is_none() && web.is_none();
-    #[cfg(windows)]
-    state.live_video.set_native_visibility(!settings_visible);
     let dialog = if incoming.is_some() {
         None
     } else {
@@ -141,24 +138,22 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
         }
         _ => None,
     };
-    let content = (!settings_visible).then(|| {
-        if fullscreen {
-            let panel = call_panel::fullscreen_view(state, modal_visible);
-            if let Some(notice) = state.screen_share.notice() {
-                column![chat::notice(notice, state.copy.dismiss_notice), panel]
-                    .height(Length::Fill)
-                    .into()
-            } else {
-                panel
-            }
+    let content = if fullscreen {
+        let panel = call_panel::fullscreen_view(state, modal_visible);
+        if let Some(notice) = state.screen_share.notice() {
+            column![chat::notice(notice, state.copy.dismiss_notice), panel]
+                .height(Length::Fill)
+                .into()
         } else {
-            view(state, modal_visible || drawer.is_some(), placement)
+            panel
         }
-    });
-    let mut layers = stack![container(workspace_layer::view(content)).style(appearance::workspace)]
+    } else {
+        view(state, modal_visible || drawer.is_some(), placement)
+    };
+    let mut layers = stack![container(content).style(appearance::workspace)]
         .width(Length::Fill)
         .height(Length::Fill);
-    if !settings_visible && let Some(drawer) = drawer {
+    if let Some(drawer) = drawer {
         layers = layers.push(container(iced::widget::opaque(drawer)).align_right(Length::Fill));
     }
     if let Some(outgoing) = call_panel::outgoing(state) {
@@ -298,6 +293,8 @@ fn main_dialog<Workspace: RoomWorkspace, Exporter>(
         Some(dialog)
     } else if let Some(dialog) = state.chat_actions.view(copy.chat_actions) {
         Some(dialog.map(Message::ChatActions))
+    } else if let Some(menu) = message_menu(state) {
+        Some(menu)
     } else {
         state
             .room
@@ -311,6 +308,63 @@ fn main_dialog<Workspace: RoomWorkspace, Exporter>(
             })
             .map(|dialog| dialog.map(Message::Files))
     }
+}
+
+fn message_menu<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+) -> Option<Element<'_, Message>> {
+    let target = state.chat_actions.menu_target()?;
+    let copy = state.copy;
+    let message = state
+        .timeline
+        .rows(&state.messages)
+        .iter()
+        .map(|entry| &entry.message)
+        .find(|message| target.matches(message) && !message.deleted);
+    let can_act = state.transition.is_none() && !state.chat_actions.is_busy();
+    let mut header = row![
+        text(message.map_or(crate::localization::tr!(more), |message| {
+            message.author.as_str()
+        }))
+        .size(18)
+        .width(Length::Fill)
+        .wrapping(text::Wrapping::WordOrGlyph),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+    if let Some(message) = message {
+        header = header.push(
+            state
+                .reactions
+                .add_button(message, copy.reactions, can_act)
+                .map(Message::Reactions),
+        );
+    }
+    header = header.push(appearance::icon_button(
+        appearance::Icon::Close,
+        appearance::MUTED,
+        copy.chat_actions.close,
+        (!state.chat_actions.is_busy())
+            .then_some(Message::ChatActions(chat_actions::Message::Cancel)),
+    ));
+    let mut content = column![header].spacing(10);
+    if let Some(actions) = message.and_then(|message| {
+        chat_actions::menu_actions(message, &state.chat_actions, copy.chat_actions, can_act)
+    }) {
+        content = content.push(actions.map(Message::ChatActions));
+    } else {
+        content = content.push(text((copy.chat_actions.error)(
+            &campfire_application::chat::room_actions::ChatActionError::Unavailable,
+        )));
+    }
+    Some(
+        container(content)
+            .padding(14)
+            .width(Length::Fill)
+            .max_width(340)
+            .style(appearance::dialog)
+            .into(),
+    )
 }
 
 fn empty_workspace<'a, Workspace, Exporter>(

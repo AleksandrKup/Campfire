@@ -301,7 +301,8 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
         .spacing(12);
     Some(
         container(body)
-            .width(480)
+            .width(Length::Fill)
+            .max_width(480)
             .padding(20)
             .style(appearance::dialog)
             .into(),

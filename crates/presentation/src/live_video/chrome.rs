@@ -1,6 +1,6 @@
 //! Report the drawn bounds of the Iced controls to the native video layer.
 
-use campfire_application::live_video::TileBounds;
+use campfire_application::live_video::{TileBounds, TileOcclusion};
 use iced::{
     Element,
     advanced::{Layout, Widget, renderer, widget::Tree},
@@ -8,20 +8,29 @@ use iced::{
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Default)]
-pub(crate) struct Chrome(Rc<RefCell<Vec<TileBounds>>>);
+pub(crate) struct Chrome(Rc<RefCell<Vec<TileOcclusion>>>);
 
 impl Chrome {
     pub(crate) fn cover<'a, Message: 'a>(
         &self,
         content: Element<'a, Message>,
     ) -> Element<'a, Message> {
+        self.cover_rounded(content, 0.0)
+    }
+
+    pub(crate) fn cover_rounded<'a, Message: 'a>(
+        &self,
+        content: Element<'a, Message>,
+        corner_radius: f32,
+    ) -> Element<'a, Message> {
         Element::new(Control {
             content,
             chrome: self.clone(),
+            corner_radius,
         })
     }
 
-    pub(super) fn with_bounds(&self, paint: impl FnOnce(&[TileBounds])) {
+    pub(super) fn with_bounds(&self, paint: impl FnOnce(&[TileOcclusion])) {
         let mut bounds = self.0.borrow_mut();
         paint(&bounds);
         bounds.clear();
@@ -31,6 +40,7 @@ impl Chrome {
 struct Control<'a, Message> {
     content: Element<'a, Message>,
     chrome: Chrome,
+    corner_radius: f32,
 }
 
 impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Control<'_, Message> {
@@ -102,11 +112,14 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Control<'_, Messa
         viewport: &iced::Rectangle,
     ) {
         if let Some(bounds) = layout.bounds().intersection(viewport) {
-            self.chrome.0.borrow_mut().push(TileBounds {
-                x: bounds.x,
-                y: bounds.y,
-                width: bounds.width,
-                height: bounds.height,
+            self.chrome.0.borrow_mut().push(TileOcclusion {
+                bounds: TileBounds {
+                    x: bounds.x,
+                    y: bounds.y,
+                    width: bounds.width,
+                    height: bounds.height,
+                },
+                corner_radius: self.corner_radius,
             });
         }
         self.content

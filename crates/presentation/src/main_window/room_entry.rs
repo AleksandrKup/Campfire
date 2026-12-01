@@ -3,9 +3,9 @@
 use super::{RoomStatusCopy, Status, appearance};
 use campfire_application::room::RoomRequest;
 use iced::{
-    Element, Task, Theme,
+    Element, Length, Task, Theme,
     keyboard::{Key, key::Named},
-    widget::{Id, button, column, container, row, text, text_editor, text_input},
+    widget::{Id, button, column, container, row, space, text, text_editor, text_input},
 };
 
 const FIELD_ID: &str = "room-entry-field";
@@ -199,7 +199,18 @@ impl Dialog {
         let tabs = container(tabs)
             .padding(3)
             .style(|theme| appearance::rounded(appearance::input(theme), 10.0));
-        let mut content = column![text(copy.add_room).size(24), tabs, fields].spacing(12);
+        let header = row![
+            text(copy.add_room).size(21).width(Length::Fill),
+            appearance::icon_button(
+                appearance::Icon::Close,
+                appearance::MUTED,
+                copy.cancel,
+                Some(Message::Cancel),
+            ),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+        let mut content = column![header, tabs, fields].spacing(16);
         if let Some(opening) = opening {
             content = content.push(text(opening));
         }
@@ -211,6 +222,7 @@ impl Dialog {
         container(
             content.push(
                 row![
+                    space::horizontal(),
                     button(copy.cancel)
                         .style(appearance::quiet)
                         .on_press(Message::Cancel),
@@ -221,7 +233,8 @@ impl Dialog {
                 .spacing(8),
             ),
         )
-        .width(464)
+        .width(Length::Fill)
+        .max_width(504)
         .padding(20)
         .style(appearance::dialog)
         .into()

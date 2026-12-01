@@ -12,7 +12,7 @@ use campfire_application::{
 use iced::{
     Element, Length,
     keyboard::{Key, key::Named},
-    widget::{button, column, container, row, scrollable, text, text_editor},
+    widget::{button, column, container, row, rule, scrollable, space, text, text_editor},
 };
 use std::{
     borrow::Cow,
@@ -238,7 +238,11 @@ impl State {
     }
 
     pub(super) fn dialog_open(&self) -> bool {
-        self.dialog.is_some()
+        self.dialog.is_some() || self.menu.is_some()
+    }
+
+    pub(super) fn menu_target(&self) -> Option<&MessageTarget> {
+        self.menu.as_ref()
     }
 
     pub(super) fn error(&self) -> Option<&ChatActionError> {
@@ -309,6 +313,17 @@ impl State {
             Dialog::Delete(_) => 520,
             Dialog::Pins(..) => 660,
         };
+        let title = match dialog {
+            Dialog::Edit { .. } => copy.edit,
+            Dialog::Delete(_) => copy.delete,
+            Dialog::Pins(..) => copy.pinned,
+        };
+        let header = row![
+            text(title).size(21).width(Length::Fill),
+            appearance::icon_button(Icon::Close, appearance::MUTED, copy.close, cancel.clone()),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
         let mut content = match dialog {
             Dialog::Edit { content, .. } => {
                 let mut editor = text_editor(content)
@@ -325,9 +340,9 @@ impl State {
                     editor = editor.on_action(Message::EditText);
                 }
                 column![
-                    text(copy.edit).size(24),
                     editor,
                     row![
+                        space::horizontal(),
                         button(copy.cancel)
                             .style(appearance::quiet)
                             .on_press_maybe(cancel),
@@ -340,9 +355,9 @@ impl State {
                 .spacing(12)
             }
             Dialog::Delete(_) => column![
-                text(copy.delete).size(24),
                 text(copy.delete_notice),
                 row![
+                    space::horizontal(),
                     button(copy.cancel)
                         .style(appearance::quiet)
                         .on_press_maybe(cancel),
@@ -365,25 +380,34 @@ impl State {
                 }
                 for pin in pins {
                     let preview = if let Some(message) = &pin.message {
-                        let mut details = column![text(&message.author).size(14)].spacing(4);
+                        let mut details = column![
+                            text(&message.author)
+                                .size(14)
+                                .wrapping(text::Wrapping::WordOrGlyph)
+                        ]
+                        .spacing(4);
                         if !message.text.is_empty() || message.media.is_some() {
-                            details = details.push(text(display_text(
-                                &message.text,
-                                message.media.as_ref(),
-                                copy.media_caption,
-                            )));
+                            details = details.push(
+                                text(display_text(
+                                    &message.text,
+                                    message.media.as_ref(),
+                                    copy.media_caption,
+                                ))
+                                .wrapping(text::Wrapping::WordOrGlyph),
+                            );
                         }
                         for file in &message.attachments {
-                            details = details.push(text(&file.name));
+                            details = details
+                                .push(text(&file.name).wrapping(text::Wrapping::WordOrGlyph));
                         }
                         details
                     } else {
                         column![text((copy.error)(&ChatActionError::Unavailable))]
                     };
-                    let mut entry = row![preview.width(Length::Fill)].spacing(8);
+                    let mut actions = row![].spacing(6).width(Length::Fill);
                     if let Some(message) = &pin.message {
-                        entry =
-                            entry.push(
+                        actions =
+                            actions.push(
                                 button(crate::localization::tr!(timeline_jump))
                                     .style(appearance::quiet)
                                     .on_press_maybe(can_act.then(|| {
@@ -398,7 +422,7 @@ impl State {
                             copy.unpin
                         })
                         .style(appearance::quiet);
-                        entry = entry.push(if can_act {
+                        actions = actions.push(if can_act {
                             unpin.on_press_with(move || Message::Pin {
                                 scope: *scope,
                                 target: pin.target.clone(),
@@ -408,10 +432,18 @@ impl State {
                             unpin
                         });
                     }
-                    entries = entries.push(entry);
+                    let mut entry = column![preview.width(Length::Fill)].spacing(8);
+                    if pin.message.is_some() || !shared || self.can_manage_shared_pins {
+                        entry = entry.push(actions.wrap().align_x(iced::Alignment::End));
+                    }
+                    entries = entries.push(
+                        container(entry)
+                            .padding(10)
+                            .width(Length::Fill)
+                            .style(|theme| appearance::card(theme, 8.0)),
+                    );
                 }
                 let mut content = column![
-                    text(copy.pinned).size(24),
                     row![
                         button(copy.shared)
                             .style(if shared {
@@ -433,30 +465,26 @@ impl State {
                                     .then_some(Message::LoadPins(PinScope::Personal))
                             ),
                     ]
-                    .spacing(8),
+                    .spacing(8)
+                    .wrap(),
                 ]
                 .spacing(12);
                 if shared {
-                    content = content.push(text(copy.shared_hint));
+                    content =
+                        content.push(text(copy.shared_hint).size(13).color(appearance::MUTED));
                 }
-                content
-                    .push(
-                        scrollable(entries)
-                            .style(appearance::fields::scrollable)
-                            .height(240),
-                    )
-                    .push(
-                        button(copy.close)
-                            .style(appearance::accent)
-                            .on_press_maybe(cancel),
-                    )
+                content.push(
+                    scrollable(entries)
+                        .style(appearance::fields::scrollable)
+                        .height(240),
+                )
             }
         };
         if let Some(error) = &self.error {
             content = content.push(text((copy.error)(error)));
         }
         Some(
-            container(content)
+            container(column![header, content].spacing(16))
                 .padding(20)
                 .width(Length::Fill)
                 .max_width(max_width)
@@ -499,7 +527,7 @@ pub(super) fn inline_actions<'a>(
     row![reply, more].align_y(iced::Alignment::Center).into()
 }
 
-pub(super) fn message_controls<'a>(
+pub(super) fn menu_actions<'a>(
     message: &'a RoomMessage,
     state: &State,
     copy: ChatActionsCopy,
@@ -510,8 +538,30 @@ pub(super) fn message_controls<'a>(
         .as_ref()
         .filter(|target| target.matches(message))?;
     let enabled = enabled && !state.pending;
+    let reply = action_button(copy.reply);
+    let mut actions = column![if enabled {
+        reply.on_press_with(move || Message::Reply {
+            target: message.into(),
+            author: message.author.clone(),
+        })
+    } else {
+        reply
+    }]
+    .spacing(2);
+    if message.editable {
+        let edit = action_button(copy.edit);
+        actions = actions.push(if enabled {
+            edit.on_press_with(move || Message::Edit {
+                target: message.into(),
+                text: message.text.clone(),
+            })
+        } else {
+            edit
+        });
+        actions = actions.push(rule::horizontal(1).style(appearance::rule_style));
+    }
     let pin = action_button(copy.pin);
-    let mut actions = row![if enabled {
+    actions = actions.push(if enabled {
         pin.on_press_with(move || Message::Pin {
             scope: PinScope::Personal,
             target: message.into(),
@@ -519,8 +569,7 @@ pub(super) fn message_controls<'a>(
         })
     } else {
         pin
-    }]
-    .spacing(4);
+    });
     if state.can_manage_shared_pins {
         let pinned = state
             .shared_pins
@@ -541,18 +590,8 @@ pub(super) fn message_controls<'a>(
             shared
         });
     }
-    if message.editable {
-        let edit = action_button(copy.edit);
-        actions = actions.push(if enabled {
-            edit.on_press_with(move || Message::Edit {
-                target: message.into(),
-                text: message.text.clone(),
-            })
-        } else {
-            edit
-        });
-    }
     if message.own {
+        actions = actions.push(rule::horizontal(1).style(appearance::rule_style));
         let delete = action_button(copy.delete).style(appearance::danger);
         actions = actions.push(if enabled {
             delete.on_press_with(move || Message::Delete(message.into()))
@@ -560,13 +599,14 @@ pub(super) fn message_controls<'a>(
             delete
         });
     }
-    Some(actions.wrap().into())
+    Some(actions.width(Length::Fill).into())
 }
 
 fn action_button<'a>(label: &'static str) -> button::Button<'a, Message> {
     button(text(label).size(13))
-        .style(appearance::muted)
-        .padding([3, 6])
+        .style(appearance::link)
+        .padding([7, 9])
+        .width(Length::Fill)
 }
 
 pub(super) fn reply_quote<'a, ParentMessage: 'a>(

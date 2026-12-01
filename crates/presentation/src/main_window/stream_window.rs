@@ -211,8 +211,51 @@ pub(super) fn view<Rooms, Exporter>(
         .set_zoom(state.settings.interface_preferences().scale.factor());
     let connecting =
         container(text(state.copy.call.stream_connecting).color(Color::WHITE)).center(Length::Fill);
+    #[cfg(windows)]
+    let chrome = player
+        .video
+        .uses_native_composition()
+        .then(crate::live_video::Chrome::default);
+    #[cfg(windows)]
+    let video = if chrome.is_some() {
+        player.video.raster_under_chrome(&player.target.peer)
+    } else {
+        player.video.tile(&player.target.peer)
+    };
+    #[cfg(not(windows))]
+    let video = player.video.tile(&player.target.peer);
+    let mut layers = stack![connecting, video];
+    if let Some(audio) = state
+        .screen_share
+        .stream_audio_controls(&player.target.peer)
+    {
+        let controls: Element<'_, Message> = container(audio.map(Message::ScreenShare))
+            .padding(4)
+            .style(|_| appearance::rounded(Color::from_rgba8(0, 0, 0, 0.67), 8.0))
+            .into();
+        #[cfg(windows)]
+        let controls = if let Some(chrome) = &chrome {
+            chrome.cover(controls)
+        } else {
+            controls
+        };
+        layers = layers.push(
+            container(controls)
+                .align_right(Length::Fill)
+                .align_bottom(Length::Fill)
+                .padding(8),
+        );
+    }
+    #[cfg(windows)]
+    if let Some(chrome) = chrome {
+        layers = layers.push(
+            player
+                .video
+                .native_above_chrome(&player.target.peer, chrome),
+        );
+    }
     Some(
-        container(stack![connecting, player.video.tile(&player.target.peer)])
+        container(layers)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_| appearance::panel(Color::BLACK))

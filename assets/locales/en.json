@@ -1,5 +1,17 @@
 {
   "messages": {
+    "stream_statistics": "Stream statistics",
+    "profile_security_keys": "Security keys",
+    "settings_group_personal": "Communication",
+    "settings_group_application": "Application",
+    "settings_group_information": "Information",
+    "settings_group_data": "Data",
+    "settings_tab_appearance": "Look & behavior",
+    "settings_tab_notifications": "Notifications",
+    "settings_tab_backup": "Backup",
+    "settings_tab_licenses": "Licenses",
+    "room_invitation_menu": "Invitations & access",
+    "voice_reset_volume": "Reset volume to 100%",
     "a_deletion_marker_will_replace_the_message_this_action": "A deletion marker will replace the message. This action is permanent.",
     "a_temporary_call_available_only_to_the_selected_confirmed": "A temporary call available only to the selected confirmed friends.",
     "accent_color": "Accent color",

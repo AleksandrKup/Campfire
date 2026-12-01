@@ -1,5 +1,17 @@
 {
   "messages": {
+    "stream_statistics": "Статистика трансляции",
+    "profile_security_keys": "Ключи безопасности",
+    "settings_group_personal": "Общение",
+    "settings_group_application": "Приложение",
+    "settings_group_information": "Информация",
+    "settings_group_data": "Данные",
+    "settings_tab_appearance": "Вид и поведение",
+    "settings_tab_notifications": "Уведомления",
+    "settings_tab_backup": "Резервная копия",
+    "settings_tab_licenses": "Лицензии",
+    "room_invitation_menu": "Приглашения и доступ",
+    "voice_reset_volume": "Вернуть громкость 100%",
     "a_deletion_marker_will_replace_the_message_this_action": "Вместо сообщения останется отметка об удалении. Действие нельзя отменить.",
     "a_temporary_call_available_only_to_the_selected_confirmed": "Отдельный временный звонок для выбранных подтверждённых друзей; остальные участники комнаты не получат доступ",
     "accent_color": "Акцентный цвет",

@@ -133,7 +133,10 @@ impl Panel {
             text_input(copy.custom, &self.draft.text)
                 .style(appearance::fields::text_input)
                 .padding(appearance::fields::FORM_PADDING)
-                .on_input_maybe((!self.saving).then_some(Message::TextChanged)),
+                .on_input_maybe((!self.saving).then_some(Message::TextChanged))
+                .on_submit_maybe(
+                    (!self.saving && self.draft != self.saved).then_some(Message::Save),
+                ),
             button(copy.save).style(appearance::accent).on_press_maybe(
                 (!self.saving && self.draft != self.saved).then_some(Message::Save)
             ),

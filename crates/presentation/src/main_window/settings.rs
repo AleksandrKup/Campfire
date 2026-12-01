@@ -44,7 +44,7 @@ use campfire_application::{
     voice::settings::{Preferences as VoicePreferences, Workspace as VoiceWorkspace},
 };
 use iced::{
-    Alignment, Element, Length, Subscription, Task, Theme,
+    Alignment, Element, Font, Length, Subscription, Task, Theme, font,
     widget::{Scrollable, button, column, container, row, rule, scrollable, space, text},
 };
 
@@ -52,9 +52,9 @@ use iced::{
 pub struct SettingsCopy {
     pub title: &'static str,
     pub profile: &'static str,
-    pub application: &'static str,
+    pub interface_tab: &'static str,
     pub storage_title: &'static str,
-    pub done: &'static str,
+    pub close: &'static str,
     pub interface: InterfaceCopy,
     pub avatar: AvatarCopy,
     pub backup: BackupCopy,
@@ -100,33 +100,26 @@ pub(super) enum Screen {
 }
 
 impl Screen {
-    const ALL: [Self; 11] = [
-        Self::Profile,
-        Self::Interface,
-        Self::Network,
-        Self::Voice,
-        Self::Notifications,
-        Self::Updates,
-        Self::Storage,
-        Self::Backup,
-        Self::BuildInformation,
-        Self::Diagnostics,
-        Self::Licenses,
+    const GROUPS: [&[Self]; 4] = [
+        &[Self::Profile, Self::Voice, Self::Notifications],
+        &[Self::Interface, Self::Network, Self::Updates],
+        &[Self::Storage, Self::Backup],
+        &[Self::Diagnostics, Self::BuildInformation, Self::Licenses],
     ];
 
     fn label(self, copy: SettingsCopy) -> &'static str {
         match self {
             Self::Profile => copy.profile,
-            Self::Interface => copy.application,
+            Self::Interface => copy.interface_tab,
             Self::Network => copy.network.title,
-            Self::Notifications => copy.notifications.title,
+            Self::Notifications => crate::localization::tr!(settings_tab_notifications),
             Self::Updates => crate::localization::tr!(updates),
-            Self::Backup => copy.backup.title,
+            Self::Backup => crate::localization::tr!(settings_tab_backup),
             Self::Voice => copy.voice.title,
             Self::Storage => copy.storage_title,
             Self::BuildInformation => copy.build.title,
             Self::Diagnostics => crate::localization::tr!(diagnostics),
-            Self::Licenses => copy.licenses.title,
+            Self::Licenses => crate::localization::tr!(settings_tab_licenses),
         }
     }
 }
@@ -384,36 +377,71 @@ impl<Exporter> Panels<Exporter> {
     ) -> Option<Element<'a, Message>> {
         let screen = self.screen?;
         let copy = self.copy;
-        let navigation = Screen::ALL
+        let group_titles = [
+            crate::localization::tr!(settings_group_personal),
+            crate::localization::tr!(settings_group_application),
+            crate::localization::tr!(settings_group_data),
+            crate::localization::tr!(settings_group_information),
+        ];
+        let navigation = Screen::GROUPS
             .into_iter()
-            .filter(|screen| *screen != Screen::Updates || self.updates.available())
-            .fold(column![].spacing(4), |tabs, item| {
-                tabs.push(
-                    button(text(item.label(copy)).size(14))
-                        .padding([8, 12])
-                        .style(if item == screen {
-                            appearance::navigation_selection
-                        } else {
-                            appearance::link
-                        })
-                        .width(Length::Fill)
-                        .on_press_maybe(
-                            (item != screen && !self.backup.is_restoring())
-                                .then_some(Message::Select(item)),
-                        ),
-                )
+            .zip(group_titles)
+            .enumerate()
+            .fold(column![], |mut groups, (index, (items, title))| {
+                if index != 0 {
+                    groups = groups.push(
+                        container(rule::horizontal(1).style(appearance::rule_style))
+                            .padding([8, 8]),
+                    );
+                }
+                let tabs = items
+                    .iter()
+                    .copied()
+                    .filter(|item| *item != Screen::Updates || self.updates.available())
+                    .fold(
+                        column![
+                            container(
+                                text(title.to_uppercase())
+                                    .size(12)
+                                    .font(Font {
+                                        weight: font::Weight::Semibold,
+                                        ..Font::DEFAULT
+                                    })
+                                    .color(appearance::MUTED)
+                            )
+                            .padding(iced::Padding::new(0.0).left(8).bottom(4))
+                        ]
+                        .spacing(2),
+                        |tabs, item| {
+                            tabs.push(
+                                button(text(item.label(copy)).size(14))
+                                    .padding([6, 12])
+                                    .style(if item == screen {
+                                        appearance::navigation_selection
+                                    } else {
+                                        appearance::link
+                                    })
+                                    .width(Length::Fill)
+                                    .on_press_maybe(
+                                        (item != screen && !self.backup.is_restoring())
+                                            .then_some(Message::Select(item)),
+                                    ),
+                            )
+                        },
+                    );
+                groups.push(tabs)
             });
         let body = match screen {
             Screen::Profile => settings_scroll(
                 column![
                     self.profile.view().map(Message::Profile),
-                    rule::horizontal(1),
+                    rule::horizontal(1).style(appearance::rule_style),
                     self.avatar
                         .view(self.profile.saved_name(), account_avatar, copy.avatar)
                         .map(Message::Avatar),
-                    rule::horizontal(1),
+                    rule::horizontal(1).style(appearance::rule_style),
                     self.status.view(copy.status).map(Message::Status),
-                    rule::horizontal(1),
+                    rule::horizontal(1).style(appearance::rule_style),
                     self.game_activity
                         .view(
                             copy.game_activity,
@@ -431,21 +459,19 @@ impl<Exporter> Panels<Exporter> {
                     self.interface
                         .view(copy.interface, tray_available)
                         .map(Message::Interface),
-                    rule::horizontal(1),
+                    rule::horizontal(1).style(appearance::rule_style),
                     overlay.settings(overlay_copy),
                 ]
                 .spacing(16)
                 .padding(20),
             )
             .into(),
-            Screen::Voice => {
-                settings_scroll(container(self.voice.view().map(Message::Voice)).padding(20)).into()
-            }
+            Screen::Voice => self.voice.view().map(Message::Voice),
             Screen::Updates => self.updates.view().map(Message::Updates),
             Screen::Storage => settings_scroll(
                 column![
                     self.retention.view(copy.retention).map(Message::Retention),
-                    rule::horizontal(1),
+                    rule::horizontal(1).style(appearance::rule_style),
                     self.storage.contents(copy.storage).map(Message::Storage),
                 ]
                 .spacing(16)
@@ -481,40 +507,35 @@ impl<Exporter> Panels<Exporter> {
                             weight: iced::font::Weight::Semibold,
                             ..iced::Font::DEFAULT
                         }),
+                        space::horizontal(),
+                        appearance::icon_button(
+                            appearance::Icon::Close,
+                            appearance::MUTED,
+                            copy.close,
+                            (!self.backup.is_restoring()).then_some(Message::Close),
+                        ),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center)
                 )
-                .padding([16, 24])
+                .padding([12, 20])
                 .width(Length::Fill)
                 .style(|theme| {
                     appearance::surface(theme).border(iced::border::rounded(iced::border::top(16)))
                 }),
                 rule::horizontal(1).style(appearance::rule_style),
                 row![
-                    container(settings_scroll(navigation))
-                        .padding(12)
-                        .width(192)
-                        .height(Length::Fill)
-                        .style(appearance::sidebar),
+                    container(settings_scroll(navigation).direction(
+                        scrollable::Direction::Vertical(appearance::fields::sidebar_scrollbar(),)
+                    ))
+                    .padding(12)
+                    .width(184)
+                    .height(Length::Fill)
+                    .style(appearance::sidebar),
                     rule::vertical(1).style(appearance::rule_style),
                     container(body).width(Length::Fill).height(Length::Fill),
                 ]
                 .height(Length::Fill),
-                rule::horizontal(1).style(appearance::rule_style),
-                container(row![
-                    space::horizontal(),
-                    button(copy.done)
-                        .padding([8, 16])
-                        .style(appearance::accent)
-                        .on_press_maybe((!self.backup.is_restoring()).then_some(Message::Close)),
-                ])
-                .width(Length::Fill)
-                .padding([12, 24])
-                .style(|theme| {
-                    appearance::surface(theme)
-                        .border(iced::border::rounded(iced::border::bottom(16)))
-                }),
             ])
             .width(Length::Fill)
             .height(Length::Fill)
@@ -624,11 +645,6 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
                 self.storage
                     .update(self.storage_workspace.as_mut(), message);
             }
-            Message::BuildInformation(build_information::Message::Close)
-                if self.screen == Some(Screen::BuildInformation) =>
-            {
-                self.close(workspace);
-            }
             Message::BuildInformation(message)
                 if self.screen == Some(Screen::BuildInformation)
                     || matches!(message, build_information::Message::Exported(_)) =>
@@ -637,11 +653,6 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
                     .build_information
                     .update(&self.exporter, message)
                     .map(Message::BuildInformation);
-            }
-            Message::Licenses(license_notices::Message::Close)
-                if self.screen == Some(Screen::Licenses) =>
-            {
-                self.close(workspace);
             }
             Message::Licenses(message)
                 if self.screen == Some(Screen::Licenses)

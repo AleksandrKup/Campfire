@@ -221,7 +221,7 @@ impl Form {
             _ => {}
         }
         column![
-            text(copy.title).size(24),
+            text(copy.title).size(21),
             text(copy.name),
             name_input,
             text(copy.language),

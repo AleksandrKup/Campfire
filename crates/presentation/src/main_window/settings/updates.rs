@@ -3,7 +3,7 @@ use crate::{localization::tr, main_window::appearance};
 use campfire_application::updates::{Channel, INTERVALS, Request, Snapshot, Status};
 use iced::{
     Alignment, Element, Length,
-    widget::{button, checkbox, column, container, pick_list, row, scrollable, text},
+    widget::{button, checkbox, column, container, pick_list, row, rule, scrollable, text},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,9 +43,13 @@ impl Panel {
             button(text(tr!(update_and_restart)).size(15))
                 .style(appearance::quiet)
                 .on_press_maybe((!state.busy).then_some(Request::InstallOffered(sequence))),
-            button(text(tr!(close)).size(15))
-                .style(appearance::quiet)
-                .on_press(Request::Dismiss(sequence)),
+            appearance::sized_call_icon(
+                appearance::Icon::Close,
+                false,
+                tr!(close),
+                Some(Request::Dismiss(sequence)),
+                24.0,
+            ),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -137,13 +141,21 @@ impl Panel {
                     .on_press_maybe((!busy).then_some(Request::CheckAndInstall)),
             );
         }
+        if state.status != Status::Idle || self.rejected {
+            body = body.push(text(self.status(state.status)).size(13));
+        }
         if matches!(state.channel, Channel::Windows | Channel::Portable) {
             body = body
-                .push(text(if state.pinned {
-                    tr!(choose_the_signed_manifest_in_the_folder_containing_the)
-                } else {
-                    tr!(add_the_publisher_s_public_key_to_install_a)
-                }))
+                .push(rule::horizontal(1).style(appearance::rule_style))
+                .push(
+                    text(if state.pinned {
+                        tr!(choose_the_signed_manifest_in_the_folder_containing_the)
+                    } else {
+                        tr!(add_the_publisher_s_public_key_to_install_a)
+                    })
+                    .size(13)
+                    .color(appearance::MUTED),
+                )
                 .push(
                     button(if state.pinned {
                         tr!(choose_package_and_restart)
@@ -157,11 +169,9 @@ impl Panel {
                     })),
                 );
         }
-        if state.status != Status::Idle || self.rejected {
-            body = body.push(text(self.status(state.status)));
-        }
         scrollable(container(body).padding(20))
             .style(appearance::fields::scrollable)
+            .height(Length::Fill)
             .into()
     }
 }

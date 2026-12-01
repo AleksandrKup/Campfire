@@ -2,7 +2,7 @@
 use super::LiveFrames;
 use super::d3d11_video::{VideoProcessor, VideoTarget};
 use anyhow::{Result, ensure};
-use campfire_application::live_video::{NativeLayer, NativeScene, TileBounds};
+use campfire_application::live_video::{NativeLayer, NativeScene, TileBounds, TileOcclusion};
 use campfire_media::NativePicture;
 use campfire_media::video::DecodedVideoFrame;
 use std::{
@@ -96,7 +96,7 @@ struct Layer {
 }
 
 impl NativeLayer for Layer {
-    fn paint(&mut self, peer: &str, bounds: TileBounds, occlusions: &[TileBounds], zoom: f32) {
+    fn paint(&mut self, peer: &str, bounds: TileBounds, occlusions: &[TileOcclusion], zoom: f32) {
         let Some(frame) = self.frames.native(peer) else {
             self.player = None;
             return;
@@ -116,7 +116,7 @@ impl Layer {
         peer: &str,
         frame: &Arc<DecodedVideoFrame>,
         bounds: TileBounds,
-        occlusions: &[TileBounds],
+        occlusions: &[TileOcclusion],
         zoom: f32,
     ) -> Result<()> {
         let Some(source) = frame.surface().native() else {
@@ -155,7 +155,7 @@ struct Player {
 struct Placement {
     pixels: f32,
     bounds: TileBounds,
-    occlusions: Vec<TileBounds>,
+    occlusions: Vec<TileOcclusion>,
 }
 
 struct VisualRegion {
@@ -172,6 +172,49 @@ struct Edges {
 }
 
 impl Edges {
+    /// Integer pixel bands stay inside the rounded Iced background. Keeping a bounded
+    /// number of bands avoids adding a visual per pixel at high DPI.
+    fn rounded_interior(self, radius: f32) -> Vec<Self> {
+        let radius = radius
+            .ceil()
+            .min(((self.right - self.left).min(self.bottom - self.top) * 0.5).floor())
+            .max(0.0);
+        if radius == 0.0 {
+            return vec![self];
+        }
+        let steps = (radius as usize).min(8);
+        let mut bands = Vec::with_capacity(steps * 2 + 1);
+        if self.bottom - self.top > radius * 2.0 {
+            bands.push(Self {
+                top: self.top + radius,
+                bottom: self.bottom - radius,
+                ..self
+            });
+        }
+        for step in 0..steps {
+            let start = (radius * step as f32 / steps as f32).floor();
+            let end = (radius * (step + 1) as f32 / steps as f32).floor();
+            let distance = radius - start;
+            let inset = (radius - (radius * radius - distance * distance).max(0.0).sqrt()).ceil();
+            if self.left + inset >= self.right - inset {
+                continue;
+            }
+            bands.push(Self {
+                left: self.left + inset,
+                right: self.right - inset,
+                top: self.top + start,
+                bottom: self.top + end,
+            });
+            bands.push(Self {
+                left: self.left + inset,
+                right: self.right - inset,
+                top: self.bottom - end,
+                bottom: self.bottom - start,
+            });
+        }
+        bands
+    }
+
     fn intersection(self, other: Self) -> Option<Self> {
         let overlap = Self {
             left: self.left.max(other.left),
@@ -272,7 +315,7 @@ impl Player {
     fn position(
         &mut self,
         bounds: TileBounds,
-        occlusions: &[TileBounds],
+        occlusions: &[TileOcclusion],
         zoom: f32,
         source: &dyn NativePicture,
     ) -> Result<()> {
@@ -300,17 +343,48 @@ impl Player {
         // samples the same GPU swapchain, leaving only the control bounds visible below.
         if scale > 0.0 {
             let mut pieces = Vec::new();
-            for mask in occlusions {
+            for occlusion in occlusions {
+                let mask = occlusion.bounds;
+                let rounded = occlusion.corner_radius > 0.0;
                 let area = Edges {
-                    left: ((mask.x * pixels).floor() - x) / scale,
-                    top: ((mask.y * pixels).floor() - y) / scale,
-                    right: (((mask.x + mask.width) * pixels).ceil() - x) / scale,
-                    bottom: (((mask.y + mask.height) * pixels).ceil() - y) / scale,
+                    left: if rounded {
+                        (mask.x * pixels).ceil()
+                    } else {
+                        (mask.x * pixels).floor()
+                    },
+                    top: if rounded {
+                        (mask.y * pixels).ceil()
+                    } else {
+                        (mask.y * pixels).floor()
+                    },
+                    right: if rounded {
+                        ((mask.x + mask.width) * pixels).floor()
+                    } else {
+                        ((mask.x + mask.width) * pixels).ceil()
+                    },
+                    bottom: if rounded {
+                        ((mask.y + mask.height) * pixels).floor()
+                    } else {
+                        ((mask.y + mask.height) * pixels).ceil()
+                    },
                 };
-                for clip in clips.drain(..) {
-                    clip.subtract(area, &mut pieces);
+                let masks = if rounded {
+                    area.rounded_interior(occlusion.corner_radius * pixels)
+                } else {
+                    vec![area]
+                };
+                for mask in masks {
+                    let area = Edges {
+                        left: (mask.left - x) / scale,
+                        top: (mask.top - y) / scale,
+                        right: (mask.right - x) / scale,
+                        bottom: (mask.bottom - y) / scale,
+                    };
+                    for clip in clips.drain(..) {
+                        clip.subtract(area, &mut pieces);
+                    }
+                    std::mem::swap(&mut clips, &mut pieces);
                 }
-                std::mem::swap(&mut clips, &mut pieces);
             }
         } else {
             clips.clear();
@@ -499,11 +573,14 @@ pub(in crate::room_media) mod fixture_cases {
             width: 640.0,
             height: 360.0,
         };
-        let occlusion = TileBounds {
-            x: 14.0,
-            y: 24.0,
-            width: 25.0,
-            height: 26.0,
+        let occlusion = TileOcclusion {
+            bounds: TileBounds {
+                x: 14.0,
+                y: 24.0,
+                width: 25.0,
+                height: 26.0,
+            },
+            corner_radius: 0.0,
         };
         let deadline = Instant::now() + Duration::from_secs(4);
         loop {
@@ -519,6 +596,105 @@ pub(in crate::room_media) mod fixture_cases {
             ensure!(Instant::now() < deadline, "GPU frame was not presented");
             std::thread::sleep(Duration::from_millis(2));
         }
+        let rounded = TileOcclusion {
+            corner_radius: 9.0,
+            ..occlusion
+        };
+        layer.present("fixture", &frame, bounds, &[rounded], 1.0)?;
+        let player = layer
+            .player
+            .as_ref()
+            .context("Rounded native layer missing")?;
+        ensure!(
+            player.regions.len() > 4,
+            "Rounded controls need corner video regions"
+        );
+        ensure!(
+            campfire_application::live_video::VideoSource::raster(&layer.frames, "fixture")
+                .is_none(),
+            "Rounded controls must not request CPU readback"
+        );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Edges;
+
+    fn contains(area: Edges, x: f32, y: f32) -> bool {
+        x >= area.left && x < area.right && y >= area.top && y < area.bottom
+    }
+
+    #[test]
+    fn rounded_control_cutout_preserves_corners_without_overlapping_video_regions() {
+        let tile = Edges {
+            left: 0.0,
+            top: 0.0,
+            right: 200.0,
+            bottom: 100.0,
+        };
+        let controls = Edges {
+            left: 40.0,
+            top: 30.0,
+            right: 160.0,
+            bottom: 64.0,
+        };
+        let masks = controls.rounded_interior(9.0);
+        assert!(
+            masks.len() <= 17,
+            "bounded independently of video resolution"
+        );
+        let mut visible = vec![tile];
+        for mask in &masks {
+            let mut pieces = Vec::new();
+            for region in visible {
+                region.subtract(*mask, &mut pieces);
+            }
+            visible = pieces;
+        }
+        assert!(
+            visible.iter().any(|area| contains(*area, 40.5, 30.5)),
+            "video fills the outer corner"
+        );
+        assert!(
+            !visible.iter().any(|area| contains(*area, 100.5, 30.5)),
+            "top edge of the controls stays readable"
+        );
+        assert!(
+            !visible.iter().any(|area| contains(*area, 41.5, 47.5)),
+            "side edge of the controls stays readable"
+        );
+        for row in 0..100 {
+            for column in 0..200 {
+                let x = column as f32 + 0.5;
+                let y = row as f32 + 0.5;
+                let covers = visible
+                    .iter()
+                    .chain(&masks)
+                    .filter(|area| contains(**area, x, y))
+                    .count();
+                assert_eq!(covers, 1, "no gaps or overlapping clips at {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn rounded_control_masks_stay_bounded_at_high_dpi_and_with_small_controls() {
+        for (width, height, radius) in [(400.0, 100.0, 40.0), (12.0, 12.0, 9.0), (4.0, 3.0, 9.0)] {
+            let masks = Edges {
+                left: 0.0,
+                top: 0.0,
+                right: width,
+                bottom: height,
+            }
+            .rounded_interior(radius);
+            assert!(masks.len() <= 17);
+            for area in masks {
+                assert!(area.left >= 0.0 && area.right <= width);
+                assert!(area.top >= 0.0 && area.bottom <= height);
+                assert!(area.left < area.right && area.top < area.bottom);
+            }
+        }
     }
 }

@@ -6,7 +6,7 @@ use crate::main_window::{
 };
 use campfire_application::profile::preferences::{ShortcutAction, ShortcutBinding, ShortcutEntry};
 use iced::{
-    Alignment, Element,
+    Alignment, Element, Length,
     widget::{button, checkbox, column, pick_list, row, rule, slider, text},
 };
 
@@ -49,8 +49,9 @@ impl Panel {
                     .style(appearance::quiet)
                     .on_press(Message::Overlay(Action::ResetPosition)),
             ]
-            .spacing(8),
-            rule::horizontal(1),
+            .spacing(8)
+            .wrap(),
+            rule::horizontal(1).style(appearance::rule_style),
             text(copy.shortcuts).size(18),
             text(copy.shortcut_hint).size(13),
         ]
@@ -69,11 +70,13 @@ impl Panel {
                 keys.clone(),
             ));
         }
-        body = body.push(
-            button(copy.retry)
-                .style(appearance::quiet)
-                .on_press(Message::Overlay(Action::RetryShortcut)),
-        );
+        if !self.shortcut_status.errors.is_empty() {
+            body = body.push(
+                button(copy.retry)
+                    .style(appearance::quiet)
+                    .on_press(Message::Overlay(Action::RetryShortcut)),
+            );
+        }
         for error in &self.shortcut_status.errors {
             body = body.push(text((copy.shortcut_issue)(&copy, error)).color(appearance::DANGER));
         }
@@ -111,11 +114,11 @@ fn shortcut_editor(
             },
         ))
     };
-    row![
+    column![
         checkbox(shortcut.enabled)
             .style(fields::checkbox)
             .label(label)
-            .width(235)
+            .width(Length::Fill)
             .on_toggle(move |enabled| {
                 Message::Overlay(Action::Shortcut(
                     action,
@@ -125,29 +128,33 @@ fn shortcut_editor(
                     },
                 ))
             }),
-        checkbox(binding.control)
-            .style(fields::checkbox)
-            .label(tr!(shortcut_key_ctrl))
-            .on_toggle(move |control| change_binding(ShortcutBinding { control, ..binding })),
-        checkbox(binding.alt)
-            .style(fields::checkbox)
-            .label(tr!(shortcut_key_alt))
-            .on_toggle(move |alt| change_binding(ShortcutBinding { alt, ..binding })),
-        checkbox(binding.shift)
-            .style(fields::checkbox)
-            .label(tr!(shortcut_key_shift))
-            .on_toggle(move |shift| change_binding(ShortcutBinding { shift, ..binding })),
-        pick_list(keys, Some(KeyChoice(binding.virtual_key)), move |key| {
-            change_binding(ShortcutBinding {
-                virtual_key: key.0,
-                ..binding
+        row![
+            checkbox(binding.control)
+                .style(fields::checkbox)
+                .label(tr!(shortcut_key_ctrl))
+                .on_toggle(move |control| change_binding(ShortcutBinding { control, ..binding })),
+            checkbox(binding.alt)
+                .style(fields::checkbox)
+                .label(tr!(shortcut_key_alt))
+                .on_toggle(move |alt| change_binding(ShortcutBinding { alt, ..binding })),
+            checkbox(binding.shift)
+                .style(fields::checkbox)
+                .label(tr!(shortcut_key_shift))
+                .on_toggle(move |shift| change_binding(ShortcutBinding { shift, ..binding })),
+            pick_list(keys, Some(KeyChoice(binding.virtual_key)), move |key| {
+                change_binding(ShortcutBinding {
+                    virtual_key: key.0,
+                    ..binding
+                })
             })
-        })
-        .style(fields::pick_list)
-        .menu_style(fields::pick_menu),
+            .style(fields::pick_list)
+            .menu_style(fields::pick_menu),
+        ]
+        .align_y(Alignment::Center)
+        .spacing(10)
+        .wrap(),
     ]
-    .align_y(Alignment::Center)
-    .spacing(10)
+    .spacing(6)
     .into()
 }
 
@@ -157,13 +164,15 @@ fn numeric(
     range: std::ops::RangeInclusive<u8>,
     action: fn(u8) -> Action,
 ) -> Element<'_, Message> {
-    row![
-        text(label).width(170),
+    column![
+        row![
+            text(label).width(Length::Fill),
+            text(value.to_string()).width(32).align_x(Alignment::End)
+        ]
+        .spacing(8),
         slider(range, value, move |value| Message::Overlay(action(value))).style(fields::slider),
-        text(value.to_string()).width(32)
     ]
-    .align_y(Alignment::Center)
-    .spacing(8)
+    .spacing(5)
     .into()
 }
 

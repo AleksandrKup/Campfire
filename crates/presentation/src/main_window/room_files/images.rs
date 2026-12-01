@@ -134,15 +134,19 @@ impl Images {
 
     pub(super) fn viewer<'a>(&'a self, copy: RoomFilesCopy) -> Option<Element<'a, Message>> {
         let (source, large) = self.viewer.as_ref()?;
-        let mut panel = column![row![
-            text(&source.file.name).width(Length::Fill),
-            appearance::icon_button(
-                appearance::Icon::Close,
-                appearance::MUTED,
-                copy.close,
-                Some(Message::Close)
-            )
-        ]]
+        let mut panel = column![
+            row![
+                text(&source.file.name).width(Length::Fill),
+                appearance::icon_button(
+                    appearance::Icon::Close,
+                    appearance::MUTED,
+                    copy.close,
+                    Some(Message::Close)
+                )
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
+        ]
         .spacing(8);
         panel = match large {
             Viewer::Ready(picture) => panel.push(

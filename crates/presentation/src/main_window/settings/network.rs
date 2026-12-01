@@ -5,8 +5,8 @@ use campfire_application::network_settings::{
     upnp::MappingFailure,
 };
 use iced::{
-    Element, Length,
-    widget::{button, checkbox, column, container, pick_list, row, scrollable, text},
+    Alignment, Element, Length,
+    widget::{button, checkbox, column, container, pick_list, row, rule, scrollable, text},
 };
 use std::borrow::Cow;
 
@@ -133,7 +133,7 @@ impl Panel {
     }
 
     pub(super) fn view(&self, copy: NetworkCopy) -> Element<'_, Message> {
-        let mut page = column![text(copy.title).size(21), text(copy.description).size(14)]
+        let mut page = column![text(copy.description).size(14).color(appearance::MUTED)]
             .width(Length::Fill)
             .spacing(12);
 
@@ -191,17 +191,6 @@ impl Panel {
                 );
             }
         }
-        page = page.push(
-            row![
-                button(copy.save)
-                    .style(appearance::accent)
-                    .on_press_maybe(self.can_save().then_some(Message::Save)),
-                button(copy.refresh)
-                    .style(appearance::quiet)
-                    .on_press_maybe((!self.loading && !self.saving).then_some(Message::Refresh)),
-            ]
-            .spacing(8),
-        );
         if self.loading || self.saving {
             page = page.push(text(copy.wait).size(14).color(appearance::MUTED));
         }
@@ -209,7 +198,9 @@ impl Panel {
             page = page.push(text(copy.failed).size(14).color(appearance::DANGER));
         }
 
-        page = page.push(text(copy.addresses).size(17));
+        page = page
+            .push(rule::horizontal(1).style(appearance::rule_style))
+            .push(text(copy.addresses).size(17));
         match &self.route.local {
             LocalEndpoint::Bound(local) => {
                 let private_ip = if local.ip().is_unspecified() {
@@ -265,10 +256,38 @@ impl Panel {
             }
             None => {}
         }
-        scrollable(container(page).padding(20))
-            .style(appearance::fields::scrollable)
-            .height(Length::Fill)
-            .into()
+        column![
+            container(
+                row![
+                    text(copy.title).size(21).width(Length::Fill),
+                    button(copy.refresh)
+                        .style(appearance::quiet)
+                        .on_press_maybe(
+                            (!self.loading && !self.saving).then_some(Message::Refresh)
+                        ),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding([16, 20]),
+            scrollable(container(page).padding([0, 20]))
+                .style(appearance::fields::scrollable)
+                .height(Length::Fill),
+            rule::horizontal(1).style(appearance::rule_style),
+            container(
+                row![
+                    iced::widget::space::horizontal(),
+                    button(copy.save)
+                        .style(appearance::accent)
+                        .padding([8, 14])
+                        .on_press_maybe(self.can_save().then_some(Message::Save)),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .padding([12, 20]),
+        ]
+        .height(Length::Fill)
+        .into()
     }
 }
 

@@ -66,7 +66,6 @@ mod update;
 mod welcome_fire;
 mod window_geometry;
 mod window_lifecycle;
-mod workspace_layer;
 use layout::window_view;
 use message::Message;
 use subscriptions::{Events, subscriptions};
@@ -159,6 +158,8 @@ pub struct MainWindowCopy {
 pub struct MainWindowSetup {
     #[cfg(feature = "ui-fixture")]
     pub crowded_room_fixture: bool,
+    #[cfg(feature = "ui-fixture")]
+    pub stream_menu_fixture: bool,
     pub attachment_images: Arc<dyn campfire_application::chat::room_files::AttachmentImages>,
     pub chat_media: Box<dyn campfire_application::chat::media::Library>,
     pub chat_web: Arc<dyn campfire_application::chat::web::ChatWeb>,
@@ -219,6 +220,8 @@ pub fn run_main_window<
             let copy = (setup.copy_for_language)(setup.settings.identity.language);
             #[cfg(feature = "ui-fixture")]
             let crowded_room_fixture = setup.crowded_room_fixture;
+            #[cfg(feature = "ui-fixture")]
+            let stream_menu_fixture = setup.stream_menu_fixture;
             let (window, opened) = window::open(window_geometry::initial_settings(
                 window::Settings {
                     size: iced::Size::new(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT),
@@ -314,8 +317,14 @@ pub fn run_main_window<
                 settings: settings::Panels::new(setup.settings, report_exporter, copy.settings),
             };
             #[cfg(feature = "ui-fixture")]
-            let state = if crowded_room_fixture {
+            let state = if crowded_room_fixture || stream_menu_fixture {
                 ui_fixture::crowded_room(state)
+            } else {
+                state
+            };
+            #[cfg(feature = "ui-fixture")]
+            let state = if stream_menu_fixture {
+                ui_fixture::stream_menu(state)
             } else {
                 state
             };
