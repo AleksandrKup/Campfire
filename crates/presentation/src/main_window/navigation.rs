@@ -590,13 +590,18 @@ fn account<Workspace: RoomWorkspace, Exporter>(
             row![
                 appearance::avatar(name, name, state.account_avatar.as_ref(), 32.0),
                 column![
-                    text(name)
-                        .size(14)
-                        .font(Font {
-                            weight: font::Weight::Semibold,
-                            ..Font::DEFAULT
-                        })
-                        .wrapping(Wrapping::None),
+                    button(
+                        text(name)
+                            .size(14)
+                            .font(Font {
+                                weight: font::Weight::Semibold,
+                                ..Font::DEFAULT
+                            })
+                            .wrapping(Wrapping::None)
+                    )
+                    .padding(0)
+                    .style(appearance::quiet)
+                    .on_press_maybe(input.then_some(Message::OpenProfileCard(None))),
                     text(state.settings.profile_status()).size(12).color(ONLINE)
                 ]
                 .spacing(4),

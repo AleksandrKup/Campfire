@@ -152,6 +152,7 @@ pub enum RoomEvent {
     OpenFailed(RoomError),
     Library(Result<library::Changed, crate::profile::SaveError>),
     GameActivity(Option<String>),
+    ProfileFingerprints(crate::profile::fingerprints::Fingerprints),
     Management(management::Snapshot),
     ManagementFailed(management::Error),
     InvitationCopied(String),
@@ -211,6 +212,7 @@ pub trait RoomWorkspace: crate::diagnostics::Workspace {
     /// Queue an open request. Completion is reported as a room event.
     fn open(&mut self, request: RoomRequest) -> Result<(), RoomError>;
     fn leave(&mut self) -> Result<(), RoomError>;
+    fn profile_fingerprints(&mut self, peer: Option<String>) -> Result<(), QueueUnavailable>;
     fn remember_window_geometry(&self, geometry: crate::desktop::window_geometry::Geometry);
     fn change_library(&mut self, request: library::Request) -> Result<(), QueueUnavailable>;
     fn manage_room(

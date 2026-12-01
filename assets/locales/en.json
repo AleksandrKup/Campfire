@@ -864,7 +864,14 @@
     "room_quality_poor": "Poor",
     "room_quality_loss": "{quality} · Loss {loss}%",
     "welcome_join_fire": "Gather around the campfire",
-    "interface_reduced_motion": "Reduce animations"
+    "interface_reduced_motion": "Reduce animations",
+    "profile_fingerprint_help": "Compare the full key fingerprint with the person you know.",
+    "profile_room_fingerprint": "Room member fingerprint",
+    "profile_contact_fingerprint": "Contact fingerprint",
+    "profile_fingerprint_waiting": "The fingerprint appears when the profile connects.",
+    "profile_sharing_screen": "Sharing a screen",
+    "profile_muted": "Microphone muted",
+    "profile_in_voice": "In voice chat"
   },
   "name": "English"
 }

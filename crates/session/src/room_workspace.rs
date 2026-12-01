@@ -139,6 +139,7 @@ enum Intent {
     Notifications(campfire_application::notifications::Request),
     Open(RoomRequest),
     Leave,
+    ProfileFingerprints(Option<String>),
     Library(campfire_application::room::library::Request),
     ManageRoom(
         campfire_application::session::SessionId,
@@ -240,6 +241,9 @@ impl DesktopRoomWorkspace {
                 Arc::new(JsonHistory::new(paths.settings.join("DirectMessages"))),
                 identity_store.clone(),
             );
+            let resume_monitor = campfire_infrastructure::network_resume::Monitor::new(|_| {})
+                .inspect_err(|error| eprintln!("network resume monitor: {error:#}"))
+                .ok();
             Controller {
                 idle_voice: VoiceState::default(),
                 input_level: publish_level,
@@ -263,6 +267,7 @@ impl DesktopRoomWorkspace {
                 last_ringtone: None,
                 retention,
                 contacts,
+                resume_monitor,
                 contact_address: None,
                 contact_profile_pending: false,
                 game_activity: Default::default(),
@@ -302,6 +307,10 @@ impl DesktopRoomWorkspace {
 }
 
 impl RoomWorkspace for DesktopRoomWorkspace {
+    fn profile_fingerprints(&mut self, peer: Option<String>) -> Result<(), QueueUnavailable> {
+        self.queue(Intent::ProfileFingerprints(peer))
+    }
+
     fn request_update(
         &mut self,
         request: campfire_application::updates::Request,
@@ -441,6 +450,7 @@ struct Controller {
     last_ringtone: Option<std::time::Instant>,
     retention: RetentionController,
     contacts: ContactsConnection,
+    resume_monitor: Option<campfire_infrastructure::network_resume::Monitor>,
     contact_address: Option<campfire_networking::identity::EndpointAddr>,
     contact_profile_pending: bool,
     contact_list_pending: bool,
@@ -531,6 +541,7 @@ impl Controller {
                     }
                 }
                 Ok(Intent::Leave) => self.leave_room(),
+                Ok(Intent::ProfileFingerprints(peer)) => self.send_profile_fingerprints(peer),
                 Ok(Intent::Library(request)) => self.change_library(request),
                 Ok(Intent::ManageRoom(session, request)) => self.manage_room(session, request),
                 Ok(Intent::SaveDrafts { room_id, drafts }) => {
@@ -610,6 +621,12 @@ impl Controller {
                 self.publish_profile_change();
                 self.output
                     .send(RoomEvent::GameActivity(self.public_game()));
+            }
+            if let Some(monitor) = &self.resume_monitor {
+                self.contacts.resume_pending(
+                    monitor,
+                    self.room.as_ref().map(|session| &session.connection),
+                );
             }
             self.poll_contacts();
             self.poll_room();

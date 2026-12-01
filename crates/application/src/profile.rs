@@ -3,6 +3,7 @@ use std::{error::Error, fmt, sync::Arc};
 
 pub mod avatar_settings;
 pub mod backup;
+pub mod fingerprints;
 pub mod game_activity;
 pub mod preferences;
 pub mod status;

@@ -36,6 +36,18 @@ impl<Command> CommandSink<Command> for Queue<'_, Command> {
 pub struct ContactsConnection(contacts::Service);
 
 impl ContactsConnection {
+    pub fn resume_pending(
+        &self,
+        monitor: &campfire_infrastructure::network_resume::Monitor,
+        room: Option<&RoomConnection>,
+    ) {
+        crate::network_resume::forward_pending(
+            monitor,
+            self.commands(),
+            room.map(RoomConnection::commands),
+        );
+    }
+
     pub fn network_route(&self) -> campfire_application::network_settings::Route {
         use campfire_application::network_settings::{ActiveAdapter, Mapping, Route};
         use room::PortMappingStatus;

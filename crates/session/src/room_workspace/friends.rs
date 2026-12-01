@@ -28,6 +28,34 @@ enum Updated {
 }
 
 impl Controller {
+    pub(super) fn send_profile_fingerprints(&self, peer: Option<String>) {
+        use campfire_infrastructure::profile_fingerprint::public_key;
+        let local = peer.as_ref().is_none_or(|peer| {
+            self.room
+                .as_ref()
+                .is_some_and(|session| &session.own_id == peer)
+        });
+        let room = self.room.as_ref().and_then(|session| {
+            let id = peer.as_deref().unwrap_or(&session.own_id);
+            session
+                .members
+                .iter()
+                .find(|member| member.address.id.to_string() == id)
+                .map(|member| public_key(member.address.id.as_bytes()))
+        });
+        let contact = local
+            .then_some(self.contact_address.as_ref())
+            .flatten()
+            .map(|address| public_key(address.id.as_bytes()));
+        self.output.send(RoomEvent::ProfileFingerprints(
+            campfire_application::profile::fingerprints::Fingerprints {
+                peer,
+                room,
+                contact,
+            },
+        ));
+    }
+
     pub(super) fn manage_friend(&mut self, request: ManagementRequest) {
         let result = match request {
             ManagementRequest::Add { room_id, peer } => self.request_friend(&room_id, &peer),

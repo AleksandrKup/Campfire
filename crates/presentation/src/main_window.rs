@@ -51,6 +51,7 @@ mod game_overlay;
 mod history_search;
 mod navigation;
 mod participant_voice;
+mod profile_card;
 mod quality;
 mod reactions;
 mod room_drafts;
@@ -247,6 +248,7 @@ pub fn run_main_window<
                 pending_jump: None,
                 quality_open: false,
                 quality: Default::default(),
+                profile_card: None,
                 unread: setup
                     .unread
                     .into_iter()
@@ -352,6 +354,7 @@ struct MainWindow<Workspace, Exporter> {
     pending_jump: Option<timeline::Jump>,
     quality_open: bool,
     quality: campfire_application::voice::quality::Snapshot,
+    profile_card: Option<profile_card::Panel>,
     unread: HashMap<String, campfire_application::chat::unread::Room>,
     read_pending: Option<(String, Option<TextChannel>)>,
     members: Vec<RoomParticipant>,
@@ -571,6 +574,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && !self.room_entry.is_open()
             && !self.room_management.open
             && !self.quality_open
+            && self.profile_card.is_none()
             && self.call_panel.selection.is_none()
             && self.call_panel.tile_menu.is_none()
             && !self.call_panel.missed_open
@@ -589,6 +593,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && !self.room_entry.is_open()
             && !self.room_management.open
             && !self.quality_open
+            && self.profile_card.is_none()
             && !self.chat_web.is_open()
             && self.call_panel.selection.is_none()
             && !self.chat_actions.dialog_open()
@@ -757,6 +762,15 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 self.status = Some(self.copy.invite_copied.into());
             }
             RoomEvent::GameActivity(title) => self.settings.set_playing_game(title),
+            RoomEvent::ProfileFingerprints(fingerprints) => {
+                if let Some(panel) = self
+                    .profile_card
+                    .as_mut()
+                    .filter(|panel| panel.peer == fingerprints.peer)
+                {
+                    panel.fingerprints = Some(fingerprints);
+                }
+            }
             RoomEvent::VoiceQuality { session, snapshot } => {
                 if self
                     .room
@@ -808,6 +822,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 self.room_management = room_management::Panel::default();
                 self.quality_open = false;
                 self.quality = Default::default();
+                self.profile_card = None;
                 self.chat_media.reset();
                 self.chat_mentions.close();
                 self.history_search.room_changed(Some(&room.id));
@@ -853,6 +868,14 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 }
             }
             RoomEvent::Members(mut members) => {
+                if let Some(peer) = self
+                    .profile_card
+                    .as_ref()
+                    .and_then(|panel| panel.peer.as_ref())
+                    && !members.iter().any(|member| &member.id == peer)
+                {
+                    self.profile_card = None;
+                }
                 if self.members.len() != members.len()
                     || self.members.iter().zip(&members).any(|(before, after)| {
                         before.id != after.id
@@ -1128,6 +1151,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         self.room_management = room_management::Panel::default();
         self.quality_open = false;
         self.quality = Default::default();
+        self.profile_card = None;
         self.room = None;
         self.history_search.room_changed(None);
         self.members.clear();
@@ -1307,6 +1331,9 @@ enum Message {
     RoomManagement(room_management::Action),
     OpenQuality,
     CloseQuality,
+    OpenProfileCard(Option<String>),
+    CloseProfileCard,
+    CopyFingerprint(String),
     ToggleMenu(navigation::Menu),
     DismissMenu,
     ToggleParticipants,
@@ -1523,6 +1550,8 @@ fn subscriptions<Workspace: RoomWorkspace, Exporter>(
             dismiss_shortcut().map(|_| Message::RoomManagement(room_management::Action::Close))
         } else if state.quality_open {
             dismiss_shortcut().map(|_| Message::CloseQuality)
+        } else if state.profile_card.is_some() {
+            dismiss_shortcut().map(|_| Message::CloseProfileCard)
         } else if state.history_search.is_open() && !state.chat_media.is_open() && !fullscreen {
             dismiss_shortcut().map(Message::DismissHistory)
         } else {
@@ -2090,6 +2119,18 @@ fn update<
             state.quality_open = true;
         }
         Message::CloseQuality => state.quality_open = false,
+        Message::OpenProfileCard(peer) if state.room_input_available() => {
+            if state.workspace.profile_fingerprints(peer.clone()).is_ok() {
+                state.profile_card = Some(profile_card::Panel {
+                    peer,
+                    fingerprints: None,
+                });
+            }
+        }
+        Message::CloseProfileCard => state.profile_card = None,
+        Message::CopyFingerprint(hash) if state.profile_card.is_some() => {
+            return clipboard::write(hash);
+        }
         Message::ToggleMenu(menu) if state.room_input_available() => {
             state.menu = (state.menu != Some(menu)).then_some(menu);
         }
@@ -2571,6 +2612,8 @@ fn main_dialog<Workspace: RoomWorkspace, Exporter>(
     } else if let Some(dialog) = room_management::view(state) {
         Some(dialog)
     } else if let Some(dialog) = quality::view(state) {
+        Some(dialog)
+    } else if let Some(dialog) = profile_card::view(state) {
         Some(dialog)
     } else if let Some(dialog) = state.chat_actions.view(copy.chat_actions) {
         Some(dialog.map(Message::ChatActions))

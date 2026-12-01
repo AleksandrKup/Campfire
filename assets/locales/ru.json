@@ -864,7 +864,14 @@
     "room_quality_poor": "Плохое",
     "room_quality_loss": "{quality} · Потери {loss}%",
     "welcome_join_fire": "Собирайтесь у костра",
-    "interface_reduced_motion": "Уменьшить анимацию"
+    "interface_reduced_motion": "Уменьшить анимацию",
+    "profile_fingerprint_help": "Сверьте полный отпечаток ключа с участником.",
+    "profile_room_fingerprint": "Отпечаток ключа комнаты",
+    "profile_contact_fingerprint": "Отпечаток ключа контакта",
+    "profile_fingerprint_waiting": "Отпечаток появится после подключения профиля.",
+    "profile_sharing_screen": "Демонстрирует экран",
+    "profile_muted": "Микрофон выключен",
+    "profile_in_voice": "В голосовом канале"
   },
   "name": "Русский"
 }

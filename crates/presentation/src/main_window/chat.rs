@@ -672,9 +672,16 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                 32.0
             ),
             column![
-                text(&member.name)
-                    .size(15)
-                    .wrapping(iced::widget::text::Wrapping::None),
+                button(
+                    text(&member.name)
+                        .size(15)
+                        .wrapping(iced::widget::text::Wrapping::None)
+                )
+                .padding(0)
+                .style(appearance::quiet)
+                .on_press_maybe(
+                    room_ready.then(|| Message::OpenProfileCard(Some(member.id.clone())))
+                ),
                 text(copy.settings.status.mode(member.presence.mode))
                     .size(12)
                     .color(appearance::ONLINE),
@@ -691,6 +698,25 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                     .wrapping(iced::widget::text::Wrapping::None)
                     .into()
             }))
+            .extend(
+                (if member.sharing {
+                    Some(crate::localization::tr!(profile_sharing_screen))
+                } else if member.voice_channel.is_some() && member.voice_activity.muted {
+                    Some(crate::localization::tr!(profile_muted))
+                } else if member.voice_channel.is_some() {
+                    Some(crate::localization::tr!(profile_in_voice))
+                } else {
+                    None
+                })
+                .map(|activity| text(activity)
+                    .size(11)
+                    .color(if member.sharing {
+                        appearance::ONLINE
+                    } else {
+                        appearance::MUTED
+                    })
+                    .into())
+            )
             .extend(
                 state
                     .quality
