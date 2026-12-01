@@ -93,6 +93,7 @@ jobs:
               if [[ "$CAMPFIRE_RELEASE_PLATFORM" == debian-13 || "$CAMPFIRE_RELEASE_PLATFORM" == ubuntu-24.04 ]]; then
                 cargo fmt --all --check
                 cargo clippy --workspace --all-targets --locked -- -D warnings
+                export CARGO_PROFILE_TEST_DEBUG=0
                 CAMPFIRE_TEST_RUNNER_ROOT=/build/ui-fixtures bash tools/run-local-tests.sh --test-threads=4
               fi
               if [[ "$CAMPFIRE_RELEASE_PLATFORM" == ubuntu-24.04 ]]; then

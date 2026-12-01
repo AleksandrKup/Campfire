@@ -100,7 +100,7 @@ try {
     $parameters = @{FilePath=$runner;PassThru=$true;RedirectStandardOutput=(Join-Path $diagnostics 'stdout.log');RedirectStandardError=(Join-Path $diagnostics 'stderr.log')}
     if (-not $IcedFixture) {
         $listing = Start-Process -FilePath $runner -ArgumentList @('--list') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput (Join-Path $diagnostics 'tests.log') -RedirectStandardError (Join-Path $diagnostics 'tests.stderr.log')
-        if ($listing.ExitCode) { throw 'Cannot list the tests in the copied runner' }
+        if ($listing.ExitCode) { throw "Cannot list the tests in the copied runner (exit 0x$($listing.ExitCode.ToString('X8')))" }
         if ($TestArguments -contains '--exact') {
             $names = @($TestArguments | Where-Object { -not $_.StartsWith('--') })
             if ($names.Count -ne 1 -or -not ((Get-Content -LiteralPath (Join-Path $diagnostics 'tests.log')) -contains "$($names[0]): test")) {
