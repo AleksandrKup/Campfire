@@ -100,6 +100,7 @@ impl Controls {
                 emoji,
                 reaction.own,
                 format!("{} {}", emoji.symbol(), reaction.count),
+                13,
                 enabled,
             ));
         }
@@ -110,7 +111,11 @@ impl Controls {
                     .reactions
                     .iter()
                     .any(|reaction| reaction.emoji == emoji && reaction.own);
-                picker = picker.push(reaction_button(message, emoji, own, label, enabled));
+                picker = picker.push(tooltip(
+                    reaction_button(message, emoji, own, emoji.symbol(), 20, enabled),
+                    text(label).size(13),
+                    tooltip::Position::Top,
+                ));
             }
             let mut content = column![].spacing(4);
             if !message.reactions.is_empty() {
@@ -143,9 +148,10 @@ fn reaction_button<'a>(
     emoji: ReactionEmoji,
     own: bool,
     label: impl iced::widget::text::IntoFragment<'a>,
+    text_size: u32,
     enabled: bool,
 ) -> Element<'a, Message> {
-    let mut control = button(text(label).size(13))
+    let mut control = button(text(label).size(text_size))
         .style(if own {
             appearance::selected
         } else {
