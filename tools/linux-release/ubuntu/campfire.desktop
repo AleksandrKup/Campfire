@@ -2,7 +2,6 @@
 Type=Application
 Name=Campfire
 Comment=Private voice calls, chat and screen sharing
-Comment[ru]=Приватные звонки, переписка и демонстрация экрана
 Comment[ru]=Голосовые звонки, чат и демонстрация экрана
 Exec=campfire
 Icon=campfire

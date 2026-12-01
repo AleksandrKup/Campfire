@@ -129,7 +129,7 @@ pub mod test_support {
         root: &std::path::Path,
     ) {
         use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
-        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
         let directory = root.to_path_buf().join(format!(
             "reaction-retry-{}",
             campfire_infrastructure::random_id()
@@ -159,7 +159,7 @@ pub mod test_support {
         let before = std::fs::read(&path).unwrap();
         let locked = OpenOptions::new()
             .read(true)
-            .share_mode(FILE_SHARE_READ.0)
+            .share_mode(FILE_SHARE_READ)
             .open(&path)
             .unwrap();
         change.enabled = false;
