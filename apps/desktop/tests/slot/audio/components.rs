@@ -12,6 +12,16 @@ mod voice_buffer {
         use campfire_audio::voice_buffer::test_support;
 
         #[test]
+        fn a_backlog_drains_toward_forty_ms_without_losing_a_packet() {
+            test_support::a_backlog_drains_toward_forty_ms_without_losing_a_packet();
+        }
+
+        #[test]
+        fn low_jitter_does_not_trim_a_short_batch_before_the_output_reads_it() {
+            test_support::low_jitter_does_not_trim_a_short_batch_before_the_output_reads_it();
+        }
+
+        #[test]
         fn playout_statistics_separate_concealment_and_packets_arriving_too_late() {
             test_support::playout_statistics_separate_concealment_and_packets_arriving_too_late();
         }

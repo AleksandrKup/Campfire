@@ -40,6 +40,7 @@ pub enum Kind {
     Message,
     Mention,
     Call,
+    FriendOnline,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +48,7 @@ pub enum Origin {
     Room(TextChannel),
     Direct(crate::contacts::ContactId),
     Call,
+    FriendOnline,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -54,6 +56,13 @@ pub struct Attention {
     pub kind: Kind,
     pub origin: Origin,
     pub preview: Option<String>,
+    pub sender: Option<Sender>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Sender {
+    pub name: String,
+    pub avatar: Option<crate::profile::Avatar>,
 }
 
 impl fmt::Debug for Attention {
@@ -76,6 +85,7 @@ pub struct Policy {
 pub struct Delivery {
     pub revision: u64,
     pub body: Option<String>,
+    pub sender: Option<Sender>,
 }
 
 impl Policy {
@@ -87,6 +97,14 @@ impl Policy {
         generic: impl FnOnce(Kind) -> &'static str,
         now: Instant,
     ) -> Option<Delivery> {
+        if attention.kind == Kind::FriendOnline {
+            if suppressed || !preferences.friends_online {
+                return None;
+            }
+            // Online alerts use the same native slot but stay visible while Campfire has focus.
+            self.visible = false;
+            return Some(self.delivery(Some(generic(attention.kind).into()), attention.sender));
+        }
         if suppressed || !preferences.enabled {
             return None;
         }
@@ -94,6 +112,7 @@ impl Policy {
             Kind::Message => (0, preferences.messages && !preferences.mentions_only),
             Kind::Mention => (1, preferences.messages),
             Kind::Call => (2, preferences.calls),
+            Kind::FriendOnline => unreachable!("handled above"),
         };
         if !enabled
             || self.last[index]
@@ -114,20 +133,37 @@ impl Policy {
             .filter(|body| !body.is_empty());
         self.last[index] = Some(now);
         self.visible = true;
-        Some(self.delivery(Some(
-            sanitized.unwrap_or_else(|| generic(attention.kind).into()),
-        )))
+        Some(
+            self.delivery(
+                Some(sanitized.unwrap_or_else(|| generic(attention.kind).into())),
+                preferences
+                    .show_content
+                    .then_some(attention.sender)
+                    .flatten(),
+            ),
+        )
     }
 
     pub fn dismiss(&mut self) -> Option<Delivery> {
-        std::mem::take(&mut self.visible).then(|| self.delivery(None))
+        std::mem::take(&mut self.visible).then(|| self.delivery(None, None))
     }
 
-    fn delivery(&mut self, body: Option<String>) -> Delivery {
+    fn delivery(&mut self, body: Option<String>, sender: Option<Sender>) -> Delivery {
         self.revision += 1;
         Delivery {
             revision: self.revision,
             body,
+            sender: sender
+                .map(|mut sender| {
+                    sender.name = sender
+                        .name
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(40)
+                        .collect();
+                    sender
+                })
+                .filter(|sender| !sender.name.trim().is_empty()),
         }
     }
 }
@@ -177,6 +213,10 @@ mod tests {
             kind: Kind::Mention,
             origin: Origin::Room(TextChannel::General),
             preview: Some("private message".into()),
+            sender: Some(Sender {
+                name: "private sender".into(),
+                avatar: None,
+            }),
         };
         let default_text = |_| "You were mentioned";
         assert!(
@@ -195,6 +235,7 @@ mod tests {
             .show(preferences, attention.clone(), false, default_text, now)
             .unwrap();
         assert_eq!(delivered.body.as_deref(), Some("You were mentioned"));
+        assert!(delivered.sender.is_none());
         assert!(
             state
                 .show(preferences, attention, false, default_text, now)
@@ -202,5 +243,49 @@ mod tests {
         );
         assert_eq!(state.dismiss().unwrap().revision, delivered.revision + 1);
         assert!(state.dismiss().is_none());
+    }
+
+    #[test]
+    fn friend_online_alert_has_its_own_opt_in_and_survives_focus() {
+        let mut policy = Policy::default();
+        let now = Instant::now();
+        let prefs = NotificationPreferences {
+            friends_online: true,
+            ..Default::default()
+        };
+        let attention = Attention {
+            kind: Kind::FriendOnline,
+            origin: Origin::FriendOnline,
+            sender: Some(Sender {
+                name: "An\nna".into(),
+                avatar: None,
+            }),
+            preview: None,
+        };
+        assert!(
+            policy
+                .show(
+                    NotificationPreferences::default(),
+                    attention.clone(),
+                    false,
+                    |_| "online",
+                    now
+                )
+                .is_none()
+        );
+        assert!(
+            policy
+                .show(prefs, attention.clone(), true, |_| "online", now)
+                .is_none()
+        );
+        let delivery = policy
+            .show(prefs, attention, false, |_| "online", now)
+            .unwrap();
+        assert_eq!(
+            delivery.sender.map(|sender| sender.name).as_deref(),
+            Some("Anna")
+        );
+        assert_eq!(delivery.body.as_deref(), Some("online"));
+        assert!(policy.dismiss().is_none());
     }
 }

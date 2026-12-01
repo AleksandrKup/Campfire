@@ -12,6 +12,24 @@ use iced::{
 };
 
 impl Panel {
+    pub(in crate::main_window) fn playback_statistics(
+        &self,
+        peer: &str,
+    ) -> Option<Element<'_, Message>> {
+        let incoming = self.incoming.get(peer)?;
+        let copy = self.copy;
+        let mut values =
+            column![text((copy.received)(incoming.frames, incoming.bytes)).size(13)].spacing(3);
+        if let Some(source) = incoming.source {
+            values = values.push(text((copy.source_rates)(source)).size(13));
+        }
+        values = values.push(text((copy.viewer_sample)(incoming.diagnostics)).size(13));
+        if incoming.decoded.width > 0 {
+            values = values.push(text((copy.decoded)(incoming.decoded)).size(13));
+        }
+        Some(values.into())
+    }
+
     pub(in crate::main_window) fn stream_controls(&self, peer: &str) -> Element<'_, Message> {
         let copy = self.copy;
         let watching = self.is_watching(peer);
@@ -121,8 +139,28 @@ impl Panel {
                 });
         let title = if idle { copy.title } else { copy.change_title };
         let mut body = column![];
-        if let Outgoing::Live { video, viewers, .. } = self.outgoing {
-            body = body.push(text((copy.sent)(video, viewers)));
+        if let Outgoing::Live {
+            video,
+            viewers,
+            rates,
+            audio,
+            capture_audio_drops,
+            network_audio_drops,
+        } = self.outgoing
+        {
+            body = body
+                .push(text((copy.sent)(video, viewers)))
+                .push(text((copy.source_rates)(rates)).size(13));
+            if audio {
+                body = body.push(
+                    text((copy.audio_drops)(capture_audio_drops, network_audio_drops)).size(13),
+                );
+            }
+            for report in &self.viewer_reports {
+                body = body
+                    .push(text(&report.viewer))
+                    .push(text((copy.viewer_sample)(report.sample)).size(13));
+            }
         }
         if choosing {
             body = body.push(text(copy.source));
@@ -278,11 +316,9 @@ impl Panel {
                             (!self.previewing).then(|| Message::RemotePreview(member.id.clone())),
                         ),
                 );
-                body = body
-                    .push(controls)
-                    .push(text((copy.received)(stats.frames, stats.bytes)).size(13));
-                if stats.decoded.width > 0 {
-                    body = body.push(text((copy.decoded)(stats.decoded)).size(13));
+                body = body.push(controls);
+                if let Some(statistics) = self.playback_statistics(&stats.peer) {
+                    body = body.push(statistics);
                 }
             } else {
                 body = body.push(controls);

@@ -4,7 +4,9 @@ use crate::{
     profile_settings::persist_preferences,
 };
 use campfire_application::{
-    notifications::{Attention, Event, Kind, Origin, Preferences, Request, Sound, Workspace},
+    notifications::{
+        Attention, Event, Kind, Origin, Preferences, Request, Sender, Sound, Workspace,
+    },
     room::RoomEvent,
     session::QueueUnavailable,
 };
@@ -34,6 +36,8 @@ pub(super) fn message_attention(
     settings: &Settings,
     own_id: &str,
     message: &ChatMessage,
+    mention_names: impl FnOnce() -> std::collections::HashMap<String, String>,
+    avatar: impl FnOnce() -> Option<campfire_application::profile::Avatar>,
 ) -> Option<Attention> {
     let preferences = settings.desktop_notifications;
     if !preferences.enabled
@@ -59,14 +63,25 @@ pub(super) fn message_attention(
                     copy.chat_media_caption(&message.text, media.kind(), media.name())
                 })
                 .unwrap_or_else(|| {
-                    mentions::display_text(&message.text, &std::collections::HashMap::new())
+                    if message.text.contains("<@") {
+                        mentions::display_text(&message.text, &mention_names())
+                            .chars()
+                            .take(180)
+                            .collect()
+                    } else {
+                        message.text.chars().take(180).collect()
+                    }
                 })
         } else if message.has_files() {
             copy.files_caption(message.files().count())
         } else {
             copy.image_caption()
         };
-        preview(&message.name, &text)
+        if mentioned {
+            copy.mention_caption(&text)
+        } else {
+            text
+        }
     });
     Some(Attention {
         kind: if mentioned {
@@ -75,14 +90,12 @@ pub(super) fn message_attention(
             Kind::Message
         },
         origin: Origin::Room(message.channel),
+        sender: preferences.show_content.then(|| Sender {
+            name: message.name.clone(),
+            avatar: avatar(),
+        }),
         preview,
     })
-}
-
-fn preview(name: &str, text: &str) -> String {
-    let name: String = name.chars().take(40).collect();
-    let text: String = text.chars().take(180).collect();
-    format!("{name}: {text}")
 }
 
 impl Controller {
@@ -176,26 +189,109 @@ impl Controller {
             self.output.send(RoomEvent::Attention(Attention {
                 kind: Kind::Message,
                 origin: Origin::Direct(contact),
-                preview: settings.show_content.then(|| preview(sender, text)),
+                preview: settings
+                    .show_content
+                    .then(|| text.chars().take(180).collect()),
+                sender: settings.show_content.then(|| Sender {
+                    name: sender.to_owned(),
+                    avatar: campfire_networking::identity::EndpointId::from_bytes(&contact)
+                        .ok()
+                        .and_then(|id| self.friend_avatars.get(id))
+                        .cloned(),
+                }),
             }));
         }
     }
 
-    pub(super) fn notify_incoming_call(&self, sender: &str) {
+    pub(super) fn notify_incoming_call(
+        &self,
+        target: &campfire_domain::calls::CallTarget,
+        sender: &str,
+    ) {
         if !self.settings.profile_presence.mode.allows_ringtone() {
             return;
         }
         let settings = self.settings.desktop_notifications;
         if settings.enabled && settings.calls {
-            let preview = settings.show_content.then(|| {
-                let name: String = sender.chars().take(40).collect();
-                self.copy.incoming_call_caption(&name)
+            use campfire_domain::calls::CallTarget;
+            let preview = settings
+                .show_content
+                .then(|| self.copy.incoming_call_caption());
+            let sender = settings.show_content.then(|| {
+                let avatar = match target {
+                    CallTarget::Contact(id) => id
+                        .parse()
+                        .ok()
+                        .and_then(|contact| self.friend_avatars.get(contact)),
+                    CallTarget::RoomPeer(id) => self
+                        .room
+                        .as_ref()
+                        .and_then(|room| room.avatars.get(id.parse().ok()?))
+                        .or_else(|| {
+                            self.settings
+                                .friends
+                                .iter()
+                                .find(|friend| &friend.room_peer == id)
+                                .and_then(|friend| self.friend_avatars.get(friend.address.id))
+                        }),
+                };
+                Sender {
+                    name: sender.to_owned(),
+                    avatar: avatar.cloned(),
+                }
             });
             self.output.send(RoomEvent::Attention(Attention {
                 kind: Kind::Call,
                 origin: Origin::Call,
+                sender,
                 preview,
             }));
+        }
+    }
+
+    pub(super) fn poll_friend_notifications(&mut self) {
+        use campfire_application::profile::status::Mode;
+        let now = Instant::now();
+        if !self
+            .friend_notifications
+            .begin_poll(self.settings.desktop_notifications.friends_online, now)
+        {
+            return;
+        }
+        let friends = &self.settings.friends;
+        let known: std::collections::HashSet<_> =
+            friends.iter().map(|friend| friend.address.id).collect();
+        self.friend_notifications.retain(|id| known.contains(&id));
+        self.invisible_contacts.retain(|id| known.contains(id));
+        let visible_members: std::collections::HashSet<_> = self
+            .room
+            .iter()
+            .flat_map(|room| {
+                room.members
+                    .iter()
+                    .filter(|member| member.presence.profile.mode != Mode::Invisible)
+                    .map(|member| member.address.id.to_string())
+                    .filter(|id| id != &room.own_id)
+            })
+            .collect();
+        let silent =
+            self.calls.has_incoming() || !self.settings.profile_presence.mode.allows_ringtone();
+        for friend in friends {
+            let id = friend.address.id;
+            let online = self.calls.online(&id.to_string())
+                || (!self.invisible_contacts.contains(&id)
+                    && visible_members.contains(&friend.room_peer));
+            if self.friend_notifications.observe(id, online, silent, now) {
+                self.output.send(RoomEvent::Attention(Attention {
+                    kind: Kind::FriendOnline,
+                    origin: Origin::FriendOnline,
+                    sender: Some(Sender {
+                        name: friend.name.clone(),
+                        avatar: self.friend_avatars.get(id).cloned(),
+                    }),
+                    preview: None,
+                }));
+            }
         }
     }
 

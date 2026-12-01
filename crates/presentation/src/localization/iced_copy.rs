@@ -261,6 +261,86 @@ fn screen_share_copy() -> crate::ScreenShareCopy {
                 bitrate = format_args!("{:.1}", video.bits_per_second as f64 / 1_000_000.0)
             )
         },
+        source_rates: |rates| {
+            let ms = |micros: Option<u32>| {
+                micros.map_or_else(
+                    || "—".to_string(),
+                    |n| format!("{:.1}", f64::from(n) / 1_000.0),
+                )
+            };
+            tr!(
+                iced_share_source_stages,
+                rates
+                    .captured_fps
+                    .map_or_else(|| "—".to_owned(), |fps| fps.to_string()),
+                rates.encoded_fps,
+                format_args!("{:.1}", rates.target_bps as f64 / 1_000_000.0),
+                format_args!("{:.1}", rates.encoded_bps as f64 / 1_000_000.0),
+                ms(rates.stages.capture_wait_us),
+                ms(rates.stages.encode_us),
+                ms(rates.stages.enqueue_wait_us)
+            )
+        },
+        audio_drops: |capture, network| tr!(iced_share_audio_drops, capture, network),
+        viewer_sample: |sample| {
+            let p = sample.playback;
+            let mut result = tr!(
+                iced_share_viewer_stages,
+                p.received_fps,
+                p.decoded_fps,
+                p.presented_fps
+            );
+            if let Some(recent) = p.recent {
+                result.push('\n');
+                result.push_str(&tr!(
+                    iced_share_frame_gaps,
+                    recent.replaced,
+                    recent.longest_gap_ms
+                ));
+            }
+            result.push('\n');
+            result.push_str(&tr!(
+                iced_share_playback_drops,
+                p.received_kbps,
+                p.dropped.queue_full,
+                p.dropped.late,
+                p.dropped.waiting_keyframe,
+                p.dropped.decode_errors,
+                p.dropped.before_present
+            ));
+            if let Some(path) = sample.connection.route {
+                use campfire_application::media_statistics::MediaRoute;
+                let route = match path {
+                    MediaRoute::Direct => tr!(iced_share_route_direct),
+                    MediaRoute::Unknown => tr!(iced_share_route_unknown),
+                };
+                let rtt = sample
+                    .connection
+                    .rtt_ms
+                    .map_or_else(|| "—".to_owned(), |rtt| rtt.to_string());
+                let loss = sample.connection.outbound_loss_basis_points.map_or_else(
+                    || "—".to_owned(),
+                    |loss| format!("{:.2}", f64::from(loss) / 100.0),
+                );
+                result.push('\n');
+                result.push_str(&tr!(iced_share_route_sample, route, rtt, loss));
+            }
+            if let Some(a) = sample.audio {
+                let ms = |v: Option<u64>| v.map_or_else(|| "—".to_string(), |n| n.to_string());
+                result.push('\n');
+                result.push_str(&tr!(
+                    iced_share_audio_playout,
+                    a.underruns,
+                    a.concealed_packets,
+                    a.current_gap_ms,
+                    ms(a.last_recovery_ms),
+                    ms(a.longest_recovery_ms),
+                    a.input_drops,
+                    a.late_or_repeated_packets
+                ));
+            }
+            result
+        },
         error: |error| match error {
             Error::Catalog => tr!(iced_share_error_catalog),
             Error::Preview => tr!(iced_share_error_preview),

@@ -178,12 +178,14 @@ pub enum RoomEvent {
     NetworkSettings(crate::network_settings::Event),
     NotificationsChanged(crate::notifications::Event),
     Attention(crate::notifications::Attention),
+    Updates(crate::updates::Snapshot),
     Status(notice::Notice),
     Left,
     Closed(RoomError),
 }
 
 pub trait RoomWorkspace {
+    fn request_update(&mut self, request: crate::updates::Request) -> Result<(), QueueUnavailable>;
     /// Queue an open request. Completion is reported as a room event.
     fn open(&mut self, request: RoomRequest) -> Result<(), RoomError>;
     fn leave(&mut self) -> Result<(), RoomError>;

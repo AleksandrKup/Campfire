@@ -32,6 +32,7 @@ pub(super) fn display_text<'a>(
 pub(super) struct TimelineEntry {
     pub(super) message: RoomMessage,
     time: Option<String>,
+    body: super::chat_web::Formatted,
 }
 
 impl TimelineEntry {
@@ -44,11 +45,19 @@ impl TimelineEntry {
                     .strftime("%H:%M")
                     .to_string()
             });
-        Self { message, time }
+        let body = super::chat_web::Formatted::parse(&message.text);
+        Self {
+            message,
+            time,
+            body,
+        }
     }
 
     pub(super) fn replace(&mut self, message: RoomMessage, time_zone: &jiff::tz::TimeZone) {
         if self.message.timestamp == message.timestamp {
+            if self.message.text != message.text {
+                self.body = super::chat_web::Formatted::parse(&message.text);
+            }
             self.message = message;
         } else {
             *self = Self::new(message, time_zone);
@@ -66,11 +75,21 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
         header(state, room, room_ready),
         rule::horizontal(1).style(separator)
     ];
+    if let Some(banner) = state.settings.update_banner() {
+        center = center.push(banner.map(Message::Settings));
+    }
     if let Some(status) = &state.status {
         center = center.push(notice(status.text(), copy.dismiss_notice));
     }
     if state.call_chat_visible() {
-        center = center.push(timeline(state, room_ready));
+        center = center.push(
+            iced::widget::keyed_column([(
+                (room.session_id, state.drafts.channel()),
+                timeline(state, room_ready),
+            )])
+            .width(Length::Fill)
+            .height(Length::Fill),
+        );
         if let Some(error) = state.chat_actions.error() {
             center = center.push(error_notice((copy.chat_actions.error)(error)));
         }
@@ -96,7 +115,7 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
 }
 
 pub(super) fn notice<'a>(status: &'a str, close: &'static str) -> Element<'a, Message> {
-    container(
+    appearance::notice_frame(
         row![
             text(status)
                 .size(15)
@@ -107,12 +126,9 @@ pub(super) fn notice<'a>(status: &'a str, close: &'static str) -> Element<'a, Me
                 .on_press(Message::DismissStatus),
         ]
         .spacing(8)
-        .align_y(Alignment::Center),
+        .align_y(Alignment::Center)
+        .into(),
     )
-    .width(Length::Fill)
-    .padding([3, 10])
-    .style(|_| appearance::panel(appearance::NOTICE))
-    .into()
 }
 
 fn header<'a, Workspace: RoomWorkspace, Exporter>(
@@ -325,12 +341,16 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
     } else {
         if !message.text.is_empty() || message.media.is_some() {
             details = details.push(
-                text(display_text(
+                match display_text(
                     &message.text,
                     message.media.as_ref(),
                     copy.chat_actions.media_caption,
-                ))
-                .size(15),
+                ) {
+                    Cow::Borrowed(body) => {
+                        entry.body.view(body, &state.chat_web).map(Message::ChatWeb)
+                    }
+                    Cow::Owned(caption) => text(caption).size(15).into(),
+                },
             );
         }
         if !message.attachments.is_empty() {
@@ -366,7 +386,14 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
         let image = if message.own {
             state.account_avatar.as_ref()
         } else {
-            state.member_avatars.get(&message.author_id)
+            state.member_avatars.get(&message.author_id).or_else(|| {
+                state.contacts.room_avatar(&message.author_id).filter(|_| {
+                    !state
+                        .members
+                        .iter()
+                        .any(|peer| peer.id == message.author_id && !peer.advertises_avatar)
+                })
+            })
         };
         entry = entry.push(avatar(&message.author_id, &message.author, image, 36.0));
     }

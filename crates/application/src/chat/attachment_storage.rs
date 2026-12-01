@@ -1,6 +1,6 @@
 //! Filesystem ports for room attachments. The transport owns the wire protocol.
 
-use campfire_domain::chat::{attachments::Attachment, image_previews::ImagePreviews};
+use campfire_domain::chat::attachments::Attachment;
 use std::{error::Error, fmt, future::Future, path::PathBuf, sync::Arc};
 
 pub type AttachmentIoError = Box<dyn Error + Send + Sync>;
@@ -22,7 +22,6 @@ pub struct PreparedAttachment {
 
 pub struct PreparedBatch {
     pub snapshots: Vec<PreparedAttachment>,
-    pub image_previews: ImagePreviews,
 }
 
 /// Stage a complete offer. A failed source leaves no newly prepared snapshots.

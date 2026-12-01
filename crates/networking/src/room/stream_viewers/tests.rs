@@ -54,6 +54,13 @@ pub(crate) fn viewer_lists_follow_each_publisher_and_clear_on_unwatch_disconnect
             before_present: 34,
             ..Default::default()
         },
+        recent_presentation: Some(campfire_application::media_statistics::RecentPresentation {
+            replaced: 70,
+            longest_gap_ms: 85,
+        }),
+        screen_audio_playout: Some(
+            campfire_application::media_statistics::ScreenAudioStatistics::default(),
+        ),
     };
     let voice_sample = crate::room::VoiceLinkSample {
         speaker: alice_id,

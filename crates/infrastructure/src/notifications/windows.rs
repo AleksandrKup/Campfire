@@ -11,15 +11,16 @@ use windows::Win32::{
     UI::{
         Shell::{
             DefSubclassProc, GetWindowSubclass, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_REALTIME,
-            NIIF_INFO, NIIF_NOSOUND, NIIF_RESPECT_QUIET_TIME, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-            NIM_SETVERSION, NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK,
+            NIIF_LARGE_ICON, NIIF_NOSOUND, NIIF_RESPECT_QUIET_TIME, NIIF_USER, NIM_ADD, NIM_DELETE,
+            NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK,
             NOTIFYICON_VERSION, NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass,
             Shell_NotifyIconW,
         },
         WindowsAndMessaging::{
-            HICON, ICON_SMALL2, IDI_APPLICATION, IsIconic, KillTimer, LoadIconW, PostMessageW,
-            SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, SetTimer, ShowWindow, WM_APP,
-            WM_GETICON, WM_NCDESTROY, WM_TIMER,
+            CreateIcon, DestroyIcon, GetSystemMetrics, HICON, ICON_BIG, IDI_APPLICATION, IsIconic,
+            KillTimer, LoadIconW, PostMessageW, SM_CXICON, SM_CYICON, SW_RESTORE, SW_SHOW,
+            SendMessageW, SetForegroundWindow, SetTimer, ShowWindow, WM_APP, WM_GETICON,
+            WM_NCDESTROY, WM_TIMER,
         },
     },
 };
@@ -45,6 +46,7 @@ struct Subscriber {
     queue: Arc<Mutex<Queue>>,
     open: Cell<bool>,
     indicator: Cell<Option<u32>>,
+    balloon: Cell<Option<HICON>>,
 }
 
 impl Native {
@@ -64,6 +66,7 @@ impl Native {
             queue: self.queue.clone(),
             open: Cell::new(true),
             indicator: Cell::new(None),
+            balloon: Cell::new(None),
         }));
         if !unsafe { SetWindowSubclass(window, Some(callback), SUBCLASS_ID, reference as usize) }
             .as_bool()
@@ -212,7 +215,7 @@ impl Subscriber {
         // The icon belongs to the existing window or to the system. Shell32
         // copies its pixels and this adapter does not acquire a handle to free.
         let icon =
-            unsafe { SendMessageW(window, WM_GETICON, Some(WPARAM(ICON_SMALL2 as usize)), None) };
+            unsafe { SendMessageW(window, WM_GETICON, Some(WPARAM(ICON_BIG as usize)), None) };
         data.hIcon = HICON(icon.0 as *mut _);
         if data.hIcon.is_invalid() {
             let Ok(system_icon) = (unsafe { LoadIconW(None, IDI_APPLICATION) }) else {
@@ -232,26 +235,85 @@ impl Subscriber {
         // Version 3 delivers the indicator ID in wParam and event code in lParam.
         let _ = unsafe { Shell_NotifyIconW(NIM_SETVERSION, &data) };
         data.uFlags = NIF_INFO | NIF_REALTIME;
-        data.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
-        notification_text(&mut data.szInfoTitle, "Campfire");
+        data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+        let title = delivery
+            .sender
+            .as_ref()
+            .map_or("Campfire", |sender| sender.name.as_str());
+        notification_text(&mut data.szInfoTitle, title);
         notification_text(&mut data.szInfo, &body);
         // Windows sends balloon hide/click callbacks. The timer also handles
         // system suppression, which may produce no callback.
         if self.indicator.get() != Some(id) {
             return;
         }
-        if unsafe { SetTimer(Some(window), id as usize, INDICATOR_TIMEOUT_MS, None) } == 0
-            || !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool()
+        if unsafe { SetTimer(Some(window), id as usize, INDICATOR_TIMEOUT_MS, None) } == 0 {
+            self.clear(window);
+            return;
+        }
+        let avatar = delivery.sender.and_then(|sender| sender.avatar);
+        if let Some(avatar) = avatar
+            && let Some(image) = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+                avatar.width,
+                avatar.height,
+                avatar.rgba.as_ref(),
+            )
+        {
+            if self.show_avatar(id, &mut data, &image) {
+                return;
+            }
+            let width = unsafe { GetSystemMetrics(SM_CXICON) }.clamp(16, 256) as u32;
+            let height = unsafe { GetSystemMetrics(SM_CYICON) }.clamp(16, 256) as u32;
+            let resized = image::imageops::resize(
+                &image,
+                width,
+                height,
+                image::imageops::FilterType::Lanczos3,
+            );
+            if self.show_avatar(id, &mut data, &resized) {
+                return;
+            }
+        }
+        data.hBalloonIcon = data.hIcon;
+        if self.indicator.get() == Some(id)
+            && !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool()
         {
             self.clear(window);
         }
     }
 
+    fn show_avatar(
+        &self,
+        id: u32,
+        data: &mut NOTIFYICONDATAW,
+        image: &impl image::GenericImageView<Pixel = image::Rgba<u8>>,
+    ) -> bool {
+        if self.indicator.get() != Some(id) {
+            return false;
+        }
+        let Ok(icon) = avatar_icon(image) else {
+            return false;
+        };
+        data.hBalloonIcon = icon;
+        let shown = unsafe { Shell_NotifyIconW(NIM_MODIFY, data) }.as_bool();
+        if shown && self.indicator.get() == Some(id) {
+            self.balloon.set(Some(icon));
+        } else {
+            // No live notification references this icon, including after a reentrant dismissal.
+            let _ = unsafe { DestroyIcon(icon) };
+        }
+        shown
+    }
+
     fn clear(&self, window: HWND) {
         if let Some(id) = self.indicator.take() {
+            let balloon = self.balloon.take();
             unsafe {
                 let _ = KillTimer(Some(window), id as usize);
                 let _ = Shell_NotifyIconW(NIM_DELETE, &indicator_data(window, id));
+                if let Some(icon) = balloon {
+                    let _ = DestroyIcon(icon);
+                }
             }
         }
     }
@@ -279,4 +341,38 @@ fn notification_text(target: &mut [u16], body: &str) {
         remaining -= width;
     }
     target[offset] = 0;
+}
+
+fn avatar_icon(
+    avatar: &impl image::GenericImageView<Pixel = image::Rgba<u8>>,
+) -> windows::core::Result<HICON> {
+    let (width, height) = avatar.dimensions();
+    let mut bgra = Vec::with_capacity((width * height * 4) as usize);
+    let mask_stride = width.div_ceil(16) as usize * 2;
+    let mut mask = vec![0u8; mask_stride * height as usize];
+    for (column, row, pixel) in avatar.pixels() {
+        let [red, green, blue, alpha] = pixel.0;
+        let premultiply = |channel: u8| (u16::from(channel) * u16::from(alpha) / 255) as u8;
+        bgra.extend([
+            premultiply(blue),
+            premultiply(green),
+            premultiply(red),
+            alpha,
+        ]);
+        if alpha == 0 {
+            mask[row as usize * mask_stride + column as usize / 8] |= 0x80 >> (column % 8);
+        }
+    }
+    // Both scan-line buffers stay alive until CreateIcon copies their pixels.
+    unsafe {
+        CreateIcon(
+            None,
+            width as i32,
+            height as i32,
+            1,
+            32,
+            mask.as_ptr(),
+            bgra.as_ptr(),
+        )
+    }
 }

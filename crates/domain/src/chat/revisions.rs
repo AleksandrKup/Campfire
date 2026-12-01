@@ -175,7 +175,6 @@ impl MessageChange {
                 message.text.clear();
                 message.attachment = None;
                 message.attachments.clear();
-                message.image_previews.clear();
                 message.media = None;
                 message.reply_to = None;
             }
@@ -222,7 +221,6 @@ impl<Reply> ChatMessage<Reply> {
             if revision.deleted
                 && (!self.text.is_empty()
                     || self.has_files()
-                    || !self.image_previews.is_empty()
                     || self.media.is_some()
                     || self.reply_to.is_some())
             {

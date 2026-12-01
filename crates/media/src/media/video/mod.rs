@@ -12,7 +12,7 @@ pub use picture::Picture;
 pub(crate) mod tests;
 pub use codec::DecodedVideoFrame;
 pub(crate) use codec::{VideoDecoder, VideoEncoder};
-pub use player::{Player, PlayerWorkers};
+pub use player::{FramePlayout, Player, PlayerWorkers};
 
 /// Decode one requested keyframe in an isolated codec process and return only its thumbnail.
 pub fn decode_share_preview(

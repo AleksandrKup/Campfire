@@ -46,6 +46,7 @@ impl Peer {
                 history,
                 attachment_files: files,
                 retention_settings: retention,
+                updater: None,
                 local_avatar: None,
                 identity_store: Arc::new(PortableIdentityStore),
                 platform,

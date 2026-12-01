@@ -83,7 +83,7 @@ impl UpdateTrust {
     }
 }
 
-#[cfg(all(windows, feature = "test-support"))]
+#[cfg(windows)]
 pub(super) fn github_manifest(data: &Path, bytes: &[u8]) -> anyhow::Result<UpdateRelease> {
     let trust = UpdateTrust::read(&data.join(UPDATE_DIRECTORY))?;
     ensure!(
@@ -95,12 +95,10 @@ pub(super) fn github_manifest(data: &Path, bytes: &[u8]) -> anyhow::Result<Updat
     Ok(release)
 }
 
-#[cfg(feature = "test-support")]
-fn publisher_is_pinned(data: &Path) -> bool {
+pub(super) fn publisher_is_pinned(data: &Path) -> bool {
     data.join(UPDATE_DIRECTORY).join(TRUST_STATE_NAME).exists()
 }
 
-#[cfg(feature = "test-support")]
 pub(super) fn pin_publisher(data: &Path, key_file: &Path) -> anyhow::Result<()> {
     let public_key =
         read_small_file(key_file, 128).context("Не удалось прочитать ключ издателя")?;
@@ -118,11 +116,35 @@ pub(super) fn pin_publisher(data: &Path, key_file: &Path) -> anyhow::Result<()> 
     .write(&directory)
 }
 
-#[cfg(feature = "test-support")]
 pub(super) fn checked_release(data: &Path, manifest: &Path) -> anyhow::Result<UpdateRelease> {
     let release = UpdateTrust::read(&data.join(UPDATE_DIRECTORY))?.verify(manifest)?;
     release.verify_executable(&manifest.with_file_name(EXECUTABLE_NAME), &mut io::sink())?;
     Ok(release)
+}
+
+pub(super) fn launch_installer(
+    data: &Path,
+    manifest: &Path,
+    release: &UpdateRelease,
+) -> anyhow::Result<()> {
+    ensure!(!cfg!(test), "Установка недоступна в тестовом окне");
+    let running = std::env::current_exe()?;
+    let installed_name = running
+        .file_name()
+        .context("Не удалось определить имя Campfire")?;
+    let manifest = manifest.canonicalize()?;
+    let installer = data.join(UPDATE_DIRECTORY).join(INSTALLER_NAME);
+    fs::copy(&running, &installer).context("Не удалось подготовить программу обновления")?;
+    Command::new(installer)
+        .arg("--apply-portable-update")
+        .arg(installed_name)
+        .arg(manifest)
+        .arg(release.approval()?)
+        .arg(std::process::id().to_string())
+        .current_dir(running.parent().context("Не найдена папка Campfire")?)
+        .spawn()
+        .context("Не удалось запустить программу обновления")?;
+    Ok(())
 }
 
 /// Removes a leftover staged installer when the regular app starts.

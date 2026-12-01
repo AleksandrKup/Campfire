@@ -10,6 +10,9 @@ pub struct RasterFrame {
 
 /// The desktop media adapter replaces its latest frame without growing a UI queue.
 pub trait VideoSource: Send + Sync {
+    /// Select the due frame for this tile at the repaint timestamp.
+    fn prepare(&self, peer: &str, now: std::time::Instant) -> Option<std::time::Duration>;
+    fn record_draw(&self, peer: &str, frame_id: u64);
     fn raster(&self, peer: &str) -> Option<RasterFrame>;
     #[cfg(windows)]
     fn open_scene(&self, hwnd: isize) -> Option<std::rc::Rc<dyn NativeScene>>;

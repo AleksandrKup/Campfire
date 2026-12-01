@@ -2,7 +2,7 @@
 
 use crate::{
     capture_catalog::{PreviewFrame, ScreenSource, SourceList},
-    media_statistics::VideoSummary,
+    media_statistics::{SourceRates, VideoSummary, ViewerReport, ViewerSample},
     session::{QueueUnavailable, SessionId},
 };
 use bytes::Bytes;
@@ -120,6 +120,9 @@ pub enum Outgoing {
     Live {
         video: VideoSummary,
         viewers: usize,
+        rates: SourceRates,
+        capture_audio_drops: u64,
+        network_audio_drops: u64,
         audio: bool,
     },
 }
@@ -127,6 +130,8 @@ pub enum Outgoing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Incoming {
     pub decoded: VideoSummary,
+    pub source: Option<SourceRates>,
+    pub diagnostics: ViewerSample,
     pub peer: String,
     pub local: bool,
     pub frames: u64,
@@ -140,6 +145,7 @@ pub struct Incoming {
 pub enum Event {
     Outgoing(Outgoing),
     Incoming(Incoming),
+    ViewerReports(Vec<ViewerReport>),
     MonitorStopped(String),
     MonitorFailed { peer: String, error: Error },
     Failed(Error),
@@ -175,6 +181,10 @@ pub struct Preferences {
 /// Read the next failure without blocking the GUI or accessing the worker queue.
 pub trait CaptureStatus {
     fn take_capture_error(&self) -> Option<String>;
+}
+
+pub trait AudioCaptureStatus: CaptureStatus {
+    fn dropped_packets(&self) -> u64;
 }
 
 pub trait CapturePreparation {

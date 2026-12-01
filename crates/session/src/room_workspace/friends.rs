@@ -92,6 +92,8 @@ impl Controller {
             .filter_map(|(id, contact)| {
                 let id = id.parse::<EndpointId>().ok()?;
                 Some(contacts::Friend {
+                    room_peer: String::new(),
+                    avatar: None,
                     id: *id.as_bytes(),
                     name: contact.name.clone(),
                 })
@@ -118,6 +120,7 @@ impl Controller {
                             self.can_request_friend(session, &id, address.id).is_ok()
                         });
                     RoomParticipant {
+                        advertises_avatar: member.presence.avatar_digest().is_some(),
                         voice_channel: activity.channel,
                         voice_activity: campfire_application::voice::PeerActivity {
                             speaking: activity.speaking,
@@ -275,7 +278,15 @@ impl Controller {
             return;
         };
         let friend = &self.settings.friends[index];
+        let removed = self.friend_avatars.observe_friend(
+            profile.address.id,
+            profile.avatar_digest,
+            self.contacts.commands(),
+        );
         let name = campfire_domain::profile::limit_display_name(profile.name);
+        if removed {
+            self.send_contacts_snapshot();
+        }
         if friend.name == name && friend.address == profile.address {
             return;
         }
@@ -448,6 +459,7 @@ impl Controller {
             }
             Updated::Friends
         })?;
+        self.friend_avatars.remove(identity);
         if let Some(session) = &mut self.room {
             session.friend_deliveries.retain(|id, _| {
                 !self

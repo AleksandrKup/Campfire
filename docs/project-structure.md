@@ -40,7 +40,8 @@ crates/
     src/profile_avatar.rs  переносимый формат и кодек аватара
     src/profile_backup.rs  формат, шифрование и чтение резервной копии
     src/profile_keys/     IdentityStore, переносимые ключи и Windows DPAPI
-    src/attachment_preview.rs  проверка и кодек предпросмотра вложения
+    src/attachment_preview.rs  проверка SHA-256 и декодирование локальных PNG/JPEG
+    src/youtube_preview.rs    получение метаданных и обложек YouTube
     src/notifications/    публикация уведомлений Windows и Linux
     src/storage.rs        переносимые пути, блокировка профиля и атомарная запись
     src/storage/fixture.rs изолированные пути и проверка постоянного тестового слота
@@ -100,6 +101,8 @@ crates/
     src/main_window/chat.rs  шапка канала, лента, ввод и панель участников
     src/main_window/chat_actions.rs  ответы, правки, удаление и закрепления
     src/main_window/reactions.rs  реакции в ленте сообщений
+    src/main_window/chat_web/     форматирование ссылок, карточки и состояние плеера
+    src/main_window/room_files/images.rs  загрузка видимых изображений и просмотр
     src/main_window/room_files.rs  подтверждение отправки, каталог и операции над вложениями
     src/main_window/room_drafts.rs  черновик и выбранный канал текущей комнаты
     src/main_window/contacts.rs  список друзей, заявки, блокировки и личная переписка

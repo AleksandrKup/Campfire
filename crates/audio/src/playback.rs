@@ -7,6 +7,7 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -118,6 +119,120 @@ impl PlaybackChannel {
     }
 }
 pub(super) type Mixer = Arc<Mutex<HashMap<String, PlaybackChannel>>>;
+type VoiceStatistics = HashMap<String, crate::voice_buffer::VoicePlayoutStatistics>;
+
+#[derive(Default)]
+pub(super) struct MixerControl {
+    pub(super) commands: Mutex<VecDeque<PlaybackChange>>,
+    statistics: Mutex<Option<(Instant, VoiceStatistics)>>,
+}
+
+pub(super) enum PlaybackChange {
+    WatchScreen(String, Arc<ScreenAudioInput>, f32),
+    UnwatchScreen(String),
+    ScreenGain(String, f32),
+    VoiceGain(String, u16),
+    RemovePeer(String),
+    ResetVoice,
+    Notification(String, Vec<[f32; 2]>, u16),
+    NotificationSettings(campfire_application::notifications::Sounds),
+}
+
+impl MixerControl {
+    fn push(&self, change: PlaybackChange) {
+        self.commands.lock().unwrap().push_back(change);
+    }
+
+    fn apply(&self, channels: &mut HashMap<String, PlaybackChannel>) {
+        let Ok(mut pending) = self.commands.try_lock() else {
+            return;
+        };
+        let changes = std::mem::take(&mut *pending);
+        drop(pending);
+        for change in changes {
+            match change {
+                PlaybackChange::WatchScreen(peer, input, gain) => {
+                    let channel = channels.entry(format!("screen:{peer}")).or_insert_with(|| {
+                        PlaybackChannel {
+                            rate: screen_audio::SAMPLE_RATE,
+                            screen_playback: Some(ScreenPlayback {
+                                input,
+                                buffer: Default::default(),
+                            }),
+                            ..Default::default()
+                        }
+                    });
+                    channel.set_gain(gain);
+                }
+                PlaybackChange::UnwatchScreen(peer) => {
+                    channels.remove(&format!("screen:{peer}"));
+                }
+                PlaybackChange::ScreenGain(peer, gain) => {
+                    if let Some(channel) = channels.get_mut(&format!("screen:{peer}")) {
+                        channel.set_gain(gain);
+                    }
+                }
+                PlaybackChange::VoiceGain(peer, percent) => {
+                    if let Some(channel) = channels.get_mut(&peer) {
+                        channel.set_gain(f32::from(percent) / 100.0);
+                    }
+                }
+                PlaybackChange::RemovePeer(peer) => {
+                    channels.remove(&peer);
+                    channels.remove(&format!("screen:{peer}"));
+                }
+                PlaybackChange::ResetVoice => reset_voice_channels(channels),
+                PlaybackChange::Notification(name, samples, percent) => {
+                    channels.insert(
+                        name,
+                        PlaybackChannel {
+                            samples: samples.into(),
+                            gain: f32::from(percent.min(100)) / 100.0,
+                            rate: 48_000,
+                            ..Default::default()
+                        },
+                    );
+                }
+                PlaybackChange::NotificationSettings(preferences) => {
+                    let percent = preferences.volume_percent;
+                    if !preferences.ringtone {
+                        channels.remove("__ring");
+                    }
+                    if !preferences.participant_activity {
+                        channels.remove("__activity");
+                    }
+                    set_notification_gains(channels, percent)
+                }
+            }
+        }
+    }
+
+    fn publish_statistics(&self, channels: &HashMap<String, PlaybackChannel>, now: Instant) {
+        let Ok(mut snapshot) = self.statistics.try_lock() else {
+            return;
+        };
+        if snapshot.as_ref().is_some_and(|(updated, _)| {
+            now.saturating_duration_since(*updated) < Duration::from_millis(250)
+        }) {
+            return;
+        }
+        let statistics = channels
+            .iter()
+            .filter_map(|(peer, channel)| {
+                let statistics = channel.voice_playback.as_ref()?.buffer.statistics(now)?;
+                Some((peer.clone(), statistics))
+            })
+            .collect();
+        *snapshot = Some((now, statistics));
+    }
+
+    pub(super) fn voice_statistics(&self, now: Instant) -> Option<VoiceStatistics> {
+        let snapshot = self.statistics.try_lock().ok()?;
+        let (updated, statistics) = snapshot.as_ref()?;
+        (now.saturating_duration_since(*updated) < Duration::from_secs(1))
+            .then(|| statistics.clone())
+    }
+}
 pub(super) fn reset_voice_channels(channels: &mut HashMap<String, PlaybackChannel>) {
     for (name, channel) in channels {
         if !name.starts_with("screen:") && !name.starts_with("__") {
@@ -141,6 +256,7 @@ pub(super) struct OutputMixer {
     pub(super) limiter: super::limiter::PeakLimiter,
     pub(super) enabled: Arc<AtomicBool>,
     pub(super) mixer: Mixer,
+    pub(super) control: Arc<MixerControl>,
     pub(super) voice_inbox: super::voice_inbox::VoiceInbox,
     pub(super) pending_voice_batch: VecDeque<super::voice_inbox::ReceivedVoice>,
     pub(super) pending_screen_batch: VecDeque<ScreenAudioPacket>,
@@ -176,6 +292,7 @@ impl OutputMixer {
             return;
         };
         let deafened = self.deafened.load(Ordering::Relaxed);
+        self.control.apply(&mut voices);
         self.voice_inbox
             .drain(&mut voices, &mut self.pending_voice_batch, deafened);
         for channel in voices.values_mut() {
@@ -206,12 +323,15 @@ impl OutputMixer {
                                 },
                             );
                         }
-                        let samples = playback
+                        let mut samples = playback
                             .decoder
                             .decode(frame.sequence, frame.payload.as_deref());
+                        let length = playback
+                            .buffer
+                            .shorten_decoded(&mut samples, frame.payload.is_some());
                         voice
                             .samples
-                            .extend(samples.into_iter().map(|value| [value; 2]));
+                            .extend(samples[..length].iter().map(|&value| [value; 2]));
                     }
                     if voice.samples.is_empty()
                         && let Some(screen) = &mut voice.screen_playback
@@ -256,9 +376,22 @@ impl OutputMixer {
                 reference.push(reference_sample, playback_delay_ms);
             }
         }
+        self.control.publish_statistics(&voices, now);
+        for channel in voices.values() {
+            if let Some(screen) = &channel.screen_playback {
+                screen.input.publish_statistics(&screen.buffer);
+            }
+        }
     }
 }
 impl Audio {
+    pub fn screen_audio_statistics(
+        &self,
+        peer: &str,
+    ) -> Option<campfire_application::media_statistics::ScreenAudioStatistics> {
+        self.screen_inputs.try_lock().ok()?.get(peer)?.statistics()
+    }
+
     pub fn receive_with_volume(&self, peer: String, packet: &Bytes, volume_percent: u16) {
         if self.deafened.load(Ordering::Relaxed) {
             return;
@@ -266,31 +399,26 @@ impl Audio {
         self.voice_inbox.receive(peer, packet, volume_percent);
     }
     pub fn watch_screen_audio(&self, peer: &str, volume: f32) -> Weak<ScreenAudioInput> {
-        let mut channels = self.mixer.lock().unwrap_or_else(|error| error.into_inner());
-        let channel = channels
-            .entry(format!("screen:{peer}"))
-            .or_insert_with(|| PlaybackChannel {
-                rate: screen_audio::SAMPLE_RATE,
-                screen_playback: Some(ScreenPlayback {
-                    input: Arc::new(ScreenAudioInput::new(self.deafened.clone())),
-                    buffer: Default::default(),
-                }),
-                ..Default::default()
-            });
-        channel.set_gain(volume);
-        Arc::downgrade(&channel.screen_playback.as_ref().unwrap().input)
+        let mut inputs = self.screen_inputs.lock().unwrap();
+        let input = inputs
+            .entry(peer.to_owned())
+            .or_insert_with(|| Arc::new(ScreenAudioInput::new(self.deafened.clone())));
+        self.playback_control.push(PlaybackChange::WatchScreen(
+            peer.to_owned(),
+            input.clone(),
+            volume,
+        ));
+        Arc::downgrade(input)
     }
     pub fn unwatch_screen_audio(&self, peer: &str) {
-        if let Ok(mut channels) = self.mixer.lock() {
-            channels.remove(&format!("screen:{peer}"));
-        }
+        let mut inputs = self.screen_inputs.lock().unwrap();
+        inputs.remove(peer);
+        self.playback_control
+            .push(PlaybackChange::UnwatchScreen(peer.to_owned()));
     }
     pub fn stream_volume(&self, peer: &str, volume: f32) {
-        if let Ok(mut channels) = self.mixer.lock()
-            && let Some(channel) = channels.get_mut(&format!("screen:{peer}"))
-        {
-            channel.set_gain(volume);
-        }
+        self.playback_control
+            .push(PlaybackChange::ScreenGain(peer.to_owned(), volume));
     }
     pub fn voice_volume(&self, peer: &str, volume_percent: u16) {
         let mut volumes = self
@@ -298,23 +426,22 @@ impl Audio {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         volumes.insert(peer.to_owned(), volume_percent.min(200));
-        if let Ok(mut channels) = self.mixer.lock() {
-            self.voice_inbox
-                .set_peer_volume(&mut channels, peer, volume_percent);
-        }
+        self.voice_inbox.update_pending_volume(peer, volume_percent);
+        self.playback_control.push(PlaybackChange::VoiceGain(
+            peer.to_owned(),
+            volume_percent.min(200),
+        ));
     }
     pub fn remove_peer(&self, peer: &str) {
-        if let Ok(mut mixer) = self.mixer.lock() {
-            self.voice_inbox.remove_peer(peer);
-            mixer.remove(peer);
-            mixer.remove(&format!("screen:{peer}"));
-        }
+        let mut inputs = self.screen_inputs.lock().unwrap();
+        inputs.remove(peer);
+        self.voice_inbox.remove_peer(peer);
+        self.playback_control
+            .push(PlaybackChange::RemovePeer(peer.to_owned()));
     }
     pub fn clear_voice_playback(&self) {
         self.voice_inbox.reset();
-        if let Ok(mut mixer) = self.mixer.lock() {
-            reset_voice_channels(&mut mixer);
-        }
+        self.playback_control.push(PlaybackChange::ResetVoice);
     }
     pub fn ringtone(&self, volume_percent: u16) {
         self.play_notification("__ring", sounds::ringtone_samples(), volume_percent);
@@ -346,30 +473,17 @@ impl Audio {
             self.remove_peer(channel);
             return;
         }
-        if let Ok(mut mixer) = self.mixer.lock() {
-            mixer.insert(
-                channel.into(),
-                PlaybackChannel {
-                    samples: samples.into(),
-                    gain: f32::from(volume_percent.min(100)) / 100.0,
-                    rate: 48_000,
-                    ..Default::default()
-                },
-            );
-        }
+        self.playback_control.push(PlaybackChange::Notification(
+            channel.into(),
+            samples,
+            volume_percent,
+        ));
     }
     pub fn configure_notification_sounds(
         &self,
         preferences: campfire_application::notifications::Sounds,
     ) {
-        if let Ok(mut channels) = self.mixer.lock() {
-            set_notification_gains(&mut channels, preferences.volume_percent);
-            if !preferences.ringtone {
-                channels.remove("__ring");
-            }
-            if !preferences.participant_activity {
-                channels.remove("__activity");
-            }
-        }
+        self.playback_control
+            .push(PlaybackChange::NotificationSettings(preferences));
     }
 }

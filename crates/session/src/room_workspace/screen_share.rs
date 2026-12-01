@@ -4,7 +4,7 @@ use crate::profile_settings::{Settings, StreamVolume, persist_preferences};
 use campfire_application::{
     room::RoomEvent,
     screen_share::{
-        CaptureStatus, Error, Event, Outgoing, PendingShare, Preferences, Readiness, Request,
+        Error, Event, Outgoing, PendingShare, Preferences, Readiness, Request,
         ScreenAudioSelection, ShareQuality, StartRequest,
     },
     session::{CommandSink, SessionId},
@@ -16,6 +16,7 @@ use std::{
 };
 
 mod preview;
+mod telemetry;
 pub(super) use crate::platform::AudioApplicationsCompletion as ApplicationsCompletion;
 pub(super) use preview::{PreviewJob, Requests};
 pub(super) mod playback;
@@ -229,7 +230,10 @@ impl Controller {
     }
 }
 
-type ActiveCapture = (Box<dyn VideoCapture>, Option<Box<dyn CaptureStatus>>);
+type ActiveCapture = (
+    Box<dyn VideoCapture>,
+    Option<Box<dyn campfire_application::screen_share::AudioCaptureStatus>>,
+);
 
 pub(super) struct Session {
     pending: Option<(
@@ -242,6 +246,7 @@ pub(super) struct Session {
     media: Box<dyn RoomMedia>,
     monitors: HashMap<String, WatchedStream>,
 
+    telemetry: telemetry::Telemetry,
     pending_unwatch: Vec<String>,
     next_sample: Instant,
     last_reported: Outgoing,
@@ -249,6 +254,10 @@ pub(super) struct Session {
 }
 
 impl Session {
+    pub(super) fn busy_for_update(&self) -> bool {
+        self.pending.is_some() || self.active.is_some() || !self.monitors.is_empty()
+    }
+
     pub(super) fn new(media: Box<dyn RoomMedia>) -> Self {
         Self {
             pending: None,
@@ -257,6 +266,7 @@ impl Session {
             media,
             monitors: HashMap::new(),
 
+            telemetry: Default::default(),
             pending_unwatch: Vec::new(),
             next_sample: Instant::now(),
             last_reported: Outgoing::Idle,
@@ -390,7 +400,7 @@ impl Session {
             self.last_reported = Outgoing::Idle;
             publish(Event::Outgoing(Outgoing::Idle));
         }
-        self.publish_frames(now, &mut publish);
+        self.poll_player_errors(&mut publish);
         if now < self.next_sample {
             return;
         }
@@ -400,6 +410,11 @@ impl Session {
         {
             let state = Outgoing::Live {
                 video: video.summary(),
+                rates: video.rates(),
+                capture_audio_drops: audio
+                    .as_ref()
+                    .map_or(0, |capture| capture.dropped_packets()),
+                network_audio_drops: connection.system_audio_rejected(),
                 viewers: connection.sharing_output().2.feedback().viewers,
                 audio: audio.is_some(),
             };
@@ -409,6 +424,7 @@ impl Session {
             }
         }
         self.poll_monitors(connection, members, voice, &mut publish);
+        self.sample_streams(now, members, own_id, voice, &mut publish);
     }
 }
 

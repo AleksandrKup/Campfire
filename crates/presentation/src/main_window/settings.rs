@@ -8,6 +8,7 @@ mod notifications;
 mod retention;
 mod status;
 mod storage;
+mod updates;
 mod voice;
 
 pub use avatar::AvatarCopy;
@@ -85,6 +86,7 @@ pub(super) enum Screen {
     Network,
     Voice,
     Notifications,
+    Updates,
     Backup,
     Storage,
     BuildInformation,
@@ -92,12 +94,13 @@ pub(super) enum Screen {
 }
 
 impl Screen {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Profile,
         Self::Interface,
         Self::Network,
         Self::Voice,
         Self::Notifications,
+        Self::Updates,
         Self::Storage,
         Self::Backup,
         Self::BuildInformation,
@@ -110,6 +113,7 @@ impl Screen {
             Self::Interface => copy.application,
             Self::Network => copy.network.title,
             Self::Notifications => copy.notifications.title,
+            Self::Updates => crate::localization::tr!(updates),
             Self::Backup => copy.backup.title,
             Self::Voice => copy.voice.title,
             Self::Storage => copy.storage_title,
@@ -132,6 +136,7 @@ pub(super) enum Message {
     Backup(backup::Message),
     Network(network::Message),
     Notifications(notifications::Message),
+    Updates(campfire_application::updates::Request),
     Retention(retention::Message),
     Voice(voice::Message),
     Storage(storage::Message),
@@ -154,6 +159,7 @@ pub(super) struct Panels<Exporter> {
     backup: backup::Panel,
     network: network::Panel,
     notifications: notifications::Panel,
+    updates: updates::Panel,
     retention: retention::Panel,
     voice: voice::Panel,
     storage: storage::Panel,
@@ -175,6 +181,7 @@ impl<Exporter> Panels<Exporter> {
             backup: backup::Panel::new(copy.backup),
             network: network::Panel::new(setup.network),
             notifications: notifications::Panel::new(setup.notifications),
+            updates: Default::default(),
             retention: retention::Panel::default(),
             voice: voice::Panel::new(setup.voice, copy.voice),
             storage: storage::Panel::default(),
@@ -242,6 +249,14 @@ impl<Exporter> Panels<Exporter> {
         self.retention.apply(event);
     }
 
+    pub(super) fn apply_update(&mut self, snapshot: campfire_application::updates::Snapshot) {
+        self.updates.apply(snapshot);
+    }
+    pub(super) fn update_banner(&self) -> Option<Element<'_, Message>> {
+        self.updates
+            .banner()
+            .map(|banner| banner.map(Message::Updates))
+    }
     pub(super) fn apply_network(&mut self, event: network_settings::Event) {
         self.network.apply(event);
     }
@@ -335,6 +350,7 @@ impl<Exporter> Panels<Exporter> {
         let copy = self.copy;
         let navigation = Screen::ALL
             .into_iter()
+            .filter(|screen| *screen != Screen::Updates || self.updates.available())
             .fold(column![].spacing(5), |tabs, item| {
                 tabs.push(
                     button(text(item.label(copy)).size(14))
@@ -385,6 +401,7 @@ impl<Exporter> Panels<Exporter> {
                     .height(Length::Fill)
                     .into()
             }
+            Screen::Updates => self.updates.view().map(Message::Updates),
             Screen::Storage => scrollable(
                 column![
                     self.retention.view(copy.retention).map(Message::Retention),
@@ -456,7 +473,8 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
     pub(super) fn update(
         &mut self,
         workspace: &mut (
-                 impl Workspace
+                 impl campfire_application::room::RoomWorkspace
+                 + Workspace
                  + VoiceWorkspace
                  + AvatarWorkspace
                  + BackupWorkspace
@@ -470,6 +488,11 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
             return Task::none();
         }
         match message {
+            Message::Updates(request) => {
+                if workspace.request_update(request).is_err() {
+                    self.updates.rejected();
+                }
+            }
             Message::Open(screen) if !self.is_open() => return self.select(workspace, screen),
             Message::Select(screen) if self.is_open() => return self.select(workspace, screen),
             Message::Close => self.close(workspace),

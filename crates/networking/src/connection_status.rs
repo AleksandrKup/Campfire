@@ -2,15 +2,9 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "test-support")]
 pub(crate) mod direct_cadence;
 pub(crate) mod loss;
+pub use campfire_application::media_statistics::MediaRoute as Route;
 use loss::LossWindow;
 pub use loss::TransportLoss;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Route {
-    Direct,
-    #[serde(other)]
-    Unknown,
-}
 
 #[derive(Clone, Copy, Debug)]
 pub struct ConnectionStatus {
@@ -21,6 +15,25 @@ pub struct ConnectionStatus {
 }
 
 impl ConnectionStatus {
+    pub fn viewer_connection(
+        self,
+        now: Instant,
+    ) -> campfire_application::media_statistics::ViewerConnection {
+        use campfire_application::media_statistics::ViewerConnection;
+        if now.saturating_duration_since(self.observed_at) >= Duration::from_secs(4) {
+            return ViewerConnection::default();
+        }
+        ViewerConnection {
+            rtt_ms: self
+                .round_trip
+                .map(|trip| trip.as_millis().min(u128::from(u32::MAX)) as u32),
+            outbound_loss_basis_points: self
+                .transport_loss
+                .map(|loss| (loss.percent() * 100.0).round() as u16),
+            route: Some(self.route),
+        }
+    }
+
     pub fn sample(connection: &iroh::endpoint::Connection) -> Self {
         let paths = connection.paths();
         let selected = paths.iter().find(|path| path.is_selected());

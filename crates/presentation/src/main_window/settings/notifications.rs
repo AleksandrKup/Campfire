@@ -13,6 +13,7 @@ pub struct NotificationCopy {
     pub mentions_only: &'static str,
     pub calls: &'static str,
     pub show_content: &'static str,
+    pub friends_online: &'static str,
     pub privacy: &'static str,
     pub sounds: &'static str,
     pub ringtone: &'static str,
@@ -35,6 +36,7 @@ pub(in crate::main_window) enum Setting {
     Mentions,
     Calls,
     Content,
+    FriendsOnline,
     Ringtone,
     Activity,
 }
@@ -105,6 +107,9 @@ impl Panel {
             }
             Message::Toggle(Setting::Calls, enabled) => self.draft.desktop.calls = enabled,
             Message::Toggle(Setting::Content, enabled) => self.draft.desktop.show_content = enabled,
+            Message::Toggle(Setting::FriendsOnline, enabled) => {
+                self.draft.desktop.friends_online = enabled
+            }
             Message::Toggle(Setting::Ringtone, enabled) => self.draft.sounds.ringtone = enabled,
             Message::Toggle(Setting::Activity, enabled) => {
                 self.draft.sounds.participant_activity = enabled
@@ -174,6 +179,12 @@ impl Panel {
                 desktop_enabled
             ),
             text(copy.privacy).size(13).color(appearance::MUTED),
+            toggle(
+                copy.friends_online,
+                desktop.friends_online,
+                Setting::FriendsOnline,
+                enabled
+            ),
             text(copy.sounds).size(17),
             toggle(copy.ringtone, sounds.ringtone, Setting::Ringtone, enabled),
             toggle(

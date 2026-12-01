@@ -38,6 +38,7 @@ mod calls;
 mod chat_actions;
 mod contacts;
 mod files;
+mod friend_online;
 mod friends;
 mod network_settings;
 mod notifications;
@@ -48,6 +49,7 @@ mod retention;
 pub mod screen_share;
 #[cfg(feature = "test-support")]
 mod tests;
+mod updates;
 mod voice;
 use voice::WorkspaceVoice;
 mod voice_preferences;
@@ -88,6 +90,7 @@ pub struct Setup {
     pub local_avatar: Option<Avatar>,
     pub identity_store: Arc<dyn IdentityStore>,
     pub platform: Platform,
+    pub updater: Option<Arc<dyn campfire_application::updates::Backend>>,
 }
 
 pub struct DesktopRoomWorkspace {
@@ -106,6 +109,7 @@ pub struct DesktopRoomWorkspace {
 }
 
 enum Intent {
+    Update(campfire_application::updates::Request),
     Avatar {
         request: campfire_application::profile::avatar_settings::Request,
         complete: avatar_settings::Completion,
@@ -178,6 +182,7 @@ impl DesktopRoomWorkspace {
             local_avatar,
             identity_store,
             platform,
+            updater,
         } = setup;
         let (publish_level, input_level) = tokio::sync::watch::channel(Default::default());
         let (focused_talk, held_talk) = tokio::sync::watch::channel(None);
@@ -214,7 +219,11 @@ impl DesktopRoomWorkspace {
                 paths,
                 settings,
                 local_avatar,
+                friend_avatars: Default::default(),
                 avatar_picker: None,
+                updates: updates::Updates::new(updater),
+                friend_notifications: Default::default(),
+                invisible_contacts: Default::default(),
                 notification_audio: None,
                 last_ringtone: None,
                 retention,
@@ -255,6 +264,12 @@ impl DesktopRoomWorkspace {
 }
 
 impl RoomWorkspace for DesktopRoomWorkspace {
+    fn request_update(
+        &mut self,
+        request: campfire_application::updates::Request,
+    ) -> Result<(), QueueUnavailable> {
+        self.queue(Intent::Update(request))
+    }
     fn focused_talk(&self, held: Option<campfire_application::profile::preferences::TalkShortcut>) {
         self.focused_talk.send_replace(held);
     }
@@ -338,7 +353,11 @@ struct Controller {
     paths: DataPaths,
     settings: Settings,
     local_avatar: Option<Avatar>,
+    friend_avatars: avatars::RemoteAvatars,
     avatar_picker: Option<avatar_settings::Picker>,
+    updates: updates::Updates,
+    friend_notifications: friend_online::FriendNotifications,
+    invisible_contacts: std::collections::HashSet<campfire_networking::identity::EndpointId>,
     notification_audio: Option<notifications::Playing>,
     last_ringtone: Option<std::time::Instant>,
     retention: RetentionController,
@@ -395,6 +414,7 @@ impl Controller {
         self.send_contacts_snapshot();
         self.send_management_snapshot();
         self.publish_retention();
+        self.publish_updates();
         let mut monitor: Option<voice_preferences::LocalMonitor> = None;
         while !self.output.stopping() {
             let timeout = if self
@@ -409,6 +429,7 @@ impl Controller {
                 Duration::from_millis(100)
             };
             match requests.recv_timeout(timeout) {
+                Ok(Intent::Update(request)) => self.update_request(request),
                 Ok(Intent::Avatar { request, complete }) => {
                     self.apply_avatar_request(request, complete)
                 }
@@ -510,6 +531,8 @@ impl Controller {
                 true
             });
             self.poll_calls();
+            self.poll_friend_notifications();
+            self.poll_updates();
             self.poll_file_jobs();
             self.poll_avatar_picker();
             self.poll_share_preview();
@@ -538,6 +561,9 @@ impl Controller {
     }
 
     fn open(&mut self, request: RoomRequest) -> Result<(), RoomError> {
+        if self.updates.installing() {
+            return Err(RoomError::Queue(QueueUnavailable::Closed));
+        }
         let entry = crate::room_entry::resolve(request, &self.settings.rooms)?;
         self.cancel_calls();
         self.open_session(entry.invitation, entry.name, None);
@@ -861,6 +887,9 @@ impl Controller {
             session.publish_presence(&self.settings);
             session.poll_changes(&self.history, &self.output);
             session.transfers.poll(&self.output);
+            if !self.updates.installing() {
+                session.start_next_image(&self.attachment_files, &self.output);
+            }
         }
     }
 
@@ -1017,6 +1046,7 @@ impl Controller {
                 };
                 self.output.send(RoomEvent::ChatAction(result));
             }
+            Event::ConnectionStatus(status) => session.sharing.set_connections(status),
             Event::Members(members) => {
                 self.update_friend_members(members);
                 self.call_members_changed();
@@ -1081,11 +1111,36 @@ impl Controller {
                     location.and_then(|(offset, _)| offset),
                     received_at,
                 ) {
+                    session.transfers.enqueue_images(&message, &session.own_id);
                     let attention = notifications::message_attention(
                         &*self.copy,
                         &self.settings,
                         &session.own_id,
                         &message,
+                        || {
+                            session
+                                .members
+                                .iter()
+                                .map(|member| (member.address.id.to_string(), member.name.clone()))
+                                .collect()
+                        },
+                        || {
+                            message
+                                .author
+                                .parse()
+                                .ok()
+                                .and_then(|id| session.avatars.get(id).cloned())
+                                .or_else(|| {
+                                    self.settings
+                                        .friends
+                                        .iter()
+                                        .find(|friend| friend.room_peer == message.author)
+                                        .and_then(|friend| {
+                                            self.friend_avatars.get(friend.address.id)
+                                        })
+                                        .cloned()
+                                })
+                        },
                     );
                     self.output
                         .send(RoomEvent::Message(session.message_view(message)));
@@ -1123,6 +1178,7 @@ impl Session {
         let capture = self.sharing.presence();
         let named_room = self.room.as_ref().filter(|_| self.room_name_pending);
         if named_room.is_none()
+            && !self.sharing.telemetry_pending()
             && capture == self.sharing.advertised
             && (self.published_voice == Some(advertised)
                 || (self.published_voice.is_none() && state.channel.is_none()))
@@ -1144,12 +1200,14 @@ impl Session {
                 );
                 presence.sharing = capture.0;
                 presence.system_audio = capture.1;
+                self.sharing.fill_media_report(&mut presence);
                 Command::Presence(presence)
             })
             .is_ok()
         {
             self.published_voice = Some(advertised);
             self.sharing.advertised = capture;
+            self.sharing.telemetry_sent();
             if named_room.is_some() {
                 self.room_name_pending = false;
             }
@@ -1215,7 +1273,7 @@ fn message_view(message: ChatMessage, own_id: &str, reactions: ReactionSummary) 
     let attachments = if deleted {
         Vec::new()
     } else {
-        message.files().map(files::file_info).collect()
+        message.files().cloned().collect()
     };
     RoomMessage {
         own,

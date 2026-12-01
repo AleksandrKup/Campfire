@@ -58,6 +58,14 @@ mod stream_statistics {
 
 mod screen {
     mod tests {
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        #[ignore = "Requires a fixture-owned X11 display and capture source"]
+        async fn linux_x11_capture_reaches_the_isolated_decoder() -> anyhow::Result<()> {
+            crate::media::install_fixture_host();
+            campfire_media::test_support::linux_x11_capture_reaches_the_isolated_decoder().await
+        }
+
         #[tokio::test]
         async fn a_ready_source_waits_for_activation_and_can_still_be_cancelled() {
             crate::media::install_fixture_host();
@@ -245,6 +253,8 @@ pub(crate) mod video {
                 overflow_keeps_the_newest_queued_keyframe_and_its_following_frames
             );
 
+            slot_case!(unit, decoder_recovery_requests_a_keyframe_before_the_queue_overflows);
+
             slot_case!(unit, full_queue_accepts_an_incoming_valid_keyframe);
 
             slot_case!(
@@ -255,6 +265,8 @@ pub(crate) mod video {
 
         mod playout {
             mod tests {
+                slot_case!(unit, a_paint_just_before_the_deadline_does_not_cause_two_frames_to_collide);
+
                 slot_case!(unit, bounded_bursts_keep_order_and_a_stalled_ui_catches_up);
 
                 slot_case!(

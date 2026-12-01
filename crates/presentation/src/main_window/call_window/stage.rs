@@ -188,6 +188,9 @@ pub(super) fn menu<Workspace, Exporter>(
     let later = tiles.get(position + 1).is_some_and(can_move);
     let mut controls = column![text(tile.name()).size(21)].spacing(10);
     if let TileKey::Stream(peer) = key {
+        if let Some(statistics) = state.screen_share.playback_statistics(peer) {
+            controls = controls.push(statistics.map(Message::ScreenShare));
+        }
         let detached = state.stream_window.is_detached(peer);
         controls = controls.push(
             button(if detached {

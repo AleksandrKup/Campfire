@@ -6,6 +6,8 @@ pub use campfire_domain::chat::direct_messages::{Delivery, Entry, MAX_TEXT_BYTES
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Friend {
+    pub room_peer: String,
+    pub avatar: Option<Avatar>,
     pub id: ContactId,
     pub name: String,
 }
@@ -13,6 +15,7 @@ pub struct Friend {
 /// Participants advertised by the authenticated room connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomParticipant {
+    pub advertises_avatar: bool,
     pub id: String,
     pub name: String,
     pub avatar: Option<Avatar>,

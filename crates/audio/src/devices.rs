@@ -13,7 +13,7 @@ use std::sync::{
 use super::Audio;
 use super::capture::MicrophonePacketizer;
 use super::echo::{EchoReference, EchoRender};
-use super::playback::{Mixer, OutputMixer};
+use super::playback::{Mixer, MixerControl, OutputMixer};
 pub(super) struct PreparedOutput {
     pub(super) stream: Stream,
     pub(super) enabled: Arc<AtomicBool>,
@@ -22,6 +22,7 @@ impl PreparedOutput {
     pub(super) fn prepare(
         output_id: &str,
         mixer: Mixer,
+        control: Arc<MixerControl>,
         voice_inbox: super::voice_inbox::VoiceInbox,
         deafened: Arc<AtomicBool>,
         echo_reference: Arc<EchoReference>,
@@ -40,7 +41,8 @@ impl PreparedOutput {
         let mut playback = OutputMixer {
             limiter: super::limiter::PeakLimiter::new(config.sample_rate()),
             enabled: enabled.clone(),
-            mixer: mixer.clone(),
+            mixer,
+            control,
             voice_inbox,
             pending_voice_batch: Default::default(),
             pending_screen_batch: Default::default(),

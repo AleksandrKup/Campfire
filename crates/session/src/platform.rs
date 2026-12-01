@@ -3,21 +3,22 @@ use bytes::Bytes;
 pub use campfire_application::desktop::{DesktopUi, TalkInput};
 use campfire_application::{
     capture_catalog::{CaptureCatalog, CaptureJob, PreviewFrame, ScreenSource, SourceList},
-    media_statistics::VideoSummary,
+    media_statistics::{PlaybackSample, SourceRates, VideoSummary},
     screen_share::{
         AudioApplicationId, CapturePreparation, CaptureStatus, Error, ScreenAudioSelection,
         ShareQuality, VideoPacketSink,
     },
 };
 use campfire_networking::session::RoomConnection;
-use std::{sync::Weak, time::Instant};
+use std::sync::Weak;
 
 pub type AudioScan = Box<
     dyn CaptureJob<Output = campfire_application::devices::AudioDevices, Error = anyhow::Error>,
 >;
 pub type Listing = Box<dyn CaptureJob<Output = SourceList<ScreenSource>, Error = anyhow::Error>>;
 pub type Preview = Box<dyn CaptureJob<Output = PreviewFrame, Error = anyhow::Error>>;
-pub type AudioStart = Box<dyn FnOnce() -> Box<dyn CaptureStatus>>;
+pub type AudioStart =
+    Box<dyn FnOnce() -> Box<dyn campfire_application::screen_share::AudioCaptureStatus>>;
 pub type AudioApplicationsResult = Result<SourceList<AudioApplicationId>, Error>;
 pub type AudioApplicationsCompletion = std::sync::mpsc::SyncSender<AudioApplicationsResult>;
 
@@ -66,7 +67,7 @@ pub trait RoomMedia {
         connection: &RoomConnection,
     ) -> VideoPreparation;
     fn release_idle_encoders(&self);
-    fn start_player(&self) -> Box<dyn StreamPlayer>;
+    fn start_player(&self, peer: &str) -> Box<dyn StreamPlayer>;
     fn remove_frame(&self, peer: &str);
 }
 
@@ -84,12 +85,13 @@ pub trait PreparedVideo: CapturePreparation<Error = anyhow::Error> {
 }
 
 pub trait VideoCapture: CaptureStatus {
+    fn rates(&self) -> SourceRates;
     fn summary(&self) -> VideoSummary;
 }
 
 pub trait StreamPlayer {
+    fn sample(&self) -> PlaybackSample;
     fn input(&self) -> Weak<dyn VideoPacketSink>;
-    fn present_due(&self, peer: &str, now: Instant);
     fn take_error(&self) -> Option<String>;
     fn summary(&self) -> VideoSummary;
 }

@@ -53,6 +53,8 @@ pub struct Settings {
     pub vpn_adapter: Option<campfire_networking::vpn_bypass::AdapterChoice>,
     #[cfg(windows)]
     pub check_github_updates_at_startup: bool,
+    #[cfg(windows)]
+    pub github_update_checks: campfire_application::updates::BackgroundChecks,
     #[cfg(feature = "test-support")]
     pub approve_room_invites_automatically: bool,
     pub schema_version: u32,
@@ -130,6 +132,8 @@ impl Default for Settings {
             vpn_adapter: None,
             #[cfg(windows)]
             check_github_updates_at_startup: true,
+            #[cfg(windows)]
+            github_update_checks: Default::default(),
             #[cfg(feature = "test-support")]
             approve_room_invites_automatically: true,
             schema_version: SETTINGS_SCHEMA_VERSION,

@@ -67,6 +67,7 @@ pub struct ContactsCopy {
 
 #[derive(Clone, Debug)]
 pub(super) enum Message {
+    Web(super::chat_web::Action),
     Open,
     Close,
     Select(ContactId),
@@ -89,6 +90,7 @@ pub(super) enum Message {
 pub(super) struct Panel {
     open: bool,
     friends: Vec<Friend>,
+    avatars: std::collections::HashMap<String, iced::widget::image::Handle>,
     online: HashSet<ContactId>,
     unread: HashSet<ContactId>,
     conversation: Option<Conversation>,
@@ -106,9 +108,20 @@ struct Removal {
     block: bool,
 }
 
+struct DisplayedEntry {
+    entry: Entry,
+    body: super::chat_web::Formatted,
+}
+impl From<Entry> for DisplayedEntry {
+    fn from(entry: Entry) -> Self {
+        let body = super::chat_web::Formatted::parse(&entry.message.text);
+        Self { entry, body }
+    }
+}
+
 struct Conversation {
     contact: ContactId,
-    entries: Vec<Entry>,
+    entries: Vec<DisplayedEntry>,
     loading: bool,
     read_failed: bool,
     sending: Option<SendKind>,
@@ -152,11 +165,11 @@ impl Conversation {
         match self
             .entries
             .iter_mut()
-            .find(|saved| saved.same_message(&entry))
+            .find(|saved| saved.entry.same_message(&entry))
         {
-            Some(saved) if saved.delivery != Delivery::Delivered => *saved = entry,
+            Some(saved) if saved.entry.delivery != Delivery::Delivered => *saved = entry.into(),
             Some(_) => {}
-            None => self.entries.push(entry),
+            None => self.entries.push(entry.into()),
         }
     }
 
@@ -178,6 +191,10 @@ impl Conversation {
 }
 
 impl Panel {
+    pub(super) fn room_avatar(&self, peer: &str) -> Option<&iced::widget::image::Handle> {
+        self.avatars.get(peer)
+    }
+
     pub(super) fn is_online(&self, contact: &ContactId) -> bool {
         self.online.contains(contact)
     }
@@ -253,7 +270,7 @@ impl Panel {
                 }
             }
             Message::CancelRemoval => self.removal = None,
-            Message::OpenRoom(_) | Message::Call(_) | Message::MissedCalls => {}
+            Message::Web(_) | Message::OpenRoom(_) | Message::Call(_) | Message::MissedCalls => {}
             Message::Select(contact) | Message::Reload(contact) => {
                 let can_open = self.removal.is_none()
                     && self.friends.iter().any(|friend| friend.id == contact)
@@ -294,6 +311,7 @@ impl Panel {
                     Message::Retry(index) => conversation
                         .entries
                         .get(index)
+                        .map(|displayed| &displayed.entry)
                         .filter(|entry| entry.delivery == Delivery::Pending)
                         .map(|entry| {
                             (
@@ -333,7 +351,19 @@ impl Panel {
 
     pub(super) fn apply(&mut self, event: Event) {
         match event {
-            Event::Friends(friends) => {
+            Event::Friends(mut friends) => {
+                let mut previous = std::mem::take(&mut self.avatars);
+                self.avatars = friends
+                    .iter_mut()
+                    .filter_map(|friend| {
+                        let avatar = friend.avatar.take()?;
+                        let handle = previous
+                            .remove(&friend.room_peer)
+                            .filter(|image| super::same_avatar(image, &avatar))
+                            .unwrap_or_else(|| super::avatar_image(avatar));
+                        Some((friend.room_peer.clone(), handle))
+                    })
+                    .collect();
                 let has_friend = |contact| friends.iter().any(|friend| friend.id == contact);
                 self.online.retain(|contact| has_friend(*contact));
                 self.unread.retain(|contact| has_friend(*contact));
@@ -376,9 +406,12 @@ impl Panel {
                     conversation.loading = false;
                     match entries {
                         Ok(entries) => {
-                            let live = std::mem::replace(&mut conversation.entries, entries);
+                            let live = std::mem::replace(
+                                &mut conversation.entries,
+                                entries.into_iter().map(DisplayedEntry::from).collect(),
+                            );
                             for entry in live {
-                                conversation.apply_entry(entry);
+                                conversation.apply_entry(entry.entry);
                             }
                         }
                         Err(error) => {
@@ -436,12 +469,13 @@ impl Panel {
         }
     }
 
-    pub(super) fn view(
-        &self,
+    pub(super) fn view<'a>(
+        &'a self,
         copy: ContactsCopy,
         call_label: &'static str,
         missed_label: &'static str,
-    ) -> Element<'_, Message> {
+        web: &'a super::chat_web::Panel,
+    ) -> Element<'a, Message> {
         let enabled = self.removal.is_none()
             && self
                 .conversation
@@ -514,7 +548,7 @@ impl Panel {
             header,
             row![
                 scrollable(friends).width(300).height(Length::Fill),
-                container(self.conversation_view(copy))
+                container(self.conversation_view(copy, web))
                     .width(Length::Fill)
                     .height(Length::Fill),
             ]
@@ -599,7 +633,11 @@ impl Panel {
         requests.into()
     }
 
-    fn conversation_view(&self, copy: ContactsCopy) -> Element<'_, Message> {
+    fn conversation_view<'a>(
+        &'a self,
+        copy: ContactsCopy,
+        web: &'a super::chat_web::Panel,
+    ) -> Element<'a, Message> {
         let Some(conversation) = &self.conversation else {
             return container(text(copy.choose_friend))
                 .center(Length::Fill)
@@ -613,19 +651,24 @@ impl Panel {
         let mut page = column![
             row![
                 text(name).size(22),
-                space::horizontal(),
-                button(copy.remove_friend).on_press_maybe((!self.managing).then_some(
-                    Message::ConfirmRemoval {
-                        contact: conversation.contact,
-                        block: false,
-                    }
-                )),
-                button(copy.block).on_press_maybe((!self.managing).then_some(
-                    Message::ConfirmRemoval {
-                        contact: conversation.contact,
-                        block: true,
-                    }
-                )),
+                row![
+                    button(copy.remove_friend).on_press_maybe((!self.managing).then_some(
+                        Message::ConfirmRemoval {
+                            contact: conversation.contact,
+                            block: false,
+                        }
+                    )),
+                    button(copy.block).on_press_maybe((!self.managing).then_some(
+                        Message::ConfirmRemoval {
+                            contact: conversation.contact,
+                            block: true,
+                        }
+                    )),
+                ]
+                .spacing(6)
+                .width(Length::Fill)
+                .wrap()
+                .align_x(iced::Alignment::End)
             ]
             .spacing(6)
             .align_y(iced::Alignment::Center)
@@ -672,18 +715,22 @@ impl Panel {
         } else if conversation.entries.is_empty() && !conversation.read_failed {
             history = history.push(text(copy.no_messages));
         }
-        for (index, entry) in conversation.entries[review_start..review_end]
+        for (index, displayed) in conversation.entries[review_start..review_end]
             .iter()
             .enumerate()
         {
+            let entry = &displayed.entry;
             let author = if entry.delivery == Delivery::Received {
                 name
             } else {
                 copy.you
             };
-            history = history
-                .push(text(author).size(14))
-                .push(text(&entry.message.text));
+            history = history.push(text(author).size(14)).push(
+                displayed
+                    .body
+                    .view(&entry.message.text, web)
+                    .map(Message::Web),
+            );
             if entry.delivery == Delivery::Pending {
                 history = history.push(
                     row![

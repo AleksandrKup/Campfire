@@ -100,11 +100,12 @@ pub(crate) fn real_quic_delivers_one_message_with_all_files_and_downloads_each_s
     assert!(message.valid_files());
     assert_eq!(message.attachments[0].name, message.attachments[1].name);
     assert!(message.attachments[3].name.ends_with(".png"));
-    assert_eq!(message.image_previews.len(), 1);
-    let thumbnail = &message.image_previews[&message.attachments[3].id];
-    let image = campfire_infrastructure::attachment_preview::decode_attachment_thumbnail(thumbnail)
-        .unwrap();
-    assert_eq!(image.dimensions(), (1, 1));
+    assert!(
+        serde_json::to_value(&message)
+            .unwrap()
+            .get("image_previews")
+            .is_none()
+    );
     // Later source changes cannot alter an already offered snapshot.
     std::fs::write(&paths[0], b"changed original").unwrap();
     for (attachment, expected) in message.files().zip(&payloads) {
@@ -143,7 +144,6 @@ pub(crate) fn real_quic_delivers_one_message_with_all_files_and_downloads_each_s
     history.append(&room, &message, 1).unwrap();
     let records = history.load(&room).unwrap();
     assert_eq!(records[0].message.attachments, message.attachments);
-    assert_eq!(records[0].message.image_previews, message.image_previews);
     assert_eq!(records[0].message.channel, TextChannel::Media);
     guest.stop_and_wait().unwrap();
     host.stop_and_wait().unwrap();

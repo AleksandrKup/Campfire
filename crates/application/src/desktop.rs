@@ -57,6 +57,7 @@ pub trait TalkInput {
 
 pub trait DesktopUi: Send + Sync + 'static {
     fn talk_input(&self) -> Box<dyn TalkInput>;
+    fn pick_update(&self, label: &str, extension: &str) -> Option<PathBuf>;
     fn pick_attachments(&self, title: &str) -> Vec<PathBuf>;
     fn pick_avatar(&self, title: &str, filter: &str) -> Option<PathBuf>;
     fn pick_backup(&self, directory: &Path, title: &str, filter: &str) -> Option<PathBuf>;

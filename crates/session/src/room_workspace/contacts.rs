@@ -30,6 +30,8 @@ impl Controller {
                         .contains_key(&friend.address.id.to_string())
                 })
                 .map(|friend| Friend {
+                    room_peer: friend.room_peer.clone(),
+                    avatar: self.friend_avatars.get(friend.address.id).cloned(),
                     id: *friend.address.id.as_bytes(),
                     name: friend.name.clone(),
                 })
@@ -116,12 +118,23 @@ impl Controller {
                 if let Some(profile) = advertised.filter(|profile| profile.address.id == contact) {
                     self.refresh_friend_profile(profile);
                 }
+                if presence.mode == campfire_application::profile::status::Mode::Invisible {
+                    self.invisible_contacts.insert(contact);
+                } else {
+                    self.invisible_contacts.remove(&contact);
+                }
                 let online = presence.visible_to_friends(online);
                 self.contact_call_presence(&id, online);
                 Event::Online {
                     contact: *contact.as_bytes(),
                     online,
                 }
+            }
+            actor::Event::Avatar { id, avatar } if self.settings.accepts_contact(&id) => {
+                if self.friend_avatars.receive(&id, avatar) {
+                    self.send_contacts_snapshot();
+                }
+                return;
             }
             actor::Event::Direct(event) => {
                 let contact = match &event {

@@ -16,7 +16,7 @@ use campfire_networking::session::RoomConnection;
 use campfire_session::platform;
 use device_catalog::DesktopDeviceCatalog;
 pub use live_video::LiveFrames;
-use std::{sync::Weak, time::Instant};
+use std::sync::Weak;
 
 mod audio_sources;
 mod device_catalog;
@@ -109,13 +109,11 @@ impl platform::RoomMedia for RoomMedia {
         self.encoders.release_idle();
     }
 
-    fn start_player(&self) -> Box<dyn platform::StreamPlayer> {
-        Box::new(StreamPlayer {
-            player: self.players.start_decoder(|_| {}),
-            frames: self.frames.clone(),
-        })
+    fn start_player(&self, peer: &str) -> Box<dyn platform::StreamPlayer> {
+        let player = self.players.start_decoder(|_| {});
+        self.frames.watch(peer, player.frames());
+        Box::new(StreamPlayer { player })
     }
-
     fn remove_frame(&self, peer: &str) {
         self.frames.remove(peer);
     }
@@ -146,6 +144,9 @@ impl campfire_application::screen_share::CaptureStatus for VideoCapture {
 }
 
 impl platform::VideoCapture for VideoCapture {
+    fn rates(&self) -> campfire_application::media_statistics::SourceRates {
+        self.0.statistics().source_rates()
+    }
     fn summary(&self) -> campfire_application::media_statistics::VideoSummary {
         self.0.statistics().summary()
     }
@@ -153,18 +154,14 @@ impl platform::VideoCapture for VideoCapture {
 
 struct StreamPlayer {
     player: Player,
-    frames: LiveFrames,
 }
 
 impl platform::StreamPlayer for StreamPlayer {
+    fn sample(&self) -> campfire_application::media_statistics::PlaybackSample {
+        self.player.statistics().playback_sample()
+    }
     fn input(&self) -> Weak<dyn VideoPacketSink> {
         self.player.input()
-    }
-
-    fn present_due(&self, peer: &str, now: Instant) {
-        if let (Some(frame), _) = self.player.take_due(now) {
-            self.frames.publish(peer, frame);
-        }
     }
 
     fn take_error(&self) -> Option<String> {

@@ -2,7 +2,7 @@ use super::{Session, Settings, WorkspaceVoice};
 use crate::platform::StreamPlayer;
 use bytes::Bytes;
 use campfire_application::{
-    media_statistics::VideoSummary,
+    media_statistics::{SourceRates, VideoSummary, ViewerConnection, ViewerSample},
     screen_share::{Error, Event, Incoming, VideoPacketSink},
     session::CommandSink,
 };
@@ -29,7 +29,7 @@ impl Session {
             return Ok(());
         }
         let peer_id = peer.parse().map_err(|_| Error::NotConnected)?;
-        let player = self.media.start_player();
+        let player = self.media.start_player(peer);
         let monitor = Arc::new(Monitor::new(player.input()));
         let sink: Arc<dyn VideoPacketSink> = monitor.clone();
         connection
@@ -42,6 +42,7 @@ impl Session {
             })
         {
             connection.screen_delivery().unwatch(peer);
+            self.media.remove_frame(peer);
             return Err(Error::Queue(error));
         }
         self.pending_unwatch.retain(|previous| previous != peer);
@@ -51,6 +52,10 @@ impl Session {
             player,
             monitor,
             reported: None,
+            source: None,
+            audio_statistics: None,
+            connection: ViewerConnection::default(),
+            previous_drops: None,
             volume: config.map_or(100, |value| {
                 (value.volume.clamp(0.0, 2.0) * 100.0).round() as u16
             }),
@@ -110,9 +115,8 @@ impl Session {
         }
     }
 
-    pub(super) fn publish_frames(&self, now: Instant, publish: &mut impl FnMut(Event)) {
-        for (peer, stream) in &self.monitors {
-            stream.player.present_due(peer, now);
+    pub(super) fn poll_player_errors(&self, publish: &mut impl FnMut(Event)) {
+        for stream in self.monitors.values() {
             if let Some(error) = stream.player.take_error() {
                 eprintln!("screen player: {error}");
                 publish(Event::Failed(Error::Capture));
@@ -128,6 +132,7 @@ impl Session {
         publish: &mut impl FnMut(Event),
     ) {
         let sending = self.active.is_some();
+        let now = Instant::now();
         self.monitors.retain(|peer, stream| {
             let sharing = if stream.local {
                 sending
@@ -147,9 +152,27 @@ impl Session {
             }
             let frames = stream.monitor.frames.load(Relaxed);
             let decoded = stream.player.summary();
-            if stream.reported != Some((frames, decoded)) {
-                stream.reported = Some((frames, decoded));
-                publish(Event::Incoming(stream.snapshot_with_summary(peer, decoded)));
+            stream.source = members
+                .iter()
+                .find(|m| m.address.id == stream.peer_id)
+                .and_then(|m| m.presence.source_rates());
+            stream.audio_statistics = voice.screen_audio_statistics(peer);
+            stream.connection = self
+                .telemetry
+                .connections
+                .get(peer)
+                .map_or_else(ViewerConnection::default, |status| {
+                    status.viewer_connection(now)
+                });
+            let diagnostics = stream.diagnostics();
+            let fingerprint = (frames, decoded, stream.source, diagnostics);
+            if stream.reported != Some(fingerprint) {
+                stream.reported = Some(fingerprint);
+                publish(Event::Incoming(stream.snapshot_with_summary(
+                    peer,
+                    decoded,
+                    diagnostics,
+                )));
             }
             true
         });
@@ -166,10 +189,14 @@ pub(super) fn is_sharing(members: &[campfire_networking::room::Member], peer: &s
 }
 
 pub(super) struct WatchedStream {
-    peer_id: campfire_networking::identity::EndpointId,
+    pub(super) peer_id: campfire_networking::identity::EndpointId,
     player: Box<dyn StreamPlayer>,
     pub(super) monitor: Arc<Monitor>,
-    reported: Option<(u64, VideoSummary)>,
+    reported: Option<(u64, VideoSummary, Option<SourceRates>, ViewerSample)>,
+    source: Option<SourceRates>,
+    connection: ViewerConnection,
+    audio_statistics: Option<campfire_application::media_statistics::ScreenAudioStatistics>,
+    pub(super) previous_drops: Option<campfire_application::media_statistics::VideoDropCounts>,
     pub(super) volume: u16,
     pub(super) muted: bool,
     pub(super) audio_attached: bool,
@@ -186,12 +213,27 @@ impl WatchedStream {
     }
 
     pub(super) fn snapshot(&self, peer: &str) -> Incoming {
-        self.snapshot_with_summary(peer, self.player.summary())
+        self.snapshot_with_summary(peer, self.player.summary(), self.diagnostics())
     }
 
-    fn snapshot_with_summary(&self, peer: &str, decoded: VideoSummary) -> Incoming {
+    pub(super) fn diagnostics(&self) -> ViewerSample {
+        ViewerSample {
+            playback: self.player.sample(),
+            connection: self.connection,
+            audio: self.audio_statistics,
+        }
+    }
+
+    fn snapshot_with_summary(
+        &self,
+        peer: &str,
+        decoded: VideoSummary,
+        diagnostics: ViewerSample,
+    ) -> Incoming {
         Incoming {
             decoded,
+            diagnostics,
+            source: self.source,
             peer: peer.to_owned(),
             local: self.local,
             volume: self.volume,

@@ -93,6 +93,7 @@ pub struct NotificationPreferences {
     pub mentions_only: bool,
     pub calls: bool,
     pub show_content: bool,
+    pub friends_online: bool,
 }
 
 impl Default for NotificationPreferences {
@@ -103,6 +104,7 @@ impl Default for NotificationPreferences {
             mentions_only: false,
             calls: true,
             show_content: false,
+            friends_online: false,
         }
     }
 }

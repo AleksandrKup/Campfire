@@ -333,7 +333,7 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             .spacing(8),
         );
     }
-    let controls =
+    let mut controls =
         row![
             button(state.copy.voice.microphone)
                 .style(if voice.muted {
@@ -369,13 +369,20 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                 .screen_share
                 .call_controls(state.room.is_some())
                 .map(Message::ScreenShare),
-            space::horizontal(),
             button(state.copy.voice.leave)
                 .style(appearance::danger)
                 .on_press(Message::Call(Request::End)),
         ]
         .align_y(Alignment::Center)
         .spacing(8);
+    if state.call_window.grid.is_fullscreen() {
+        controls = controls.push(appearance::icon_button(
+            appearance::Icon::Chat,
+            appearance::MUTED,
+            crate::localization::tr!(back_to_chat),
+            Some(Message::ReturnToChat),
+        ));
+    }
     let mut body = column![
         row![
             header,
@@ -435,7 +442,12 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
     if let Some(error) = state.call_window.layout_error {
         body = body.push(text((copy.layout_error)(error)).color(appearance::MUTED));
     }
-    body = body.push(controls);
+    body = body.push(
+        controls
+            .width(Length::Fill)
+            .wrap()
+            .align_x(Alignment::Center),
+    );
     let body = container(body)
         .padding(8)
         .width(Length::Fill)

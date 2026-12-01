@@ -67,6 +67,50 @@ impl RemoteAvatars {
         self.next_request = self.pending_request();
     }
 
+    /// Contact presence carries a digest only for an authenticated profile announcement.
+    pub(super) fn observe_friend(
+        &mut self,
+        peer: EndpointId,
+        digest: Option<AvatarDigest>,
+        commands: &dyn CommandSink<campfire_networking::contacts::Command>,
+    ) -> bool {
+        let Some(digest) = digest else {
+            return self
+                .members
+                .remove(&peer)
+                .is_some_and(|old| old.image.is_some());
+        };
+        let now = Instant::now();
+        let entry = self.members.entry(peer).or_insert(MemberAvatar {
+            digest,
+            image: None,
+            request_at: now,
+        });
+        let removed = entry.digest != digest && entry.image.take().is_some();
+        if entry.digest != digest {
+            entry.digest = digest;
+            entry.request_at = now;
+        }
+        if entry.image.is_none()
+            && entry.request_at <= now
+            && commands
+                .try_send_with(
+                    &mut || campfire_networking::contacts::Command::FetchAvatar {
+                        id: peer.to_string(),
+                        digest,
+                    },
+                )
+                .is_ok()
+        {
+            entry.request_at = now + RESPONSE_TIMEOUT;
+        }
+        removed
+    }
+
+    pub(super) fn remove(&mut self, peer: EndpointId) {
+        self.members.remove(&peer);
+    }
+
     pub(super) fn get(&self, peer: EndpointId) -> Option<&Avatar> {
         self.members.get(&peer)?.image.as_ref()
     }

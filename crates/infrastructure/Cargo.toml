@@ -11,6 +11,8 @@ ui-fixture = []
 [dependencies]
 campfire-application.workspace = true
 campfire-domain.workspace = true
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 age = { version = "0.12.1", default-features = false }
 anyhow = "1"
 base64 = "0.22"
@@ -20,7 +22,7 @@ rand = "0.9"
 serde.workspace = true
 serde_json = { version = "1", features = ["raw_value"] }
 sha2.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
+tokio = { workspace = true, features = ["fs", "io-util", "rt", "macros"] }
 zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]

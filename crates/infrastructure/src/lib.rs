@@ -15,5 +15,6 @@ pub mod reports;
 pub mod steam;
 pub mod storage;
 pub mod storage_usage;
+pub mod youtube_preview;
 
 pub use identifiers::random_id;

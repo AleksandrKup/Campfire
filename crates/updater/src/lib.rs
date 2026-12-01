@@ -1,6 +1,8 @@
 //! Verification, signing, and installation of standalone Campfire releases.
 
 mod command;
+mod desktop;
+pub use desktop::PortableUpdater;
 #[cfg(windows)]
 mod github;
 mod install;

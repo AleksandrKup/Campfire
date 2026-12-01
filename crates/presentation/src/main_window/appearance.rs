@@ -143,6 +143,14 @@ pub(super) fn dialog(theme: &Theme) -> container::Style {
     chat(theme).border(border::rounded(16).width(1).color(divider(theme)))
 }
 
+pub(super) fn notice_frame<'a, Message: 'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fill)
+        .padding([3, 10])
+        .style(|_| panel(NOTICE))
+        .into()
+}
+
 pub(super) fn modal_overlay<'a, Message: 'a>(dialog: Element<'a, Message>) -> Element<'a, Message> {
     opaque(
         container(dialog)

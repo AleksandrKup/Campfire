@@ -36,6 +36,7 @@ pub fn room_entry_receives_the_invitation_error_and_the_final_shared_socket_fail
         history,
         attachment_files: attachments,
         retention_settings: retention,
+        updater: None,
         local_avatar: None,
         identity_store: Arc::new(PortableIdentityStore),
         platform,

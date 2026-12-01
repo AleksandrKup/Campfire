@@ -125,6 +125,8 @@ impl EventSource<contacts::Event> for ContactsConnection {
     }
 }
 
+pub use crate::files::uploads::UploadPause;
+
 pub struct RoomConnection {
     runtime: room::RoomHandle,
     identity: SessionId,
@@ -194,6 +196,12 @@ impl RoomConnection {
         &self.runtime.audio_events
     }
 
+    pub fn system_audio_rejected(&self) -> u64 {
+        self.runtime
+            .system_audio_rejected
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn sharing_output(
         &self,
     ) -> (
@@ -210,6 +218,11 @@ impl RoomConnection {
 
     pub fn screen_delivery(&self) -> &room::ScreenDelivery {
         &self.runtime.screen_delivery
+    }
+
+    /// Reserve a restart only after all peer uploads finish. New uploads resume on drop.
+    pub fn pause_uploads_if_idle(&self) -> Option<UploadPause> {
+        self.runtime.uploads.pause_when_idle()
     }
 
     pub fn revoke_uploads(&self, message: &str) {

@@ -1,6 +1,11 @@
 use campfire_audio::test_support::{limiter, voice_inbox, voice_output};
 
 #[test]
+fn busy_playback_controls_do_not_silence_voice() {
+    voice_inbox::busy_playback_controls_do_not_silence_voice();
+}
+
+#[test]
 fn a_busy_output_preserves_received_voice_until_the_next_callback() {
     voice_inbox::a_busy_output_preserves_received_voice_until_the_next_callback();
 }

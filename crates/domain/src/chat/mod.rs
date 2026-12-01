@@ -4,7 +4,6 @@ pub mod attachments;
 pub mod channels;
 pub mod direct_messages;
 pub mod identity;
-pub mod image_previews;
 pub mod media;
 mod message;
 pub mod reactions;

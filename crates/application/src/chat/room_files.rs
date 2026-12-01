@@ -1,5 +1,6 @@
 //! Attachment selection and transfer commands for an active room session.
 
+use super::ImagePixels;
 use crate::{
     chat::room_actions::MessageTarget,
     session::{QueueUnavailable, SessionId},
@@ -16,11 +17,31 @@ pub struct Destination {
     pub channel: TextChannel,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileInfo {
-    pub id: String,
-    pub name: String,
-    pub size: u64,
+pub use campfire_domain::chat::attachments::Attachment as FileInfo;
+
+/// Decode a verified local copy on a blocking worker. All pixels are tightly packed RGBA.
+pub trait AttachmentImages: Send + Sync {
+    fn load(&self, file: FileInfo, own: bool, size: ImageSize) -> ImageLoad;
+}
+
+pub type ImageLoad =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<ImagePixels>> + Send>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageSize {
+    Inline,
+    Viewer,
+}
+
+pub fn supports_image(name: &str) -> bool {
+    std::path::Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["png", "jpg", "jpeg"]
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(ext))
+        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +134,9 @@ pub enum FileStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileUpdate {
+    Automatic {
+        target: FileTarget,
+    },
     Picked(Result<Vec<PathBuf>, FileError>),
     Sent(Result<(), FileError>),
     Listed(Result<FilePage, FileError>),

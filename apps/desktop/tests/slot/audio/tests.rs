@@ -21,6 +21,11 @@ fn a_device_switch_rejects_late_packets_from_retired_voice_sessions() {
 }
 
 #[test]
+fn screen_audio_resumes_from_a_short_contiguous_run_after_a_gap() {
+    test_support::screen_audio_resumes_from_a_short_contiguous_run_after_a_gap();
+}
+
+#[test]
 fn screen_audio_masks_short_loss_and_reorders_packets_without_interface_polling() {
     test_support::screen_audio_masks_short_loss_and_reorders_packets_without_interface_polling();
 }

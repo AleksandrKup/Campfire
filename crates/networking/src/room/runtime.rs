@@ -311,6 +311,7 @@ pub(super) async fn run_room_service(
         audio_events,
         voice_route,
         system_audio,
+        system_audio_rejected,
         screen,
         screen_events,
         uploads,
@@ -587,7 +588,7 @@ pub(super) async fn run_room_service(
             let own_id = endpoint.id();
             move |packet| {
                 if !admission.access.is_revoked(own_id) {
-                    screen_egress.send_audio(&packet);
+                    screen_egress.send_audio(&packet, &system_audio_rejected);
                 }
             }
         },
@@ -684,7 +685,6 @@ pub(super) async fn run_room_service(
                     }
                     let message = ChatMessage {
                         attachments: Vec::new(),
-                        image_previews: Default::default(),
                         channel,
                         revision: None,
                         id: random_id(),
@@ -1330,12 +1330,6 @@ pub(super) async fn run_room_service(
                         if message.media.as_ref().is_some_and(|media| !media.has_valid_metadata()) {
                             message.media = None;
                         }
-                        message.image_previews.retain(|attachment_id, _| {
-                            message.attachment.iter().chain(&message.attachments).any(|attachment| {
-                                attachment.id == *attachment_id
-                                    && campfire_infrastructure::attachment_preview::is_supported_name(&attachment.name)
-                            })
-                        });
                         message.reply_to = message
                             .reply_to
                             .filter(|reference| !reference.points_to(&id, &message.id));
@@ -1362,7 +1356,6 @@ pub(super) async fn run_room_service(
                         timestamp: timestamp(),
                         attachment: None,
                         attachments,
-                        image_previews: batch.image_previews,
                         media: None,
                         reply_to: None,
                     };

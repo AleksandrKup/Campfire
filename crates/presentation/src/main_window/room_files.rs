@@ -1,5 +1,6 @@
 //! Iced state for confirming attachment sends and browsing room files.
 
+mod images;
 use super::appearance;
 use campfire_application::{
     chat::{
@@ -49,6 +50,7 @@ pub struct RoomFilesCopy {
 
 #[derive(Clone, Debug)]
 pub(super) enum Message {
+    Image(images::Action),
     Pick,
     Dropped(PathBuf),
     Remove(usize),
@@ -65,7 +67,9 @@ pub(super) enum Message {
 
 #[derive(Default)]
 pub(super) struct State {
+    images: images::Images,
     destination: Option<Destination>,
+    view_id: Option<SessionId>,
     picker: Option<SessionId>,
     sending: Option<SessionId>,
     selection: Option<Selection>,
@@ -91,6 +95,7 @@ struct TrackedFile {
     target: FileTarget,
     ticket: SessionId,
     operation: FileOperation,
+    automatic: bool,
     status: FileStatus,
 }
 
@@ -104,6 +109,8 @@ impl State {
         {
             self.transfers.clear();
         }
+        self.images.invalidate(|_| true);
+        self.view_id = destination.as_ref().map(|_| SessionId::unique());
         self.destination = destination;
         self.picker = None;
         self.sending = None;
@@ -113,7 +120,11 @@ impl State {
     }
 
     pub(super) fn dialog_open(&self) -> bool {
-        self.selection.is_some() || self.catalog.is_some()
+        self.images.is_open() || self.selection.is_some() || self.catalog.is_some()
+    }
+
+    pub(super) fn accepts_drop(&self) -> bool {
+        self.sending.is_none() && self.catalog.is_none() && !self.images.is_open()
     }
 
     pub(super) fn is_sending(&self) -> bool {
@@ -121,6 +132,8 @@ impl State {
     }
 
     pub(super) fn forget_local_copy(&mut self, attachment_id: &str) {
+        self.images
+            .invalidate(|target| target.file_id == attachment_id);
         if self.transfers.get(attachment_id).is_some_and(|file| {
             matches!(
                 file.status,
@@ -231,11 +244,16 @@ impl State {
                             target: target.clone(),
                             ticket,
                             operation,
+                            automatic: false,
                             status: FileStatus::Queued,
                         },
                     );
                 }
                 FileAction::File { target, operation }
+            }
+            Message::Close if self.images.is_open() => {
+                self.images.close();
+                return None;
             }
             Message::Close if !self.is_sending() => {
                 self.selection = None;
@@ -316,8 +334,39 @@ impl State {
                     }
                 }
             }
+            FileUpdate::Automatic { target } => {
+                if self.transfers.get(&target.file_id).is_some_and(|file| {
+                    file.target == target
+                        && !file.automatic
+                        && file.operation == FileOperation::Download
+                        && matches!(
+                            file.status,
+                            FileStatus::Queued
+                                | FileStatus::Downloading { .. }
+                                | FileStatus::Saving
+                        )
+                }) {
+                    return;
+                }
+                self.transfers.insert(
+                    target.file_id.clone(),
+                    TrackedFile {
+                        target,
+                        ticket: event.ticket,
+                        operation: FileOperation::Download,
+                        automatic: true,
+                        status: FileStatus::Queued,
+                    },
+                );
+            }
             FileUpdate::File { target, status } => {
-                if let FileStatus::Failed { error, .. } = status {
+                if let FileStatus::Failed { operation, error } = status
+                    && (operation == FileOperation::Reveal
+                        || self
+                            .transfers
+                            .get(&target.file_id)
+                            .is_some_and(|file| !file.automatic && file.ticket == event.ticket))
+                {
                     self.error = Some(error);
                 }
                 if let Some(file) = self.transfers.get_mut(&target.file_id)
@@ -331,11 +380,27 @@ impl State {
                             }
                         ))
                 {
+                    if status == FileStatus::Downloaded && file.status != status {
+                        self.images.invalidate(|candidate| candidate == &target);
+                    }
                     file.status = status;
                 }
             }
             _ => {}
         }
+    }
+
+    pub(super) fn image(
+        &mut self,
+        action: images::Action,
+        backend: &dyn campfire_application::chat::room_files::AttachmentImages,
+    ) -> iced::Task<Message> {
+        self.images.update(action, self.view_id, backend)
+    }
+    pub(super) fn deleted(&mut self, message: &RoomMessage) {
+        self.images.invalidate(|target| {
+            target.message.author_id == message.author_id && target.message.message_id == message.id
+        });
     }
 
     fn select(&mut self, paths: Vec<PathBuf>) {
@@ -366,6 +431,9 @@ impl State {
         room_title: &str,
         channel_label: &'static str,
     ) -> Option<Element<'a, Message>> {
+        if let Some(viewer) = self.images.viewer(copy) {
+            return Some(viewer);
+        }
         if let Some(selection) = &self.selection {
             let editable = !self.is_sending();
             let mut paths = column![].spacing(7);
@@ -516,10 +584,8 @@ impl State {
                 .get(&file.id)
                 .filter(|entry| entry.target == target);
             let status = tracked.map(|entry| entry.status);
-            let mut file_row = row![text(&file.name).width(Length::Fill), text(size(file.size))]
-                .align_y(Alignment::Center)
-                .spacing(6);
             let local = own
+                || self.images.has_local(&target, file)
                 || matches!(
                     status,
                     Some(
@@ -531,6 +597,35 @@ impl State {
                             }
                     )
                 );
+            let preview = self
+                .view_id
+                .filter(|_| campfire_application::chat::room_files::supports_image(&file.name))
+                .map(|view_id| {
+                    (
+                        view_id,
+                        images::Source {
+                            target: target.clone(),
+                            file: file.clone(),
+                            own,
+                        },
+                    )
+                });
+            let name: Element<'a, Message> =
+                if let Some((view_id, source)) = preview.as_ref().filter(|_| local) {
+                    button(text(&file.name))
+                        .style(button::text)
+                        .padding(0)
+                        .on_press(Message::Image(images::Action::Expand(
+                            *view_id,
+                            source.clone(),
+                        )))
+                        .into()
+                } else {
+                    text(&file.name).into()
+                };
+            let mut file_row = row![container(name).width(Length::Fill), text(size(file.size))]
+                .align_y(Alignment::Center)
+                .spacing(6);
             let active = matches!(
                 status,
                 Some(FileStatus::Queued | FileStatus::Downloading { .. } | FileStatus::Saving)
@@ -581,7 +676,20 @@ impl State {
                     enabled.then_some(Message::File(target, FileOperation::Download)),
                 ));
             }
-            rows = rows.push(file_row);
+            rows = if let Some((session, source)) = preview {
+                rows.push(
+                    self.images.inline(
+                        file_row.into(),
+                        session,
+                        source,
+                        tracked
+                            .filter(|file| file.status == FileStatus::Downloaded)
+                            .map(|file| file.ticket),
+                    ),
+                )
+            } else {
+                rows.push(file_row)
+            };
         }
         rows.into()
     }
@@ -606,9 +714,17 @@ pub(super) fn shortcuts() -> Subscription<Message> {
     })
 }
 
-pub(super) fn dropped_files() -> Subscription<Message> {
-    iced::event::listen_with(|event, _, _| match event {
-        iced::Event::Window(iced::window::Event::FileDropped(path)) => Some(Message::Dropped(path)),
+pub(super) fn file_drop() -> Subscription<super::Message> {
+    iced::event::listen_with(|event, _, id| match event {
+        iced::Event::Window(iced::window::Event::FileHovered(_)) => {
+            Some(super::Message::DropHover(id, true))
+        }
+        iced::Event::Window(iced::window::Event::FilesHoveredLeft) => {
+            Some(super::Message::DropHover(id, false))
+        }
+        iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+            Some(super::Message::DropFile(id, path))
+        }
         _ => None,
     })
 }

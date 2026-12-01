@@ -92,13 +92,14 @@ pub(super) fn adapter_failure(failure: &AdapterFailure) -> String {
 
 pub(super) fn notifications() -> NotificationCopy {
     NotificationCopy {
-        title: tr!(notifications),
-        show_desktop: tr!(iced_show_desktop_notifications),
+        title: tr!(desktop_notification_settings),
+        show_desktop: tr!(show_message_and_call_notifications),
         messages: tr!(new_messages),
         mentions_only: tr!(only_mentions_of_me),
         calls: tr!(incoming_calls),
-        show_content: tr!(show_names_and_text),
-        privacy: tr!(iced_notification_privacy),
+        show_content: tr!(show_notification_previews),
+        privacy: tr!(message_and_call_notification_help),
+        friends_online: tr!(notify_when_friends_come_online),
         sounds: tr!(notification_sounds),
         ringtone: tr!(incoming_call_sound),
         activity: tr!(join_and_leave_sounds),
@@ -114,6 +115,7 @@ pub(super) fn notifications() -> NotificationCopy {
             Kind::Message => tr!(new_message_in_campfire),
             Kind::Mention => tr!(you_were_mentioned_in_campfire),
             Kind::Call => tr!(incoming_call_in_campfire),
+            Kind::FriendOnline => tr!(friend_is_now_online),
         },
     }
 }

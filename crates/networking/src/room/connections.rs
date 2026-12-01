@@ -435,18 +435,19 @@ async fn establish_handshake(
     }
     tokio::spawn(async move {
         let reader = async {
-            loop {
-                let message = read_wire(&mut receive_stream).await?;
-                internal
+            while let Ok(message) = read_wire(&mut receive_stream).await {
+                if internal
                     .send(InternalRoomEvent::Received(
                         id.clone(),
                         connection.stable_id(),
                         message,
                     ))
-                    .await?;
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
             }
-            #[allow(unreachable_code)]
-            Ok::<(), anyhow::Error>(())
         };
         let writer = async {
             while let Some(message) = receiver.recv().await {

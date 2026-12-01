@@ -47,6 +47,9 @@ pub struct ScreenShareCopy {
     pub sent: fn(VideoSummary, usize) -> String,
     pub received: fn(u64, u64) -> String,
     pub decoded: fn(VideoSummary) -> String,
+    pub source_rates: fn(campfire_application::media_statistics::SourceRates) -> String,
+    pub viewer_sample: fn(campfire_application::media_statistics::ViewerSample) -> String,
+    pub audio_drops: fn(u64, u64) -> String,
     pub error: fn(Error) -> &'static str,
 }
 
@@ -113,6 +116,7 @@ pub(super) struct Panel {
     audio_enabled: bool,
     audio_source: ScreenAudioSelection,
     outgoing: Outgoing,
+    viewer_reports: Vec<campfire_application::media_statistics::ViewerReport>,
     pending_control: bool,
     incoming: HashMap<String, Incoming>,
     volume_edits: HashMap<String, u16>,
@@ -147,6 +151,7 @@ impl Panel {
             audio_applications: Vec::new(),
             audio_application: None,
             outgoing: Outgoing::Idle,
+            viewer_reports: Vec::new(),
             pending_control: false,
             incoming: HashMap::new(),
             volume_edits: HashMap::new(),
@@ -177,6 +182,7 @@ impl Panel {
         self.incoming.clear();
         self.volume_edits.clear();
         self.outgoing = Outgoing::Idle;
+        self.viewer_reports.clear();
         self.pending_control = false;
         self.error = None;
     }
@@ -254,6 +260,7 @@ impl Panel {
                 self.outgoing = outgoing;
                 self.pending_control = false;
             }
+            Event::ViewerReports(reports) => self.viewer_reports = reports,
             Event::Incoming(incoming) => {
                 self.incoming.insert(incoming.peer.clone(), incoming);
             }

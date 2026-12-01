@@ -3,6 +3,8 @@
 | Зависимость | Ответственность |
 | --- | --- |
 | Iced 0.14 | TEA-рантайм обычной сборки и редактора профиля. Включены tiny-skia, исполнитель, X11 и Wayland. |
+| Wry, WebView2 и WebKitGTK 4.1 | Нативный плеер YouTube в Platform. Пакет Linux указывает системные библиотеки WebKitGTK. |
+| pulldown-cmark и url | Presentation разбирает оформление сообщений, Application проверяет HTTP(S)-адреса и распознаёт ссылки на видео YouTube. |
 | Iroh и Tokio | P2P-транспорт, асинхронное I/O и очереди акторов `campfire-networking`. |
 | CPAL, Sonora и Opus | Устройства, обработка микрофона и кодирование в `campfire-audio`. |
 | WASAPI | Нативный backend CPAL на Windows и системный захват звука трансляций в `campfire-audio`. |

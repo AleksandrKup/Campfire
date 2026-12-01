@@ -22,11 +22,9 @@ pub fn grouped_caption_edits_and_deletion_survive_a_history_rewrite(fixtures: &P
             sha256: "a".repeat(64),
         })
         .collect();
-    original
-        .image_previews
-        .insert("file-0".into(), "dGVzdA==".into());
     storage.append(room, &original, 12).unwrap();
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["image_previews"] = serde_json::json!({"file-0":"dGVzdA=="});
     record["future_field"] = serde_json::json!({"preserve":true});
     let mut bytes = serde_json::to_vec(&record).unwrap();
     bytes.push(b'\n');
@@ -43,7 +41,6 @@ pub fn grouped_caption_edits_and_deletion_survive_a_history_rewrite(fixtures: &P
     let edited = save_change(storage, room, "author", &edit, &cancelled, || {}, || {}).unwrap();
     let loaded = storage.load(room).unwrap();
     assert_eq!(loaded[0].message.attachments, original.attachments);
-    assert_eq!(loaded[0].message.image_previews, original.image_previews);
     assert!(loaded[0].message.text.is_empty());
     let deletion = new_message_change(&edited, "author", MessageOperation::Delete).unwrap();
     save_change(storage, room, "author", &deletion, &cancelled, || {}, || {}).unwrap();

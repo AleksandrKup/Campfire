@@ -61,7 +61,14 @@ struct PendingSignal {
 }
 
 impl Calls {
-    fn has_invitations(&self) -> bool {
+    pub(super) fn has_incoming(&self) -> bool {
+        self.incoming.is_some()
+    }
+    pub(super) fn online(&self, contact: &str) -> bool {
+        self.online.contains(contact)
+    }
+
+    pub(super) fn has_invitations(&self) -> bool {
         self.incoming.is_some()
             || self.pending_room.is_some()
             || self.joining.is_some()
@@ -89,6 +96,13 @@ impl Calls {
 impl Controller {
     pub(super) fn apply_call(&mut self, request: Request) {
         let result = match request {
+            Request::RingRoom { .. }
+            | Request::CallContacts(_)
+            | Request::Answer { accept: true, .. }
+                if self.updates.installing() =>
+            {
+                Err(Error::Busy)
+            }
             Request::RingRoom {
                 session,
                 channel,
@@ -344,7 +358,7 @@ impl Controller {
             IncomingDecision::Open { replaces_voice } => replaces_voice,
         };
         self.stop_call_ringtone();
-        self.notify_incoming_call(&name);
+        self.notify_incoming_call(&target, &name);
         self.calls.next_invitation = self.calls.next_invitation.wrapping_add(1);
         self.calls.incoming = Some(Invitation {
             display: Incoming {

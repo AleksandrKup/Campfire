@@ -111,7 +111,7 @@ impl Layer {
         }
         if let Some(player) = &mut self.player {
             player.position(bounds, zoom, source)?;
-            player.draw(frame, source)?;
+            player.draw(frame, source, &self.frames)?;
         }
         Ok(())
     }
@@ -131,7 +131,7 @@ struct Player {
 }
 
 struct Submission {
-    _frame: Arc<DecodedVideoFrame>,
+    frame: Arc<DecodedVideoFrame>,
     _input: ID3D11VideoProcessorInputView,
     started: Instant,
     ready: bool,
@@ -210,7 +210,12 @@ impl Player {
         Ok(())
     }
 
-    fn draw(&mut self, frame: &Arc<DecodedVideoFrame>, source: &dyn NativePicture) -> Result<()> {
+    fn draw(
+        &mut self,
+        frame: &Arc<DecodedVideoFrame>,
+        source: &dyn NativePicture,
+        frames: &LiveFrames,
+    ) -> Result<()> {
         if let Some(pending) = &mut self.pending {
             if !pending.ready {
                 pending.ready = self.converter.completed()?;
@@ -228,6 +233,11 @@ impl Player {
                 return Ok(());
             }
             result.ok()?;
+            campfire_application::live_video::VideoSource::record_draw(
+                frames,
+                &self.peer,
+                pending.frame.frame_id(),
+            );
             self.pending = None;
         }
         if self.submitted != Some(frame.frame_id()) {
@@ -237,7 +247,7 @@ impl Player {
                 .unwrap_or_else(|| moq_video::Color::infer(frame.size()));
             let view = self.converter.submit(source, color, &self.target)?;
             self.pending = Some(Submission {
-                _frame: frame.clone(),
+                frame: frame.clone(),
                 _input: view,
                 started: Instant::now(),
                 ready: false,

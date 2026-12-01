@@ -14,7 +14,7 @@ use std::{
     process::{Child, ChildStdout, Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -402,6 +402,7 @@ pub(super) fn run(
     source: PreparedSource,
     sender: tokio::sync::mpsc::Sender<Bytes>,
     stop: Arc<AtomicBool>,
+    dropped_packets: Arc<AtomicU64>,
 ) -> Result<()> {
     let session = rand::random::<u64>();
     let mut sequence = 0u64;
@@ -436,7 +437,9 @@ pub(super) fn run(
                 );
             }
             sequence = sequence.wrapping_add(1);
-            let _ = sender.try_send(Bytes::from(packet));
+            if !super::submit_packet(&sender, packet, &dropped_packets) {
+                break;
+            }
         }
         std::thread::sleep(PACKET_TIME.saturating_sub(cycle.elapsed()));
     }

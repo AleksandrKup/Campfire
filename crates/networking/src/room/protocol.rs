@@ -151,12 +151,16 @@ pub(crate) struct ViewerStreamSample {
     pub route: Option<crate::connection_status::Route>,
     #[serde(default)]
     pub dropped: ViewerStreamDrops,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_presentation: Option<campfire_application::media_statistics::RecentPresentation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_audio_playout: Option<campfire_application::media_statistics::ScreenAudioStatistics>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct VoiceLinkSample {
     pub speaker: iroh::EndpointId,
-    pub playout: campfire_audio::voice_buffer::VoicePlayoutStatistics,
+    pub playout: campfire_application::media_statistics::VoicePlayoutStatistics,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtt_ms: Option<u32>,
 }
@@ -202,6 +206,10 @@ pub struct Presence {
     pub(crate) stream_encoded_bps: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stream_encoded_fps: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stream_captured_fps: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stream_source_stages: Option<campfire_application::media_statistics::SourceStages>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stream_pressure: Option<StreamPressure>,
     pub speaking: bool,

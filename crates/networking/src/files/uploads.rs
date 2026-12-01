@@ -18,12 +18,40 @@ pub(crate) struct Uploads(Arc<Mutex<UploadState>>);
 
 #[derive(Default)]
 struct UploadState {
+    restarting: bool,
     transfers: VecDeque<Upload>,
     publications: HashMap<String, Vec<String>>,
     revoked: HashSet<String>,
 }
 
+/// Reserves an idle upload service for the portable installer.
+pub struct UploadPause {
+    uploads: Uploads,
+}
+
+impl Drop for UploadPause {
+    fn drop(&mut self) {
+        self.uploads.0.lock().unwrap().restarting = false;
+    }
+}
+
 impl Uploads {
+    pub(crate) fn pause_when_idle(&self) -> Option<UploadPause> {
+        let mut state = self.0.lock().unwrap();
+        if state.restarting
+            || state
+                .transfers
+                .iter()
+                .any(|upload| upload.progress.is_active())
+        {
+            return None;
+        }
+        state.restarting = true;
+        Some(UploadPause {
+            uploads: self.clone(),
+        })
+    }
+
     pub(crate) fn publish(&self, message: String, attachments: Vec<String>) {
         self.0
             .lock()
@@ -52,7 +80,7 @@ impl Uploads {
         resume_offset: u64,
     ) -> Option<Arc<TransferProgress>> {
         let mut uploads = self.0.lock().unwrap();
-        if uploads.revoked.contains(&attachment.id) {
+        if uploads.restarting || uploads.revoked.contains(&attachment.id) {
             return None;
         }
         let progress = Arc::new(TransferProgress::new(attachment.size));
@@ -91,5 +119,29 @@ impl Uploads {
             .filter(|upload| upload.attachment_id == attachment_id)
             .cloned()
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_waits_for_transfers_and_releases_admission_if_installation_fails() {
+        let uploads = Uploads::default();
+        let attachment = Attachment {
+            id: "a".into(),
+            name: "file".into(),
+            size: 5,
+            sha256: String::new(),
+        };
+        let progress = uploads.start("peer", &attachment, 0).unwrap();
+        assert!(uploads.pause_when_idle().is_none());
+        progress.complete();
+        let pause = uploads.pause_when_idle().unwrap();
+        assert!(uploads.start("other", &attachment, 0).is_none());
+        assert!(uploads.pause_when_idle().is_none());
+        drop(pause);
+        assert!(uploads.start("other", &attachment, 0).is_some());
     }
 }

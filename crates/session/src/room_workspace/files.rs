@@ -1,4 +1,5 @@
 //! Desktop adapter for the attachment picker, archive, and room file transfers.
+mod automatic_images;
 use campfire_networking::{files, room::Command};
 
 use super::{Controller, Output, Session};
@@ -12,8 +13,8 @@ use campfire_application::{
         attachment_storage::LocalCopies,
         room_actions::MessageTarget,
         room_files::{
-            ArchivedFiles, Destination, FileAction, FileError, FileEvent, FileInfo, FileOperation,
-            FilePage, FileRequest, FileStatus, FileTarget, FileUpdate, MAX_ATTACHMENTS,
+            ArchivedFiles, Destination, FileAction, FileError, FileEvent, FileOperation, FilePage,
+            FileRequest, FileStatus, FileTarget, FileUpdate, MAX_ATTACHMENTS,
         },
     },
     room::RoomEvent,
@@ -32,14 +33,6 @@ use std::{
 const FILE_PAGE_SIZE: usize = 20;
 const MAX_ACTIVE_TRANSFERS: usize = 16;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
-
-pub(super) fn file_info(attachment: &Attachment) -> FileInfo {
-    FileInfo {
-        id: attachment.id.clone(),
-        name: attachment.name.clone(),
-        size: attachment.size,
-    }
-}
 
 #[derive(Default)]
 pub(super) struct FileJobs {
@@ -102,12 +95,14 @@ impl PendingJob {
 
 #[derive(Default)]
 pub(super) struct Transfers {
+    automatic: automatic_images::AutomaticImages,
     active: HashMap<String, ActiveFile>,
     last_poll: Option<Instant>,
     offer: Option<(Destination, SessionId)>,
 }
 
 struct ActiveFile {
+    automatic: Option<automatic_images::Offer>,
     destination: Destination,
     ticket: SessionId,
     target: FileTarget,
@@ -130,7 +125,16 @@ impl ActiveFile {
     }
 }
 
+impl FileJobs {
+    pub(super) fn picking_attachments(&self) -> bool {
+        self.picker.is_some()
+    }
+}
+
 impl Transfers {
+    pub(super) fn busy_for_update(&self) -> bool {
+        self.offer.is_some() || !self.active.is_empty()
+    }
     pub(super) fn offer_finished(&mut self, success: bool, output: &Output<RoomEvent>) {
         if let Some((destination, ticket)) = self.offer.take() {
             let result = if success {
@@ -200,6 +204,12 @@ impl Transfers {
                 file.report(output, status);
                 file.last_status = status;
             }
+            if matches!(status, FileStatus::Failed { .. })
+                && !file.cancel_requested
+                && let Some(offer) = file.automatic.take()
+            {
+                self.automatic.retry(offer);
+            }
             !matches!(
                 status,
                 FileStatus::Downloaded | FileStatus::Cancelled | FileStatus::Failed { .. }
@@ -215,14 +225,20 @@ impl Controller {
             ticket,
             action,
         } = request;
+        let restarting = self.updates.installing();
         let Some(session) = self.room.as_mut().filter(|session| {
-            session.connection.identity() == destination.session_id
+            !restarting
+                && session.connection.identity() == destination.session_id
                 && session
                     .room
                     .as_ref()
                     .is_some_and(|room| room.id == destination.room_id)
         }) else {
-            let error = FileError::DestinationChanged;
+            let error = if restarting {
+                FileError::Busy
+            } else {
+                FileError::DestinationChanged
+            };
             let update = match action {
                 FileAction::Pick => FileUpdate::Picked(Err(error)),
                 FileAction::Send { .. } => FileUpdate::Sent(Err(error)),
@@ -415,6 +431,18 @@ impl Session {
             }
             return Ok(file.last_status);
         }
+        // A click may race the automatic offer for this very file. Hand progress
+        // to the explicit request and continue the already running download.
+        if operation == FileOperation::Download
+            && let Some(file) = self.transfers.active.get_mut(&target.file_id)
+            && file.target == *target
+            && file.automatic.is_some()
+            && !file.cancel_requested
+        {
+            file.automatic = None;
+            file.ticket = ticket;
+            return Ok(file.last_status);
+        }
         if self.transfers.active.contains_key(&target.file_id)
             || self.transfers.active.len() >= MAX_ACTIVE_TRANSFERS
         {
@@ -438,9 +466,11 @@ impl Session {
             .commands()
             .try_send(command)
             .map_err(FileError::Queue)?;
+        self.transfers.automatic.forget(&target.file_id);
         self.transfers.active.insert(
             target.file_id.clone(),
             ActiveFile {
+                automatic: None,
                 destination: destination.clone(),
                 ticket,
                 target: target.clone(),
@@ -588,7 +618,7 @@ fn archive_page(
         .into_iter()
         .rev()
         .map(|message| ArchivedFiles {
-            files: message.files().map(file_info).collect(),
+            files: message.files().cloned().collect(),
             own: message.author == own_id,
             author: message.name,
             message: MessageTarget {

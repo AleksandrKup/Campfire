@@ -7,7 +7,7 @@ use campfire_application::{
 };
 use iced::{
     Color, Element, Length, Task,
-    widget::{container, stack, text},
+    widget::{column, container, stack, text},
     window,
 };
 
@@ -204,10 +204,20 @@ pub(super) fn view<Rooms, Exporter>(
     let connecting =
         container(text(state.copy.call.stream_connecting).color(Color::WHITE)).center(Length::Fill);
     Some(
-        container(stack![connecting, player.video.tile(&player.target.peer)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(|_| appearance::panel(Color::BLACK))
-            .into(),
+        container(column![
+            stack![connecting, player.video.tile(&player.target.peer)].height(Length::Fill),
+            container(
+                state
+                    .screen_share
+                    .stream_controls(&player.target.peer)
+                    .map(Message::ScreenShare)
+            )
+            .center_x(Length::Fill)
+            .padding(4)
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_| appearance::panel(Color::BLACK))
+        .into(),
     )
 }

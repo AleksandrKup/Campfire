@@ -182,11 +182,15 @@ impl Sharing {
                             .height
                             .store(encoded_size.height.into(), Ordering::Relaxed);
                         loop {
+                            let capture_started = Instant::now();
                             let frame = tokio::select! {
                                 _=stopped.changed() => return Ok(()),
                                 frame=capture.read() => frame?,
                             };
                             let packets = if let Some(frame) = frame {
+                                counters.record_capture_wait(capture_started.elapsed());
+                                counters.record_capture();
+                                let encoding_started = Instant::now();
                                 anyhow::ensure!(
                                     frame.size() == source_size,
                                     "Размер источника изменился"
@@ -235,7 +239,9 @@ impl Sharing {
                                         active_encoder.request_keyframe();
                                     }
                                 }
-                                active_encoder.encode(&frame)?
+                                let packets = active_encoder.encode(&frame)?;
+                                counters.record_encode_time(encoding_started.elapsed());
+                                packets
                             } else {
                                 let Some(mut completed) = encoder.take() else {
                                     break;
@@ -260,6 +266,7 @@ impl Sharing {
                                         .reset_samples(Instant::now(), send_pressure.feedback());
                                 }
                                 let length = packet.len();
+                                let enqueue_started = Instant::now();
                                 tokio::select! {
                                     biased;
                                     _=stopped.changed() => return Ok(()),
@@ -267,6 +274,7 @@ impl Sharing {
                                         result.context("Трансляция отключена")?;
                                     }
                                 }
+                                counters.record_enqueue_wait(enqueue_started.elapsed());
                                 counters.record_packet(length);
                                 counters.record_frame(encoded_size.width, encoded_size.height);
                             }
@@ -312,6 +320,69 @@ impl Drop for Sharing {
 #[cfg(feature = "test-support")]
 pub(crate) mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    pub async fn linux_x11_capture_reaches_the_isolated_decoder() -> Result<()> {
+        use crate::media::video::{Player, encoder_options::EncoderMode};
+        use std::time::Duration;
+
+        campfire_networking::test_support::validate_ui_fixture_directory()?;
+        let (sender, mut packets) = tokio::sync::mpsc::channel(8);
+        let mut pending = Sharing::prepare(
+            Source::Display(None),
+            sender,
+            ShareQuality {
+                encoder: EncoderMode::Software,
+                resolution: campfire_application::screen_share::ShareResolution::Original,
+                frames_per_second: 30,
+                minimum_bitrate_mbps: 2,
+                bitrate_limit_mbps: Some(5),
+            },
+            Arc::default(),
+            &Arc::default(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !pending.ready()? {
+            anyhow::ensure!(Instant::now() < deadline, "X11 capture did not start");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let sharing = pending.activate();
+        let player = Player::new();
+        let mut presented = 0;
+        while presented < 10
+            || sharing
+                .stats
+                .captured_frames_per_second
+                .load(Ordering::Relaxed)
+                == 0
+        {
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "Captured frames were not decoded"
+            );
+            if let Ok(error) = player.errors.try_recv() {
+                anyhow::bail!("{error}");
+            }
+            if let Ok(Some(packet)) =
+                tokio::time::timeout(Duration::from_millis(100), packets.recv()).await
+            {
+                player.submit(packet);
+            }
+            if let Some(frame) = player.take_latest() {
+                anyhow::ensure!(frame.size() == Size::new(640, 360));
+                presented += 1;
+            }
+        }
+        let stages = sharing.stats.source_stages();
+        anyhow::ensure!(
+            stages.capture_wait_us.is_some()
+                && stages.encode_us.is_some()
+                && stages.enqueue_wait_us.is_some(),
+            "Capture worker timings did not reach the application"
+        );
+        println!("X11 capture, H.264 encode/decode and playout passed ({presented} frames)");
+        Ok(())
+    }
 
     pub async fn a_ready_source_waits_for_activation_and_can_still_be_cancelled() {
         for activate_source in [true, false] {

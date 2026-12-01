@@ -19,6 +19,7 @@ enum Frame {
 
 #[derive(Default)]
 struct Slot {
+    playout: Option<campfire_media::video::FramePlayout>,
     visible: Option<Frame>,
     pending: Option<Arc<DecodedVideoFrame>>,
     #[cfg(windows)]
@@ -47,18 +48,35 @@ impl LiveFrames {
             .cloned()
     }
 
-    pub(crate) fn publish(&self, peer: &str, frame: Arc<DecodedVideoFrame>) {
-        // Only the room controller inserts and removes slots. Existing streams allocate no key.
-        let slot = self.slot(peer).unwrap_or_else(|| {
-            let slot = StreamSlot::default();
-            self.0
-                .streams
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(peer.into(), slot.clone());
-            slot
-        });
+    pub(super) fn watch(&self, peer: &str, playout: campfire_media::video::FramePlayout) {
+        self.0
+            .streams
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(
+                peer.to_owned(),
+                Arc::new(Mutex::new(Slot {
+                    playout: Some(playout),
+                    ..Slot::default()
+                })),
+            );
+    }
+
+    #[cfg(feature = "test-support")]
+    fn publish(&self, peer: &str, frame: Arc<DecodedVideoFrame>) {
+        let slot = self
+            .0
+            .streams
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(peer.to_owned())
+            .or_default()
+            .clone();
         let mut latest = slot.lock().unwrap_or_else(|error| error.into_inner());
+        self.publish_to(&slot, &mut latest, frame);
+    }
+
+    fn publish_to(&self, slot: &StreamSlot, latest: &mut Slot, frame: Arc<DecodedVideoFrame>) {
         #[cfg(windows)]
         if frame.surface().native().is_some() {
             latest.last_native = frame.frame_id();
@@ -72,7 +90,7 @@ impl LiveFrames {
         let queue = self.0.conversion.get_or_init(start_converter);
         if !queue
             .as_ref()
-            .is_ok_and(|queue| queue.try_send(Arc::downgrade(&slot)).is_ok())
+            .is_ok_and(|queue| queue.try_send(Arc::downgrade(slot)).is_ok())
         {
             latest.pending = None;
         }
@@ -140,6 +158,27 @@ fn start_converter() -> std::io::Result<ConversionQueue> {
 }
 
 impl VideoSource for LiveFrames {
+    fn prepare(&self, peer: &str, now: std::time::Instant) -> Option<std::time::Duration> {
+        let slot = self.slot(peer)?;
+        let mut latest = slot.lock().unwrap_or_else(|error| error.into_inner());
+        let (frame, next) = latest.playout.as_ref()?.take_due(now);
+        if let Some(frame) = frame {
+            self.publish_to(&slot, &mut latest, frame);
+        }
+        next
+    }
+
+    fn record_draw(&self, peer: &str, frame_id: u64) {
+        if let Some(slot) = self.slot(peer)
+            && let Some(playout) = &slot
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .playout
+        {
+            playout.record_draw(frame_id);
+        }
+    }
+
     fn raster(&self, peer: &str) -> Option<RasterFrame> {
         let slot = self.slot(peer)?;
         let slot = slot.lock().unwrap_or_else(|error| error.into_inner());

@@ -108,6 +108,25 @@ impl WorkspaceVoice {
         }
     }
 
+    pub(super) fn playout_statistics(
+        &self,
+        now: Instant,
+    ) -> Option<
+        std::collections::HashMap<
+            String,
+            campfire_application::media_statistics::VoicePlayoutStatistics,
+        >,
+    > {
+        self.audio.as_ref()?.voice_playout_statistics(now)
+    }
+
+    pub(super) fn screen_audio_statistics(
+        &self,
+        peer: &str,
+    ) -> Option<campfire_application::media_statistics::ScreenAudioStatistics> {
+        self.audio.as_ref()?.screen_audio_statistics(peer)
+    }
+
     pub(super) fn watch_screen_audio(
         &mut self,
         peer: &str,

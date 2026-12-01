@@ -150,7 +150,13 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
             feature = "ui-fixture"
         )),
     );
+    let attachment_files =
+        campfire_infrastructure::attachments::LocalAttachments::new(paths.files.clone());
     let setup = MainWindowSetup {
+        attachment_images: Arc::new(attachment_files.clone()),
+        chat_web: Arc::new(campfire_platform::chat_web::DesktopChatWeb::new(
+            paths.root.clone(),
+        )),
         tray: Arc::new(DesktopTray::new()),
         overlay: loaded.value.game_overlay.clone(),
         global_shortcuts: loaded.value.global_shortcuts.clone(),
@@ -185,16 +191,30 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
     let report_exporter = reports::ReportExport::bundled(paths.settings.clone(), BUILD_MANIFEST);
     let retention =
         campfire_infrastructure::history::rooms::JsonRetentionSettings(paths.settings.clone());
-    let attachment_files =
-        campfire_infrastructure::attachments::LocalAttachments::new(paths.files.clone());
+
     let media = Arc::new(campfire_platform::room_media::DesktopMedia::default());
     let live_frames = Arc::new(media.frames.clone());
+    #[cfg(windows)]
+    let update_channel = campfire_application::updates::Channel::Windows;
+    #[cfg(target_os = "linux")]
+    let update_channel = if campfire_platform::package_launcher().is_some() {
+        campfire_application::updates::Channel::SystemPackage
+    } else {
+        campfire_application::updates::Channel::Portable
+    };
+    let updater = (!cfg!(feature = "ui-fixture")).then(|| {
+        Arc::new(campfire_updater::PortableUpdater::new(
+            paths.root.clone(),
+            update_channel,
+        )) as Arc<dyn campfire_application::updates::Backend>
+    });
     let workspace = DesktopRoomWorkspace::new(room_workspace::Setup {
         paths,
         settings: loaded.value,
         history,
         attachment_files,
         retention_settings: Box::new(retention),
+        updater,
         local_avatar,
         identity_store: Arc::new(campfire_infrastructure::profile_keys::PortableIdentityStore),
         platform: room_workspace::Platform {

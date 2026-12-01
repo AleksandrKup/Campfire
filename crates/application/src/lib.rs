@@ -20,4 +20,5 @@ pub mod room;
 pub mod screen_share;
 pub mod session;
 pub mod storage;
+pub mod updates;
 pub mod voice;

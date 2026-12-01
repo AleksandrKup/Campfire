@@ -13,6 +13,7 @@ fn fixture() -> (VoiceInbox, Mixer, OutputMixer) {
         limiter: Default::default(),
         enabled: Arc::new(AtomicBool::new(true)),
         mixer: mixer.clone(),
+        control: Default::default(),
         voice_inbox: inbox.clone(),
         pending_voice_batch: Default::default(),
         pending_screen_batch: Default::default(),
@@ -83,6 +84,17 @@ pub fn a_busy_output_preserves_received_voice_until_the_next_callback() {
     }
 }
 
+pub fn busy_playback_controls_do_not_silence_voice() {
+    let (inbox, _, mut output) = fixture();
+    let control = output.control.clone();
+    let _busy = control.commands.lock().unwrap();
+    for packet in packets(3) {
+        inbox.receive("friend".into(), &packet, 100);
+    }
+    let mut samples = vec![0.0; FRAME_SAMPLES * 2 * 3];
+    output.render_output(&mut samples, 0, |sample| sample);
+    assert!(samples.iter().any(|sample| sample.abs() > 0.01));
+}
 pub fn queued_voice_cannot_return_after_reset_removal_or_deafen() {
     for operation in ["reset", "remove", "deafen"] {
         let (inbox, mixer, mut output) = fixture();

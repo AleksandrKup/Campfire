@@ -214,6 +214,7 @@ impl Session {
 
     fn finish_change(&mut self, output: &Output<RoomEvent>, message: ChatMessage, local: bool) {
         if message.is_deleted() {
+            self.transfers.forget_message(&message);
             self.index.mark_deleted(&MessageKey::from(&message));
             if local {
                 self.connection.revoke_uploads(&message.id);

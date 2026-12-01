@@ -1,7 +1,11 @@
 use bytes::Bytes;
 use std::{
     collections::VecDeque,
-    sync::{Condvar, Mutex, mpsc::RecvTimeoutError},
+    sync::{
+        Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::RecvTimeoutError,
+    },
     time::{Duration, Instant},
 };
 
@@ -17,6 +21,7 @@ pub(super) struct QueuedFrame {
 pub(super) struct InputQueue {
     state: Mutex<QueueState>,
     ready: Condvar,
+    decoder_needs_keyframe: AtomicBool,
 }
 
 #[derive(Default)]
@@ -27,6 +32,14 @@ struct QueueState {
 }
 
 impl InputQueue {
+    pub(super) fn set_decoder_needs_keyframe(&self, needed: bool) {
+        self.decoder_needs_keyframe.store(needed, Ordering::Release);
+    }
+
+    pub(super) fn decoder_needs_keyframe(&self) -> bool {
+        self.decoder_needs_keyframe.load(Ordering::Acquire)
+    }
+
     pub(super) fn submit(&self, frame: QueuedFrame) -> (usize, bool) {
         let mut state = self.state.lock().unwrap();
         if state.closed {

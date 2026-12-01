@@ -8,6 +8,7 @@ pub mod history_search;
 pub mod room_actions;
 pub mod room_files;
 pub mod room_reactions;
+pub mod web;
 
 use campfire_domain::chat::media::ChatMedia;
 pub use campfire_domain::chat::media::{MediaKind, is_legacy_fallback};
@@ -26,4 +27,12 @@ impl From<&ChatMedia> for MediaPreview {
             name: media.name().to_owned(),
         }
     }
+}
+
+/// Tightly packed RGBA8 pixels for a decoded attachment or a web preview.
+#[derive(Debug, Clone)]
+pub struct ImagePixels {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: bytes::Bytes,
 }

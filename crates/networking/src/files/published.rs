@@ -83,7 +83,6 @@ pub(crate) mod scope_tests {
             revision: None,
             attachment: Some(attachment),
             attachments: vec![],
-            image_previews: Default::default(),
             media: None,
             reply_to: None,
         };

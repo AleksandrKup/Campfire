@@ -1,6 +1,9 @@
 //! Search the local archive while the room workspace continues receiving events.
 
-use super::chat::{MediaCaption, display_text};
+use super::{
+    chat::{MediaCaption, display_text},
+    chat_web,
+};
 use campfire_application::{
     chat::history_search::{
         ArchivedMessage, Direction, FileFilter, Filters, Found, HistorySearch, Page, Request,
@@ -62,13 +65,15 @@ pub(super) enum Message {
     Newer,
     Older,
     Select(usize),
+    Web(chat_web::Action),
     Back,
     Context,
 }
 
 struct Selection {
     index: usize,
-    context: Option<Vec<ArchivedMessage>>,
+    body: chat_web::Formatted,
+    context: Option<Vec<(ArchivedMessage, chat_web::Formatted)>>,
 }
 
 pub(super) struct Panel {
@@ -169,18 +174,15 @@ impl Panel {
                 let result = self.port.page(direction);
                 self.started(result);
             }
-            Message::Select(index)
-                if !self.busy
-                    && self
-                        .page
-                        .as_ref()
-                        .is_some_and(|page| index < page.matches.len()) =>
-            {
-                self.selection = Some(Selection {
-                    index,
-                    context: None,
-                });
-                self.error = None;
+            Message::Select(index) if !self.busy => {
+                if let Some(hit) = self.page.as_ref().and_then(|page| page.matches.get(index)) {
+                    self.selection = Some(Selection {
+                        index,
+                        body: chat_web::Formatted::parse(&hit.message.text),
+                        context: None,
+                    });
+                    self.error = None;
+                }
             }
             Message::Back if !self.busy => self.selection = None,
             Message::Context if !self.busy => {
@@ -216,7 +218,15 @@ impl Panel {
             Ok(Found::Page(page)) => self.page = Some(page),
             Ok(Found::Context(context)) => {
                 if let Some(selection) = &mut self.selection {
-                    selection.context = Some(context);
+                    selection.context = Some(
+                        context
+                            .into_iter()
+                            .map(|message| {
+                                let body = chat_web::Formatted::parse(&message.text);
+                                (message, body)
+                            })
+                            .collect(),
+                    );
                 }
             }
             Err(error) => self.error = Some(error),
@@ -375,30 +385,34 @@ impl Panel {
         selected: &'a Selection,
     ) -> Element<'a, Message> {
         let hit = &page.matches[selected.index];
-        let messages = selected
-            .context
-            .as_deref()
-            .unwrap_or(std::slice::from_ref(&hit.message));
-        let context = messages
-            .iter()
-            .fold(column![].spacing(16), |rows, message| {
-                let mut body = column![
-                    text(&message.author).size(17),
-                    text(display_text(
+        let message_view = |message: &'a ArchivedMessage, formatted: &'a chat_web::Formatted| {
+            let mut body = column![
+                text(&message.author).size(17),
+                formatted
+                    .text_view(display_text(
                         &message.text,
                         message.media.as_ref(),
-                        copy.media_caption,
-                    )),
-                ]
-                .spacing(4);
-                if !message.attachments.is_empty() {
-                    body = body.push(text(&message.attachments));
-                }
-                if let Some(media) = &message.media {
-                    body = body.push(text(media.name.as_str()));
-                }
-                rows.push(body)
-            });
+                        copy.media_caption
+                    ))
+                    .map(Message::Web),
+            ]
+            .spacing(4);
+            if !message.attachments.is_empty() {
+                body = body.push(text(&message.attachments));
+            }
+            if let Some(media) = &message.media {
+                body = body.push(text(media.name.as_str()));
+            }
+            body
+        };
+        let context = match &selected.context {
+            Some(messages) => messages
+                .iter()
+                .fold(column![].spacing(16), |rows, (message, formatted)| {
+                    rows.push(message_view(message, formatted))
+                }),
+            None => column![message_view(&hit.message, &selected.body)],
+        };
         column![
             text(room_label(&hit.room_name, copy.saved_room)).size(20),
             row![

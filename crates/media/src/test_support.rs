@@ -45,6 +45,8 @@ pub use crate::media::screen::quality::tests::original_4k_and_explicit_resolutio
 #[cfg(windows)]
 pub use crate::media::screen::source_end_fixture::closing_a_shared_window_reports_the_source_end;
 pub use crate::media::screen::tests::a_ready_source_waits_for_activation_and_can_still_be_cancelled;
+#[cfg(target_os = "linux")]
+pub use crate::media::screen::tests::linux_x11_capture_reaches_the_isolated_decoder;
 pub use crate::media::stream_statistics::tests::rates_use_elapsed_time_and_clear_after_an_idle_stream;
 pub use crate::media::stream_statistics::tests::stage_rates_separate_packet_arrival_decoding_and_distinct_draws;
 #[cfg(windows)]
@@ -84,8 +86,10 @@ pub use crate::media::video::encoder_options::tests::local_graphics_adapters_are
 pub use crate::media::video::encoder_options::tests::old_profiles_keep_hardware_and_explicit_software_survives_reload;
 pub use crate::media::video::encoder_options::tests::software_4k60_packets_decode_at_native_resolution;
 pub use crate::media::video::player::playout::tests::a_forward_timestamp_jump_cannot_starve_the_display_queue;
+pub use crate::media::video::player::playout::tests::a_paint_just_before_the_deadline_does_not_cause_two_frames_to_collide;
 pub use crate::media::video::player::playout::tests::bounded_bursts_keep_order_and_a_stalled_ui_catches_up;
 pub use crate::media::video::player::playout::tests::discontinuities_and_repeated_timestamps_cannot_hold_a_frame_indefinitely;
+pub use crate::media::video::player::tests::decoder_recovery_requests_a_keyframe_before_the_queue_overflows;
 pub use crate::media::video::player::tests::full_queue_accepts_an_incoming_valid_keyframe;
 pub use crate::media::video::player::tests::lost_dependencies_require_a_valid_keyframe_even_if_queue_has_space_again;
 pub use crate::media::video::player::tests::overflow_keeps_the_newest_queued_keyframe_and_its_following_frames;

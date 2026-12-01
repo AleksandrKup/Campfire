@@ -121,15 +121,9 @@ impl VoiceInbox {
         }
     }
 
-    pub(super) fn set_peer_volume(
-        &self,
-        channels: &mut HashMap<String, PlaybackChannel>,
-        peer: &str,
-        volume_percent: u16,
-    ) {
+    pub(super) fn update_pending_volume(&self, peer: &str, volume_percent: u16) {
         let volume_percent = volume_percent.min(200);
-        // The mixer lock excludes a batch already being drained. New packets
-        // use the updated setting under Audio's per-peer volume lock.
+        // New packets use the updated setting under Audio's per-peer volume lock.
         let mut pending = self
             .pending
             .lock()
@@ -144,11 +138,20 @@ impl VoiceInbox {
             received.volume_percent = volume_percent;
             true
         });
-        drop(pending);
+    }
+
+    #[cfg(feature = "test-support")]
+    fn set_peer_volume(
+        &self,
+        channels: &mut HashMap<String, PlaybackChannel>,
+        peer: &str,
+        volume_percent: u16,
+    ) {
+        self.update_pending_volume(peer, volume_percent);
         channels
             .entry(peer.to_owned())
             .or_default()
-            .set_gain(f32::from(volume_percent) / 100.0);
+            .set_gain(f32::from(volume_percent.min(200)) / 100.0);
     }
 
     pub(super) fn remove_peer(&self, peer: &str) {

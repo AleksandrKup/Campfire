@@ -4,7 +4,10 @@ use std::{collections::BTreeMap, time::Instant};
 use crate::voice_codec::FRAME_DURATION as PACKET_DURATION;
 const MIN_BUFFER_PACKETS: u32 = 2;
 const MAX_BUFFER_PACKETS: u32 = 8;
+const MAX_QUEUED_PACKETS: usize = MAX_BUFFER_PACKETS as usize + 2;
 const MAX_SEQUENCE_GAP: u64 = 128;
+
+mod compaction;
 
 #[cfg(feature = "test-support")]
 mod replay;
@@ -28,22 +31,33 @@ pub(crate) struct VoiceBuffer {
     late_packets: u64,
     concealed_frames: u64,
     trimmed_packets: u64,
+    compaction: compaction::Compaction,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct VoicePlayoutStatistics {
-    pub jitter_ms: u16,
-    pub target_buffer_ms: u16,
-    pub queued_ms: u16,
-    pub late_packets: u64,
-    pub concealed_frames: u64,
-    pub trimmed_packets: u64,
-}
+pub use campfire_application::media_statistics::VoicePlayoutStatistics;
+
 pub(crate) struct Playout {
     pub(crate) sequence: u64,
     pub(crate) payload: Option<Bytes>,
 }
 impl VoiceBuffer {
+    pub(super) fn shorten_decoded(
+        &mut self,
+        samples: &mut [f32; crate::voice_codec::FRAME_SAMPLES],
+        received: bool,
+    ) -> usize {
+        let target = self.target_packets();
+        let can_shorten = received
+            && self.next_sequence.is_some_and(|next| {
+                self.packets.len() >= target
+                    && (0..target).all(|offset| {
+                        next.checked_add(offset as u64)
+                            .is_some_and(|sequence| self.packets.contains_key(&sequence))
+                    })
+            });
+        self.compaction.apply(samples, can_shorten)
+    }
+
     pub(crate) fn statistics(&self, now: Instant) -> Option<VoicePlayoutStatistics> {
         let (_, last_arrival) = self.last_arrival?;
         if now.saturating_duration_since(last_arrival) > std::time::Duration::from_secs(2) {
@@ -126,28 +140,21 @@ impl VoiceBuffer {
         self.buffering_since.get_or_insert(arrival);
         self.packets.insert(sequence, payload);
         let target_packets = self.target_packets();
-        let maximum_packets = target_packets + 2;
+        // Preroll is a start target. The output device reads in batches, so a
+        // drop in measured network jitter must not shrink the live queue.
         // Bound sequence distance too: a single future packet after a long
         // loss burst must not cause seconds of synthesized silence.
         if let Some((&newest, _)) = self.packets.last_key_value() {
-            let oldest_allowed = newest.saturating_sub(maximum_packets as u64 - 1);
+            let oldest_allowed = newest.saturating_sub(MAX_QUEUED_PACKETS as u64 - 1);
             if self.next_sequence.is_some_and(|next| next < oldest_allowed) {
-                self.next_sequence = Some(oldest_allowed);
                 let before = self.packets.len();
                 self.packets
                     .retain(|sequence, _| *sequence >= oldest_allowed);
                 self.trimmed_packets = self
                     .trimmed_packets
                     .saturating_add((before - self.packets.len()) as u64);
+                self.next_sequence = self.packets.first_key_value().map(|(&first, _)| first);
             }
-        }
-        while self.packets.len() > maximum_packets {
-            self.packets.pop_first();
-            self.trimmed_packets = self.trimmed_packets.saturating_add(1);
-            self.next_sequence = self
-                .packets
-                .first_key_value()
-                .map(|(&sequence, _)| sequence);
         }
         // The callback may ask for a frame once per output sample while it is
         // buffering. Recompute only when insertion changes this bounded queue.

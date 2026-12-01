@@ -31,7 +31,7 @@ impl Native {
         }
         state.revision = delivery.revision;
         if !matches!(
-            tokio::time::timeout(CALL_TIMEOUT, state.apply(delivery.body)).await,
+            tokio::time::timeout(CALL_TIMEOUT, state.apply(delivery)).await,
             Ok(Ok(()))
         ) {
             state.daemon = None;
@@ -40,8 +40,8 @@ impl Native {
 }
 
 impl State {
-    async fn apply(&mut self, body: Option<String>) -> zbus::Result<()> {
-        let Some(mut body) = body else {
+    async fn apply(&mut self, delivery: Delivery) -> zbus::Result<()> {
+        let Some(mut body) = delivery.body else {
             if let Some(daemon) = &mut self.daemon
                 && let Some(current) = daemon.current.take()
             {
@@ -82,7 +82,39 @@ impl State {
             if daemon.supports_markup {
                 body = escape_markup(&body);
             }
+            let title = delivery
+                .sender
+                .as_ref()
+                .map_or("Campfire", |sender| sender.name.as_str());
+            let avatar = delivery
+                .sender
+                .as_ref()
+                .and_then(|sender| sender.avatar.as_ref());
+            let (width, height, pixels) = avatar.map_or(
+                (
+                    64,
+                    64,
+                    include_bytes!("../../../../assets/Campfire.rgba").as_slice(),
+                ),
+                |avatar| {
+                    (
+                        avatar.width as i32,
+                        avatar.height as i32,
+                        avatar.rgba.as_ref(),
+                    )
+                },
+            );
+            let image_data = zbus::zvariant::Structure::from((
+                width,
+                height,
+                width * 4,
+                true,
+                8_i32,
+                4_i32,
+                pixels,
+            ));
             let hints = HashMap::from([
+                ("image-data", Value::Structure(image_data)),
                 ("suppress-sound", Value::new(true)),
                 ("transient", Value::new(true)),
             ]);
@@ -98,7 +130,7 @@ impl State {
                         "Campfire",
                         daemon.current.unwrap_or(0),
                         "",
-                        "Campfire",
+                        title,
                         body,
                         actions,
                         hints,

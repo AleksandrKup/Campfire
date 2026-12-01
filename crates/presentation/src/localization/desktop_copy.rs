@@ -31,7 +31,10 @@ impl campfire_application::session::DesktopCopy for DesktopCopy {
         tr!(image_sent).into()
     }
 
-    fn incoming_call_caption(&self, name: &str) -> String {
-        tr!(incoming_call_3, name = name)
+    fn incoming_call_caption(&self) -> String {
+        tr!(someone_is_calling_you).into()
+    }
+    fn mention_caption(&self, content: &str) -> String {
+        tr!(mention_notification_preview, content = content)
     }
 }

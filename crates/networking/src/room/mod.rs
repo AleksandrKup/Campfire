@@ -69,7 +69,7 @@ use protocol::RoomMessage;
 pub use protocol::{Invite, Member, Presence, default_room_name};
 #[cfg(feature = "test-support")]
 pub(crate) use protocol::{ViewerStreamDrops, ViewerStreamSample, VoiceLinkSample};
-pub(crate) const MAX_VIEWER_STREAM_SAMPLES: usize = 512;
+pub const MAX_VIEWER_STREAM_SAMPLES: usize = 512;
 pub use screens::ScreenDelivery;
 pub use voice::{CaptureVoiceSender, VoiceEvents, VoiceSender, VoiceSubscription};
 pub(super) const ALPN: &[u8] = b"campfire/room/17";
@@ -314,6 +314,7 @@ pub struct RoomHandle {
     pub audio: VoiceSender,
     pub audio_events: VoiceEvents,
     pub system_audio: mpsc::Sender<Bytes>,
+    pub(crate) system_audio_rejected: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(feature = "test-support")]
     pub system_audio_events: standard_channel::Receiver<(String, Bytes)>,
     pub screen: mpsc::Sender<Bytes>,
@@ -427,6 +428,7 @@ struct RoomChannels {
     audio_events: voice::VoiceDelivery,
     voice_route: voice::LocalVoiceRoute,
     system_audio: mpsc::Receiver<Bytes>,
+    system_audio_rejected: Arc<std::sync::atomic::AtomicU64>,
     screen: mpsc::Receiver<Bytes>,
     screen_events: screens::ScreenDelivery,
     uploads: crate::files::uploads::Uploads,
@@ -544,6 +546,8 @@ fn start_with_private_members(
     let event_route = voice_route.clone();
     let (audio_events, audio_event_receiver) = VoiceEvents::channel(event_route);
     let (system_audio, system_audio_receiver) = mpsc::channel(16);
+    let system_audio_rejected = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let service_audio_rejected = system_audio_rejected.clone();
     #[cfg(feature = "test-support")]
     let (system_audio_events, system_audio_event_receiver) = standard_channel::sync_channel(256);
     let (screen, screen_receiver) = mpsc::channel(8);
@@ -586,6 +590,7 @@ fn start_with_private_members(
                     audio_events,
                     voice_route,
                     system_audio: system_audio_receiver,
+                    system_audio_rejected: service_audio_rejected,
                     screen: screen_receiver,
                     screen_events,
                     uploads: service_uploads,
@@ -614,6 +619,7 @@ fn start_with_private_members(
         audio,
         audio_events: audio_event_receiver,
         system_audio,
+        system_audio_rejected,
         #[cfg(feature = "test-support")]
         system_audio_events: system_audio_event_receiver,
         screen,

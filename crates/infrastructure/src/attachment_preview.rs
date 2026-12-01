@@ -1,9 +1,9 @@
-//! Verified local attachment previews and the thumbnail codec.
-#[cfg(any(test, feature = "test-support"))]
-use base64::{Engine, engine::general_purpose::STANDARD};
-#[cfg(any(test, feature = "test-support"))]
-use campfire_domain::chat::image_previews::MAX_ENCODED_BYTES;
-use campfire_domain::chat::image_previews::MAX_THUMBNAIL_BYTES;
+//! Verify a bounded local image before producing display pixels.
+use campfire_application::chat::{
+    ImagePixels,
+    attachment_storage::LocalCopies,
+    room_files::{AttachmentImages, FileInfo, ImageLoad, ImageSize, supports_image},
+};
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,21 +12,27 @@ use std::{
     path::Path,
 };
 
-pub const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 
-pub fn is_supported_name(name: &str) -> bool {
-    Path::new(name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ["png", "jpg", "jpeg"]
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-        })
+/// Read the verified local file on a worker and bound the size of its display texture.
+pub fn load_for_viewer(
+    path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Option<RgbaImage> {
+    load_attachment_image(path, expected_size, expected_sha256, 2048)
 }
 
-/// Read a verified, bounded snapshot. Call on a worker; previews stay in memory.
-pub fn load(path: &Path, expected_size: u64, expected_sha256: &str) -> Option<RgbaImage> {
+pub fn load_for_chat(path: &Path, expected_size: u64, expected_sha256: &str) -> Option<RgbaImage> {
+    load_attachment_image(path, expected_size, expected_sha256, 480)
+}
+
+fn load_attachment_image(
+    path: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+    max_display_edge: u32,
+) -> Option<RgbaImage> {
     if expected_size == 0
         || expected_size > MAX_SOURCE_BYTES
         || expected_sha256.len() != 64
@@ -45,35 +51,19 @@ pub fn load(path: &Path, expected_size: u64, expected_sha256: &str) -> Option<Rg
     {
         return None;
     }
-    decode(&bytes, 8192, 64 * 1024 * 1024)
+    decode_at_size(&bytes, 8192, 64 * 1024 * 1024, max_display_edge)
 }
 
-pub fn encode_thumbnail(image: RgbaImage) -> Option<Vec<u8>> {
-    let image = image::DynamicImage::ImageRgba8(image);
-    for edge in [192, 144, 96] {
-        let edge = edge.min(image.width().max(image.height()));
-        let thumbnail = image.thumbnail(edge, edge).into_rgb8();
-        let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 75)
-            .encode_image(&thumbnail)
-            .ok()?;
-        if jpeg.len() <= MAX_THUMBNAIL_BYTES {
-            return Some(jpeg);
-        }
-    }
-    None
+pub(crate) fn decode(bytes: &[u8], max_edge: u32, max_alloc: u64) -> Option<RgbaImage> {
+    decode_at_size(bytes, max_edge, max_alloc, 256)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn decode_attachment_thumbnail(encoded: &str) -> Option<RgbaImage> {
-    if encoded.len() > MAX_ENCODED_BYTES {
-        return None;
-    }
-    let bytes = STANDARD.decode(encoded).ok()?;
-    decode(&bytes, 192, 1024 * 1024)
-}
-
-fn decode(bytes: &[u8], max_edge: u32, max_alloc: u64) -> Option<RgbaImage> {
+fn decode_at_size(
+    bytes: &[u8],
+    max_edge: u32,
+    max_alloc: u64,
+    display_edge: u32,
+) -> Option<RgbaImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -86,6 +76,36 @@ fn decode(bytes: &[u8], max_edge: u32, max_alloc: u64) -> Option<RgbaImage> {
     limits.max_alloc = Some(max_alloc);
     reader.limits(limits);
     let image = reader.decode().ok()?;
-    let edge = 256.min(image.width().max(image.height()));
+    let edge = display_edge.min(image.width().max(image.height()));
     Some(image.thumbnail(edge, edge).into_rgba8())
+}
+
+impl AttachmentImages for crate::attachments::LocalAttachments {
+    fn load(&self, file: FileInfo, own: bool, size: ImageSize) -> ImageLoad {
+        let files = self.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                if !supports_image(&file.name) {
+                    return None;
+                }
+                let path = if own {
+                    files.existing_outgoing(&file)
+                } else {
+                    files.existing_download(&file)
+                }?;
+                let image = match size {
+                    ImageSize::Inline => load_for_chat(&path, file.size, &file.sha256),
+                    ImageSize::Viewer => load_for_viewer(&path, file.size, &file.sha256),
+                }?;
+                Some(ImagePixels {
+                    width: image.width(),
+                    height: image.height(),
+                    rgba: image.into_raw().into(),
+                })
+            })
+            .await
+            .ok()
+            .flatten()
+        })
+    }
 }

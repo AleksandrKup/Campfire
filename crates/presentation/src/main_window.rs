@@ -41,6 +41,7 @@ mod appearance;
 mod call_window;
 mod chat;
 mod chat_actions;
+mod chat_web;
 mod contacts;
 mod game_overlay;
 mod history_search;
@@ -123,6 +124,8 @@ pub struct MainWindowCopy {
 }
 
 pub struct MainWindowSetup {
+    pub attachment_images: Arc<dyn campfire_application::chat::room_files::AttachmentImages>,
+    pub chat_web: Arc<dyn campfire_application::chat::web::ChatWeb>,
     pub tray: Arc<dyn TrayPlatform>,
     pub overlay: campfire_application::profile::preferences::OverlayPreferences,
     pub global_shortcuts: campfire_application::profile::preferences::GlobalShortcuts,
@@ -200,6 +203,7 @@ pub fn run_main_window<
                 tray_visibility: Visibility::default(),
                 startup_changing: false,
                 room: None,
+                chat_web: chat_web::Panel::new(setup.chat_web),
                 messages: VecDeque::new(),
                 members: Vec::new(),
                 member_avatars: HashMap::new(),
@@ -210,6 +214,8 @@ pub fn run_main_window<
                 chat_actions: chat_actions::State::default(),
                 reactions: reactions::Controls::default(),
                 files: room_files::State::default(),
+                attachment_images: setup.attachment_images,
+                hovering_files: None,
                 contacts: contacts::Panel::default(),
                 history_search: history_search::Panel::new(setup.history_search),
                 room_entry: room_entry::Dialog::default(),
@@ -278,6 +284,7 @@ struct MainWindow<Workspace, Exporter> {
     copy_for_language: fn(Language) -> MainWindowCopy,
     activation: WindowActivation,
     room: Option<RoomInfo>,
+    chat_web: chat_web::Panel,
     messages: VecDeque<chat::TimelineEntry>,
     members: Vec<RoomParticipant>,
     member_avatars: HashMap<String, image::Handle>,
@@ -288,6 +295,8 @@ struct MainWindow<Workspace, Exporter> {
     chat_actions: chat_actions::State,
     reactions: reactions::Controls,
     files: room_files::State,
+    hovering_files: Option<window::Id>,
+    attachment_images: Arc<dyn campfire_application::chat::room_files::AttachmentImages>,
     contacts: contacts::Panel,
     history_search: history_search::Panel,
     room_entry: room_entry::Dialog,
@@ -334,6 +343,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && self.drafts.flush(&mut self.workspace, true) != Err(QueueUnavailable::Full)
         {
             self.close_request = None;
+            self.chat_web.close();
             return iced::exit();
         }
         Task::none()
@@ -368,11 +378,25 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     }
 
     fn room_input_available(&self) -> bool {
-        !self.room_entry.is_open()
+        !self.chat_web.is_open()
+            && !self.room_entry.is_open()
             && self.call_window.selection.is_none()
             && self.panels_are_closed()
             && !self.chat_actions.dialog_open()
             && !self.files.dialog_open()
+    }
+
+    fn accepts_dropped_files(&self, id: window::Id) -> bool {
+        self.window == Some(id)
+            && self.room.is_some()
+            && self.call_chat_visible()
+            && self.transition.is_none()
+            && self.panels_are_closed()
+            && !self.room_entry.is_open()
+            && !self.chat_web.is_open()
+            && self.call_window.selection.is_none()
+            && !self.chat_actions.dialog_open()
+            && self.files.accepts_drop()
     }
 
     fn panels_are_closed(&self) -> bool {
@@ -467,6 +491,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     | RoomEvent::NetworkSettings(_)
                     | RoomEvent::NotificationsChanged(_)
                     | RoomEvent::HistoryRetention(_)
+                    | RoomEvent::Updates(_)
                     | RoomEvent::Attention(_)
                     | RoomEvent::Call(_)
             )
@@ -549,6 +574,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 }
             }
             RoomEvent::Message(message) => {
+                if message.deleted {
+                    self.files.deleted(&message);
+                }
                 self.chat_actions.message_changed(&message);
                 if let Some(previous) = self.messages.iter_mut().find(|entry| {
                     entry.message.author_id == message.author_id && entry.message.id == message.id
@@ -600,6 +628,12 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     Event::Failed(error) => self.call_window.layout_error = Some(error),
                 }
             }
+            RoomEvent::Updates(snapshot) => {
+                if snapshot.status == campfire_application::updates::Status::InstallerStarted {
+                    self.close_request = self.window;
+                }
+                self.settings.apply_update(snapshot);
+            }
             RoomEvent::Attention(attention) => {
                 let visible = match attention.origin {
                     notifications::Origin::Room(channel) => {
@@ -611,6 +645,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                         self.contacts.shows_conversation(&contact)
                     }
                     notifications::Origin::Call => true,
+                    notifications::Origin::FriendOnline => false,
                 };
                 let preferences = self.settings.notification_preferences().desktop;
                 if self.focused
@@ -765,6 +800,7 @@ fn same_avatar(image: &image::Handle, avatar: &Avatar) -> bool {
 
 #[derive(Clone, Debug)]
 enum Message {
+    ChatWeb(chat_web::Action),
     Overlay(game_overlay::Action),
     ShortcutKey(window::Id, iced::keyboard::Event),
     TalkInput(
@@ -780,6 +816,8 @@ enum Message {
     ChatActions(chat_actions::Message),
     Reactions(reactions::Message),
     Files(room_files::Message),
+    DropHover(window::Id, bool),
+    DropFile(window::Id, std::path::PathBuf),
     Contacts(contacts::Message),
     OpenHistory {
         all_rooms: bool,
@@ -806,6 +844,7 @@ enum Message {
     CloseMissedCalls,
     ShowCall,
     CallFullscreen,
+    ReturnToChat,
     CallEscape(window::Id),
     EventsReady,
     Tick,
@@ -824,6 +863,8 @@ impl Message {
         !matches!(
             self,
             Self::TalkInput(..)
+                | Self::ChatWeb(..)
+                | Self::Contacts(contacts::Message::Web(..))
                 | Self::Overlay(..)
                 | Self::ShortcutKey(..)
                 | Self::ToggleMenu(_)
@@ -867,6 +908,10 @@ fn subscriptions<Workspace, Exporter>(
         || state.screen_share.needs_poll()
         || state.close_request.is_some();
     Subscription::batch([
+        state
+            .chat_web
+            .subscription(state.window)
+            .map(Message::ChatWeb),
         Subscription::run_with(state.overlay_events.clone(), |events| {
             stream::unfold(events.clone(), |events| async {
                 events.0.next().await;
@@ -888,6 +933,9 @@ fn subscriptions<Workspace, Exporter>(
         state.activation.subscription().map(Message::Activation),
         state.tray.subscription().map(Message::Tray),
         iced::event::listen_with(|event, _, id| match event {
+            iced::Event::Window(window::Event::Rescaled(scale)) => {
+                Some(Message::ChatWeb(chat_web::Action::OwnerScale(id, scale)))
+            }
             iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocused(id, true)),
             iced::Event::Window(window::Event::Unfocused) => {
                 Some(Message::WindowFocused(id, false))
@@ -900,7 +948,7 @@ fn subscriptions<Workspace, Exporter>(
         }),
         window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
         window::close_requests().map(Message::CloseRequested),
-        room_files::dropped_files().map(Message::Files),
+        room_files::file_drop(),
         state.drafts.save_tick().map(|()| Message::Tick),
         if pending_work {
             time::every(PENDING_WORK_INTERVAL).map(|_| Message::Tick)
@@ -958,6 +1006,17 @@ fn update<
         state.menu = None;
     }
     match message {
+        Message::ChatWeb(action)
+        | Message::Contacts(contacts::Message::Web(action))
+        | Message::HistorySearch(history_search::Message::Web(action)) => {
+            return state
+                .chat_web
+                .update(action, state.window)
+                .map(Message::ChatWeb);
+        }
+        Message::CallEscape(id) if state.window == Some(id) && state.chat_web.is_open() => {
+            state.chat_web.close()
+        }
         Message::MainOpened(id) if state.window == Some(id) => {
             let attach = state.tray.attach(id).map(Message::TrayCanHide);
             let overlay = update_overlay(state, Some(game_overlay::Action::MainOpened));
@@ -1121,6 +1180,12 @@ fn update<
                 state.stream_window.attach(id, hwnd);
             }
         }
+        Message::ReturnToChat => {
+            return state
+                .call_window
+                .fullscreen(true)
+                .chain(state.restore_main());
+        }
         Message::CallFullscreen => return state.call_window.fullscreen(false),
         Message::CallEscape(id) if state.stream_window.matches_window(id) => {
             return state.stream_window.close();
@@ -1202,6 +1267,22 @@ fn update<
         {
             state.reactions.update(message, &mut state.workspace);
         }
+        Message::DropHover(id, true) => state.hovering_files = Some(id),
+        Message::DropHover(id, false) if state.hovering_files == Some(id) => {
+            state.hovering_files = None
+        }
+        Message::DropFile(id, path) => {
+            state.hovering_files = None;
+            if state.accepts_dropped_files(id) {
+                state.files.update(room_files::Message::Dropped(path));
+            }
+        }
+        Message::Files(room_files::Message::Image(action)) => {
+            return state
+                .files
+                .image(action, state.attachment_images.as_ref())
+                .map(Message::Files);
+        }
         Message::Files(message)
             if state.panels_are_closed()
                 && !state.room_entry.is_open()
@@ -1255,7 +1336,11 @@ fn update<
                     }));
                 }
             }
-            return iced::widget::operation::snap_to_end(Id::new("chat"));
+            // An end-anchored Iced scrollable measures offsets from the bottom.
+            return iced::widget::operation::snap_to(
+                Id::new("chat"),
+                iced::widget::operation::RelativeOffset::START,
+            );
         }
         Message::Draft(draft)
             if state.room_input_available() && !state.sending && state.transition.is_none() =>
@@ -1420,6 +1505,7 @@ fn update<
             return Task::done(Message::Call(state.call_window.close_request()));
         }
         Message::CloseRequested(id) if state.window == Some(id) => {
+            state.chat_web.close();
             state.settings.cancel_microphone_check();
             if state.close_request.is_none()
                 && state
@@ -1527,6 +1613,32 @@ fn window_view<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
     id: window::Id,
 ) -> Element<'_, Message> {
+    let content = window_content(state, id);
+    if state.hovering_files == Some(id) {
+        let hint = if state.accepts_dropped_files(id) {
+            crate::localization::tr!(drop_files_to_select_them_for_sending)
+        } else {
+            crate::localization::tr!(open_the_room_chat_to_drop_files)
+        };
+        stack![
+            content,
+            appearance::modal_overlay(
+                container(text(hint))
+                    .padding(16)
+                    .style(appearance::dialog)
+                    .into()
+            )
+        ]
+        .into()
+    } else {
+        content
+    }
+}
+
+fn window_content<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+    id: window::Id,
+) -> Element<'_, Message> {
     if state.overlay.id == Some(id) {
         return game_overlay::view(state, id);
     }
@@ -1537,10 +1649,25 @@ fn window_view<Workspace: RoomWorkspace, Exporter>(
     state
         .live_video
         .set_zoom(state.settings.interface_preferences().scale.factor());
-    if state.call_window.id == Some(id) {
+    let content = if state.call_window.id == Some(id) {
         call_window::view(state)
     } else {
         view(state)
+    };
+    if state.window == Some(id)
+        && let Some(dialog) = state
+            .chat_web
+            .dialog(state.settings.interface_preferences().scale.factor())
+    {
+        stack![
+            content,
+            appearance::modal_overlay(dialog.map(Message::ChatWeb))
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    } else {
+        content
     }
 }
 
@@ -1551,8 +1678,20 @@ fn view<Workspace: RoomWorkspace, Exporter>(
     if state.contacts.is_open() {
         let page = state
             .contacts
-            .view(copy.contacts, copy.place_call, copy.call.missed)
+            .view(
+                copy.contacts,
+                copy.place_call,
+                copy.call.missed,
+                &state.chat_web,
+            )
             .map(Message::Contacts);
+        let page = if let Some(banner) = state.settings.update_banner() {
+            column![banner.map(Message::Settings), page]
+                .height(Length::Fill)
+                .into()
+        } else {
+            page
+        };
         return match call_window::missed_calls(state) {
             Some(dialog) => stack![page, appearance::modal_overlay(dialog)]
                 .width(Length::Fill)
@@ -1642,6 +1781,9 @@ fn empty_workspace<'a, Workspace, Exporter>(
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
     let mut body = column![].width(Length::Fill).height(Length::Fill);
+    if let Some(banner) = state.settings.update_banner() {
+        body = body.push(banner.map(Message::Settings));
+    }
     if let Some(status) = &state.status {
         body = body.push(chat::notice(status.text(), state.copy.dismiss_notice));
     }

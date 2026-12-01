@@ -90,5 +90,6 @@ pub trait DesktopCopy: Send + Sync {
     ) -> Option<String>;
     fn files_caption(&self, count: usize) -> String;
     fn image_caption(&self) -> String;
-    fn incoming_call_caption(&self, name: &str) -> String;
+    fn incoming_call_caption(&self) -> String;
+    fn mention_caption(&self, content: &str) -> String;
 }

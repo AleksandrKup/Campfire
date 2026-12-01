@@ -11,6 +11,12 @@ impl platform::DesktopUi for DesktopUi {
         Box::new(TalkInput::default())
     }
 
+    fn pick_update(&self, label: &str, extension: &str) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .add_filter(label, &[extension])
+            .pick_file()
+    }
+
     fn pick_attachments(&self, title: &str) -> Vec<PathBuf> {
         rfd::FileDialog::new()
             .set_title(title)

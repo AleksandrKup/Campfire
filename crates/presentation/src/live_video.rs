@@ -95,9 +95,13 @@ impl<M> canvas::Program<M> for Tile<'_> {
         _: mouse::Cursor,
     ) -> Option<Action<M>> {
         if let canvas::Event::Window(window::Event::RedrawRequested(now)) = event {
-            Some(Action::request_redraw_at(
-                *now + Duration::from_micros(16_667),
-            ))
+            let cadence = Duration::from_micros(16_667);
+            let delay = self
+                .video
+                .source
+                .prepare(self.peer, *now)
+                .unwrap_or(cadence);
+            Some(Action::request_redraw_at(*now + delay.min(cadence)))
         } else {
             None
         }
@@ -134,6 +138,7 @@ impl<M> canvas::Program<M> for Tile<'_> {
             state.raster.borrow_mut().take();
             return Vec::new();
         };
+        self.video.source.record_draw(self.peer, frame.id);
         let mut raster = state.raster.borrow_mut();
         if raster.as_ref().is_some_and(|(id, _)| *id != frame.id) {
             *raster = None;

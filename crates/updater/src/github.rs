@@ -1,14 +1,10 @@
-#[cfg(feature = "test-support")]
 use super::{
     install::github_manifest,
     package::{EXECUTABLE_NAME, MANIFEST_NAME, UpdateRelease},
 };
 use anyhow::Context;
-#[cfg(feature = "test-support")]
 use anyhow::ensure;
-#[cfg(feature = "test-support")]
 use reqwest::Client;
-#[cfg(feature = "test-support")]
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -16,9 +12,8 @@ use std::{
     time::Duration,
 };
 
-#[cfg(feature = "test-support")]
 const RELEASES: &str = "https://github.com/AleksandrKup/Campfire-Releases/releases";
-pub(super) const BUILTIN_SEQUENCE: u64 = 18;
+pub(super) const BUILTIN_SEQUENCE: u64 = 36;
 
 pub(super) fn publisher() -> anyhow::Result<iroh_base::PublicKey> {
     include_str!("publisher.pub")
@@ -27,13 +22,11 @@ pub(super) fn publisher() -> anyhow::Result<iroh_base::PublicKey> {
         .context("Некорректный встроенный ключ издателя")
 }
 
-#[cfg(feature = "test-support")]
-struct GithubRelease {
-    release: UpdateRelease,
-    manifest: Vec<u8>,
+pub(super) struct GithubRelease {
+    pub(super) release: UpdateRelease,
+    pub(super) manifest: Vec<u8>,
 }
 
-#[cfg(feature = "test-support")]
 fn client() -> anyhow::Result<Client> {
     // reqwest's rustls-no-provider feature needs a default provider even when
     // the fixture runs without starting networking.
@@ -49,7 +42,6 @@ fn client() -> anyhow::Result<Client> {
         .build()?)
 }
 
-#[cfg(feature = "test-support")]
 async fn fetch(
     url: String,
     timeout: Duration,
@@ -81,14 +73,12 @@ async fn fetch(
     Ok(bytes)
 }
 
-#[cfg(feature = "test-support")]
 fn runtime() -> io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
 }
 
-#[cfg(feature = "test-support")]
 fn latest(data: &Path) -> anyhow::Result<GithubRelease> {
     let mut manifest = Vec::new();
     runtime()?.block_on(fetch(
@@ -101,8 +91,19 @@ fn latest(data: &Path) -> anyhow::Result<GithubRelease> {
     Ok(GithubRelease { release, manifest })
 }
 
-#[cfg(feature = "test-support")]
-fn download(data: &Path, selected: &GithubRelease) -> anyhow::Result<PathBuf> {
+pub(super) fn check_latest(data: &Path, automatic: bool) -> anyhow::Result<Option<GithubRelease>> {
+    let latest = latest(data)?;
+    if automatic && latest.release.sequence <= BUILTIN_SEQUENCE {
+        return Ok(None);
+    }
+    // A manually copied official EXE may have no saved sequence yet.
+    let current = latest
+        .release
+        .matches_installed(&std::env::current_exe()?)?;
+    Ok((!current).then_some(latest))
+}
+
+pub(super) fn download(data: &Path, selected: &GithubRelease) -> anyhow::Result<PathBuf> {
     let release = github_manifest(data, &selected.manifest)?;
     ensure!(release == selected.release, "Выбранный выпуск изменился");
     let directory = data.join("Updates").join("GitHub");

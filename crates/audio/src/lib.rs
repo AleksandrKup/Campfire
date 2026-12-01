@@ -36,7 +36,7 @@ pub mod voice_wire;
 pub use campfire_application::voice::AudioPacketSender;
 use devices::PreparedOutput;
 pub use devices::devices;
-use playback::Mixer;
+use playback::{Mixer, MixerControl};
 pub use screen_audio::ScreenAudioInput;
 
 #[cfg(feature = "test-support")]
@@ -56,6 +56,31 @@ pub mod test_support {
 
     pub fn set_voice_trace(callback: super::VoiceTrace) {
         let _ = super::VOICE_TRACE.set(callback);
+    }
+
+    pub fn has_voice_playback(audio: &super::Audio, peer: &str, session: u64, volume: u16) -> bool {
+        audio
+            .mixer
+            .lock()
+            .unwrap()
+            .get(peer)
+            .is_some_and(|channel| {
+                channel.session == Some(session)
+                    && channel.voice_playback.is_some()
+                    && (channel.gain - f32::from(volume) / 100.0).abs() < 0.001
+            })
+    }
+
+    pub fn screen_audio_playhead(audio: &super::Audio, peer: &str) -> Option<u64> {
+        audio
+            .mixer
+            .lock()
+            .unwrap()
+            .get(&format!("screen:{peer}"))?
+            .screen_playback
+            .as_ref()?
+            .buffer
+            .played_through()
     }
 
     pub fn is_input_muted(audio: &super::Audio) -> bool {
@@ -82,6 +107,8 @@ pub struct Audio {
     output: PreparedOutput,
     output_device_id: String,
     mixer: Mixer,
+    playback_control: Arc<MixerControl>,
+    screen_inputs: Mutex<HashMap<String, Arc<ScreenAudioInput>>>,
     voice_inbox: voice_inbox::VoiceInbox,
     echo_reference: Arc<echo::EchoReference>,
     muted: Arc<AtomicBool>,
@@ -107,21 +134,13 @@ impl Audio {
     pub fn voice_playout_statistics(
         &self,
         now: std::time::Instant,
-    ) -> Option<HashMap<String, voice_buffer::VoicePlayoutStatistics>> {
-        let voices = self.mixer.try_lock().ok()?;
-        Some(
-            voices
-                .iter()
-                .filter_map(|(peer, channel)| {
-                    let statistics = channel.voice_playback.as_ref()?.buffer.statistics(now)?;
-                    Some((peer.clone(), statistics))
-                })
-                .collect(),
-        )
+    ) -> Option<HashMap<String, crate::voice_buffer::VoicePlayoutStatistics>> {
+        self.playback_control.voice_statistics(now)
     }
 
     pub fn open(output_id: &str) -> Result<Self> {
         let mixer: Mixer = Arc::new(Mutex::new(HashMap::new()));
+        let playback_control = Arc::new(MixerControl::default());
         let voice_inbox = voice_inbox::VoiceInbox::default();
         let muted = Arc::new(AtomicBool::new(true));
         let deafened = Arc::new(AtomicBool::new(false));
@@ -131,6 +150,7 @@ impl Audio {
         let output = PreparedOutput::prepare(
             output_id,
             mixer.clone(),
+            playback_control.clone(),
             voice_inbox.clone(),
             deafened.clone(),
             echo_reference.clone(),
@@ -144,6 +164,8 @@ impl Audio {
             output,
             output_device_id: output_id.to_owned(),
             mixer,
+            playback_control,
+            screen_inputs: Mutex::default(),
             voice_inbox,
             echo_reference,
             muted,
@@ -195,6 +217,7 @@ impl Audio {
         let replacement = PreparedOutput::prepare(
             output_id,
             self.mixer.clone(),
+            self.playback_control.clone(),
             self.voice_inbox.clone(),
             self.deafened.clone(),
             self.echo_reference.clone(),

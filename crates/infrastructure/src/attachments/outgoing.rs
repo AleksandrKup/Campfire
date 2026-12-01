@@ -1,16 +1,11 @@
 //! Prepare independent local snapshots before the network can offer a batch.
 
 use super::{CLIPBOARD_IMAGE_NAME, LocalAttachments, native_filename, safe_name};
-use crate::attachment_preview;
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use campfire_application::chat::attachment_storage::{
     AttachmentIoError, OutgoingAttachments, PreparedAttachment, PreparedBatch,
 };
-use campfire_domain::chat::{
-    attachments::{Attachment, MAX_ATTACHMENTS},
-    image_previews::{ImagePreviews, MAX_PREVIEWS},
-};
+use campfire_domain::chat::attachments::{Attachment, MAX_ATTACHMENTS};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
@@ -89,18 +84,7 @@ async fn prepare_batch(
             }
         }
     }
-    let previews = preview_sources(&snapshots);
-    let image_previews = if previews.is_empty() {
-        ImagePreviews::new()
-    } else {
-        tokio::task::spawn_blocking(move || preview_images(previews))
-            .await
-            .unwrap_or_default()
-    };
-    Ok(PreparedBatch {
-        snapshots,
-        image_previews,
-    })
+    Ok(PreparedBatch { snapshots })
 }
 
 async fn prepare_file(
@@ -169,38 +153,6 @@ async fn prepare_snapshot<Source: AsyncRead + Unpin>(
             Err(error)
         }
     }
-}
-
-struct PreviewSource {
-    id: String,
-    path: PathBuf,
-    size: u64,
-    sha256: String,
-}
-
-fn preview_sources(snapshots: &[PreparedAttachment]) -> Vec<PreviewSource> {
-    snapshots
-        .iter()
-        .filter(|snapshot| attachment_preview::is_supported_name(&snapshot.attachment.name))
-        .take(MAX_PREVIEWS)
-        .map(|snapshot| PreviewSource {
-            id: snapshot.attachment.id.clone(),
-            path: snapshot.path.clone(),
-            size: snapshot.attachment.size,
-            sha256: snapshot.attachment.sha256.clone(),
-        })
-        .collect()
-}
-
-fn preview_images(sources: Vec<PreviewSource>) -> ImagePreviews {
-    sources
-        .into_iter()
-        .filter_map(|source| {
-            let image = attachment_preview::load(&source.path, source.size, &source.sha256)?;
-            let thumbnail = attachment_preview::encode_thumbnail(image)?;
-            Some((source.id, STANDARD.encode(thumbnail)))
-        })
-        .collect()
 }
 
 #[cfg(feature = "test-support")]

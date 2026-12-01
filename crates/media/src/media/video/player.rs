@@ -70,10 +70,17 @@ impl VideoPacketSink for PlayerInput {
                 .queue_skipped
                 .fetch_add(skipped as u64, Ordering::Relaxed);
         }
-        needs_keyframe
+        needs_keyframe || (!keyframe && self.queue.decoder_needs_keyframe())
     }
 }
 impl Player {
+    pub fn frames(&self) -> FramePlayout {
+        FramePlayout {
+            queue: self.playout.clone(),
+            stats: self.stats.clone(),
+        }
+    }
+
     pub fn statistics(&self) -> &dyn campfire_application::media_statistics::VideoStatistics {
         self.stats.as_ref()
     }
@@ -132,6 +139,7 @@ impl Player {
                     decoder_ready_at.map_or(arrival, |ready: Instant| ready.max(arrival));
                 if queued_since.elapsed() > Duration::from_millis(150) {
                     counters.late_skipped.fetch_add(1, Ordering::Relaxed);
+                    receiver.set_decoder_needs_keyframe(true);
                     wait_for_keyframe = true;
                     continue;
                 }
@@ -140,6 +148,7 @@ impl Player {
                     if decoder.is_none() {
                         if !keyframe {
                             counters.keyframe_skipped.fetch_add(1, Ordering::Relaxed);
+                            receiver.set_decoder_needs_keyframe(true);
                             return Ok(None);
                         }
                         decoder = Some(RemoteDecoder::start(
@@ -167,6 +176,7 @@ impl Player {
                             .keyframe_skipped
                             .fetch_add(decoded.skipped, Ordering::Relaxed);
                         if let Some(frame) = decoded.frame {
+                            receiver.set_decoder_needs_keyframe(false);
                             for _ in 0..decoded.frames {
                                 counters
                                     .record_frame(frame.surface.width(), frame.surface.height());
@@ -177,19 +187,21 @@ impl Player {
                                 Instant::now(),
                                 frame,
                             );
-                            counters.presentation_skipped.fetch_add(
-                                (decoded.frames.saturating_sub(1) + skipped) as u64,
-                                Ordering::Relaxed,
+                            counters.record_presentation_skip(
+                                decoded.frames.saturating_sub(1) + skipped,
                             );
                             if let Some(delay) = wake {
                                 notify_frame_ready(delay);
                             }
+                        } else if decoded.skipped != 0 {
+                            receiver.set_decoder_needs_keyframe(true);
                         }
                     }
                     Err(_) if stop_requested.load(Ordering::Acquire) => break,
                     Err(error) => {
                         counters.decode_errors.fetch_add(1, Ordering::Relaxed);
                         decoder.take();
+                        receiver.set_decoder_needs_keyframe(true);
                         eprintln!("video decode: {error:#}");
                         let _ = error_sender.send(
                             "Не удалось прочитать видеопоток. Ожидаем следующий ключевой кадр"
@@ -225,16 +237,32 @@ impl Player {
     }
 }
 
+/// Shares only the bounded presentation queue and counters with the paint thread.
+/// The session retains ownership of the codec process and its input.
+#[derive(Clone)]
+pub struct FramePlayout {
+    queue: Arc<Mutex<Playout<Arc<DecodedVideoFrame>>>>,
+    stats: Arc<StreamStatistics>,
+}
+
+impl FramePlayout {
+    pub fn take_due(&self, now: Instant) -> (Option<Arc<DecodedVideoFrame>>, Option<Duration>) {
+        let (frame, skipped, next) = self.queue.lock().unwrap().take_due(now);
+        self.stats.record_presentation_skip(skipped);
+        (frame, next)
+    }
+
+    pub fn record_draw(&self, id: u64) {
+        self.stats.record_draw(id);
+    }
+}
+
 impl FrameSource for Player {
     type Frame = Arc<DecodedVideoFrame>;
     type Error = String;
 
     fn take_due(&self, now: Instant) -> (Option<Self::Frame>, Option<Duration>) {
-        let (frame, skipped, next) = self.playout.lock().unwrap().take_due(now);
-        self.stats
-            .presentation_skipped
-            .fetch_add(skipped as u64, Ordering::Relaxed);
-        (frame, next)
+        self.frames().take_due(now)
     }
 
     fn take_error(&self) -> Option<Self::Error> {
@@ -288,6 +316,15 @@ pub(crate) mod tests {
             .collect()
     }
 
+    pub fn decoder_recovery_requests_a_keyframe_before_the_queue_overflows() {
+        let input = test_input();
+        assert!(!input.submit(packet(1, false, false)));
+        input.queue.set_decoder_needs_keyframe(true);
+        assert!(input.submit(packet(2, false, false)));
+        assert!(!input.submit(packet(3, true, true)));
+        input.queue.set_decoder_needs_keyframe(false);
+        assert!(!input.submit(packet(4, false, false)));
+    }
     pub fn overflow_keeps_the_newest_queued_keyframe_and_its_following_frames() {
         let input = test_input();
         let capacity = CAPACITY as u64;

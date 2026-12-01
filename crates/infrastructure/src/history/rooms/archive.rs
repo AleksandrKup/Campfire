@@ -402,7 +402,6 @@ pub(super) mod test_support {
             for index in 0..65 {
                 let message = ChatMessage::<TestReply> {
                     attachments: Vec::new(),
-                    image_previews: Default::default(),
                     channel: TextChannel::General,
                     revision: None,
                     id: format!("message-{index}"),

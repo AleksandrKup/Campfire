@@ -123,7 +123,7 @@ pub fn startup_enabled() -> bool {
     startup_file().is_ok_and(|file| file.is_file())
 }
 
-pub(crate) fn package_launcher() -> Option<&'static std::path::Path> {
+pub fn package_launcher() -> Option<&'static std::path::Path> {
     let launcher = std::path::Path::new("/usr/bin/campfire");
     (std::env::var_os("CAMPFIRE_INSTALLED_DEB").as_deref() == Some(std::ffi::OsStr::new("1"))
         && launcher.is_file())
