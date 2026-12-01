@@ -490,6 +490,7 @@ fn interface_settings_copy() -> crate::InterfaceCopy {
         scale_hint: tr!(message_100_follows_the_system_display_scale),
         density: tr!(message_density),
         densities: [tr!(comfortable), tr!(compact)],
+        reduced_motion: tr!(interface_reduced_motion),
         close_to_tray: tr!(minimize_to_tray),
         close_to_tray_hint: tr!(closing_the_window_keeps_your_call_connected),
         density_hint: tr!(compact_mode_hides_avatars_and_reduces_spacing),

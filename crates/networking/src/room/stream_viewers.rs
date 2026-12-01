@@ -1,6 +1,6 @@
 use super::Presence;
 use campfire_application::media_statistics::{
-    PlaybackSample, SourceRates, VideoDropCounts, ViewerSample,
+    PlaybackSample, SourceRates, VideoDropCounts, ViewerSample, VoicePlayoutStatistics,
 };
 use iroh::EndpointId;
 
@@ -11,11 +11,7 @@ impl Presence {
         rates: Option<SourceRates>,
         serial: u64,
         reports: &[(EndpointId, ViewerSample)],
-        voice: &[(
-            EndpointId,
-            campfire_application::media_statistics::VoicePlayoutStatistics,
-            Option<u32>,
-        )],
+        voice: &[(EndpointId, VoicePlayoutStatistics, Option<u32>)],
     ) {
         self.stream_target_bps = rates.map(|r| r.target_bps);
         self.stream_encoded_bps = rates.map(|r| r.encoded_bps);
@@ -66,6 +62,18 @@ impl Presence {
             captured_fps: self.stream_captured_fps,
             stages: self.stream_source_stages.unwrap_or_default(),
         })
+    }
+
+    pub fn voice_report_serial(&self) -> Option<u64> {
+        (!self.voice_link_samples.is_empty()).then_some(self.media_sample_id?)
+    }
+
+    pub fn voice_samples(
+        &self,
+    ) -> impl Iterator<Item = (EndpointId, VoicePlayoutStatistics, Option<u32>)> + '_ {
+        self.voice_link_samples
+            .iter()
+            .map(|sample| (sample.speaker, sample.playout, sample.rtt_ms))
     }
 
     pub fn viewer_report(&self, publisher: EndpointId) -> Option<(u64, ViewerSample)> {

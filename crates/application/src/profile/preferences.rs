@@ -239,6 +239,7 @@ pub struct InterfacePreferences {
     pub appearance: Appearance,
     pub scale: InterfaceScale,
     pub chat_density: ChatDensity,
+    pub reduced_motion: bool,
     pub close_to_tray: bool,
 }
 

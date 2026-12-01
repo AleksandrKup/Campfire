@@ -1,0 +1,148 @@
+use super::{MainWindow, Message, appearance};
+use crate::localization::tr;
+use campfire_application::{
+    media_statistics::{MediaRoute, ViewerConnection},
+    room::RoomWorkspace,
+};
+use iced::{
+    Alignment, Color, Element, Length,
+    widget::{column, container, row, rule, scrollable, space, text},
+};
+
+pub(super) fn connection_text(network: ViewerConnection) -> String {
+    let route = match network.route {
+        Some(MediaRoute::Direct) => tr!(iced_share_route_direct),
+        _ => tr!(iced_share_route_unknown),
+    };
+    let delay = network.rtt_ms.map_or("—".into(), |milliseconds| {
+        tr!(room_quality_ms, value = milliseconds)
+    });
+    format!("{route} · {delay}")
+}
+
+pub(super) fn loss_text(network: ViewerConnection) -> (String, Color) {
+    let (Some(delay), Some(loss)) = (network.rtt_ms, network.outbound_loss_basis_points) else {
+        return (tr!(room_quality_waiting).into(), appearance::MUTED);
+    };
+    let (label, color) = if delay >= 300 || loss >= 500 {
+        (tr!(room_quality_poor), appearance::DANGER)
+    } else if delay >= 150 || loss >= 100 {
+        (tr!(room_quality_fair), Color::from_rgb(0.99, 0.72, 0.38))
+    } else {
+        (tr!(room_quality_good), appearance::ONLINE)
+    };
+    let percent = format!("{:.1}", f32::from(loss) / 100.0);
+    (
+        tr!(room_quality_loss, quality = label, loss = percent),
+        color,
+    )
+}
+
+pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+) -> Option<Element<'_, Message>> {
+    if !state.quality_open {
+        return None;
+    }
+    let name = |peer: &str| {
+        state
+            .members
+            .iter()
+            .find(|member| member.id == peer)
+            .map(|member| member.name.as_str())
+    };
+    let mut body = column![text(tr!(room_quality_network)).size(16)].spacing(8);
+    for connection in &state.quality.connections {
+        let Some(peer) = name(&connection.peer) else {
+            continue;
+        };
+        let (loss, color) = loss_text(connection.network);
+        body = body.push(
+            row![
+                text(peer).width(Length::Fill),
+                text(connection_text(connection.network)).size(13),
+                text(loss).size(13).color(color),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        );
+    }
+    if state.quality.connections.is_empty() {
+        body = body.push(
+            text(tr!(room_quality_no_peers))
+                .size(13)
+                .color(appearance::MUTED),
+        );
+    }
+    body = body
+        .push(rule::horizontal(1))
+        .push(text(tr!(room_quality_voice)).size(16));
+    if state.quality.listeners.is_empty() {
+        body = body.push(
+            text(tr!(room_quality_waiting))
+                .size(13)
+                .color(appearance::MUTED),
+        );
+    }
+    for listener in &state.quality.listeners {
+        let Some(peer) = name(&listener.peer) else {
+            continue;
+        };
+        body = body.push(text(tr!(room_quality_listener, name = peer)).size(14));
+        for reception in &listener.reception {
+            let Some(speaker) = name(&reception.speaker) else {
+                continue;
+            };
+            let playout = reception.playout;
+            let delay = reception
+                .rtt_ms
+                .map_or("—".into(), |milliseconds| milliseconds.to_string());
+            body = body.push(
+                column![
+                    text(tr!(
+                        room_quality_voice_timing,
+                        speaker = speaker,
+                        rtt = delay,
+                        jitter = playout.jitter_ms,
+                        queued = playout.queued_ms,
+                        target = playout.target_buffer_ms
+                    ))
+                    .size(13),
+                    text(tr!(
+                        room_quality_voice_loss,
+                        late = playout.late_packets,
+                        recovered = playout.concealed_frames,
+                        trimmed = playout.trimmed_packets
+                    ))
+                    .size(12)
+                    .color(appearance::MUTED),
+                ]
+                .spacing(3),
+            );
+        }
+    }
+    Some(
+        container(
+            column![
+                row![
+                    text(tr!(room_quality_title)).size(22),
+                    space::horizontal(),
+                    appearance::icon_button(
+                        appearance::Icon::Close,
+                        appearance::MUTED,
+                        tr!(close),
+                        Some(Message::CloseQuality)
+                    ),
+                ]
+                .align_y(Alignment::Center),
+                scrollable(body).style(appearance::fields::scrollable),
+            ]
+            .spacing(14),
+        )
+        .width(640)
+        .max_height(615)
+        .padding(18)
+        .style(appearance::dialog)
+        .into(),
+    )
+}

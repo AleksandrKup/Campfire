@@ -849,7 +849,22 @@
     "room_policy_nickname": "Имя в этой комнате",
     "room_policy_nickname_hint": "Чтобы использовать своё имя в Campfire, очистите поле и сохраните.",
     "room_policy_nickname_invalid": "Введите допустимое имя.",
-    "room_policy_nickname_failed": "Не удалось сохранить имя для этой комнаты."
+    "room_policy_nickname_failed": "Не удалось сохранить имя для этой комнаты.",
+    "room_quality_title": "Качество соединения",
+    "room_quality_network": "Соединения с этого устройства",
+    "room_quality_voice": "Приём голоса по участникам",
+    "room_quality_listener": "Приём на устройстве {name}",
+    "room_quality_voice_timing": "{speaker} · Задержка туда и обратно {rtt} мс · Джиттер {jitter} мс · Буфер {queued}/{target} мс",
+    "room_quality_voice_loss": "Опоздало пакетов {late} · Восстановлено кадров {recovered} · Убрано из очереди пакетов {trimmed}",
+    "room_quality_ms": "{value} мс",
+    "room_quality_waiting": "Ожидаем замеры",
+    "room_quality_no_peers": "Нет подключённых участников",
+    "room_quality_good": "Хорошее",
+    "room_quality_fair": "Среднее",
+    "room_quality_poor": "Плохое",
+    "room_quality_loss": "{quality} · Потери {loss}%",
+    "welcome_join_fire": "Собирайтесь у костра",
+    "interface_reduced_motion": "Уменьшить анимацию"
   },
   "name": "Русский"
 }

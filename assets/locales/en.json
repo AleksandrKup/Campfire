@@ -849,7 +849,22 @@
     "room_policy_nickname": "Room nickname",
     "room_policy_nickname_hint": "Clear the field and save to use your Campfire name.",
     "room_policy_nickname_invalid": "Enter a valid nickname.",
-    "room_policy_nickname_failed": "Could not save your room nickname."
+    "room_policy_nickname_failed": "Could not save your room nickname.",
+    "room_quality_title": "Connection quality",
+    "room_quality_network": "Network links from this device",
+    "room_quality_voice": "Voice reception by participant",
+    "room_quality_listener": "Listening on {name}’s device",
+    "room_quality_voice_timing": "{speaker} · RTT {rtt} ms · Jitter {jitter} ms · Buffer {queued}/{target} ms",
+    "room_quality_voice_loss": "Late packets {late} · Recovered frames {recovered} · Trimmed packets {trimmed}",
+    "room_quality_ms": "{value} ms",
+    "room_quality_waiting": "Waiting for measurements",
+    "room_quality_no_peers": "No connected participants",
+    "room_quality_good": "Good",
+    "room_quality_fair": "Fair",
+    "room_quality_poor": "Poor",
+    "room_quality_loss": "{quality} · Loss {loss}%",
+    "welcome_join_fire": "Gather around the campfire",
+    "interface_reduced_motion": "Reduce animations"
   },
   "name": "English"
 }

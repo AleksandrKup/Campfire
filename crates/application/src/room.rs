@@ -179,6 +179,10 @@ pub enum RoomEvent {
     Files(FileEvent),
     SharedPins(Vec<MessageTarget>),
     VoiceChanged(VoiceState),
+    VoiceQuality {
+        session: SessionId,
+        snapshot: crate::voice::quality::Snapshot,
+    },
     VoiceFailed {
         error: RoomError,
         state: VoiceState,

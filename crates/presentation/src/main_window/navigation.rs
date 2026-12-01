@@ -174,6 +174,10 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
                         })
                     ),
                     menu_item(
+                        crate::localization::tr!(room_quality_title),
+                        Some(Message::OpenQuality)
+                    ),
+                    menu_item(
                         copy.library.leave_and_remove_room,
                         (!room.private_call && state.can_change_room())
                             .then(|| Message::Library(Request::RemoveRoom(room.id.clone())))

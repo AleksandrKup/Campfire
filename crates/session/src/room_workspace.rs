@@ -50,6 +50,7 @@ mod notifications;
 mod pending_admission;
 mod profile_backup;
 mod profile_preferences;
+mod quality;
 mod reactions;
 mod retention;
 pub mod screen_share;
@@ -460,6 +461,7 @@ struct Controller {
 struct Session {
     policy: management::Policy,
     timeline: timeline::Reads,
+    quality: quality::Report,
     connection: RoomConnection,
     name: Option<String>,
     private_call: bool,
@@ -716,6 +718,7 @@ impl Controller {
             mapping_pending: false,
             policy: Default::default(),
             timeline: Default::default(),
+            quality: Default::default(),
             room: None,
             terminal_failure: None,
             own_id: String::new(),
@@ -1032,6 +1035,7 @@ impl Controller {
                 });
             }
             session.publish_presence(&self.settings, activity.as_deref());
+            session.publish_quality(&self.output);
             if let Some(channel) = session.poll_changes(&self.history, &self.output)
                 && let Some(room) = session.room.as_ref().filter(|room| !room.private_call)
                 && session.history_available

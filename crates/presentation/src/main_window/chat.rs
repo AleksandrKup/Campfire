@@ -691,6 +691,24 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                     .wrapping(iced::widget::text::Wrapping::None)
                     .into()
             }))
+            .extend(
+                state
+                    .quality
+                    .connections
+                    .iter()
+                    .find(|connection| connection.peer == member.id)
+                    .map(|connection| {
+                        let (loss, color) = super::quality::loss_text(connection.network);
+                        column![
+                            text(super::quality::connection_text(connection.network))
+                                .size(11)
+                                .color(appearance::MUTED),
+                            text(loss).size(11).color(color),
+                        ]
+                        .spacing(3)
+                        .into()
+                    })
+            )
             .spacing(3)
             .width(Length::Fill)
             .clip(true),

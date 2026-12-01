@@ -30,6 +30,18 @@ pub(super) struct Telemetry {
 }
 
 impl Session {
+    pub(in super::super) fn connections(
+        &self,
+    ) -> &HashMap<String, campfire_networking::connection_status::ConnectionStatus> {
+        &self.telemetry.connections
+    }
+
+    pub(in super::super) fn voice_links(
+        &self,
+    ) -> &[(EndpointId, VoicePlayoutStatistics, Option<u32>)] {
+        &self.telemetry.voice_links
+    }
+
     pub(in super::super) fn set_connections(
         &mut self,
         status: HashMap<String, campfire_networking::connection_status::ConnectionStatus>,

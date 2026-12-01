@@ -3,6 +3,7 @@ use campfire_domain::voice_channels::VoiceChannel;
 use settings::InputProcessing;
 
 pub mod gate;
+pub mod quality;
 pub mod settings;
 
 pub const MAX_PEER_GAIN_PERCENT: u16 = 200;
