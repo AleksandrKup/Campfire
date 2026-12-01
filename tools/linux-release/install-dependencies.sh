@@ -9,14 +9,16 @@ case "$1" in
             debian-13) test "$ID:$VERSION_ID" = debian:13 ;;
             ubuntu-24.04) test "$ID:$VERSION_ID" = ubuntu:24.04 ;;
         esac
-        apt-get -qq update
-        DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends \
+        sed -i 's|http://|https://|g' /etc/apt/sources.list.d/*.sources
+        apt_options=(-o Acquire::https::CaInfo=/tmp/campfire-build-ca.pem -o Acquire::Retries=3)
+        apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any -qq update
+        DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" -qy install --no-install-recommends \
             binutils build-essential ca-certificates clang cmake git libclang-dev nasm pkg-config python3 \
             libasound2-dev libdrm-dev libegl1-mesa-dev libgbm-dev libgl-dev libpipewire-0.3-dev \
             libpulse-dev libva-dev libwayland-dev libwebkit2gtk-4.1-dev libx11-dev libxcb-randr0-dev libxcb-shm0-dev \
             libxcb-xfixes0-dev libxcursor-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-0 libxrandr-dev
         if [[ "$1" == ubuntu-24.04 ]]; then
-            DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends desktop-file-utils dpkg-dev
+            DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" -qy install --no-install-recommends desktop-file-utils dpkg-dev
         fi
         rm -rf /var/lib/apt/lists/*
         ;;

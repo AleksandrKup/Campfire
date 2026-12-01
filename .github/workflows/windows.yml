@@ -33,12 +33,10 @@ jobs:
         id: rust
         run: |
           $toolchain = (Get-Content -LiteralPath tools/rust-version.txt -Raw).Trim()
-          rustup toolchain install $toolchain --profile minimal --component rustfmt clippy --no-self-update
+          rustup toolchain install $toolchain --profile minimal --component rustfmt --component clippy --no-self-update
           if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed' }
           rustup default $toolchain
           if ($LASTEXITCODE -ne 0) { throw 'Rust selection failed' }
-          rustup component add rustfmt clippy
-          if ($LASTEXITCODE -ne 0) { throw 'Rust components failed' }
           $compilerIdentity = (& rustc -vV) -join "`n"
           if ($LASTEXITCODE -ne 0) { throw 'Rust compiler identity unavailable' }
           $compilerDigest = [System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($compilerIdentity))

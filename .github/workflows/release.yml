@@ -63,7 +63,7 @@ jobs:
           - platform: alt-p11
             image: registry.altlinux.org/p11/alt@sha256:cbda35cda519389fff7c64d68dc35092835f9a1c12063663917cd6bcfb7390cd
           - platform: centos-stream-10
-            image: quay.io/centos/centos@sha256:a266f7ae08c4b3f5d0eaaa8a500201d40d260ecdfa81e49991fe8d27699d69e9
+            image: quay.io/centos/centos@sha256:abf577fce5826c48210096f341287db694188426dcc0f8b68a02d0d96b936d33
     env:
       RELEASE_PLATFORM: ${{ matrix.platform }}
       RELEASE_BASE: ${{ matrix.image }}
@@ -110,13 +110,16 @@ jobs:
           set -euo pipefail
           docker run --rm --platform linux/amd64 \
             --mount "type=bind,source=$RUNNER_TEMP/packages,target=/packages,readonly" \
+            --mount "type=bind,source=/etc/ssl/certs/ca-certificates.crt,target=/tmp/campfire-build-ca.pem,readonly" \
             "$RELEASE_BASE" bash -euc '
               archive="/packages/Campfire-$1-ubuntu-24.04-amd64.deb"
               test "$(dpkg-deb -f "$archive" Package)" = campfire
               test "$(dpkg-deb -f "$archive" Version)" = "${1#v}"
               test "$(dpkg-deb -f "$archive" Architecture)" = amd64
-              apt-get -qq update
-              DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends "$archive"
+              sed -i "s|http://|https://|g" /etc/apt/sources.list.d/ubuntu.sources
+              apt_options=(-o Acquire::https::CaInfo=/tmp/campfire-build-ca.pem -o Acquire::Retries=3)
+              apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any -qq update
+              DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" -qy install --no-install-recommends "$archive"
               profile=$(mktemp -d)
               chown nobody:nogroup "$profile"
               runuser -u nobody -- env HOME="$profile" XDG_DATA_HOME="$profile/data dir" campfire --build-info
