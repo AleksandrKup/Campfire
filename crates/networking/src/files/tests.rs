@@ -203,9 +203,8 @@ pub(crate) async fn verified_download_reports_actual_bytes_and_keeps_an_existing
     assert_eq!(progress.snapshot().transferred, attachment.size);
     assert!(path.starts_with(&root));
     let (reader, mut writer) = tokio::io::duplex(1024);
-    let offered = attachment.clone();
+    fixture_header(&mut writer, &attachment).await;
     let sender = tokio::spawn(async move {
-        fixture_header(&mut writer, &offered).await;
         let _ = writer.write_all(&payload).await;
     });
     let retry = crate::files::progress::TransferProgress::new(attachment.size);

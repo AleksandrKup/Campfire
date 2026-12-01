@@ -1,7 +1,8 @@
-use super::{Controller, DesktopRoomWorkspace, Intent};
+use super::{Controller, DesktopRoomWorkspace, EVENTS_PER_TICK, Intent};
 use campfire_application::{
     contacts::{ContactId, Error, Event, Friend, Message, Request, Workspace},
-    session::QueueUnavailable,
+    room::RoomEvent,
+    session::{EventSource, QueueUnavailable},
 };
 use campfire_networking::contacts as actor;
 use campfire_networking::identity::EndpointId;
@@ -222,5 +223,52 @@ impl Controller {
             _ => return,
         };
         self.contact_output.send(event);
+    }
+
+    pub(super) fn poll_contacts(&mut self) {
+        self.publish_pending_friends();
+        if self.contact_profile_pending {
+            let activity = self.public_game();
+            self.contact_profile_pending = matches!(
+                self.contacts.commands().try_send_with(&mut || {
+                    let mut profile = self.settings.contact_profile();
+                    profile.presence.activity = activity.clone();
+                    actor::Command::Profile(profile)
+                }),
+                Err(QueueUnavailable::Full)
+            );
+        }
+        let mut route_changed = false;
+        for _ in 0..EVENTS_PER_TICK {
+            match self.contacts.try_event() {
+                Some(actor::Event::Ready(address)) => {
+                    route_changed = true;
+                    if let Some(session) = &self.room {
+                        session.connection.publish_contact(address.clone());
+                    }
+                    self.contact_address = Some(address);
+                    self.send_management_snapshot();
+                }
+                Some(actor::Event::RouterMappingChanged) => route_changed = true,
+                Some(actor::Event::Status(status)) => self.output.send(RoomEvent::Status(status)),
+                Some(event) => self.forward_contact_event(event),
+                None => break,
+            }
+        }
+        if route_changed {
+            self.output.send(RoomEvent::NetworkSettings(
+                campfire_application::network_settings::Event::RouteChanged(
+                    self.contacts.network_route(),
+                ),
+            ));
+        }
+    }
+
+    pub(super) fn public_game(&self) -> Option<String> {
+        self.game_activity.public_name(
+            &self.settings.game_activity,
+            self.settings.profile_presence.mode
+                != campfire_application::profile::status::Mode::Invisible,
+        )
     }
 }

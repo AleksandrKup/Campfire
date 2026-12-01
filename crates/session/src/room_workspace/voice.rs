@@ -1,7 +1,7 @@
 use super::Controller;
-use crate::profile_settings::{Settings, persist_preferences};
+use crate::profile_settings::{self, Settings, persist_preferences};
 use campfire_application::{
-    room::{VoiceError, VoiceRequest, VoiceState},
+    room::{RoomError, RoomEvent, VoiceError, VoiceRequest, VoiceState, notice::Notice},
     voice::{
         self, AudioOutput, MAX_PEER_GAIN_PERCENT, PeerGain, PeerGainError, VoiceSession,
         settings::{CaptureEffects, InputProcessing, Preferences, SaveError},
@@ -524,5 +524,90 @@ pub(in crate::room_workspace) mod tests {
             },
             false
         ));
+    }
+}
+
+impl Controller {
+    pub(super) fn in_voice(&self) -> bool {
+        self.room
+            .as_ref()
+            .is_some_and(|session| session.voice.state().channel.is_some())
+    }
+
+    pub(super) fn apply_voice(&mut self, request: VoiceRequest) {
+        let activity = self.public_game();
+        if matches!(request, VoiceRequest::Join(_)) {
+            self.notification_audio = None;
+        }
+        let Some(session) = self.room.as_mut().filter(|session| session.room.is_some()) else {
+            match request {
+                VoiceRequest::ToggleMuted => self.idle_voice.muted = !self.idle_voice.muted,
+                VoiceRequest::ToggleDeafened => {
+                    self.idle_voice.deafened = !self.idle_voice.deafened
+                }
+                _ => {
+                    self.output.send(RoomEvent::VoiceFailed {
+                        error: RoomError::NotConnected,
+                        state: self.idle_voice,
+                    });
+                    return;
+                }
+            }
+            if let Some(opening) = &mut self.room {
+                opening.voice = WorkspaceVoice::with_idle_state(
+                    self.idle_voice,
+                    self.ui.talk_input(self.copy.talk_shortcut_label()),
+                );
+            }
+            self.output.send(RoomEvent::VoiceChanged(self.idle_voice));
+            return;
+        };
+        let result = session
+            .voice
+            .apply(request, &session.connection, &self.settings)
+            .map_err(RoomError::Voice);
+        session.publish_presence(&self.settings, activity.as_deref());
+        let state = session.voice.state();
+        self.idle_voice = VoiceState {
+            channel: None,
+            ..state
+        };
+        match result {
+            Ok(()) => {
+                self.output.send(RoomEvent::VoiceChanged(state));
+                if let VoiceRequest::Join(channel) = request {
+                    self.remember_voice_channel(channel);
+                }
+            }
+            Err(error) => self.output.send(RoomEvent::VoiceFailed { error, state }),
+        }
+    }
+
+    pub(super) fn remember_voice_channel(&mut self, channel: VoiceChannel) {
+        let Some(room) = self.room.as_ref().and_then(|session| session.room.as_ref()) else {
+            return;
+        };
+        if room.private_call {
+            return;
+        }
+        if self.settings.selected_voice_channels.get(&room.id) == Some(&channel) {
+            return;
+        }
+        let previous = self
+            .settings
+            .selected_voice_channels
+            .insert(room.id.clone(), channel);
+        if let Err(error) = profile_settings::save(&self.paths.settings, &self.settings) {
+            if let Some(previous) = previous {
+                self.settings
+                    .selected_voice_channels
+                    .insert(room.id.clone(), previous);
+            } else {
+                self.settings.selected_voice_channels.remove(&room.id);
+            }
+            eprintln!("voice channel settings: {error:#}");
+            self.output
+                .send(RoomEvent::Status(Notice::SettingsSaveFailed));
+        }
     }
 }
