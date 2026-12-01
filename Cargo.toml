@@ -30,7 +30,7 @@ campfire-audio = { path = "crates/audio" }
 campfire-platform = { path = "crates/platform" }
 campfire-presentation = { path = "crates/presentation" }
 bytes = "1"
-iced = { version = "=0.14.0", default-features = false, features = ["canvas", "image-without-codecs", "tiny-skia", "tokio", "x11", "wayland"] }
+iced = { version = "=0.14.0", default-features = false, features = ["canvas", "image-without-codecs", "tokio", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 jiff = "0.2"
 raw-window-handle = "0.6"
