@@ -448,7 +448,11 @@ impl Session {
             }
         }
         self.poll_monitors(connection, members, voice, &mut publish);
-        self.sample_streams(now, members, own_id, voice, &mut publish);
+        let pressure = self
+            .active
+            .as_ref()
+            .map(|_| connection.sharing_output().2.sample());
+        self.sample_streams(now, members, own_id, voice, pressure, &mut publish);
     }
 }
 

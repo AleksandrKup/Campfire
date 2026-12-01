@@ -70,6 +70,19 @@ impl Panel {
         self.saved.mode
     }
 
+    pub(super) fn saved_text(&self) -> &str {
+        &self.saved.text
+    }
+
+    pub(super) fn set_mode(&mut self, workspace: &mut impl Workspace, mode: Mode) {
+        if self.saving || self.saved.mode == mode {
+            return;
+        }
+        self.draft.clone_from(&self.saved);
+        self.draft.mode = mode;
+        self.update(workspace, Message::Save);
+    }
+
     pub(super) fn reset(&mut self) {
         if !self.saving {
             self.draft.clone_from(&self.saved);

@@ -871,7 +871,12 @@
     "profile_fingerprint_waiting": "The fingerprint appears when the profile connects.",
     "profile_sharing_screen": "Sharing a screen",
     "profile_muted": "Microphone muted",
-    "profile_in_voice": "In voice chat"
+    "profile_in_voice": "In voice chat",
+    "quick_edit_status": "Edit custom status",
+    "quick_allow_approval": "Grant approval rights for 7 days",
+    "room_quality_streams": "Screen share",
+    "room_quality_own_stream": "Your stream",
+    "room_quality_send_pressure": "Video send queue · Blocked writes {blocked} · Delay samples {delay} · Loss samples {loss}"
   },
   "name": "English"
 }

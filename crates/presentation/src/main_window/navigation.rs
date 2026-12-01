@@ -23,6 +23,7 @@ pub(super) const HEADER_HEIGHT: f32 = 58.0;
 pub(super) enum Menu {
     Room,
     Library,
+    Status,
 }
 
 pub(super) fn separator<'a>() -> Element<'a, Message> {
@@ -558,6 +559,7 @@ fn account<Workspace: RoomWorkspace, Exporter>(
         && !state.voice_pending
         && state.transition.is_none();
     let voice = state.voice;
+    let (mode, custom_status, available) = state.settings.quick_status();
     let controls = row![
         appearance::icon_button(
             if voice.muted { Icon::MicOff } else { Icon::Mic },
@@ -585,37 +587,74 @@ fn account<Workspace: RoomWorkspace, Exporter>(
         ),
     ]
     .spacing(8);
-    container(
-        column![
-            row![
-                appearance::avatar(name, name, state.account_avatar.as_ref(), 32.0),
-                column![
-                    button(
-                        text(name)
-                            .size(14)
-                            .font(Font {
-                                weight: font::Weight::Semibold,
-                                ..Font::DEFAULT
-                            })
-                            .wrapping(Wrapping::None)
-                    )
+    let mut dock = column![
+        row![
+            appearance::avatar(name, name, state.account_avatar.as_ref(), 32.0),
+            column![
+                button(
+                    text(name)
+                        .size(14)
+                        .font(Font {
+                            weight: font::Weight::Semibold,
+                            ..Font::DEFAULT
+                        })
+                        .wrapping(Wrapping::None)
+                )
+                .padding(0)
+                .style(appearance::quiet)
+                .on_press_maybe(input.then_some(Message::OpenProfileCard(None))),
+                button(text(state.settings.profile_status()).size(12).color(ONLINE))
                     .padding(0)
                     .style(appearance::quiet)
-                    .on_press_maybe(input.then_some(Message::OpenProfileCard(None))),
-                    text(state.settings.profile_status()).size(12).color(ONLINE)
-                ]
-                .spacing(4),
+                    .on_press_maybe(input.then_some(Message::ToggleMenu(Menu::Status)))
             ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            controls,
+            .spacing(4)
+            .width(Length::Fill)
+            .clip(true),
         ]
-        .spacing(8),
-    )
-    .padding([12, 16])
-    .width(Length::Fill)
-    .clip(true)
-    .into()
+        .spacing(10)
+        .align_y(Alignment::Center),
+        controls,
+    ]
+    .spacing(8);
+    if state.menu == Some(Menu::Status) {
+        let mut choices = column![].spacing(3);
+        for choice in campfire_application::profile::status::Mode::ALL {
+            choices = choices.push(
+                button(text(copy.settings.status.mode(choice)).size(13))
+                    .width(Length::Fill)
+                    .style(if choice == mode {
+                        appearance::selected
+                    } else {
+                        appearance::quiet
+                    })
+                    .on_press_maybe(
+                        (choice != mode && available)
+                            .then_some(Message::Settings(settings::Message::QuickStatus(choice))),
+                    ),
+            );
+        }
+        if !custom_status.is_empty() {
+            choices = choices.push(text(custom_status).size(12).color(MUTED));
+        }
+        choices = choices.push(menu_item(
+            crate::localization::tr!(quick_edit_status),
+            Some(Message::Settings(settings::Message::Open(
+                settings::Screen::Profile,
+            ))),
+        ));
+        dock = dock.push(
+            container(choices)
+                .width(Length::Fill)
+                .padding(5)
+                .style(|theme| appearance::card(theme, 8.0)),
+        );
+    }
+    container(dock)
+        .padding([12, 16])
+        .width(Length::Fill)
+        .clip(true)
+        .into()
 }
 
 fn voice_color(disabled: bool) -> Color {

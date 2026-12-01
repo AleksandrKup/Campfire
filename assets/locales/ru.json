@@ -871,7 +871,12 @@
     "profile_fingerprint_waiting": "Отпечаток появится после подключения профиля.",
     "profile_sharing_screen": "Демонстрирует экран",
     "profile_muted": "Микрофон выключен",
-    "profile_in_voice": "В голосовом канале"
+    "profile_in_voice": "В голосовом канале",
+    "quick_edit_status": "Изменить свой статус",
+    "quick_allow_approval": "Разрешить допуск на 7 дней",
+    "room_quality_streams": "Демонстрации экрана",
+    "room_quality_own_stream": "Твоя демонстрация",
+    "room_quality_send_pressure": "Отправка видео · Задержано записей {blocked} · Замеров задержки {delay} · Замеров потерь {loss}"
   },
   "name": "Русский"
 }

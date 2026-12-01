@@ -1,5 +1,5 @@
 use super::{Output, RoomEvent, Session};
-use campfire_application::voice::quality::{Connection, Listener, Reception, Snapshot};
+use campfire_application::voice::quality::{Connection, Listener, Reception, Snapshot, Stream};
 use campfire_networking::identity::EndpointId;
 use std::{
     collections::{HashMap, HashSet},
@@ -44,7 +44,26 @@ impl Session {
         for member in &self.members {
             let id = member.address.id;
             let peer = id.to_string();
-            let mut receptions: Vec<_> = if peer == self.own_id {
+            let local = peer == self.own_id;
+            let sharing = if local {
+                self.sharing.outgoing_quality()
+            } else {
+                member.presence.sharing.then(|| {
+                    (
+                        member.presence.source_rates(),
+                        member.presence.stream_pressure(),
+                    )
+                })
+            };
+            if let Some((source, pressure)) = sharing {
+                next.streams.push(Stream {
+                    peer: peer.clone(),
+                    local,
+                    source,
+                    pressure,
+                });
+            }
+            let mut receptions: Vec<_> = if local {
                 self.sharing
                     .voice_links()
                     .iter()

@@ -36,7 +36,7 @@ pub struct VideoSendPressure {
 }
 
 impl VideoSendPressure {
-    fn sample(&self) -> SendPressureSample {
+    pub fn sample(&self) -> SendPressureSample {
         SendPressureSample {
             blocked_writes: self.blocked_writes.load(Ordering::Relaxed),
             delay_samples: self.delay_samples.load(Ordering::Relaxed),

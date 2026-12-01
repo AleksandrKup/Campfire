@@ -1,10 +1,24 @@
 use super::Presence;
 use campfire_application::media_statistics::{
-    PlaybackSample, SourceRates, VideoDropCounts, ViewerSample, VoicePlayoutStatistics,
+    PlaybackSample, SendPressureSample, SourceRates, VideoDropCounts, ViewerSample,
+    VoicePlayoutStatistics,
 };
 use iroh::EndpointId;
 
 impl Presence {
+    pub fn report_stream_pressure(&mut self, pressure: Option<SendPressureSample>) {
+        self.stream_pressure = pressure.map(Into::into);
+    }
+
+    pub fn stream_pressure(&self) -> Option<SendPressureSample> {
+        let pressure = self.stream_pressure.as_ref()?;
+        Some(SendPressureSample {
+            blocked_writes: pressure.blocked_writes,
+            delay_samples: pressure.delay_samples,
+            loss_samples: pressure.loss_samples,
+        })
+    }
+
     /// Replace the media report on the wire, including clearing values on unwatch.
     pub fn report_streams(
         &mut self,

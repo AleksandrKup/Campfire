@@ -121,7 +121,6 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
                         unread.count
                     ))
                     .size(12),
-                    iced::widget::Space::new().width(Length::Fill),
                     button(crate::localization::tr!(chat_first_unread))
                         .style(appearance::quiet)
                         .on_press(Message::JumpToChat(super::timeline::Jump {
@@ -135,7 +134,8 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
                 ]
                 .spacing(4)
                 .padding([0, 10])
-                .align_y(iced::Alignment::Center),
+                .wrap()
+                .align_x(iced::Alignment::Center),
             );
         }
         center = center.push(
@@ -763,7 +763,14 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                 tooltip::Position::Bottom,
             ));
         }
-        members = members.push(item);
+        if room_ready {
+            members = members.push(
+                iced::widget::mouse_area(item)
+                    .on_right_press(Message::OpenProfileCard(Some(member.id.clone()))),
+            );
+        } else {
+            members = members.push(item);
+        }
     }
     let content = column![
         container(

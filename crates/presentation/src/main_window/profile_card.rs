@@ -29,8 +29,13 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
     let mut body = column![
         row![
             appearance::avatar(avatar_key, name, avatar, 48.0),
-            text(name).size(22),
-            space::horizontal(),
+            container(
+                text(name)
+                    .size(22)
+                    .wrapping(iced::widget::text::Wrapping::None)
+            )
+            .width(iced::Length::Fill)
+            .clip(true),
             appearance::icon_button(
                 appearance::Icon::Close,
                 appearance::MUTED,
@@ -63,6 +68,14 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                 .size(13)
                 .color(appearance::MUTED),
         );
+    }
+    if let Some(peer) = &panel.peer
+        && let Some(member) = state.members.iter().find(|member| &member.id == peer)
+        && let Some((label, action)) = super::room_management::organizer_action(state, member)
+    {
+        body = body
+            .push(rule::horizontal(1))
+            .push(button(label).style(appearance::quiet).on_press(action));
     }
     Some(
         container(body)

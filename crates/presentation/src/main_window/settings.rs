@@ -138,6 +138,7 @@ pub(super) enum Message {
     Close,
     Profile(profile::FormMessage),
     Status(status::Message),
+    QuickStatus(campfire_application::profile::status::Mode),
     GameActivity(game_activity::Message),
     Interface(interface::Message),
     Overlay(super::game_overlay::Action),
@@ -358,6 +359,14 @@ impl<Exporter> Panels<Exporter> {
         self.copy.status.mode(self.status.mode())
     }
 
+    pub(super) fn quick_status(&self) -> (campfire_application::profile::status::Mode, &str, bool) {
+        (
+            self.status.mode(),
+            self.status.saved_text(),
+            !self.is_saving_profile(),
+        )
+    }
+
     pub(super) fn interface_preferences(&self) -> InterfacePreferences {
         self.interface.preferences()
     }
@@ -570,6 +579,9 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
                 if self.screen == Some(Screen::Profile) && !self.is_saving_profile() =>
             {
                 self.status.update(workspace, message);
+            }
+            Message::QuickStatus(mode) if !self.is_open() && !self.is_saving_profile() => {
+                self.status.set_mode(workspace, mode);
             }
             Message::GameActivity(message)
                 if matches!(message, game_activity::Message::Picked(_))

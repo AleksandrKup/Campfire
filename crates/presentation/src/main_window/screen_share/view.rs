@@ -15,6 +15,43 @@ use iced::{
 };
 
 impl Panel {
+    pub(in crate::main_window) fn source_statistics(
+        &self,
+        rates: campfire_application::media_statistics::SourceRates,
+    ) -> Element<'_, Message> {
+        text((self.copy.source_rates)(rates)).size(13).into()
+    }
+
+    pub(in crate::main_window) fn outgoing_statistics(&self) -> Option<Column<'_, Message>> {
+        let Outgoing::Live {
+            video,
+            viewers,
+            rates,
+            audio,
+            capture_audio_drops,
+            network_audio_drops,
+        } = self.outgoing
+        else {
+            return self.is_sharing().then(|| column![text(self.copy.starting)]);
+        };
+        let copy = self.copy;
+        let mut details = column![
+            text((copy.sent)(video, viewers)),
+            self.source_statistics(rates),
+        ]
+        .spacing(6);
+        if audio {
+            details = details
+                .push(text((copy.audio_drops)(capture_audio_drops, network_audio_drops)).size(13));
+        }
+        for report in &self.viewer_reports {
+            details = details
+                .push(text(&report.viewer))
+                .push(text((copy.viewer_sample)(report.sample)).size(13));
+        }
+        Some(details)
+    }
+
     pub(in crate::main_window) fn playback_statistics(
         &self,
         peer: &str,
@@ -566,30 +603,8 @@ impl Panel {
         }
         let copy = self.copy;
         let mut details = column![].spacing(6);
-        if let Outgoing::Live {
-            video,
-            viewers,
-            rates,
-            audio,
-            capture_audio_drops,
-            network_audio_drops,
-        } = self.outgoing
-        {
-            details = details
-                .push(text((copy.sent)(video, viewers)))
-                .push(text((copy.source_rates)(rates)).size(13));
-            if audio {
-                details = details.push(
-                    text((copy.audio_drops)(capture_audio_drops, network_audio_drops)).size(13),
-                );
-            }
-            for report in &self.viewer_reports {
-                details = details
-                    .push(text(&report.viewer))
-                    .push(text((copy.viewer_sample)(report.sample)).size(13));
-            }
-        } else if self.is_sharing() {
-            details = details.push(text(copy.starting));
+        if let Some(outgoing) = self.outgoing_statistics() {
+            details = details.push(outgoing);
         }
         if sharing.peek().is_some() {
             details = details.push(text(copy.remote).size(18));

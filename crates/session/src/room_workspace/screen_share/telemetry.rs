@@ -2,7 +2,8 @@
 use super::Session;
 use campfire_application::{
     media_statistics::{
-        SourceRates, VideoDropCounts, ViewerReport, ViewerSample, VoicePlayoutStatistics,
+        SendPressureSample, SourceRates, VideoDropCounts, ViewerReport, ViewerSample,
+        VoicePlayoutStatistics,
     },
     screen_share::Event,
 };
@@ -23,6 +24,7 @@ pub(super) struct Telemetry {
     serial: u64,
     dirty: bool,
     source: Option<SourceRates>,
+    pressure: Option<SendPressureSample>,
     reports: Vec<(EndpointId, ViewerSample)>,
     voice_links: Vec<(EndpointId, VoicePlayoutStatistics, Option<u32>)>,
     received: HashMap<EndpointId, (u64, Instant)>,
@@ -52,6 +54,13 @@ impl Session {
     pub(in super::super) fn telemetry_pending(&self) -> bool {
         self.telemetry.dirty
     }
+
+    pub(in super::super) fn outgoing_quality(
+        &self,
+    ) -> Option<(Option<SourceRates>, Option<SendPressureSample>)> {
+        self.active.as_ref()?;
+        Some((self.telemetry.source, self.telemetry.pressure))
+    }
     pub(in super::super) fn telemetry_sent(&mut self) {
         self.telemetry.dirty = false;
     }
@@ -63,6 +72,7 @@ impl Session {
             &self.telemetry.reports,
             &self.telemetry.voice_links,
         );
+        presence.report_stream_pressure(self.telemetry.pressure.filter(|_| self.active.is_some()));
     }
 
     pub(super) fn sample_streams(
@@ -71,6 +81,7 @@ impl Session {
         members: &[Member],
         own_id: &str,
         voice: &super::WorkspaceVoice,
+        pressure: Option<SendPressureSample>,
         publish: &mut impl FnMut(Event),
     ) {
         let state = &mut self.telemetry;
@@ -80,6 +91,7 @@ impl Session {
             && self.active.is_none()
             && self.monitors.is_empty()
             && state.source.is_none()
+            && state.pressure.is_none()
             && state.reports.is_empty()
             && state.displayed.is_empty()
         {
@@ -126,11 +138,13 @@ impl Session {
         }
         let source = self.active.as_ref().map(|(capture, _)| capture.rates());
         if source != state.source
+            || pressure != state.pressure
             || had_reports
             || !state.reports.is_empty()
             || !state.voice_links.is_empty()
         {
             state.source = source;
+            state.pressure = pressure;
             state.serial = state.serial.wrapping_add(1);
             state.dirty = true;
         }

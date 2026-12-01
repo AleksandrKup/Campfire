@@ -1,5 +1,6 @@
 use super::{MainWindow, Message, appearance};
 use crate::localization::tr;
+use campfire_application::contacts::RoomParticipant;
 use campfire_application::room::{
     RoomWorkspace,
     management::{Error, Lifetime, Request, Snapshot},
@@ -276,4 +277,44 @@ fn control(label: &'static str, request: Option<Request>) -> Element<'static, Me
         .style(appearance::quiet)
         .on_press_maybe(request.map(|request| Message::RoomManagement(Action::Request(request))))
         .into()
+}
+
+pub(super) fn organizer_action<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+    member: &RoomParticipant,
+) -> Option<(&'static str, Message)> {
+    let snapshot = state.room_management.snapshot.as_ref()?;
+    let room = state.room.as_ref()?;
+    if member.local
+        || snapshot.session != room.session_id
+        || !snapshot.owner
+        || snapshot.private_call
+    {
+        return None;
+    }
+    let now = jiff::Timestamp::now().as_second().max(0) as u64;
+    let active = snapshot
+        .organizers
+        .iter()
+        .any(|entry| entry.member == member.id && entry.may_admit && entry.expires_at > now);
+    if !active
+        && snapshot
+            .revoked
+            .iter()
+            .any(|entry| entry.member == member.id)
+    {
+        return None;
+    }
+    let label = if active {
+        tr!(room_policy_revoke_approval)
+    } else {
+        tr!(quick_allow_approval)
+    };
+    Some((
+        label,
+        Message::RoomManagement(Action::Request(Request::SetOrganizer {
+            member: member.id.clone(),
+            may_admit: !active,
+        })),
+    ))
 }

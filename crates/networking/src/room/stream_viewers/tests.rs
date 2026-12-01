@@ -41,6 +41,24 @@ pub(crate) fn viewer_lists_follow_each_publisher_and_clear_on_unwatch_disconnect
     });
     assert_eq!(host.video_send_pressure.feedback().viewers, 2);
     assert_eq!(alice.video_send_pressure.feedback().viewers, 1);
+    let pressure = SendPressureSample {
+        blocked_writes: 17,
+        delay_samples: 8,
+        loss_samples: 3,
+    };
+    let mut sharing = Presence {
+        sharing: true,
+        ..Presence::default()
+    };
+    sharing.report_stream_pressure(Some(pressure));
+    host.commands
+        .blocking_send(Command::Presence(sharing))
+        .unwrap();
+    wait_for_members(&bob, |members| {
+        members.iter().any(|member| {
+            member.address.id == host_id && member.presence.stream_pressure() == Some(pressure)
+        })
+    });
     let sample = crate::room::ViewerStreamSample {
         publisher: host_id,
         received_fps: 60,
@@ -114,7 +132,12 @@ pub(crate) fn viewer_lists_follow_each_publisher_and_clear_on_unwatch_disconnect
     wait_for_viewers(&host, host_id, true, &[bob_id]);
     assert_eq!(host.video_send_pressure.feedback().viewers, 1);
     set_sharing(&host, false);
-    wait_for_viewers(&bob, host_id, false, &[]);
+    wait_for_members(&bob, |members| {
+        has_viewers(members, host_id, false, &[])
+            && members.iter().any(|member| {
+                member.address.id == host_id && member.presence.stream_pressure().is_none()
+            })
+    });
     assert_eq!(host.video_send_pressure.feedback().viewers, 0);
     set_sharing(&host, true);
     wait_for_viewers(&bob, host_id, true, &[]);

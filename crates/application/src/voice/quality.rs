@@ -1,9 +1,20 @@
-use crate::media_statistics::{ViewerConnection, VoicePlayoutStatistics};
+use crate::media_statistics::{
+    SendPressureSample, SourceRates, ViewerConnection, VoicePlayoutStatistics,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub connections: Vec<Connection>,
     pub listeners: Vec<Listener>,
+    pub streams: Vec<Stream>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stream {
+    pub peer: String,
+    pub local: bool,
+    pub source: Option<SourceRates>,
+    pub pressure: Option<SendPressureSample>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

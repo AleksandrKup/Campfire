@@ -1,7 +1,7 @@
 use super::{MainWindow, Message, appearance};
 use crate::localization::tr;
 use campfire_application::{
-    media_statistics::{MediaRoute, ViewerConnection},
+    media_statistics::{MediaRoute, SendPressureSample, ViewerConnection},
     room::RoomWorkspace,
 };
 use iced::{
@@ -60,8 +60,11 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         body = body.push(
             row![
                 text(peer).width(Length::Fill),
-                text(connection_text(connection.network)).size(13),
-                text(loss).size(13).color(color),
+                column![
+                    text(connection_text(connection.network)).size(13),
+                    text(loss).size(13).color(color),
+                ]
+                .width(215),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -121,6 +124,51 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             );
         }
     }
+    let outgoing = state.screen_share.outgoing_statistics();
+    if outgoing.is_some() || !state.quality.streams.is_empty() {
+        body = body
+            .push(rule::horizontal(1))
+            .push(text(tr!(room_quality_streams)).size(16));
+        if let Some(outgoing) = outgoing {
+            body = body
+                .push(text(tr!(room_quality_own_stream)).size(14))
+                .push(Element::from(outgoing).map(Message::ScreenShare));
+            if let Some(sample) = state
+                .quality
+                .streams
+                .iter()
+                .find(|stream| stream.local)
+                .and_then(|stream| stream.pressure)
+            {
+                body = body.push(send_pressure(sample));
+            }
+        }
+        for stream in state.quality.streams.iter().filter(|stream| !stream.local) {
+            let Some(peer) = name(&stream.peer) else {
+                continue;
+            };
+            body = body.push(text(peer).size(14));
+            if let Some(playback) = state.screen_share.playback_statistics(&stream.peer) {
+                body = body.push(playback.map(Message::ScreenShare));
+            } else if let Some(source) = stream.source {
+                body = body.push(
+                    state
+                        .screen_share
+                        .source_statistics(source)
+                        .map(Message::ScreenShare),
+                );
+            } else {
+                body = body.push(
+                    text(tr!(room_quality_waiting))
+                        .size(13)
+                        .color(appearance::MUTED),
+                );
+            }
+            if let Some(sample) = stream.pressure {
+                body = body.push(send_pressure(sample));
+            }
+        }
+    }
     Some(
         container(
             column![
@@ -145,4 +193,15 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         .style(appearance::dialog)
         .into(),
     )
+}
+
+fn send_pressure(sample: SendPressureSample) -> Element<'static, Message> {
+    text(tr!(
+        room_quality_send_pressure,
+        blocked = sample.blocked_writes,
+        delay = sample.delay_samples,
+        loss = sample.loss_samples
+    ))
+    .size(13)
+    .into()
 }

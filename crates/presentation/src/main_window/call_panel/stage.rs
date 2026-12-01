@@ -13,7 +13,7 @@ use iced::{
     font, mouse,
     widget::{
         Action as CanvasAction, Column, Row, button, canvas, column, container, mouse_area,
-        responsive, row, space, stack, text, tooltip,
+        responsive, row, scrollable, space, stack, text, tooltip,
     },
     window,
 };
@@ -253,6 +253,12 @@ pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
                 )),
         );
     }
+    if let Tile::Person(member) | Tile::Stream(member) = tile
+        && let Some((label, action)) =
+            super::super::room_management::organizer_action(state, member)
+    {
+        controls = controls.push(button(label).style(appearance::quiet).on_press(action));
+    }
     controls = controls
         .push(
             button(if pinned {
@@ -288,8 +294,9 @@ pub(super) fn menu<Workspace: RoomWorkspace, Exporter>(
                 .on_press(Message::CallStage(Action::Dismiss)),
         );
     Some(
-        container(controls)
+        container(scrollable(controls).style(appearance::fields::scrollable))
             .width(420)
+            .max_height(560)
             .padding(18)
             .style(appearance::dialog)
             .into(),

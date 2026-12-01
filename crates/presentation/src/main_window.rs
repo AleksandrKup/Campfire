@@ -2113,7 +2113,18 @@ fn update<
                 .saturating_duration_since(state.welcome_start)
                 .as_secs_f32();
         }
-        Message::RoomManagement(action) => room_management::update(state, action),
+        Message::RoomManagement(action) => {
+            if matches!(
+                action,
+                room_management::Action::Request(
+                    campfire_application::room::management::Request::SetOrganizer { .. }
+                )
+            ) {
+                state.call_panel.tile_menu = None;
+                state.profile_card = None;
+            }
+            room_management::update(state, action);
+        }
         Message::OpenQuality if state.room.is_some() && state.room_input_available() => {
             state.menu = None;
             state.quality_open = true;
