@@ -485,7 +485,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
 
     fn channels_width(&self) -> f32 {
         let width = self.window_width / self.settings.interface_preferences().scale.factor();
-        let extra_space = if self.participants_visible {
+        let extra_space = if self.quality_open {
+            245.0
+        } else if self.participants_visible {
             160.0
         } else {
             0.0
@@ -499,6 +501,11 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         let maximum =
             (width - navigation::RAIL_WIDTH - self.channels_width() - 355.0).clamp(160.0, 360.0);
         f32::from(self.preferred_layout().members).min(maximum)
+    }
+
+    fn quality_width(&self) -> f32 {
+        let width = self.window_width / self.settings.interface_preferences().scale.factor();
+        (width - navigation::RAIL_WIDTH - self.channels_width() - 318.0).clamp(245.0, 420.0)
     }
 
     fn select_channel(&mut self, channel: TextChannel) {
@@ -573,7 +580,6 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && !self.chat_web.is_open()
             && !self.room_entry.is_open()
             && !self.room_management.open
-            && !self.quality_open
             && self.profile_card.is_none()
             && self.call_panel.selection.is_none()
             && self.call_panel.tile_menu.is_none()
@@ -592,7 +598,6 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && self.panels_are_closed()
             && !self.room_entry.is_open()
             && !self.room_management.open
-            && !self.quality_open
             && self.profile_card.is_none()
             && !self.chat_web.is_open()
             && self.call_panel.selection.is_none()
@@ -617,6 +622,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     }
 
     fn open_history(&mut self, all_rooms: bool) -> Task<Message> {
+        self.quality_open = false;
         let scope = if all_rooms {
             Scope::All(
                 self.saved
@@ -2128,6 +2134,7 @@ fn update<
         }
         Message::OpenQuality if state.room.is_some() && state.room_input_available() => {
             state.menu = None;
+            state.history_search.close();
             state.quality_open = true;
         }
         Message::CloseQuality => state.quality_open = false,
@@ -2183,6 +2190,12 @@ fn update<
             }
         }
         Message::ToggleParticipants if state.room_input_available() && !state.library_pending => {
+            if state.quality_open {
+                state.quality_open = false;
+                if state.participants_visible {
+                    return Task::none();
+                }
+            }
             if state.history_search.is_open() {
                 state.history_search.close();
                 state.participants_visible = true;
@@ -2622,8 +2635,6 @@ fn main_dialog<Workspace: RoomWorkspace, Exporter>(
     } else if let Some(dialog) = state.screen_share.dialog(&state.members) {
         Some(dialog.map(Message::ScreenShare))
     } else if let Some(dialog) = room_management::view(state) {
-        Some(dialog)
-    } else if let Some(dialog) = quality::view(state) {
         Some(dialog)
     } else if let Some(dialog) = profile_card::view(state) {
         Some(dialog)

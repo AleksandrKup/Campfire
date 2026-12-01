@@ -172,7 +172,11 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
         .height(Length::Fill)
         .style(appearance::workspace);
     let mut workspace = row![center].height(Length::Fill);
-    if state.participants_visible && !state.history_search.is_open() {
+    if state.quality_open {
+        workspace = workspace
+            .push(navigation::separator())
+            .push(super::quality::view(state));
+    } else if state.participants_visible && !state.history_search.is_open() {
         workspace = workspace
             .push(super::sidebar_resize::divider(
                 super::sidebar_resize::Side::Members,
@@ -210,13 +214,15 @@ fn header<'a, Workspace: RoomWorkspace, Exporter>(
     let side_panel_width = match state.history_search_placement() {
         Some(super::history_search::Placement::Beside(width)) => width + navigation::DIVIDER_WIDTH,
         Some(super::history_search::Placement::Drawer(_)) => 0.0,
+        None if state.quality_open => state.quality_width() + navigation::DIVIDER_WIDTH,
         None if state.participants_visible => state.members_width() + super::sidebar_resize::WIDTH,
         None => 0.0,
     };
     let width = state.window_width / state.settings.interface_preferences().scale.factor();
     let compact = width - sidebars - side_panel_width < 690.0;
     let accent = state.settings.theme().palette().primary;
-    let participants_visible = state.participants_visible && !state.history_search.is_open();
+    let participants_visible =
+        state.participants_visible && !state.quality_open && !state.history_search.is_open();
     let tools = row![
         icon_button(
             Icon::Search,

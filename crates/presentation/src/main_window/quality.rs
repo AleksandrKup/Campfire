@@ -6,7 +6,7 @@ use campfire_application::{
 };
 use iced::{
     Alignment, Color, Element, Length,
-    widget::{column, container, row, rule, scrollable, space, text},
+    widget::{column, container, row, rule, scrollable, text},
 };
 
 pub(super) fn connection_text(network: ViewerConnection) -> String {
@@ -40,10 +40,7 @@ pub(super) fn loss_text(network: ViewerConnection) -> (String, Color) {
 
 pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
-) -> Option<Element<'_, Message>> {
-    if !state.quality_open {
-        return None;
-    }
+) -> Element<'_, Message> {
     let name = |peer: &str| {
         state
             .members
@@ -58,16 +55,13 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         };
         let (loss, color) = loss_text(connection.network);
         body = body.push(
-            row![
-                text(peer).width(Length::Fill),
-                column![
-                    text(connection_text(connection.network)).size(13),
-                    text(loss).size(13).color(color),
-                ]
-                .width(215),
+            column![
+                text(peer).size(15),
+                text(connection_text(connection.network)).size(13),
+                text(loss).size(13).color(color),
             ]
-            .spacing(12)
-            .align_y(Alignment::Center),
+            .width(Length::Fill)
+            .spacing(3),
         );
     }
     if state.quality.connections.is_empty() {
@@ -169,12 +163,11 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             }
         }
     }
-    Some(
-        container(
-            column![
+    container(
+        column![
+            container(
                 row![
-                    text(tr!(room_quality_title)).size(22),
-                    space::horizontal(),
+                    text(tr!(room_quality_title)).size(16).width(Length::Fill),
                     appearance::icon_button(
                         appearance::Icon::Close,
                         appearance::MUTED,
@@ -182,17 +175,23 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                         Some(Message::CloseQuality)
                     ),
                 ]
-                .align_y(Alignment::Center),
-                scrollable(body).style(appearance::fields::scrollable),
-            ]
-            .spacing(14),
-        )
-        .width(640)
-        .max_height(615)
-        .padding(18)
-        .style(appearance::dialog)
-        .into(),
+                .spacing(6)
+                .align_y(Alignment::Center)
+            )
+            .padding([8, 12])
+            .width(Length::Fill),
+            rule::horizontal(1).style(appearance::rule_style),
+            scrollable(container(body).padding([12, 14]).width(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(appearance::fields::scrollable),
+        ]
+        .height(Length::Fill),
     )
+    .width(state.quality_width())
+    .height(Length::Fill)
+    .style(appearance::sidebar)
+    .into()
 }
 
 fn send_pressure(sample: SendPressureSample) -> Element<'static, Message> {
