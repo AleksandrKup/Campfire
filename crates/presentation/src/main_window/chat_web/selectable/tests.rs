@@ -17,16 +17,20 @@ struct Harness<'a> {
     node: layout::Node,
     renderer: iced::Renderer,
     clipboard: MemoryClipboard,
+    viewport: Size,
 }
 impl<'a> Harness<'a> {
-    fn new(mut element: Element<'a, Action>) -> Self {
+    fn new(element: Element<'a, Action>) -> Self {
+        Self::with_size(element, Size::new(220.0, 1000.0))
+    }
+    fn with_size(mut element: Element<'a, Action>, viewport: Size) -> Self {
         let renderer =
             iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(Font::DEFAULT, 16.into()));
         let mut tree = Tree::new(element.as_widget());
         let node = element.as_widget_mut().layout(
             &mut tree,
             &renderer,
-            &layout::Limits::new(Size::ZERO, Size::new(220.0, 1000.0)),
+            &layout::Limits::new(Size::ZERO, viewport),
         );
         Self {
             element,
@@ -34,6 +38,7 @@ impl<'a> Harness<'a> {
             node,
             renderer,
             clipboard: MemoryClipboard::default(),
+            viewport,
         }
     }
     fn dispatch(&mut self, event: Event, pointer: Point) -> Vec<Action> {
@@ -53,7 +58,7 @@ impl<'a> Harness<'a> {
             &self.renderer,
             &mut self.clipboard,
             &mut shell,
-            &Rectangle::with_size(Size::new(220.0, 1000.0)),
+            &Rectangle::with_size(self.viewport),
         );
         messages
     }
@@ -92,6 +97,80 @@ impl<'a> Harness<'a> {
             Point::ORIGIN,
         );
     }
+}
+
+fn bottom_history<'a>(rows: impl IntoIterator<Item = Element<'a, Action>>) -> Element<'a, Action> {
+    use iced::widget::{Column, container, scrollable, space};
+    let rows = rows
+        .into_iter()
+        .fold(Column::new().push(space().height(1000)), |column, row| {
+            column.push(container(row).height(60))
+        });
+    container(scrollable(rows).width(220).height(120).anchor_bottom())
+        .padding(iced::Padding::ZERO.top(30).left(20))
+        .into()
+}
+
+#[test]
+fn selection_uses_scrolled_content_coordinates_before_and_after_wheel_scrolling() {
+    for reverse in [false, true] {
+        let rows = (0..6).map(|index| {
+            plain(
+                format!("Первая\nСтрока {index}").into(),
+                15.0,
+                1.42,
+                Font::DEFAULT,
+            )
+        });
+        let mut view = Harness::with_size(bottom_history(rows), Size::new(260.0, 180.0));
+        // The last row is visible at y=90 despite being over 1,300 px into
+        // the scroll content. Both endpoints are on its second text line.
+        let left = Point::new(21.0, 122.0);
+        let right = Point::new(225.0, 122.0);
+        for expected in ["Строка 5", "Строка 4"] {
+            let (start, end) = if reverse {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            view.press(start);
+            view.drag(end);
+            assert!(view.release(end).is_empty());
+            view.copy();
+            assert_eq!(view.clipboard.0.as_deref(), Some(expected));
+            // The next drag uses the same window positions after scrolling,
+            // without a CursorMoved event to refresh any cached coordinates.
+            view.dispatch(
+                Event::Mouse(mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 60.0 },
+                }),
+                left,
+            );
+        }
+    }
+}
+
+#[test]
+fn scrolled_link_selection_continues_outside_the_viewport_without_opening_the_link() {
+    let url = WebLink::parse("https://example.com/").unwrap();
+    let spans: Vec<_> = (0..6)
+        .map(|index| {
+            vec![
+                iced::widget::span("Первая\n"),
+                iced::widget::span(format!("Ссылка {index}")).link(url.clone()),
+            ]
+        })
+        .collect();
+    let rows = spans.iter().map(|spans| rich(spans));
+    let mut view = Harness::with_size(bottom_history(rows), Size::new(260.0, 180.0));
+    view.press(Point::new(21.0, 122.0));
+    // Scrollable levitates the translated cursor outside its viewport. An
+    // already active drag still needs its position to select the final line.
+    let outside = Point::new(225.0, 170.0);
+    view.drag(outside);
+    assert!(view.release(outside).is_empty());
+    view.copy();
+    assert_eq!(view.clipboard.0.as_deref(), Some("Ссылка 5"));
 }
 
 #[test]

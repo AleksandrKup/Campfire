@@ -1,11 +1,11 @@
 use super::quality::{fit_even_size, resize_frame};
 use super::{Source, native_source};
+use crate::media::codec_process::{CaptureSource, Client, Command, Control, Reply};
 use crate::media::video::validate_dimensions;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use campfire_application::capture_catalog::{CaptureJob, PreviewFrame};
 use moq_video::{Frame, Size, convert};
 use std::{sync::mpsc, thread::JoinHandle, time::Duration};
-use tokio::sync::watch;
 
 const PREVIEW_BOUND: Size = Size {
     width: 640,
@@ -14,23 +14,30 @@ const PREVIEW_BOUND: Size = Size {
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) struct PreviewCapture {
-    stop: watch::Sender<bool>,
+    control: Control,
     worker: Option<JoinHandle<()>>,
     result: mpsc::Receiver<Result<PreviewFrame>>,
 }
 
 impl PreviewCapture {
+    #[cfg(all(feature = "test-support", windows))]
+    pub(super) fn worker_id(&self) -> Option<u32> {
+        self.control.worker_id()
+    }
+
     pub(super) fn start(source: Source) -> Result<Self> {
-        let (stop, stopped) = watch::channel(false);
+        let control = Control::default();
+        let worker_control = control.clone();
         let (send_result, result) = mpsc::channel();
         let worker = std::thread::Builder::new()
             .name("campfire-share-preview".into())
             .spawn(move || {
-                let _ = send_result.send(capture(source, stopped));
+                let result = capture_remote(source, &worker_control);
+                let _ = send_result.send(result);
             })
             .context("Не удалось запустить предпросмотр")?;
         Ok(Self {
-            stop,
+            control,
             worker: Some(worker),
             result,
         })
@@ -54,25 +61,53 @@ impl CaptureJob for PreviewCapture {
 
 impl Drop for PreviewCapture {
     fn drop(&mut self) {
-        let _ = self.stop.send(true);
+        // Runs on the workspace controller, not the GUI thread. Closing the job
+        // also releases a WGC/driver call that never completes its first frame.
+        self.control.stop();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
     }
 }
 
-fn capture(source: Source, mut stopped: watch::Receiver<bool>) -> Result<PreviewFrame> {
+fn capture_remote(source: Source, control: &Control) -> Result<PreviewFrame> {
+    let source = match source {
+        Source::Display(id) => CaptureSource::Display(id),
+        Source::Window(id) => CaptureSource::Window(id),
+    };
+    let mut client = Client::start(control)?;
+    let (reply, rgba) = client.call(&Command::CapturePreview(source), &[])?;
+    let Reply::Preview { width, height } = reply else {
+        anyhow::bail!("Неверный ответ предпросмотра");
+    };
+    ensure!(
+        (1..=PREVIEW_BOUND.width).contains(&width)
+            && (1..=PREVIEW_BOUND.height).contains(&height)
+            && rgba.len() == width as usize * height as usize * 4,
+        "Некорректный размер предпросмотра"
+    );
+    // Drop the worker before publishing the result: its static D3D11 scaler
+    // cache must not accumulate capture devices in the long-lived GUI process.
+    drop(client);
+    Ok(PreviewFrame {
+        width,
+        height,
+        rgba,
+    })
+}
+
+pub(in crate::media) fn capture_in_worker(source: CaptureSource) -> Result<PreviewFrame> {
+    let source = match source {
+        CaptureSource::Display(id) => Source::Display(id),
+        CaptureSource::Window(id) => Source::Window(id),
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let frame = runtime.block_on(async {
-        tokio::select! {
-            biased;
-            _ = stopped.changed() => anyhow::bail!("Предпросмотр отменён"),
-            result = tokio::time::timeout(CAPTURE_TIMEOUT, first_frame(source)) => {
-                result.context("Источник не передал кадр предпросмотра вовремя")?
-            }
-        }
+        tokio::time::timeout(CAPTURE_TIMEOUT, first_frame(source))
+            .await
+            .context("Источник не передал кадр предпросмотра вовремя")?
     })?;
     let preview = current_frame_preview(frame)?;
     Ok(PreviewFrame {

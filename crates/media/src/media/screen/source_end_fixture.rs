@@ -119,6 +119,75 @@ impl Drop for SourceWindow {
     }
 }
 
+pub fn repeated_local_previews_release_their_worker_after_success_and_cancellation() -> Result<()> {
+    use campfire_application::capture_catalog::CaptureJob;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::{
+        Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+
+    campfire_networking::test_support::validate_ui_fixture_directory()?;
+    let window = SourceWindow::start()?;
+    for cancel in [false, true] {
+        for cycle in 0..10 {
+            let preview = super::preview::PreviewCapture::start(Source::Window(format!(
+                "window:{}",
+                window.id
+            )))?;
+            let started_by = Instant::now() + Duration::from_secs(5);
+            let process_id = loop {
+                if let Some(process_id) = preview.worker_id() {
+                    break process_id;
+                }
+                ensure!(Instant::now() < started_by, "Preview worker did not start");
+                thread::yield_now();
+            };
+            let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, process_id)? };
+            let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+            let handle = HANDLE(process.as_raw_handle());
+            ensure!(
+                unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT,
+                "Expected an active preview worker before stopping it"
+            );
+            if !cancel {
+                let ready_by = Instant::now() + Duration::from_secs(15);
+                let frame = loop {
+                    if let Some(frame) = preview.poll()? {
+                        break frame;
+                    }
+                    ensure!(Instant::now() < ready_by, "Preview did not complete");
+                    thread::sleep(Duration::from_millis(5));
+                };
+                ensure!(
+                    frame.width == 640 && frame.height == 360,
+                    "4K preview returned unexpected dimensions"
+                );
+                ensure!(frame.rgba.len() == 640 * 360 * 4);
+                ensure!(
+                    unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0,
+                    "Preview published ready while its GPU process was still alive"
+                );
+            }
+            let stopping = Instant::now();
+            drop(preview);
+            ensure!(
+                stopping.elapsed() < Duration::from_secs(2),
+                "Preview cancellation waited too long"
+            );
+            ensure!(
+                unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0,
+                "Preview left its GPU process alive after closing"
+            );
+            eprintln!(
+                "Preview lifecycle: cancel={cancel}, cycle={}, worker {process_id} exited",
+                cycle + 1
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn closing_a_shared_window_reports_the_source_end() -> Result<()> {
     campfire_networking::test_support::validate_ui_fixture_directory()?;
     let window = SourceWindow::start()?;

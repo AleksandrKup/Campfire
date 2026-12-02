@@ -43,6 +43,7 @@ pub(crate) enum Command {
         feedback: VideoEgressFeedback,
     },
     Next(VideoEgressFeedback),
+    CapturePreview(CaptureSource),
     DecodePreview,
     Decode {
         wait_for_keyframe: bool,
@@ -187,6 +188,17 @@ fn serve_requests(mut input: impl Read, mut output: impl Write) -> Result<()> {
                     .as_mut()
                     .context("Захват не запущен")?
                     .next(feedback),
+                Command::CapturePreview(source) => {
+                    ensure!(capture.is_none() && data.is_empty());
+                    let preview = super::screen::preview::capture_in_worker(source)?;
+                    Ok((
+                        Reply::Preview {
+                            width: preview.width,
+                            height: preview.height,
+                        },
+                        preview.rgba.into(),
+                    ))
+                }
                 Command::DecodePreview => {
                     let frame = decoder.preview_frame(data.into())?;
                     let preview = super::screen::current_frame_preview(frame)?;

@@ -40,6 +40,8 @@ pub use crate::media::screen::preview::tests::a_local_frame_is_resized_and_keeps
 pub use crate::media::screen::quality::tests::original_4k_and_explicit_resolution_limits_use_the_expected_dimensions;
 #[cfg(windows)]
 pub use crate::media::screen::source_end_fixture::closing_a_shared_window_reports_the_source_end;
+#[cfg(windows)]
+pub use crate::media::screen::source_end_fixture::repeated_local_previews_release_their_worker_after_success_and_cancellation;
 pub use crate::media::screen::tests::a_ready_source_waits_for_activation_and_can_still_be_cancelled;
 #[cfg(target_os = "linux")]
 pub use crate::media::screen::tests::linux_x11_capture_reaches_the_isolated_decoder;

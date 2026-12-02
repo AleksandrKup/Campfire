@@ -337,8 +337,13 @@ impl Widget<Action, Theme, iced::Renderer> for Selectable<'_> {
                 }
                 shell.request_redraw();
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) if selection.dragging => {
-                if let Some(geometry) = &selection.geometry {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if selection.dragging => {
+                // Scrollable translates the cursor into content coordinates, but
+                // forwards the original window-relative event unchanged. Keep
+                // dragging outside its viewport using that same translated cursor.
+                if let Some(geometry) = &selection.geometry
+                    && let Some(position) = cursor.land().position()
+                {
                     selection.head = geometry.offset(Point::new(
                         position.x - layout.bounds().x,
                         position.y - layout.bounds().y,

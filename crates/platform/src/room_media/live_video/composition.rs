@@ -614,6 +614,71 @@ pub(in crate::room_media) mod fixture_cases {
                 .is_none(),
             "Rounded controls must not request CPU readback"
         );
+        // A paused producer must retain the presented texture while menus, size,
+        // and scale change. Rebuilding the swapchain here would flash the avatar.
+        let chain = player.chain.clone();
+        let presents = unsafe { chain.GetLastPresentCount()? };
+        for iteration in 0..120 {
+            let zoom = if iteration % 2 == 0 { 1.0 } else { 1.5 };
+            let masks = if iteration % 3 == 0 {
+                std::slice::from_ref(&rounded)
+            } else {
+                &[]
+            };
+            layer.paint("fixture", bounds, masks, zoom);
+            let player = layer
+                .player
+                .as_ref()
+                .context("Paused picture disappeared")?;
+            ensure!(
+                player.chain == chain,
+                "A redraw recreated the video swapchain"
+            );
+            ensure!(unsafe { chain.GetLastPresentCount()? } == presents);
+        }
+
+        // A fallback frame is not ready to replace the native plane until Iced
+        // finishes its asynchronous upload and acknowledges the raster draw.
+        use campfire_application::live_video::VideoSource;
+        let raster_frame = campfire_media::test_support::decoded_frame(Surface::rgba(
+            &[240, 40, 20, 255].repeat(32 * 16),
+            Size::new(32, 16),
+        )?);
+        let raster_id = raster_frame.frame_id();
+        layer.frames.publish("fixture", raster_frame);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while layer.frames.raster("fixture").is_none() {
+            ensure!(
+                Instant::now() < deadline,
+                "Raster fallback was not converted"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        ensure!(layer.frames.native("fixture").is_some());
+        layer.paint("fixture", bounds, &[], 1.0);
+        ensure!(
+            layer
+                .player
+                .as_ref()
+                .is_some_and(|player| player.chain == chain)
+        );
+        // Acknowledging the old native picture must not release it prematurely.
+        layer.frames.record_draw("fixture", frame.frame_id());
+        ensure!(layer.frames.native("fixture").is_some());
+        layer.frames.record_draw("fixture", raster_id);
+        ensure!(
+            layer.frames.native("fixture").is_some(),
+            "The native plane must survive until the raster window paint is presented"
+        );
+        layer.frames.prepare("fixture", Instant::now());
+        ensure!(layer.frames.native("fixture").is_none());
+        layer.paint("fixture", bounds, &[], 1.0);
+        ensure!(
+            layer.player.is_none(),
+            "The native player survived the raster handoff"
+        );
+        layer.frames.remove("fixture");
+        ensure!(layer.frames.raster("fixture").is_none());
         Ok(())
     }
 }
