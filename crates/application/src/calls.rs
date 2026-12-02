@@ -17,6 +17,9 @@ pub enum Request {
         contacts: BTreeSet<ContactId>,
     },
     CallContacts(BTreeSet<ContactId>),
+    /// Join the friend's current channel, or invite them into this room.
+    /// A separate private room is used only when there is no current room.
+    CallFriend(ContactId),
     Answer {
         invitation: u64,
         accept: bool,

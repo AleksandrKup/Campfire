@@ -7,7 +7,6 @@ use crate::localization::tr;
 use campfire_application::{
     chat::mentions::{self, InsertError},
     contacts::RoomParticipant,
-    session::SessionId,
 };
 use iced::{
     Alignment, Element, Length, Subscription, Task, keyboard,
@@ -15,7 +14,6 @@ use iced::{
     window,
 };
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) const COMPOSER_ID: &str = "room-composer";
 const QUERY_ID: &str = "room-mention-query";
@@ -27,7 +25,6 @@ const RESULT_VIEWPORT: f32 = 224.0;
 #[derive(Clone, Debug)]
 pub(super) enum Message {
     Toggle,
-    Captured(SessionId, Option<Range<usize>>),
     Search(String),
     Navigate(window::Id, bool),
     Choose(String),
@@ -38,7 +35,6 @@ pub(super) enum Message {
 pub(super) struct Panel(Option<Picker>);
 
 struct Picker {
-    ticket: SessionId,
     selection: Option<Range<usize>>,
     query: String,
     selected: usize,
@@ -58,34 +54,21 @@ impl Panel {
         &mut self,
         message: Message,
         draft: &str,
+        selection: Range<usize>,
         members: &[RoomParticipant],
-    ) -> (Task<Message>, Option<String>) {
+    ) -> (Task<Message>, Option<(String, usize)>) {
         match message {
             Message::Toggle => {
                 if self.close() {
                     return (iced::widget::operation::focus(Id::new(COMPOSER_ID)), None);
                 }
-                let ticket = SessionId::unique();
                 self.0 = Some(Picker {
-                    ticket,
-                    selection: None,
+                    selection: Some(selection),
                     query: String::new(),
                     selected: 0,
                     too_long: false,
                 });
-                return (
-                    input::selection(draft).map(move |range| Message::Captured(ticket, range)),
-                    None,
-                );
-            }
-            Message::Captured(ticket, range) => {
-                if let Some(picker) = self.0.as_mut().filter(|picker| picker.ticket == ticket) {
-                    if let Some(selection) = range.and_then(|range| byte_range(draft, range)) {
-                        picker.selection = Some(selection);
-                        return (iced::widget::operation::focus(Id::new(QUERY_ID)), None);
-                    }
-                    self.close();
-                }
+                return (iced::widget::operation::focus(Id::new(QUERY_ID)), None);
             }
             Message::Search(mut query) => {
                 if let Some(picker) = &mut self.0 {
@@ -135,18 +118,9 @@ impl Panel {
                     let mut edited = draft.to_owned();
                     match mentions::insert(&mut edited, selection, &identity) {
                         Ok(cursor_byte) => {
-                            let cursor = edited
-                                .grapheme_indices(true)
-                                .take_while(|(offset, _)| *offset < cursor_byte)
-                                .count();
                             self.close();
-                            let focus = iced::widget::operation::focus(Id::new(COMPOSER_ID)).chain(
-                                iced::widget::operation::move_cursor_to(
-                                    Id::new(COMPOSER_ID),
-                                    cursor,
-                                ),
-                            );
-                            return (focus, Some(edited));
+                            let focus = iced::widget::operation::focus(Id::new(COMPOSER_ID));
+                            return (focus, Some((edited, cursor_byte)));
                         }
                         Err(InsertError::MessageTooLong) => picker.too_long = true,
                         Err(_) => {
@@ -270,36 +244,10 @@ fn matching<'a>(members: &'a [RoomParticipant], query: &str) -> Vec<(String, &'a
 }
 
 pub(super) fn composer_input<'a>(
-    input: text_input::TextInput<'a, super::Message>,
+    content: &'a iced::widget::text_editor::Content,
+    placeholder: String,
+    editable: bool,
+    can_send: bool,
 ) -> Element<'a, super::Message> {
-    self::input::view(input)
-}
-
-fn byte_range(text: &str, graphemes: Range<usize>) -> Option<Range<usize>> {
-    let mut boundaries = text
-        .grapheme_indices(true)
-        .map(|(offset, _)| offset)
-        .chain(std::iter::once(text.len()));
-    let start = boundaries.nth(graphemes.start)?;
-    let end = if graphemes.is_empty() {
-        start
-    } else {
-        boundaries.nth(graphemes.len() - 1)?
-    };
-    Some(start..end)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn iced_cursor_selection_uses_complete_graphemes() {
-        let draft = "я👩‍💻е\u{301} конец";
-        let start = "я".len();
-        let end = "я👩‍💻е\u{301}".len();
-        assert_eq!(byte_range(draft, 1..3), Some(start..end));
-        assert_eq!(byte_range(draft, 9..9), Some(draft.len()..draft.len()));
-        assert_eq!(byte_range(draft, 50..50), None);
-    }
+    self::input::view(content, placeholder, editable, can_send)
 }

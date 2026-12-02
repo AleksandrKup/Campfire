@@ -98,6 +98,7 @@ impl Controller {
         let result = match request {
             Request::RingRoom { .. }
             | Request::CallContacts(_)
+            | Request::CallFriend(_)
             | Request::Answer { accept: true, .. }
                 if self.updates.installing() =>
             {
@@ -110,6 +111,7 @@ impl Controller {
                 contacts,
             } => self.ring_room(session, channel, recipients, contacts),
             Request::CallContacts(contacts) => self.call_contacts(contacts),
+            Request::CallFriend(contact) => self.call_friend(contact),
             Request::Answer { invitation, accept } => self.answer_call(invitation, accept),
             Request::Cancel { target, call_id } => {
                 if self.matches_outgoing(&target, &call_id)
@@ -188,7 +190,11 @@ impl Controller {
         if selected.is_empty() && friends.is_empty() && recipients.is_some() {
             return Err(Error::NoRecipients);
         }
-        let invitation = session.invite.clone().filter(|_| !friends.is_empty());
+        let invitation = if friends.is_empty() {
+            None
+        } else {
+            Some(session.invite.clone().ok_or(Error::RoomUnavailable)?)
+        };
         if let Some(session) = self.room.as_ref().filter(|_| !selected.is_empty()) {
             let call_id = campfire_infrastructure::random_id();
             session
@@ -213,6 +219,63 @@ impl Controller {
             self.dial_contacts(&invite, channel, friends);
         }
         Ok(())
+    }
+
+    fn call_friend(&mut self, contact: ContactId) -> Result<(), Error> {
+        if self.calls.has_invitations() {
+            return Err(Error::Busy);
+        }
+        let friend = self
+            .settings
+            .friends
+            .iter()
+            .find(|friend| friend.address.id.as_bytes() == &contact)
+            .filter(|friend| {
+                self.settings
+                    .accepts_contact(&friend.address.id.to_string())
+            })
+            .ok_or(Error::ContactUnavailable)?;
+        let room_peer = friend.room_peer.clone();
+        let Some(session) = self.room.as_ref().filter(|session| session.room.is_some()) else {
+            return self.call_contacts([contact].into_iter().collect());
+        };
+        let member = session
+            .members
+            .iter()
+            .find(|member| member.address.id.to_string() == room_peer);
+        if let Some(channel) = member.and_then(|member| member.presence.voice_route().channel()) {
+            self.apply_voice(VoiceRequest::Join(channel));
+            return if self.joined_voice(channel) {
+                Ok(())
+            } else {
+                Err(Error::Connection)
+            };
+        }
+        let identity = session.connection.identity();
+        let channel = self.voice_channel().unwrap_or_else(|| {
+            session
+                .room
+                .as_ref()
+                .and_then(|room| self.settings.selected_voice_channels.get(&room.id).copied())
+                .unwrap_or(VoiceChannel::General)
+        });
+        if member.is_some() {
+            self.ring_room(
+                identity,
+                channel,
+                Some([room_peer].into_iter().collect()),
+                BTreeSet::new(),
+            )
+        } else if !session.private_call {
+            self.ring_room(
+                identity,
+                channel,
+                Some(BTreeSet::new()),
+                [contact].into_iter().collect(),
+            )
+        } else {
+            self.call_contacts([contact].into_iter().collect())
+        }
     }
 
     fn call_contacts(&mut self, contacts: BTreeSet<ContactId>) -> Result<(), Error> {

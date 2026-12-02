@@ -189,6 +189,15 @@ impl Controller {
                     });
                 })
             }
+            Request::PreviewVolume { peer, volume } => {
+                if let Some(stream) = sharing.monitors.get_mut(&peer) {
+                    stream.volume = volume.min(200);
+                    session.voice.screen_volume(&peer, stream.gain());
+                    Ok(())
+                } else {
+                    Err(Error::NotConnected)
+                }
+            }
             Request::SetVolume {
                 peer,
                 volume,
@@ -455,7 +464,7 @@ impl Session {
                 publish(Event::Outgoing(state));
             }
         }
-        self.poll_monitors(connection, members, voice, &mut publish);
+        self.poll_monitors(connection, members, voice, settings, &mut publish);
         let pressure = self
             .active
             .as_ref()

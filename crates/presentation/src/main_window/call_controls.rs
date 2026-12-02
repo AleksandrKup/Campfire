@@ -8,7 +8,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     pub(super) fn request_call(&mut self, request: CallRequest) -> bool {
         let switching_room = matches!(
             request,
-            CallRequest::CallContacts(_) | CallRequest::Answer { accept: true, .. }
+            CallRequest::CallContacts(_)
+                | CallRequest::CallFriend(_)
+                | CallRequest::Answer { accept: true, .. }
         );
         let result = if switching_room {
             self.drafts

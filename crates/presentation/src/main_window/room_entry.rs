@@ -178,7 +178,10 @@ impl Dialog {
                     .height(86)
                     .padding(10)
                     .key_binding(|press| {
-                        if press.key == Key::Named(Named::Enter) && press.modifiers.command() {
+                        if matches!(press.status, text_editor::Status::Focused { .. })
+                            && press.key == Key::Named(Named::Enter)
+                            && press.modifiers.command()
+                        {
                             return Some(text_editor::Binding::Custom(Message::Submit));
                         }
                         text_editor::Binding::from_key_press(press)

@@ -10,6 +10,7 @@ mod network;
 mod notifications;
 mod retention;
 mod status;
+mod steam_name;
 mod storage;
 mod updates;
 mod voice;
@@ -130,6 +131,9 @@ pub(super) enum Message {
     Select(Screen),
     Close,
     Profile(profile::FormMessage),
+    ImportSteamName,
+    SteamNameLoaded(u64, Option<String>),
+    ToggleStartup,
     Status(status::Message),
     QuickStatus(campfire_application::profile::status::Mode),
     GameActivity(game_activity::Message),
@@ -155,6 +159,8 @@ impl Message {
 }
 
 pub(super) struct Panels<Exporter> {
+    desktop_ui: std::sync::Arc<dyn campfire_application::desktop::DesktopUi>,
+    steam_name: steam_name::Import,
     screen: Option<Screen>,
     profile: profile::Form,
     status: status::Panel,
@@ -179,6 +185,8 @@ pub(super) struct Panels<Exporter> {
 impl<Exporter> Panels<Exporter> {
     pub(super) fn new(setup: SettingsSetup, exporter: Exporter, copy: SettingsCopy) -> Self {
         Self {
+            desktop_ui: setup.desktop_ui.clone(),
+            steam_name: steam_name::Import::default(),
             screen: None,
             profile: profile::Form::new(setup.identity, setup.profile_copy),
             status: status::Panel::new(setup.status),
@@ -332,8 +340,8 @@ impl<Exporter> Panels<Exporter> {
             .poll(workspace, self.screen == Some(Screen::Voice));
     }
 
-    pub(super) fn set_playing_game(&mut self, title: Option<String>) {
-        self.game_activity.set_playing(title);
+    pub(super) fn set_playing_game(&mut self, title: Option<String>, error: Option<String>) {
+        self.game_activity.set_playing(title, error);
     }
 
     pub(super) fn poll_storage(&mut self) -> Option<String> {
@@ -374,6 +382,8 @@ impl<Exporter> Panels<Exporter> {
         overlay: &'a super::game_overlay::Panel,
         overlay_copy: super::OverlayCopy,
         tray_available: bool,
+        startup_enabled: bool,
+        startup_changing: bool,
     ) -> Option<Element<'a, Message>> {
         let screen = self.screen?;
         let copy = self.copy;
@@ -435,6 +445,19 @@ impl<Exporter> Panels<Exporter> {
             Screen::Profile => settings_scroll(
                 column![
                     self.profile.view().map(Message::Profile),
+                    button(crate::localization::tr!(profile_import_steam_name))
+                        .style(appearance::link)
+                        .on_press_maybe(
+                            (!self.steam_name.pending() && !self.is_saving_profile())
+                                .then_some(Message::ImportSteamName)
+                        ),
+                    text(if self.steam_name.failed() {
+                        crate::localization::tr!(profile_steam_name_unavailable)
+                    } else {
+                        ""
+                    })
+                    .size(12)
+                    .color(appearance::DANGER),
                     rule::horizontal(1).style(appearance::rule_style),
                     self.avatar
                         .view(self.profile.saved_name(), account_avatar, copy.avatar)
@@ -459,8 +482,13 @@ impl<Exporter> Panels<Exporter> {
                     self.interface
                         .view(copy.interface, tray_available)
                         .map(Message::Interface),
+                    iced::widget::checkbox(startup_enabled)
+                        .label(crate::localization::tr!(iced_tray_startup))
+                        .style(appearance::fields::checkbox)
+                        .on_toggle_maybe((!startup_changing).then_some(|_| Message::ToggleStartup)),
                     rule::horizontal(1).style(appearance::rule_style),
                     overlay.settings(overlay_copy),
+                    super::local_shortcuts::help(self.talk_binding()),
                 ]
                 .spacing(16)
                 .padding(20),
@@ -579,6 +607,36 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
             return Task::none();
         }
         match message {
+            Message::ImportSteamName
+                if self.screen == Some(Screen::Profile)
+                    && !self.steam_name.pending()
+                    && !self.is_saving_profile() =>
+            {
+                let Some(generation) = self.steam_name.begin(&self.profile) else {
+                    return Task::none();
+                };
+                let desktop = self.desktop_ui.clone();
+                let (send, receive) = iced::futures::channel::oneshot::channel();
+                let _ = std::thread::Builder::new()
+                    .name("campfire-steam-name".into())
+                    .spawn(move || {
+                        let _ = send.send(desktop.steam_name());
+                    });
+                return Task::perform(async { receive.await.ok().flatten() }, move |name| {
+                    Message::SteamNameLoaded(generation, name)
+                });
+            }
+            Message::SteamNameLoaded(generation, name) => {
+                if let Some(preferences) = self.steam_name.complete(
+                    generation,
+                    name,
+                    self.screen == Some(Screen::Profile),
+                    &mut self.profile,
+                ) && workspace.save_preferences(preferences).is_err()
+                {
+                    self.profile.complete_save(false);
+                }
+            }
             Message::Updates(request) => {
                 if workspace.request_update(request).is_err() {
                     self.updates.rejected();
@@ -669,6 +727,7 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
     }
 
     fn close(&mut self, workspace: &mut impl BackupWorkspace) {
+        self.steam_name.cancel();
         self.backup.close(workspace);
         self.network.reset();
         self.notifications.reset();
@@ -685,6 +744,9 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
         workspace: &mut (impl VoiceWorkspace + BackupWorkspace + NetworkWorkspace),
         screen: Screen,
     ) -> Task<Message> {
+        if screen != Screen::Profile {
+            self.steam_name.cancel();
+        }
         if self.screen == Some(Screen::Voice) {
             self.voice.close();
         }
@@ -724,6 +786,8 @@ fn settings_scroll<'a>(content: impl Into<Element<'a, Message>>) -> Scrollable<'
         .height(Length::Fill)
 }
 
-pub(super) fn zoom_shortcuts() -> Subscription<Message> {
-    interface::zoom_shortcuts().map(Message::Interface)
+pub(super) fn zoom_shortcuts(
+    talk: Option<campfire_application::profile::preferences::TalkShortcut>,
+) -> Subscription<Message> {
+    interface::zoom_shortcuts(talk).map(Message::Interface)
 }

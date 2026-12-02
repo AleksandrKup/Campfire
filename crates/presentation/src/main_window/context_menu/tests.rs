@@ -1,6 +1,4 @@
-// Iced's no-device renderer is available only in debug builds.
-#![cfg(debug_assertions)]
-
+// Use the software renderer so widget behavior is checked in release builds too.
 use super::*;
 use iced::{
     advanced::{Shell, clipboard},
@@ -14,7 +12,11 @@ enum Action {
     UnderlyingScroll,
 }
 
-type TestElement = Element<'static, Action, Theme, ()>;
+type TestElement = Element<'static, Action, Theme, iced_tiny_skia::Renderer>;
+
+fn renderer() -> iced_tiny_skia::Renderer {
+    iced_tiny_skia::Renderer::new(iced::Font::DEFAULT, 16.into())
+}
 
 fn panel(content: TestElement, behavior: Behavior<'static, Action>) -> TestElement {
     Element::new(Panel { content, behavior })
@@ -30,7 +32,7 @@ fn trigger_tile(id: u8, button: mouse::Button) -> TestElement {
 fn layout_element(element: &mut TestElement, tree: &mut Tree, size: Size) -> layout::Node {
     element
         .as_widget_mut()
-        .layout(tree, &(), &layout::Limits::new(Size::ZERO, size))
+        .layout(tree, &renderer(), &layout::Limits::new(Size::ZERO, size))
 }
 
 fn dispatch(
@@ -48,7 +50,7 @@ fn dispatch(
             &event,
             Layout::new(node),
             cursor,
-            &(),
+            &renderer(),
             &mut clipboard::Null,
             &mut shell,
             &Rectangle::with_size(node.size()),
@@ -145,7 +147,7 @@ fn right_click_uses_the_exact_logical_window_position() {
 fn ellipsis_button() -> TestElement {
     let position = Rc::new(Cell::new(Point::ORIGIN));
     let activation = position.clone();
-    let button: Element<'static, (), Theme, ()> =
+    let button: Element<'static, (), Theme, iced_tiny_skia::Renderer> =
         iced::widget::button(space().width(40).height(28))
             .padding(0)
             .on_press(())

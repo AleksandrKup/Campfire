@@ -322,7 +322,22 @@ impl Controller {
                 self.call_members_changed();
             }
             Event::Avatar { peer, avatar } => {
-                if session.avatars.receive(&peer, avatar) {
+                if session.avatars.receive(&peer, avatar.clone()) {
+                    // Room and contact endpoints have different identities. Only
+                    // cache images for an already established friend binding.
+                    if let Some(friend) = self.settings.friends.iter().find(|friend| {
+                        friend.room_peer == peer
+                            || session.members.iter().any(|member| {
+                                member.address.id.to_string() == peer
+                                    && member
+                                        .contact
+                                        .as_ref()
+                                        .is_some_and(|contact| contact.id == friend.address.id)
+                            })
+                    }) {
+                        self.friend_avatars.remember(friend.address.id, avatar);
+                        self.send_contacts_snapshot();
+                    }
                     self.send_room_participants();
                 }
             }

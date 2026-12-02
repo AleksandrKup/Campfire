@@ -17,12 +17,23 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
 ) -> Option<Element<'_, Message>> {
     let panel = state.profile_card.as_ref()?;
     let (avatar_key, name, avatar) = if let Some(peer) = &panel.peer {
-        let member = state.members.iter().find(|member| &member.id == peer)?;
-        (
-            member.id.as_str(),
-            member.name.as_str(),
-            state.member_avatars.get(peer),
-        )
+        if let Some(member) = state.members.iter().find(|member| &member.id == peer) {
+            (
+                member.id.as_str(),
+                member.name.as_str(),
+                state
+                    .member_avatars
+                    .get(peer)
+                    .or_else(|| state.contacts.room_avatar(peer)),
+            )
+        } else {
+            let friend = state.contacts.friend_by_peer(peer)?;
+            (
+                friend.room_peer.as_str(),
+                friend.name.as_str(),
+                state.contacts.room_avatar(peer),
+            )
+        }
     } else {
         let name = state.settings.profile_name();
         (name, name, state.account_avatar.as_ref())
@@ -66,7 +77,7 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                     .color(appearance::MUTED),
             );
         }
-        if !member.local && member.voice_channel.is_some() {
+        if !member.local {
             body = body.push(
                 column![
                     text(state.copy.call.participant_voice.gain)
@@ -84,6 +95,36 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                 .spacing(6),
             );
         }
+    } else if let Some(peer) = &panel.peer
+        && let Some(friend) = state.contacts.friend_by_peer(peer)
+    {
+        body = body
+            .push(
+                text(if state.contacts.is_online(&friend.id) {
+                    state.copy.contacts.online
+                } else {
+                    state.copy.contacts.offline
+                })
+                .size(13)
+                .color(appearance::MUTED),
+            )
+            .push(
+                column![
+                    text(state.copy.call.participant_voice.gain)
+                        .size(13)
+                        .color(appearance::MUTED),
+                    state
+                        .participant_voice
+                        .controls_for(
+                            peer,
+                            state.contacts.voice_gain(peer),
+                            state.copy.call.participant_voice,
+                            state.transition.is_none()
+                        )
+                        .map(Message::ParticipantVoice),
+                ]
+                .spacing(6),
+            );
     }
     if let Some(peer) = &panel.peer
         && let Some(member) = state.members.iter().find(|member| &member.id == peer)

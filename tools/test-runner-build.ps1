@@ -19,6 +19,7 @@ function Clear-CampfireTestPackage([string]$BuildTarget, [string]$BuildProfile, 
     }
     $cleanup = @('clean', '--package', $Package, '--target-dir', $BuildTarget)
     if ($BuildProfile -eq 'release') { $cleanup += '--release' }
+    else { $cleanup += @('--profile', 'dev') }
     cargo @cleanup
     if ($LASTEXITCODE) { throw 'Package cleanup failed' }
 }

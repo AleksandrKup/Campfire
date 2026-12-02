@@ -37,12 +37,21 @@ pub struct TransferProgress {
     state: Mutex<TransferState>,
     cancellation: tokio::sync::watch::Sender<bool>,
 }
+#[derive(Clone, Debug)]
 pub struct TransferSnapshot {
     pub phase: TransferPhase,
     pub transferred: u64,
     pub resumed: u64,
     pub total: u64,
     pub bytes_per_second: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct OutgoingTransfer {
+    pub attachment_id: String,
+    pub name: String,
+    pub recipient: String,
+    pub progress: TransferSnapshot,
 }
 #[derive(Debug)]
 struct TransferCancelled(&'static str);
@@ -159,6 +168,46 @@ impl TransferProgress {
         state.phase = phase;
         state.finished = Some(Instant::now());
     }
+}
+
+#[cfg(feature = "test-support")]
+pub fn upload_cancellation_preserves_other_recipients_and_snapshot_metadata() {
+    let uploads = super::uploads::Uploads::default();
+    let attachment = super::Attachment {
+        id: "file-a".into(),
+        name: "archive.zip".into(),
+        size: 100,
+        sha256: "a".repeat(64),
+    };
+    let first = uploads.start("peer-a", &attachment, 25).unwrap();
+    let second = uploads.start("peer-b", &attachment, 0).unwrap();
+    let other = uploads
+        .start(
+            "peer-a",
+            &super::Attachment {
+                id: "file-b".into(),
+                ..attachment.clone()
+            },
+            0,
+        )
+        .unwrap();
+    let snapshot = uploads.snapshot();
+    let resumed = snapshot
+        .iter()
+        .find(|upload| upload.attachment_id == "file-a" && upload.recipient == "peer-a")
+        .unwrap();
+    assert_eq!(resumed.name, "archive.zip");
+    assert_eq!(resumed.progress.resumed, 25);
+    assert_eq!(resumed.progress.transferred, 25);
+    uploads.cancel("file-a", "peer-a");
+    assert!(first.cancellation_requested());
+    assert!(!second.cancellation_requested());
+    assert!(!other.cancellation_requested());
+    first.fail(&upload_cancellation_error());
+    assert_eq!(first.snapshot().phase, TransferPhase::Cancelled);
+    second.complete();
+    other.complete();
+    assert!(uploads.pause_when_idle().is_some());
 }
 
 #[cfg(feature = "test-support")]

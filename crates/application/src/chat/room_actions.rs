@@ -43,6 +43,11 @@ pub enum ChatAction {
         pinned: bool,
     },
     LoadPins(PinScope),
+    /// Read only originals referenced by the visible window and the personal pin keys.
+    LoadContext {
+        ticket: u64,
+        targets: Vec<MessageTarget>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +57,17 @@ pub struct PinPreview {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatContext {
+    pub personal_pins: Vec<MessageTarget>,
+    pub references: Vec<PinPreview>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatActionResult {
+    Context {
+        ticket: u64,
+        result: Result<ChatContext, ChatActionError>,
+    },
     Changed,
     PinChanged {
         scope: PinScope,

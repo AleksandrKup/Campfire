@@ -50,6 +50,7 @@ pub(super) struct Panel {
     saving: bool,
     feedback: Option<bool>,
     playing: Option<String>,
+    probe_error: Option<String>,
 }
 
 impl Panel {
@@ -62,6 +63,7 @@ impl Panel {
             saving: false,
             feedback: None,
             playing: None,
+            probe_error: None,
         }
     }
 
@@ -69,8 +71,9 @@ impl Panel {
         self.saving
     }
 
-    pub(super) fn set_playing(&mut self, playing: Option<String>) {
+    pub(super) fn set_playing(&mut self, playing: Option<String>, error: Option<String>) {
         self.playing = playing;
+        self.probe_error = error;
     }
 
     pub(super) fn poll(&mut self, workspace: &mut impl Workspace) {
@@ -190,6 +193,9 @@ impl Panel {
         ));
         if let Some(saved) = self.feedback {
             content = content.push(text(if saved { copy.saved } else { copy.failed }).size(13));
+        }
+        if let Some(error) = &self.probe_error {
+            content = content.push(text(error).size(12).color(appearance::DANGER));
         }
         container(content).width(Length::Fill).into()
     }

@@ -100,6 +100,33 @@ pub fn disabled_or_hidden_activity_does_not_start_a_process_probe() {
     assert!(activity.probe.is_none());
 }
 
+pub fn detection_errors_publish_once_and_clear_without_a_game_title_change() {
+    let mut activity = Activity::default();
+    let invalid = Preferences {
+        enabled: true,
+        ..Default::default()
+    };
+    assert!(activity.poll(&invalid, true));
+    assert!(activity.error.is_some());
+    assert!(activity.public_name(&invalid, true).is_none());
+    assert!(!activity.poll(&invalid, true));
+    assert!(activity.poll(&invalid, false));
+    assert!(activity.error.is_none());
+    assert!(!activity.poll(&invalid, false));
+
+    let preferences = selected();
+    let selection = preferences.selection().unwrap().unwrap();
+    activity.selection = Some(selection.clone());
+    activity.next_probe = Some(Instant::now() + Duration::from_secs(60));
+    activity.accept_result(&selection, Err("process inspection failed".into()));
+    assert!(activity.poll(&preferences, true));
+    assert!(!activity.poll(&preferences, true));
+    activity.accept_result(&selection, Ok(None));
+    assert!(activity.poll(&preferences, true));
+    assert!(activity.error.is_none());
+    assert!(!activity.poll(&preferences, true));
+}
+
 #[cfg(windows)]
 pub fn steam_needs_no_executable_and_never_republishes_a_cancelled_probe() {
     let manual = selected();

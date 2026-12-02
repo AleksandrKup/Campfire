@@ -13,7 +13,7 @@ case "$1" in
         apt_options=(-o Acquire::https::CaInfo=/tmp/campfire-build-ca.pem -o Acquire::Retries=3)
         apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any -qq update
         DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" -qy install --no-install-recommends \
-            binutils build-essential ca-certificates clang cmake git libclang-dev nasm pkg-config python3 \
+            binutils build-essential ca-certificates clang cmake fonts-noto-color-emoji git libclang-dev nasm pkg-config python3 \
             libasound2-dev libdrm-dev libegl1-mesa-dev libgbm-dev libgl-dev libpipewire-0.3-dev \
             libpulse-dev libva-dev libwayland-dev libwebkit2gtk-4.1-dev libx11-dev libxcb-randr0-dev libxcb-shm0-dev \
             libxcb-xfixes0-dev libxcursor-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-0 libxrandr-dev

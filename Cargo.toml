@@ -45,6 +45,13 @@ zeroize = "1"
 lto = "thin"
 strip = true
 
+# Keep local caches compact while retaining debugger support for Campfire code.
+[profile.dev]
+incremental = false
+
+[profile.dev.package."*"]
+debug = 0
+
 # Keep the software rasterizer responsive while debugging Iced.
 [profile.dev.package.tiny-skia]
 opt-level = 2

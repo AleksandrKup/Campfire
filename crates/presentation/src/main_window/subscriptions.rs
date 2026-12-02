@@ -24,6 +24,7 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
         || state.history_search.is_busy()
         || state.chat_actions.needs_pin_refresh()
         || state.screen_share.needs_poll()
+        || state.files.needs_poll()
         || state.close_request.is_some();
     let fullscreen = state.call_panel.grid.is_fullscreen();
     Subscription::batch([
@@ -74,7 +75,7 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
         talk_input::subscription(state.settings.talk_binding().filter(|_| {
             state.voice.channel.is_some() && !state.voice.muted && !state.voice.deafened
         })),
-        settings::zoom_shortcuts().map(Message::Settings),
+        settings::zoom_shortcuts(state.settings.talk_binding()).map(Message::Settings),
         state.activation.subscription().map(Message::Activation),
         state.tray.subscription().map(Message::Tray),
         iced::event::listen_with(|event, status, id| match event {
@@ -110,6 +111,8 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
             Subscription::none()
         } else if state.settings.is_open() {
             dismiss_shortcut().map(|_| Message::Settings(settings::Message::Close))
+        } else if state.profile_card.is_some() {
+            dismiss_shortcut().map(|_| Message::CloseProfileCard)
         } else if state.contacts.is_open() {
             dismiss_shortcut().map(|_| Message::Contacts(contacts::Message::Close))
         } else if state.room_entry.is_open() {
@@ -126,8 +129,6 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
             dismiss_shortcut().map(|_| Message::RoomManagement(room_management::Action::Close))
         } else if state.quality_open {
             dismiss_shortcut().map(|_| Message::CloseQuality)
-        } else if state.profile_card.is_some() {
-            dismiss_shortcut().map(|_| Message::CloseProfileCard)
         } else if state.history_search.is_open() && !state.chat_media.is_open() && !fullscreen {
             dismiss_shortcut().map(Message::DismissHistory)
         } else {
@@ -139,12 +140,12 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
 fn dismiss_shortcut() -> Subscription<window::Id> {
     use iced::keyboard::{Event, Key, key::Named};
 
-    iced::event::listen_with(|event, _, id| match event {
+    iced::event::listen_with(|event, status, id| match event {
         iced::Event::Keyboard(Event::KeyPressed {
             key: Key::Named(Named::Escape),
             repeat: false,
             ..
-        }) => Some(id),
+        }) if status == iced::event::Status::Ignored => Some(id),
         _ => None,
     })
 }

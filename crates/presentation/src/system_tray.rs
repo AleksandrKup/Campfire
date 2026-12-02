@@ -16,6 +16,9 @@ impl Hash for SystemTray {
 }
 
 impl SystemTray {
+    pub fn startup_enabled(&self) -> bool {
+        self.0.startup_enabled()
+    }
     pub fn refresh_labels(&self) {
         self.0.set_labels(crate::localization::tray_labels());
     }

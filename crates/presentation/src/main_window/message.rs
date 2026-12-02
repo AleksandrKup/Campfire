@@ -51,7 +51,7 @@ pub(super) enum Message {
     MarkChatRead(String, Option<TextChannel>),
     TimelineLatest,
     JumpToChat(timeline::Jump),
-    Draft(String),
+    DraftAction(iced::widget::text_editor::Action),
     Send,
     CopyInvitation,
     RoomManagement(room_management::Action),

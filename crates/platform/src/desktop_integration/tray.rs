@@ -68,6 +68,9 @@ impl DesktopTray {
 }
 
 impl TrayPlatform for DesktopTray {
+    fn startup_enabled(&self) -> bool {
+        self.shared.startup.load(Ordering::Relaxed)
+    }
     fn apply_palette(&self, window: RawWindowHandle, palette: DesktopPalette) {
         #[cfg(windows)]
         {

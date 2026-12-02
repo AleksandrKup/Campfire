@@ -62,6 +62,10 @@ impl DesktopRoomWorkspace {
             let resume_monitor = campfire_infrastructure::network_resume::Monitor::new(|_| {})
                 .inspect_err(|error| eprintln!("network resume monitor: {error:#}"))
                 .ok();
+            let friend_avatars = super::friend_avatars::FriendAvatars::open(
+                &paths.settings,
+                settings.friends.iter().map(|friend| friend.address.id),
+            );
             Controller {
                 idle_voice: VoiceState::default(),
                 input_level: publish_level,
@@ -75,7 +79,7 @@ impl DesktopRoomWorkspace {
                 paths,
                 settings,
                 local_avatar,
-                friend_avatars: Default::default(),
+                friend_avatars,
                 avatar_picker: None,
                 updates: updates::Updates::new(updater),
                 diagnostics: diagnostics::Diagnostics::new(application_version),

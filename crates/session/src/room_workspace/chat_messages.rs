@@ -72,6 +72,7 @@ pub(super) fn message_view(
         message.files().cloned().collect()
     };
     RoomMessage {
+        edited: message.revision.is_some() && !deleted,
         own,
         deleted,
         editable,

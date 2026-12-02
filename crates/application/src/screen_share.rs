@@ -89,6 +89,10 @@ pub enum Request {
         enabled: bool,
     },
     StopMonitoring,
+    PreviewVolume {
+        peer: String,
+        volume: u16,
+    },
     SetVolume {
         peer: String,
         volume: u16,
@@ -104,6 +108,7 @@ pub enum Preview {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
+    AudioPlayback,
     Catalog,
     GraphicsAdapters,
     Preview,

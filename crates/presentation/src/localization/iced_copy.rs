@@ -371,6 +371,7 @@ fn screen_share_copy() -> crate::ScreenShareCopy {
             Error::PermissionDenied => tr!(iced_share_permission_denied),
             Error::Encoder => tr!(iced_share_encoder_failed),
             Error::Audio => tr!(iced_share_error_audio),
+            Error::AudioPlayback => tr!(iced_share_audio_playback_failed),
             Error::NotConnected => tr!(iced_share_error_room),
             Error::Queue(_) => tr!(iced_share_error_queue),
             Error::Save => tr!(could_not_save_settings),
@@ -609,7 +610,7 @@ fn chat_actions_copy() -> crate::ChatActionsCopy {
         shared: tr!(shared),
         mine: tr!(mine),
         pin_for_room: tr!(pin_for_room),
-        unpin_for_room: tr!(unpin),
+        unpin_for_room: tr!(unpin_for_room),
         no_shared_pins: tr!(no_shared_pins_yet),
         shared_hint: tr!(the_room_owner_manages_shared_pins_original_messages_come),
         media_caption,
@@ -697,7 +698,6 @@ fn reactions_copy() -> crate::ReactionCopy {
     use crate::localization::tr;
     use campfire_application::chat::room_reactions::ReactionError;
     crate::ReactionCopy {
-        add: tr!(add_reaction),
         labels: [
             tr!(iced_reaction_like),
             tr!(iced_reaction_heart),
@@ -721,6 +721,17 @@ fn room_files_copy() -> crate::RoomFilesCopy {
     use crate::localization::tr;
     use campfire_application::chat::room_files::FileError;
     crate::RoomFilesCopy {
+        filter: |filter| match filter {
+            campfire_application::chat::room_files::FileFilter::All => tr!(iced_all_attachments),
+            campfire_application::chat::room_files::FileFilter::Files => tr!(files),
+            campfire_application::chat::room_files::FileFilter::Images => tr!(png_and_jpeg_images),
+            campfire_application::chat::room_files::FileFilter::Media => tr!(stickers_and_emoji),
+        },
+        jump: tr!(timeline_jump),
+        upload: tr!(iced_file_upload),
+        complete: tr!(iced_transfer_complete),
+        per_second: |size| tr!(iced_transfer_rate, size = size),
+        resumed: |size| tr!(iced_transfer_resumed, size = size),
         attach: tr!(attach_a_file),
         title: tr!(send_files),
         room_files: tr!(room_attachments),
@@ -729,6 +740,7 @@ fn room_files_copy() -> crate::RoomFilesCopy {
         send: tr!(send),
         remove: tr!(remove),
         caption: tr!(add_a_message_to_the_files),
+        clipboard_image: tr!(clipboard_image_name),
         query: tr!(file_name_or_sender),
         find: tr!(refresh),
         previous: tr!(previous),
@@ -756,6 +768,17 @@ fn room_files_copy() -> crate::RoomFilesCopy {
             FileError::FileUnavailable => tr!(iced_file_unavailable).into(),
             FileError::ReadHistory => tr!(could_not_read_message_history).into(),
             FileError::OpenPicker => tr!(iced_file_picker_failed).into(),
+            FileError::Clipboard(error) => match error {
+                campfire_application::desktop::ClipboardImageError::Unavailable => {
+                    tr!(clipboard_image_unavailable).into()
+                }
+                campfire_application::desktop::ClipboardImageError::TooLarge => {
+                    tr!(clipboard_image_too_large).into()
+                }
+                campfire_application::desktop::ClipboardImageError::InvalidImage => {
+                    tr!(clipboard_image_invalid).into()
+                }
+            },
             FileError::Prepare => tr!(could_not_prepare_attachment).into(),
             FileError::Download => tr!(iced_file_download_failed).into(),
             FileError::Verify => tr!(iced_file_verify_failed).into(),

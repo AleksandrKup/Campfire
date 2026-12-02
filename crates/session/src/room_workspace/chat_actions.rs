@@ -8,7 +8,8 @@ use crate::{
 };
 use campfire_application::{
     chat::room_actions::{
-        ChatAction, ChatActionError, ChatActionResult, MessageTarget, PinPreview, PinScope,
+        ChatAction, ChatActionError, ChatActionResult, ChatContext, MessageTarget, PinPreview,
+        PinScope,
     },
     history::MessageChangeJob,
     room::{RoomEvent, notice::Notice},
@@ -22,6 +23,10 @@ use campfire_networking::{
 use std::{
     collections::{HashMap, VecDeque},
     path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
 };
 
 const MAX_PENDING_CHANGES: usize = 64;
@@ -31,6 +36,7 @@ pub(super) struct Changes {
     pending: VecDeque<PendingChange>,
     active: Option<ActiveChange>,
     publications: VecDeque<MessageChange>,
+    context: Option<ContextRead>,
 }
 
 struct PendingChange {
@@ -44,12 +50,73 @@ struct ActiveChange {
     job: Box<dyn MessageChangeJob<Event = SaveEvent>>,
 }
 
+static CONTEXT_READING: AtomicBool = AtomicBool::new(false);
+
+struct ContextPermit;
+
+impl Drop for ContextPermit {
+    fn drop(&mut self) {
+        CONTEXT_READING.store(false, Ordering::Release);
+    }
+}
+
+struct ContextRead {
+    ticket: u64,
+    keys: Vec<MessageKey>,
+    personal_pins: Vec<MessageTarget>,
+    changed_messages: HashMap<MessageKey, ChatMessage>,
+    receive: Receiver<Result<Vec<ChatMessage>, ChatActionError>>,
+}
+
+impl ContextRead {
+    fn start(
+        ticket: u64,
+        keys: Vec<MessageKey>,
+        personal_pins: Vec<MessageTarget>,
+        read: impl FnOnce() -> Result<Vec<ChatMessage>, ChatActionError> + Send + 'static,
+    ) -> Result<Self, ChatActionError> {
+        // A slow filesystem read may outlive its room. Keep one process-wide worker
+        // even when that room is replaced; dropping the receiver never joins it.
+        CONTEXT_READING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| ChatActionError::Queue(QueueUnavailable::Full))?;
+        let permit = ContextPermit;
+        let (send, receive) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("campfire-chat-context".into())
+            .spawn(move || {
+                let _permit = permit;
+                let _ = send.send(read());
+            })
+            .map_err(history_failure)?;
+        Ok(Self {
+            ticket,
+            keys,
+            personal_pins,
+            changed_messages: HashMap::new(),
+            receive,
+        })
+    }
+}
+
 impl Controller {
     pub(super) fn apply_chat_action(&mut self, action: ChatAction) {
+        let context_ticket = match &action {
+            ChatAction::LoadContext { ticket, .. } => Some(*ticket),
+            _ => None,
+        };
         let result = self.chat_action(action);
         match result {
             Ok(Some(result)) => self.output.send(RoomEvent::ChatAction(Ok(result))),
-            Err(error) => self.output.send(RoomEvent::ChatAction(Err(error))),
+            Err(error) => self
+                .output
+                .send(RoomEvent::ChatAction(match context_ticket {
+                    Some(ticket) => Ok(ChatActionResult::Context {
+                        ticket,
+                        result: Err(error),
+                    }),
+                    None => Err(error),
+                })),
             Ok(None) => {}
         }
     }
@@ -61,6 +128,56 @@ impl Controller {
         let session = self.room.as_mut().ok_or(ChatActionError::NotConnected)?;
         let room = session.room.as_ref().ok_or(ChatActionError::NotConnected)?;
         match action {
+            ChatAction::LoadContext { ticket, targets } => {
+                // A context read is bounded by the virtual viewport, never the full archive.
+                let keys: Vec<_> = targets.iter().take(96).map(key).collect();
+                let personal_pins = self
+                    .settings
+                    .pinned_messages
+                    .in_room(&room.id)
+                    .map(|pin| target(&pin.key))
+                    .collect();
+                let rows: Vec<_> = keys
+                    .iter()
+                    .filter_map(|key| session.index.row(key))
+                    .filter(|row| !row.deleted)
+                    .cloned()
+                    .collect();
+                if rows.is_empty() {
+                    return Ok(Some(ChatActionResult::Context {
+                        ticket,
+                        result: Ok(ChatContext {
+                            personal_pins,
+                            references: keys
+                                .iter()
+                                .map(|key| PinPreview {
+                                    target: target(key),
+                                    message: None,
+                                })
+                                .collect(),
+                        }),
+                    }));
+                }
+                if session.message_changes.context.is_some() {
+                    return Err(ChatActionError::Queue(QueueUnavailable::Full));
+                }
+                let room_id = room.id.clone();
+                let history = self.history.clone();
+                session.message_changes.context = Some(ContextRead::start(
+                    ticket,
+                    keys,
+                    personal_pins,
+                    move || {
+                        history
+                            .timeline_rows(&room_id, &rows)
+                            .map(|records| {
+                                records.into_iter().map(|record| record.message).collect()
+                            })
+                            .map_err(history_failure)
+                    },
+                )?);
+                Ok(None)
+            }
             ChatAction::Edit { target, mut text } => {
                 text.truncate(text.trim_end().len());
                 if text.is_empty() {
@@ -100,6 +217,12 @@ impl Controller {
                     key,
                     pinned,
                 )?;
+                if let Some(context) = &mut session.message_changes.context {
+                    context.personal_pins.retain(|pin| pin != &target);
+                    if pinned {
+                        context.personal_pins.push(target.clone());
+                    }
+                }
                 Ok(Some(ChatActionResult::PinChanged {
                     scope,
                     target,
@@ -189,6 +312,7 @@ impl Session {
         history: &HistoryService,
         output: &Output<RoomEvent>,
     ) -> Option<campfire_application::room::TextChannel> {
+        self.poll_context(output);
         let mut deleted_channel = None;
         if let Some((local, event)) = self
             .message_changes
@@ -224,6 +348,12 @@ impl Session {
     }
 
     fn finish_change(&mut self, output: &Output<RoomEvent>, message: ChatMessage, local: bool) {
+        if let Some(context) = &mut self.message_changes.context {
+            let key = MessageKey::from(&message);
+            if context.keys.contains(&key) {
+                context.changed_messages.insert(key, message.clone());
+            }
+        }
         if message.is_deleted() {
             self.transfers.forget_message(&message);
             self.index.mark_deleted(&MessageKey::from(&message));
@@ -292,6 +422,54 @@ impl Session {
             })
             .collect())
     }
+
+    fn poll_context(&mut self, output: &Output<RoomEvent>) {
+        let Some(reading) = &self.message_changes.context else {
+            return;
+        };
+        let result = match reading.receive.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(ChatActionError::Persist),
+        };
+        let reading = self
+            .message_changes
+            .context
+            .take()
+            .expect("context reader was present");
+        let result = result.map(|messages| {
+            let mut messages: HashMap<_, _> = messages
+                .into_iter()
+                .map(|message| (MessageKey::from(&message), message))
+                .collect();
+            messages.extend(reading.changed_messages);
+            let references = reading
+                .keys
+                .iter()
+                .map(|key| {
+                    let message = messages
+                        .remove(key)
+                        .filter(|message| {
+                            !message.is_deleted()
+                                && self.index.row(key).is_some_and(|row| !row.deleted)
+                        })
+                        .map(|message| self.message_view(message));
+                    PinPreview {
+                        target: target(key),
+                        message,
+                    }
+                })
+                .collect();
+            ChatContext {
+                personal_pins: reading.personal_pins,
+                references,
+            }
+        });
+        output.send(RoomEvent::ChatAction(Ok(ChatActionResult::Context {
+            ticket: reading.ticket,
+            result,
+        })));
+    }
 }
 
 pub(super) fn target(key: &MessageKey) -> MessageTarget {
@@ -345,4 +523,50 @@ fn report_change_error(output: &Output<RoomEvent>, local: bool, error: impl std:
 fn history_failure(error: impl std::fmt::Display) -> ChatActionError {
     eprintln!("room message operation: {error:#}");
     ChatActionError::Persist
+}
+
+#[cfg(feature = "test-support")]
+pub(super) mod context_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    pub fn a_blocked_context_read_never_blocks_its_caller_or_creates_parallel_readers() {
+        let (started, running) = mpsc::sync_channel(1);
+        let (release, wait) = mpsc::sync_channel(1);
+        let reading = ContextRead::start(1, Vec::new(), Vec::new(), move || {
+            let _ = started.send(());
+            let _ = wait.recv();
+            Err(ChatActionError::Persist)
+        })
+        .unwrap();
+        running.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            reading.receive.try_recv(),
+            Err(TryRecvError::Empty)
+        ));
+        let additional = ContextRead::start(2, Vec::new(), Vec::new(), || {
+            panic!("a second reader must not start")
+        });
+        assert!(matches!(
+            additional,
+            Err(ChatActionError::Queue(QueueUnavailable::Full))
+        ));
+
+        let before = Instant::now();
+        drop(reading);
+        assert!(
+            before.elapsed() < Duration::from_secs(1),
+            "changing rooms must not join an archive read"
+        );
+        assert!(
+            CONTEXT_READING.load(Ordering::Acquire),
+            "room replacement does not release a still-running read"
+        );
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while CONTEXT_READING.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!CONTEXT_READING.load(Ordering::Acquire));
+    }
 }

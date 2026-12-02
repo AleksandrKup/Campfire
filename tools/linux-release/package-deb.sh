@@ -42,7 +42,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: $maintainer
 Installed-Size: $size
-Depends: ${shared#shlibs:Depends=}, ca-certificates, libegl1, libgl1, libxkbcommon-x11-0
+Depends: ${shared#shlibs:Depends=}, ca-certificates, fonts-noto-color-emoji, libegl1, libgl1, libxkbcommon-x11-0
 Recommends: pulseaudio-utils, xdg-desktop-portal, gstreamer1.0-gl, gstreamer1.0-libav, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-good
 Description: Private peer-to-peer voice and chat for friends
  Campfire provides voice calls, chat, file transfer, and screen sharing.

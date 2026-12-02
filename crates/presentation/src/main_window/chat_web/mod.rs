@@ -1,5 +1,6 @@
 //! TEA state for links, bounded previews and the lifetime of the native YouTube player.
 mod formatted;
+mod selectable;
 mod surface;
 use super::appearance;
 use crate::localization::tr;

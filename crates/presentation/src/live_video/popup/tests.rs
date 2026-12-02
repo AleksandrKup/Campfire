@@ -1,7 +1,4 @@
-// Iced exposes its no-device renderer only with debug assertions. These tests
-// exercise real widget layouts without opening a window or initializing a GPU.
-#![cfg(debug_assertions)]
-
+// Use the software renderer so widget behavior is checked in release builds too.
 use super::Cache;
 use iced::{
     Element, Event, Point, Rectangle, Size, Theme, Vector,
@@ -10,7 +7,11 @@ use iced::{
     widget::{Tooltip, pick_list, space, tooltip},
 };
 
-type TestElement = Element<'static, (), Theme, ()>;
+type TestElement = Element<'static, (), Theme, iced_tiny_skia::Renderer>;
+
+fn renderer() -> iced_tiny_skia::Renderer {
+    iced_tiny_skia::Renderer::new(iced::Font::DEFAULT, 16.into())
+}
 
 fn viewport() -> Rectangle {
     Rectangle::with_size(Size::new(800.0, 600.0))
@@ -38,7 +39,7 @@ fn layout_widget(widget: &mut TestElement, tree: &mut Tree, position: Point) -> 
         .as_widget_mut()
         .layout(
             tree,
-            &(),
+            &renderer(),
             &layout::Limits::new(Size::ZERO, viewport().size()),
         )
         .move_to(position)
@@ -57,7 +58,7 @@ fn dispatch(
         &event,
         Layout::new(node),
         cursor,
-        &(),
+        &renderer(),
         &mut clipboard::Null,
         &mut Shell::new(&mut messages),
         &viewport(),
@@ -68,10 +69,14 @@ fn widget_overlay<'a>(
     widget: &'a mut TestElement,
     tree: &'a mut Tree,
     node: &'a layout::Node,
-) -> Option<overlay::Element<'a, (), Theme, ()>> {
-    widget
-        .as_widget_mut()
-        .overlay(tree, Layout::new(node), &(), &viewport(), Vector::ZERO)
+) -> Option<overlay::Element<'a, (), Theme, iced_tiny_skia::Renderer>> {
+    widget.as_widget_mut().overlay(
+        tree,
+        Layout::new(node),
+        &renderer(),
+        &viewport(),
+        Vector::ZERO,
+    )
 }
 
 fn snapshot(cache: &Cache) -> Vec<Rectangle> {
@@ -99,7 +104,9 @@ fn real_tooltip_masks_its_padded_popup_without_masking_the_group_viewport() {
         let mut popup = cache
             .wrap(widget_overlay(&mut widget, &mut tree, &node))
             .expect("hovering opens the actual Iced tooltip");
-        let popup_node = popup.as_overlay_mut().layout(&(), viewport().size());
+        let popup_node = popup
+            .as_overlay_mut()
+            .layout(&renderer(), viewport().size());
         assert_eq!(popup_node.bounds(), viewport());
         let expected = Rectangle::new(Point::new(189.0, 198.0), Size::new(250.0, 42.0));
         assert_eq!(popup_node.children()[0].bounds(), expected);
@@ -152,7 +159,9 @@ fn real_pick_list_keeps_selection_events_and_removes_its_mask_after_selection() 
         let mut popup = cache
             .wrap(widget_overlay(&mut widget, &mut tree, &node))
             .expect("clicking opens the actual Iced pick-list menu");
-        let popup_node = popup.as_overlay_mut().layout(&(), viewport().size());
+        let popup_node = popup
+            .as_overlay_mut()
+            .layout(&renderer(), viewport().size());
         let bounds = popup_node.bounds();
         assert_eq!(bounds.x, node.bounds().x);
         assert_eq!(bounds.y, node.bounds().y + node.bounds().height);
@@ -169,7 +178,7 @@ fn real_pick_list_keeps_selection_events_and_removes_its_mask_after_selection() 
                 &event,
                 Layout::new(&popup_node),
                 mouse::Cursor::Available(cursor),
-                &(),
+                &renderer(),
                 &mut clipboard::Null,
                 &mut Shell::new(&mut messages),
             );
@@ -221,13 +230,13 @@ fn nested_real_tooltip_and_pick_list_groups_preserve_separate_popup_bounds() {
             widget_overlay(&mut tooltip, &mut tooltip_tree, &tooltip_node).unwrap();
         let tooltip_layout = tooltip_overlay
             .as_overlay_mut()
-            .layout(&(), viewport().size());
+            .layout(&renderer(), viewport().size());
         let tooltip_bounds = tooltip_layout.children()[0].bounds();
         let mut pick_list_overlay =
             widget_overlay(&mut pick_list, &mut pick_list_tree, &pick_list_node).unwrap();
         let pick_list_bounds = pick_list_overlay
             .as_overlay_mut()
-            .layout(&(), viewport().size())
+            .layout(&renderer(), viewport().size())
             .bounds();
         let group = overlay::Group::with_children(vec![
             tooltip_overlay,
@@ -235,7 +244,9 @@ fn nested_real_tooltip_and_pick_list_groups_preserve_separate_popup_bounds() {
         ])
         .overlay();
         let mut popup = cache.wrap(Some(group)).unwrap();
-        popup.as_overlay_mut().layout(&(), viewport().size());
+        popup
+            .as_overlay_mut()
+            .layout(&renderer(), viewport().size());
         let actual = snapshot(&cache);
         assert_eq!(actual.len(), 2);
         assert!(actual.contains(&tooltip_bounds));
@@ -260,7 +271,9 @@ fn nested_real_tooltip_and_pick_list_groups_preserve_separate_popup_bounds() {
             widget_overlay(&mut pick_list, &mut pick_list_tree, &pick_list_node).unwrap();
         let group = overlay::Group::with_children(vec![pick_list_overlay]).overlay();
         let mut popup = cache.wrap(Some(group)).unwrap();
-        popup.as_overlay_mut().layout(&(), viewport().size());
+        popup
+            .as_overlay_mut()
+            .layout(&renderer(), viewport().size());
     }
     assert_eq!(snapshot(&cache), vec![remaining_bounds]);
 

@@ -1,6 +1,6 @@
 //! Friend list and private text conversations in the main window.
 
-use super::appearance;
+use super::{appearance, context_menu, participant_voice};
 use crate::localization::tr;
 pub(super) use campfire_application::contacts::ManagementRequest;
 use campfire_application::contacts::{
@@ -15,10 +15,11 @@ use campfire_application::{
     room::library,
 };
 use iced::{
-    Alignment, Color, Element, Font, Length, Task, font,
+    Alignment, Color, Element, Font, Length, Point, Task, font,
     keyboard::{Key, key::Named},
+    mouse,
     widget::{
-        button, column, container, responsive, row, scrollable, space, text, text_editor,
+        button, column, container, responsive, row, rule, scrollable, space, text, text_editor,
         text_input, tooltip,
     },
 };
@@ -96,6 +97,12 @@ pub(super) enum Message {
     BackToFriends,
     OpenRoom(String),
     Call(ContactId),
+    PrivateCall(ContactId),
+    Profile(String),
+    Voice(participant_voice::Message),
+    FriendMenu(ContactId, Point),
+    DismissFriendMenu,
+    Scrolled(scrollable::Viewport),
     MissedCalls,
     Search(String),
     Library(library::Request),
@@ -108,6 +115,8 @@ pub(super) struct LibraryView<'a> {
     pub pending: bool,
     pub members: &'a [campfire_application::contacts::RoomParticipant],
     pub playing: fn(&str) -> String,
+    pub voice: &'a participant_voice::Panel,
+    pub voice_copy: participant_voice::ParticipantVoiceCopy,
 }
 
 #[derive(Default)]
@@ -127,6 +136,9 @@ pub(super) struct Panel {
     managing: bool,
     management_result: Option<Result<(), Error>>,
     removal: Option<Removal>,
+    view_visible: bool,
+    friend_menu: Option<(ContactId, Point)>,
+    voice_gains: std::collections::BTreeMap<String, u16>,
 }
 
 #[derive(Clone, Copy)]
@@ -138,11 +150,21 @@ struct Removal {
 struct DisplayedEntry {
     entry: Entry,
     body: super::chat_web::Formatted,
+    time: Option<String>,
 }
 impl From<Entry> for DisplayedEntry {
     fn from(entry: Entry) -> Self {
         let body = super::chat_web::Formatted::parse(&entry.message.text);
-        Self { entry, body }
+        let time = i64::try_from(entry.message.timestamp)
+            .ok()
+            .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+            .map(|timestamp| {
+                timestamp
+                    .to_zoned(jiff::tz::TimeZone::system())
+                    .strftime("%d.%m.%Y %H:%M")
+                    .to_string()
+            });
+        Self { entry, body, time }
     }
 }
 
@@ -156,6 +178,7 @@ struct Conversation {
     draft_state: DraftState,
     page: usize,
     actions_open: bool,
+    at_bottom: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -183,6 +206,7 @@ impl Conversation {
             draft_state: DraftState::Empty,
             page: 0,
             actions_open: false,
+            at_bottom: true,
         }
     }
 
@@ -220,6 +244,34 @@ impl Conversation {
 }
 
 impl Panel {
+    pub(super) fn friend_by_peer(&self, peer: &str) -> Option<&Friend> {
+        self.friends.iter().find(|friend| friend.room_peer == peer)
+    }
+
+    pub(super) fn voice_gain(&self, peer: &str) -> u16 {
+        self.voice_gains.get(peer).copied().unwrap_or(100)
+    }
+
+    pub(super) fn update_voice_gain(&mut self, gain: &campfire_application::voice::PeerGain) {
+        self.voice_gains.insert(gain.peer.clone(), gain.percent);
+    }
+
+    /// Visibility comes from the main window, not merely the selected page.
+    pub(super) fn set_view_visible(&mut self, visible: bool) {
+        self.view_visible = visible;
+        self.mark_visible_read();
+    }
+
+    fn mark_visible_read(&mut self) {
+        if let Some(contact) = self
+            .conversation
+            .as_ref()
+            .map(|conversation| conversation.contact)
+            && self.shows_conversation(&contact)
+        {
+            self.unread.remove(&contact);
+        }
+    }
     pub(super) fn room_avatar(&self, peer: &str) -> Option<&appearance::DisplayAvatar> {
         self.avatars.get(peer)
     }
@@ -237,6 +289,7 @@ impl Panel {
     pub(super) fn close_page(&mut self) {
         self.open = false;
         self.removal = None;
+        self.friend_menu = None;
         if let Some(conversation) = &mut self.conversation {
             conversation.actions_open = false;
         }
@@ -248,11 +301,16 @@ impl Panel {
 
     pub(super) fn shows_conversation(&self, contact: &ContactId) -> bool {
         self.open
+            && self.view_visible
+            && self.removal.is_none()
+            && self.friend_menu.is_none()
             && !self.show_friend_list
-            && self
-                .conversation
-                .as_ref()
-                .is_some_and(|conversation| &conversation.contact == contact)
+            && self.conversation.as_ref().is_some_and(|conversation| {
+                &conversation.contact == contact
+                    && conversation.page == 0
+                    && conversation.at_bottom
+                    && !conversation.loading
+            })
     }
 
     pub(super) fn incoming_request_count(&self) -> usize {
@@ -267,14 +325,15 @@ impl Panel {
         workspace: &mut impl Workspace,
         message: Message,
     ) -> Task<Message> {
+        if matches!(
+            message,
+            Message::Select(_) | Message::Reload(_) | Message::BackToFriends
+        ) {
+            self.friend_menu = None;
+        }
         match message {
             Message::Open => {
                 self.open = true;
-                if let Some(conversation) = &self.conversation
-                    && !self.show_friend_list
-                {
-                    self.unread.remove(&conversation.contact);
-                }
             }
             Message::Close => {
                 if self.removal.take().is_none() {
@@ -325,9 +384,20 @@ impl Panel {
             }
             Message::CancelRemoval => self.removal = None,
             Message::Search(search) => self.search = search,
+            Message::FriendMenu(contact, point) => self.friend_menu = Some((contact, point)),
+            Message::DismissFriendMenu => self.friend_menu = None,
+            Message::Scrolled(viewport) => {
+                if let Some(conversation) = &mut self.conversation {
+                    // This scrollable is bottom-anchored: absolute y=0 is the latest message.
+                    conversation.at_bottom = viewport.absolute_offset().y <= 1.0;
+                }
+            }
             Message::Web(_)
             | Message::OpenRoom(_)
             | Message::Call(_)
+            | Message::PrivateCall(_)
+            | Message::Profile(_)
+            | Message::Voice(_)
             | Message::MissedCalls
             | Message::Library(_) => {}
             Message::Select(contact)
@@ -337,7 +407,6 @@ impl Panel {
                     }) =>
             {
                 self.show_friend_list = false;
-                self.unread.remove(&contact);
             }
             Message::Select(contact) | Message::Reload(contact) => {
                 let can_open = self.removal.is_none()
@@ -349,7 +418,6 @@ impl Panel {
                     match workspace.try_contact_request(Request::ReadHistory(contact)) {
                         Ok(()) => {
                             self.error = None;
-                            self.unread.remove(&contact);
                             self.conversation = Some(Conversation::new(contact));
                             self.show_friend_list = false;
                         }
@@ -415,11 +483,15 @@ impl Panel {
                 }
             }
         }
+        self.mark_visible_read();
         Task::none()
     }
 
     pub(super) fn apply(&mut self, event: Event) {
         match event {
+            Event::VoiceGains(gains) => self.voice_gains = gains,
+            Event::VoiceGain(Ok(gain)) => self.update_voice_gain(&gain),
+            Event::VoiceGain(Err(_)) => {}
             Event::Friends(mut friends) => {
                 let mut previous = std::mem::take(&mut self.avatars);
                 self.avatars = friends
@@ -434,6 +506,12 @@ impl Panel {
                     })
                     .collect();
                 let has_friend = |contact| friends.iter().any(|friend| friend.id == contact);
+                if self
+                    .friend_menu
+                    .is_some_and(|(contact, _)| !has_friend(contact))
+                {
+                    self.friend_menu = None;
+                }
                 self.online.retain(|contact| has_friend(*contact));
                 self.presence.retain(|contact, _| has_friend(*contact));
                 self.unread.retain(|contact| has_friend(*contact));
@@ -497,13 +575,14 @@ impl Panel {
                 }
             }
             Event::Received { contact, entry } => {
+                let visible = self.shows_conversation(&contact);
                 if let Some(conversation) = self
                     .conversation
                     .as_mut()
                     .filter(|conversation| conversation.contact == contact)
                 {
                     conversation.apply_entry(entry);
-                    if !self.open || self.show_friend_list || conversation.page != 0 {
+                    if !visible {
                         self.unread.insert(contact);
                     }
                 } else {
@@ -531,6 +610,7 @@ impl Panel {
                 }
             }
         }
+        self.mark_visible_read();
     }
 
     fn manage(&mut self, workspace: &mut impl Workspace, request: ManagementRequest) {
@@ -719,42 +799,44 @@ impl Panel {
                     call,
                 )
             };
-            friends = friends.push(
-                container(
-                    row![
-                        conversation,
-                        tooltip(
-                            button(
-                                container(text(if favorite { "★" } else { "☆" }).size(18))
-                                    .center(32)
-                            )
-                            .padding(0)
-                            .style(if favorite {
-                                appearance::selected_tab
-                            } else {
-                                appearance::link
-                            })
-                            .on_press_maybe(
-                                (enabled && !library.pending).then_some(Message::Library(
-                                    library::Request::ToggleFriendFavorite(friend.id)
-                                ))
-                            ),
-                            text(if favorite {
-                                library.copy.remove_favorite
-                            } else {
-                                library.copy.add_favorite
-                            }),
-                            tooltip::Position::Top,
+            let friend_row = container(
+                row![
+                    conversation,
+                    tooltip(
+                        button(
+                            container(text(if favorite { "★" } else { "☆" }).size(18)).center(32)
+                        )
+                        .padding(0)
+                        .style(if favorite {
+                            appearance::selected_tab
+                        } else {
+                            appearance::link
+                        })
+                        .on_press_maybe(
+                            (enabled && !library.pending).then_some(Message::Library(
+                                library::Request::ToggleFriendFavorite(friend.id)
+                            ))
                         ),
-                        call_button
-                    ]
-                    .align_y(Alignment::Center)
-                    .spacing(6),
-                )
-                .padding(4)
-                .width(Length::Fill)
-                .style(|theme| appearance::card(theme, 12.0)),
-            );
+                        text(if favorite {
+                            library.copy.remove_favorite
+                        } else {
+                            library.copy.add_favorite
+                        }),
+                        tooltip::Position::Top,
+                    ),
+                    call_button
+                ]
+                .align_y(Alignment::Center)
+                .spacing(6),
+            )
+            .padding(4)
+            .width(Length::Fill)
+            .style(|theme| appearance::card(theme, 12.0));
+            friends = friends.push(context_menu::trigger(
+                friend_row.into(),
+                mouse::Button::Right,
+                move |point| Message::FriendMenu(friend.id, point),
+            ));
         }
         if !self.blocked.is_empty() {
             friends = friends.push(text((copy.blocked_contacts)(self.blocked.len())).size(17));
@@ -889,6 +971,87 @@ impl Panel {
             .center_x(Length::Fill)
             .height(Length::Fill)
             .into()
+    }
+
+    pub(super) fn context_menu<'a>(
+        &'a self,
+        copy: ContactsCopy,
+        call_label: &'static str,
+        library: LibraryView<'a>,
+    ) -> Option<(Element<'a, Message>, Point)> {
+        let (contact, point) = self.friend_menu?;
+        let friend = self.friends.iter().find(|friend| friend.id == contact)?;
+        let available = self.online.contains(&contact)
+            || library
+                .members
+                .iter()
+                .any(|member| member.id == friend.room_peer);
+        let action = |icon, label, message| {
+            button(
+                row![
+                    appearance::icon(icon, 16.0, appearance::MUTED),
+                    text(label).size(13)
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .style(appearance::link)
+            .width(Length::Fill)
+            .padding([6, 8])
+            .on_press_maybe(message)
+        };
+        let body = column![
+            text(&friend.name).size(14),
+            rule::horizontal(1).style(appearance::rule_style),
+            action(
+                appearance::Icon::Friends,
+                tr!(profile),
+                Some(Message::Profile(friend.room_peer.clone()))
+            ),
+            action(
+                appearance::Icon::Chat,
+                copy.direct_messages,
+                Some(Message::Select(contact))
+            ),
+            action(
+                appearance::Icon::Phone,
+                call_label,
+                available.then_some(Message::Call(contact))
+            ),
+            action(
+                appearance::Icon::Phone,
+                tr!(private_call),
+                self.online
+                    .contains(&contact)
+                    .then_some(Message::PrivateCall(contact))
+            ),
+            rule::horizontal(1).style(appearance::rule_style),
+            text(library.voice_copy.gain)
+                .size(12)
+                .color(appearance::MUTED),
+            library
+                .voice
+                .controls_for(
+                    &friend.room_peer,
+                    self.voice_gain(&friend.room_peer),
+                    library.voice_copy,
+                    true
+                )
+                .map(Message::Voice),
+        ]
+        .spacing(4);
+        Some((
+            container(body)
+                .padding(10)
+                .width(280)
+                .style(appearance::dialog)
+                .into(),
+            point,
+        ))
+    }
+
+    pub(super) fn dismiss_menu(&mut self) {
+        self.friend_menu = None;
     }
 
     fn requests_view(&self, copy: ContactsCopy) -> Element<'_, Message> {
@@ -1103,12 +1266,24 @@ impl Panel {
             } else {
                 copy.you
             };
-            history = history.push(text(author).size(14)).push(
-                displayed
-                    .body
-                    .view(&entry.message.text, web)
-                    .map(Message::Web),
-            );
+            history = history
+                .push(
+                    row![text(author).size(14)]
+                        .extend(
+                            displayed
+                                .time
+                                .as_deref()
+                                .map(|time| text(time).size(11).color(appearance::MUTED).into()),
+                        )
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                )
+                .push(
+                    displayed
+                        .body
+                        .view(&entry.message.text, web)
+                        .map(Message::Web),
+                );
             if entry.delivery == Delivery::Pending {
                 history = history.push(
                     row![
@@ -1139,12 +1314,7 @@ impl Panel {
             .style(appearance::fields::text_editor)
             .placeholder(copy.draft)
             .height(88)
-            .key_binding(|press| {
-                if press.key == Key::Named(Named::Enter) && press.modifiers.command() {
-                    return Some(text_editor::Binding::Custom(Message::Send));
-                }
-                text_editor::Binding::from_key_press(press)
-            });
+            .key_binding(direct_key_binding);
         if !conversation.busy() {
             draft = draft.on_action(Message::Edit);
         }
@@ -1156,6 +1326,7 @@ impl Panel {
             scrollable(history)
                 .style(appearance::fields::scrollable)
                 .anchor_bottom()
+                .on_scroll(Message::Scrolled)
                 .height(Length::Fill),
         )
         .push(draft)
@@ -1174,6 +1345,16 @@ impl Panel {
         .height(Length::Fill)
         .into()
     }
+}
+
+fn direct_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
+    if !matches!(press.status, text_editor::Status::Focused { .. }) {
+        return None;
+    }
+    if press.key == Key::Named(Named::Enter) && press.modifiers.command() {
+        return Some(text_editor::Binding::Custom(Message::Send));
+    }
+    text_editor::Binding::from_key_press(press)
 }
 
 fn metadata<'a>(content: impl Into<std::borrow::Cow<'a, str>>) -> iced::widget::Text<'a> {
@@ -1254,6 +1435,7 @@ mod tests {
         let contact = [7; 32];
         let mut workspace = ContactWorkspace::default();
         let mut panel = Panel::default();
+        panel.set_view_visible(true);
         panel.apply(Event::Friends(vec![Friend {
             id: contact,
             room_peer: "peer".into(),
@@ -1293,5 +1475,79 @@ mod tests {
         assert_eq!(conversation.draft.text(), "Unsent draft");
         assert_eq!(conversation.entries.len(), 1);
         assert_eq!(workspace.requests.len(), 1, "history was loaded only once");
+    }
+
+    #[test]
+    fn hidden_or_scrolled_direct_conversation_keeps_unread_until_it_is_really_visible() {
+        let contact = [8; 32];
+        let mut panel = Panel {
+            open: true,
+            ..Default::default()
+        };
+        let mut conversation = Conversation::new(contact);
+        conversation.loading = false;
+        panel.conversation = Some(conversation);
+        let incoming = || Event::Received {
+            contact,
+            entry: Entry {
+                message: campfire_application::contacts::Message {
+                    id: "abcdefghijklmnopqrstuv".into(),
+                    text: "Unread".into(),
+                    timestamp: 1,
+                },
+                delivery: Delivery::Received,
+            },
+        };
+        panel.apply(incoming());
+        assert!(
+            panel.unread.contains(&contact),
+            "hidden/minimized/obstructed window cannot read DM"
+        );
+        panel.conversation.as_mut().unwrap().at_bottom = false;
+        panel.set_view_visible(true);
+        assert!(
+            panel.unread.contains(&contact),
+            "reading older lines must not clear new DM"
+        );
+        assert!(
+            !panel.shows_conversation(&contact),
+            "new-message notification remains available"
+        );
+        panel.conversation.as_mut().unwrap().at_bottom = true;
+        panel.friend_menu = Some((contact, Point::ORIGIN));
+        panel.set_view_visible(true);
+        assert!(panel.unread.contains(&contact));
+        panel.friend_menu = None;
+        panel.set_view_visible(true);
+        assert!(!panel.unread.contains(&contact));
+        assert!(panel.shows_conversation(&contact));
+        assert_eq!(panel.conversation.as_ref().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn direct_send_shortcut_requires_the_editor_focus() {
+        use iced::keyboard::{
+            Modifiers,
+            key::{Code, Physical},
+        };
+        let press = |status| text_editor::KeyPress {
+            key: Key::Named(Named::Enter),
+            modified_key: Key::Named(Named::Enter),
+            physical_key: Physical::Code(Code::Enter),
+            modifiers: Modifiers::CTRL,
+            text: None,
+            status,
+        };
+        for status in [
+            text_editor::Status::Active,
+            text_editor::Status::Hovered,
+            text_editor::Status::Disabled,
+        ] {
+            assert!(direct_key_binding(press(status)).is_none());
+        }
+        assert!(matches!(
+            direct_key_binding(press(text_editor::Status::Focused { is_hovered: false })),
+            Some(text_editor::Binding::Custom(Message::Send))
+        ));
     }
 }

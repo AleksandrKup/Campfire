@@ -126,12 +126,39 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
         web.or_else(|| main_dialog(state))
     };
     let context = if incoming.is_none() && dialog.is_none() {
-        call_panel::stage::menu(state).map(|menu| {
-            super::context_menu::dismiss_outside(
-                menu,
-                Message::CallStage(call_panel::stage::Action::Dismiss),
-            )
-        })
+        if let Some(menu) = message_menu(state) {
+            state.chat_actions.menu_anchor().map(|anchor| {
+                (
+                    super::context_menu::dismiss_outside(
+                        menu,
+                        Message::ChatActions(chat_actions::Message::DismissMenu),
+                    ),
+                    anchor,
+                )
+            })
+        } else if let Some((menu, anchor)) = state.contacts.context_menu(
+            state.copy.contacts,
+            state.copy.place_call,
+            contacts_library(state),
+        ) {
+            Some((
+                super::context_menu::dismiss_outside(
+                    menu.map(Message::Contacts),
+                    Message::Contacts(contacts::Message::DismissFriendMenu),
+                ),
+                anchor,
+            ))
+        } else {
+            call_panel::stage::menu(state).map(|menu| {
+                (
+                    super::context_menu::dismiss_outside(
+                        menu,
+                        Message::CallStage(call_panel::stage::Action::Dismiss),
+                    ),
+                    state.call_panel.tile_menu_anchor,
+                )
+            })
+        }
     } else {
         None
     };
@@ -176,11 +203,13 @@ fn window_content<Workspace: RoomWorkspace, Exporter>(
         call_panel::outgoing(state),
         VideoOverlayPlacement::TopRight,
     );
-    let layers = state.live_video.overlay(
-        layers,
-        context,
-        VideoOverlayPlacement::ContextMenu(state.call_panel.tile_menu_anchor),
-    );
+    let (context, anchor) = context.map_or((None, iced::Point::ORIGIN), |(menu, anchor)| {
+        (Some(menu), anchor)
+    });
+    let layers =
+        state
+            .live_video
+            .overlay(layers, context, VideoOverlayPlacement::ContextMenu(anchor));
     let (panel, placement) = if incoming.is_some() {
         (incoming, VideoOverlayPlacement::Center)
     } else {
@@ -203,13 +232,7 @@ fn view<Workspace: RoomWorkspace, Exporter>(
                 copy.place_call,
                 copy.call.missed,
                 &state.chat_web,
-                contacts::LibraryView {
-                    copy: copy.library,
-                    preferences: &state.library,
-                    pending: state.library_pending,
-                    members: &state.members,
-                    playing: copy.settings.game_activity.playing,
-                },
+                contacts_library(state),
             )
             .map(Message::Contacts);
         return if let Some(banner) = state.settings.update_banner() {
@@ -294,6 +317,8 @@ fn main_dialog<Workspace: RoomWorkspace, Exporter>(
         &state.overlay,
         copy.overlay,
         state.tray_visibility.available(),
+        state.tray.startup_enabled(),
+        state.startup_changing,
     ) {
         Some(panel.map(Message::Settings))
     } else if state.room_entry.is_open() {
@@ -311,10 +336,11 @@ fn main_dialog<Workspace: RoomWorkspace, Exporter>(
         Some(dialog)
     } else if let Some(dialog) = profile_card::view(state) {
         Some(dialog)
-    } else if let Some(dialog) = state.chat_actions.view(copy.chat_actions) {
+    } else if let Some(dialog) = state
+        .chat_actions
+        .view(copy.chat_actions, state.settings.talk_binding())
+    {
         Some(dialog.map(Message::ChatActions))
-    } else if let Some(menu) = message_menu(state) {
-        Some(menu)
     } else {
         state
             .room
@@ -324,6 +350,7 @@ fn main_dialog<Workspace: RoomWorkspace, Exporter>(
                     copy.files,
                     &room.title,
                     copy.channels[channel_index(state.drafts.channel())],
+                    &state.chat_media,
                 )
             })
             .map(|dialog| dialog.map(Message::Files))
@@ -342,49 +369,28 @@ fn message_menu<Workspace: RoomWorkspace, Exporter>(
         .map(|entry| &entry.message)
         .find(|message| target.matches(message) && !message.deleted);
     let can_act = state.transition.is_none() && !state.chat_actions.is_busy();
-    let mut header = row![
-        text(message.map_or(crate::localization::tr!(more), |message| {
-            message.author.as_str()
-        }))
-        .size(18)
-        .width(Length::Fill)
-        .wrapping(text::Wrapping::WordOrGlyph),
-    ]
-    .spacing(8)
-    .align_y(iced::Alignment::Center);
-    if let Some(message) = message {
-        header = header.push(
-            state
-                .reactions
-                .add_button(message, copy.reactions, can_act)
-                .map(Message::Reactions),
-        );
+    Some(chat_actions::context_menu(
+        message,
+        &state.chat_actions,
+        &state.reactions,
+        copy.chat_actions,
+        copy.reactions,
+        can_act,
+    ))
+}
+
+fn contacts_library<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+) -> contacts::LibraryView<'_> {
+    contacts::LibraryView {
+        copy: state.copy.library,
+        preferences: &state.library,
+        pending: state.library_pending,
+        members: &state.members,
+        playing: state.copy.settings.game_activity.playing,
+        voice: &state.participant_voice,
+        voice_copy: state.copy.call.participant_voice,
     }
-    header = header.push(appearance::icon_button(
-        appearance::Icon::Close,
-        appearance::MUTED,
-        copy.chat_actions.close,
-        (!state.chat_actions.is_busy())
-            .then_some(Message::ChatActions(chat_actions::Message::Cancel)),
-    ));
-    let mut content = column![header].spacing(10);
-    if let Some(actions) = message.and_then(|message| {
-        chat_actions::menu_actions(message, &state.chat_actions, copy.chat_actions, can_act)
-    }) {
-        content = content.push(actions.map(Message::ChatActions));
-    } else {
-        content = content.push(text((copy.chat_actions.error)(
-            &campfire_application::chat::room_actions::ChatActionError::Unavailable,
-        )));
-    }
-    Some(
-        container(content)
-            .padding(14)
-            .width(Length::Fill)
-            .max_width(340)
-            .style(appearance::dialog)
-            .into(),
-    )
 }
 
 fn empty_workspace<'a, Workspace, Exporter>(

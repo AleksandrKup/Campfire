@@ -16,7 +16,21 @@ exec 9>"$slot/.runner.lock"
 flock -n 9
 build_output=$(mktemp)
 trap 'rm -f -- "$build_output"' EXIT
-if ! cargo test --locked --no-run --package campfire --test slot --message-format=json > "$build_output"; then
+# Use the existing release cache for focused UI/platform regressions as on Windows.
+package=${CAMPFIRE_TEST_PACKAGE:-campfire}
+case "$package" in
+    campfire) target_kind=test; target_name=slot; target_args=(--test slot) ;;
+    campfire-presentation|campfire-platform)
+        target_kind=lib; target_name=${package//-/_}; target_args=(--lib) ;;
+    *) echo "Unsupported local test package: $package" >&2; exit 2 ;;
+esac
+profile_args=()
+case ${CAMPFIRE_TEST_BUILD_PROFILE:-debug} in
+    debug) ;;
+    release) profile_args=(--release) ;;
+    *) echo "CAMPFIRE_TEST_BUILD_PROFILE must be debug or release" >&2; exit 2 ;;
+esac
+if ! cargo test --locked --no-run --package "$package" "${target_args[@]}" "${profile_args[@]}" --message-format=json > "$build_output"; then
     python3 - "$build_output" <<'PYTHON'
 import json
 import sys
@@ -31,7 +45,7 @@ with open(sys.argv[1], encoding="utf-8") as messages:
 PYTHON
     exit 1
 fi
-executable=$(python3 - "$build_output" <<'PYTHON'
+executable=$(python3 - "$build_output" "$target_kind" "$target_name" <<'PYTHON'
 import json
 import sys
 
@@ -40,8 +54,8 @@ with open(sys.argv[1], encoding="utf-8") as messages:
         message["executable"]
         for line in messages
         if (message := json.loads(line)).get("reason") == "compiler-artifact"
-        and message["target"]["kind"] == ["test"]
-        and message["target"]["name"] == "slot"
+        and message["target"]["kind"] == [sys.argv[2]]
+        and message["target"]["name"] == sys.argv[3]
         and message["profile"]["test"]
         and message.get("executable")
     ]

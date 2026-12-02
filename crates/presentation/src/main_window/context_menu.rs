@@ -308,5 +308,5 @@ impl<Message, Renderer: iced::advanced::Renderer> Widget<Message, Theme, Rendere
     }
 }
 
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 mod tests;

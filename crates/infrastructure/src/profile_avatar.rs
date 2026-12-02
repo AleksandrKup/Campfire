@@ -1,5 +1,7 @@
 //! Validated PNG representation shared by portable profiles and peer avatars.
 
+pub mod cache;
+
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{

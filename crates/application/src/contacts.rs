@@ -101,6 +101,7 @@ pub enum ManagementRequest {
 
 pub enum Request {
     Manage(ManagementRequest),
+    SetVoiceGain(crate::voice::PeerGain),
     ReadHistory(ContactId),
     Send {
         contact: ContactId,
@@ -129,6 +130,8 @@ pub enum Error {
 
 pub enum Event {
     Friends(Vec<Friend>),
+    VoiceGains(std::collections::BTreeMap<String, u16>),
+    VoiceGain(Result<crate::voice::PeerGain, crate::voice::PeerGainError>),
     Management {
         requests: Vec<FriendRequest>,
         blocked: Vec<Friend>,

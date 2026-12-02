@@ -76,6 +76,12 @@ pub(super) enum Action {
     Anchor(Option<Point>),
     Opened(window::Id),
     Prepared(window::Id, Result<Option<f32>, String>),
+    #[cfg(target_os = "linux")]
+    NativePrepared(window::Id, Result<Option<f32>, String>),
+    #[cfg(target_os = "linux")]
+    CheckBounds(window::Id),
+    #[cfg(target_os = "linux")]
+    BoundsPosition(window::Id, Option<Point>),
     Moved(window::Id, Point),
     Drag(window::Id),
     Rescaled(window::Id),
@@ -187,6 +193,19 @@ impl Panel {
         self.save_after = Some(Instant::now() + SAVE_DELAY);
     }
 
+    fn remember_position(&mut self, point: Point) {
+        let position = Some([point.x, point.y]);
+        if self.preferences.position != position
+            && point.x.is_finite()
+            && point.y.is_finite()
+            && point.x.abs() < 1_000_000.0
+            && point.y.abs() < 1_000_000.0
+        {
+            self.preferences.position = position;
+            self.changed();
+        }
+    }
+
     pub(super) fn poll(&mut self, workspace: &mut impl Workspace, closing: bool) {
         if self.saving {
             let Some(result) = workspace.poll_call_controls_save() else {
@@ -273,10 +292,45 @@ impl Panel {
             Action::Opened(id) if self.id == Some(id) => {
                 return prepare(self.platform.clone(), id, self.header_height() * self.zoom);
             }
+            #[cfg(target_os = "linux")]
+            Action::NativePrepared(id, result) if self.id == Some(id) => {
+                return match result {
+                    Ok(Some(physical_height)) => window::scale_factor(id).map(move |scale| {
+                        Message::Overlay(Action::Prepared(
+                            id,
+                            Ok(Some(physical_height / scale.max(0.1))),
+                        ))
+                    }),
+                    Ok(None) => {
+                        // Wayland supplies monitor size, while its compositor owns placement.
+                        // Iced reports this size after the app's zoom, unlike native work areas.
+                        let zoom = self.zoom;
+                        window::monitor_size(id).map(move |size| {
+                            Message::Overlay(Action::Prepared(
+                                id,
+                                Ok(size.map(|size| size.height * zoom)),
+                            ))
+                        })
+                    }
+                    Err(error) => self.update(Action::Prepared(id, Err(error)), main),
+                };
+            }
+            #[cfg(target_os = "linux")]
+            Action::CheckBounds(id) if self.id == Some(id) && self.ready && self.visible => {
+                return prepare(self.platform.clone(), id, self.header_height() * self.zoom);
+            }
+            #[cfg(target_os = "linux")]
+            Action::BoundsPosition(id, Some(point)) if self.id == Some(id) => {
+                self.remember_position(Point::new(point.x / self.zoom, point.y / self.zoom));
+            }
             Action::Prepared(id, result) if self.id == Some(id) => match result {
                 Ok(work_height) => {
                     self.work_height = work_height;
                     self.ready = true;
+                    #[cfg(target_os = "linux")]
+                    return window::position(id).map(move |position| {
+                        Message::Overlay(Action::BoundsPosition(id, position))
+                    });
                 }
                 Err(error) => {
                     eprintln!("game overlay: {error}");
@@ -284,16 +338,7 @@ impl Panel {
                 }
             },
             Action::Moved(id, point) if self.id == Some(id) && self.visible => {
-                let position = Some([point.x, point.y]);
-                if self.preferences.position != position
-                    && position.is_some_and(|p| {
-                        p.iter()
-                            .all(|coord| coord.is_finite() && coord.abs() < 1_000_000.0)
-                    })
-                {
-                    self.preferences.position = position;
-                    self.changed();
-                }
+                self.remember_position(point);
             }
             Action::Drag(id) if self.id == Some(id) => return window::drag(id),
             Action::Rescaled(id) if self.id == Some(id) => {
@@ -548,7 +593,13 @@ fn prepare(
         let handle = window.window_handle().map_err(|error| error.to_string())?;
         platform.prepare(handle.as_raw(), header_height)
     })
-    .map(move |result| Message::Overlay(Action::Prepared(id, result)))
+    .map(move |result| {
+        #[cfg(target_os = "linux")]
+        let action = Action::NativePrepared(id, result);
+        #[cfg(not(target_os = "linux"))]
+        let action = Action::Prepared(id, result);
+        Message::Overlay(action)
+    })
 }
 
 fn virtual_key(key: &Key, physical_key: keyboard::key::Physical) -> Option<u16> {
@@ -594,13 +645,24 @@ pub(super) fn window_events(id: Option<window::Id>) -> Subscription<Message> {
     let Some(overlay) = id else {
         return Subscription::none();
     };
-    iced::event::listen_with(|event, _, id| match event {
+    let events = iced::event::listen_with(|event, _, id| match event {
         iced::Event::Window(window::Event::Moved(point)) => Some((id, Action::Moved(id, point))),
         iced::Event::Window(window::Event::Rescaled(_)) => Some((id, Action::Rescaled(id))),
         _ => None,
     })
     .with(overlay)
-    .filter_map(|(overlay, (id, action))| (overlay == id).then_some(Message::Overlay(action)))
+    .filter_map(|(overlay, (id, action))| (overlay == id).then_some(Message::Overlay(action)));
+    #[cfg(target_os = "linux")]
+    {
+        Subscription::batch([
+            events,
+            iced::time::every(Duration::from_secs(2))
+                .with(overlay)
+                .map(|(id, _)| Message::Overlay(Action::CheckBounds(id))),
+        ])
+    }
+    #[cfg(not(target_os = "linux"))]
+    events
 }
 
 pub(super) fn focused_events<Workspace, Exporter>(

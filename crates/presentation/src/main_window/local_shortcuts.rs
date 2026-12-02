@@ -75,6 +75,59 @@ pub(super) fn reserved_for_talk(chord: ShortcutBinding, talk: Option<TalkShortcu
     })
 }
 
+pub(super) fn help(talk: Option<TalkShortcut>) -> iced::Element<'static, super::settings::Message> {
+    use crate::localization::tr;
+    use iced::{
+        Length,
+        widget::{column, row, rule, text},
+    };
+    let entries = [
+        ("Ctrl+,", tr!(local_keys_settings), 0xbc, true, false),
+        ("Ctrl+F", tr!(search_room_history), 0x46, true, false),
+        ("Ctrl+Shift+F", tr!(search_all_rooms), 0x46, true, true),
+        ("Ctrl+Enter", tr!(local_keys_submit), 0x0d, true, false),
+        ("F6", tr!(local_keys_next_panel), 0x75, false, false),
+        (
+            "Shift+F6",
+            tr!(local_keys_previous_panel),
+            0x75,
+            false,
+            true,
+        ),
+        ("Ctrl+Shift+M", tr!(local_keys_microphone), 0x4d, true, true),
+        ("Ctrl+Shift+D", tr!(local_keys_audio), 0x44, true, true),
+        ("F11", tr!(local_keys_fullscreen), 0x7a, false, false),
+        ("Ctrl++", tr!(local_keys_zoom_in), 0xbb, true, false),
+        ("Ctrl+-", tr!(local_keys_zoom_out), 0xbd, true, false),
+        ("Ctrl+0", tr!(local_keys_zoom_reset), 0x30, true, false),
+    ];
+    let mut body = column![
+        rule::horizontal(1).style(super::appearance::rule_style),
+        text(tr!(local_keys_title)).size(18),
+        text(tr!(local_keys_hint)).size(12)
+    ]
+    .spacing(8);
+    for (keys, label, virtual_key, control, shift) in entries {
+        let binding = ShortcutBinding {
+            virtual_key,
+            control,
+            shift,
+            alt: false,
+        };
+        let reserved = reserved_for_talk(binding, talk);
+        let mut entry = row![text(label).width(Length::Fill), text(keys).size(13)].spacing(12);
+        if reserved {
+            entry = entry.push(
+                text(tr!(local_keys_ptt))
+                    .size(11)
+                    .color(super::appearance::WARNING),
+            );
+        }
+        body = body.push(entry.wrap());
+    }
+    body.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

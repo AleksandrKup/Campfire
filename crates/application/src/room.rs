@@ -68,6 +68,7 @@ pub struct RoomMessage {
     pub media_payload: Option<Arc<ChatMedia>>,
     /// The original message timestamp in Unix seconds.
     pub timestamp: u64,
+    pub edited: bool,
     pub channel: TextChannel,
     pub own: bool,
     pub deleted: bool,
@@ -141,7 +142,10 @@ pub enum RoomEvent {
     },
     OpenFailed(RoomError),
     Library(Result<library::Changed, crate::profile::SaveError>),
-    GameActivity(Option<String>),
+    GameActivity {
+        title: Option<String>,
+        error: Option<String>,
+    },
     ProfileFingerprints(crate::profile::fingerprints::Fingerprints),
     Management(management::Snapshot),
     ManagementFailed(management::Error),

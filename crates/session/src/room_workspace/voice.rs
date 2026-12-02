@@ -22,25 +22,49 @@ impl Controller {
     pub(super) fn save_peer_voice_gain(
         &mut self,
         identity: campfire_application::session::SessionId,
-        mut gain: PeerGain,
+        gain: PeerGain,
     ) -> Result<PeerGain, PeerGainError> {
         let peer = gain
             .peer
             .parse::<campfire_networking::identity::EndpointId>()
             .map_err(|_| PeerGainError::NotConnected)?;
-        let session = self
-            .room
-            .as_mut()
+        self.room
+            .as_ref()
             .filter(|session| {
                 session.connection.identity() == identity
                     && session.room.is_some()
                     && session.own_id != gain.peer
-                    && session
-                        .members
+                    && (self
+                        .settings
+                        .friends
                         .iter()
-                        .any(|member| member.address.id == peer)
+                        .any(|friend| friend.room_peer == gain.peer)
+                        || session
+                            .members
+                            .iter()
+                            .any(|member| member.address.id == peer))
             })
             .ok_or(PeerGainError::NotConnected)?;
+        self.persist_peer_voice_gain(gain)
+    }
+
+    pub(super) fn save_friend_voice_gain(
+        &mut self,
+        gain: PeerGain,
+    ) -> Result<PeerGain, PeerGainError> {
+        let allowed = self
+            .settings
+            .friends
+            .iter()
+            .any(|friend| friend.room_peer == gain.peer)
+            && !self.settings.blocks_room_peer(&gain.peer);
+        if !allowed {
+            return Err(PeerGainError::NotConnected);
+        }
+        self.persist_peer_voice_gain(gain)
+    }
+
+    fn persist_peer_voice_gain(&mut self, mut gain: PeerGain) -> Result<PeerGain, PeerGainError> {
         gain.percent = gain.percent.min(MAX_PEER_GAIN_PERCENT);
         if self
             .settings
@@ -65,7 +89,9 @@ impl Controller {
             eprintln!("peer voice gain: {error:#}");
             return Err(PeerGainError::Save);
         }
-        session.voice.set_peer_gain(&gain.peer, gain.percent);
+        if let Some(session) = &self.room {
+            session.voice.set_peer_gain(&gain.peer, gain.percent);
+        }
         Ok(gain)
     }
 }

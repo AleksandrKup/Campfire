@@ -37,6 +37,7 @@ mod contacts;
 mod diagnostics;
 mod drafts;
 mod files;
+mod friend_avatars;
 mod friend_online;
 mod friends;
 mod handle;
@@ -217,7 +218,7 @@ struct Controller {
     paths: DataPaths,
     settings: Settings,
     local_avatar: Option<Avatar>,
-    friend_avatars: avatars::RemoteAvatars,
+    friend_avatars: friend_avatars::FriendAvatars,
     avatar_picker: Option<avatar_settings::Picker>,
     updates: updates::Updates,
     diagnostics: diagnostics::Diagnostics,
@@ -396,8 +397,10 @@ impl Controller {
                     != campfire_application::profile::status::Mode::Invisible,
             ) {
                 self.publish_profile_change();
-                self.output
-                    .send(RoomEvent::GameActivity(self.public_game()));
+                self.output.send(RoomEvent::GameActivity {
+                    title: self.public_game(),
+                    error: self.game_activity.error.clone(),
+                });
             }
             if let Some(monitor) = &self.resume_monitor {
                 self.contacts.resume_pending(
@@ -406,6 +409,7 @@ impl Controller {
                 );
             }
             self.poll_contacts();
+            self.poll_friend_avatars();
             self.poll_room();
             self.poll_timeline();
             self.persist_unread(false);
@@ -439,11 +443,15 @@ impl Controller {
             self.poll_retention();
             self.window_geometry.poll(&self.paths.settings, false);
         }
-        // Native close may follow immediately after accepting a draft or report request.
+        // Native close may follow immediately after accepting a persistent change.
         for request in requests.try_iter() {
             match request {
                 Intent::SaveDrafts { room_id, drafts } => self.remember_drafts(room_id, drafts),
                 Intent::MarkRead(room, channel) => self.mark_read(room, channel),
+                Intent::ScreenShare(
+                    session,
+                    request @ campfire_application::screen_share::Request::SetVolume { .. },
+                ) => self.apply_screen_share(session, request),
                 Intent::Diagnostics(command @ diagnostics::Command::Export { .. }) => {
                     self.request_diagnostics(command, monitor.is_some());
                 }
@@ -470,11 +478,25 @@ pub mod test_support {
     pub use super::calls::tests::loopback_workspaces_cancel_accept_and_leave_room_calls;
     #[cfg(target_os = "linux")]
     pub use super::calls::tests::loopback_workspaces_cancel_and_confirm_private_contact_calls;
+    pub use super::chat_actions::context_tests::a_blocked_context_read_never_blocks_its_caller_or_creates_parallel_readers;
+    pub use super::files::tests::{
+        file_catalog_keeps_media_filters_timestamps_and_old_pages,
+        file_locator_error_does_not_prevent_a_later_retry,
+        file_locator_is_bounded_reuses_worker_and_discards_replaced_sessions,
+        file_progress_preserves_resume_rate_and_failure_reason,
+    };
+    pub use super::friend_avatars::tests::{
+        friend_avatar_removal_and_new_delivery_win_over_pending_restore,
+        friend_avatar_restores_legacy_png_and_survives_restart_and_replacement,
+    };
     pub use super::profile_backup::tests::dismissing_settings_invalidates_a_late_file_selection;
     pub use super::retention::tests::a_slow_event_consumer_does_not_shorten_the_cleanup_retry_delay;
     pub use super::retention::tests::cleanup_retries_busy_rooms_and_releases_the_deferred_room_when_it_closes;
     pub use super::retention::tests::opening_a_room_drains_already_committed_cleanup_events;
-    pub use super::screen_share::playback::tests::explicit_preview_and_live_decoder_share_the_same_packet_bytes;
+    pub use super::screen_share::playback::tests::{
+        explicit_preview_and_live_decoder_share_the_same_packet_bytes,
+        screen_audio_output_failure_retries_without_spam_and_recovers,
+    };
     pub use super::tests::diagnostics_export_keeps_live_counts_and_omits_profile_details;
     pub use super::tests::room_entry_receives_the_invitation_error_and_the_final_shared_socket_failure;
     pub use super::voice::tests::workspace_starts_without_audio_and_transmission_requires_an_open_gate;

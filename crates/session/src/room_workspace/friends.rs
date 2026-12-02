@@ -35,18 +35,35 @@ impl Controller {
                 .as_ref()
                 .is_some_and(|session| &session.own_id == peer)
         });
-        let room = self.room.as_ref().and_then(|session| {
-            let id = peer.as_deref().unwrap_or(&session.own_id);
-            session
-                .members
+        let friend = peer.as_ref().and_then(|peer| {
+            self.settings
+                .friends
                 .iter()
-                .find(|member| member.address.id.to_string() == id)
-                .map(|member| public_key(member.address.id.as_bytes()))
+                .find(|friend| &friend.room_peer == peer)
         });
-        let contact = local
-            .then_some(self.contact_address.as_ref())
-            .flatten()
-            .map(|address| public_key(address.id.as_bytes()));
+        let room = self
+            .room
+            .as_ref()
+            .and_then(|session| {
+                let id = peer.as_deref().unwrap_or(&session.own_id);
+                session
+                    .members
+                    .iter()
+                    .find(|member| member.address.id.to_string() == id)
+                    .map(|member| public_key(member.address.id.as_bytes()))
+            })
+            .or_else(|| {
+                friend
+                    .and_then(|friend| friend.room_peer.parse::<EndpointId>().ok())
+                    .map(|id| public_key(id.as_bytes()))
+            });
+        let contact = if local {
+            self.contact_address
+                .as_ref()
+                .map(|address| public_key(address.id.as_bytes()))
+        } else {
+            friend.map(|friend| public_key(friend.address.id.as_bytes()))
+        };
         self.output.send(RoomEvent::ProfileFingerprints(
             campfire_application::profile::fingerprints::Fingerprints {
                 peer,

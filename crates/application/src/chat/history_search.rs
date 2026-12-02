@@ -75,6 +75,7 @@ pub struct Match {
 }
 
 pub struct ArchivedMessage {
+    pub timestamp: u64,
     pub author: String,
     pub text: String,
     pub attachments: String,

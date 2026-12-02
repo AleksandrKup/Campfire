@@ -11,6 +11,10 @@ use tokio::sync::Notify;
 #[path = "game_overlay/windows.rs"]
 mod windows;
 
+#[cfg(target_os = "linux")]
+#[path = "game_overlay/linux.rs"]
+mod linux;
+
 #[derive(Default)]
 pub struct DesktopOverlay {
     wake: Arc<OverlayWake>,
@@ -60,7 +64,12 @@ impl OverlayPlatform for DesktopOverlay {
                 .map(Some)
                 .map_err(|error| error.to_string())
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            let _ = header_height;
+            linux::prepare(window).map_err(|error| error.to_string())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = (window, header_height);
             Ok(None)

@@ -58,11 +58,8 @@ impl Panel {
         &mut self,
         message: Message,
         session: Option<SessionId>,
-        workspace: &mut impl RoomWorkspace,
+        workspace: &mut (impl RoomWorkspace + campfire_application::contacts::Workspace),
     ) {
-        if session.is_none() {
-            return;
-        }
         self.change(message, Instant::now());
         self.poll(session, workspace);
     }
@@ -95,12 +92,21 @@ impl Panel {
         );
     }
 
-    pub(super) fn poll(&mut self, session: Option<SessionId>, workspace: &mut impl RoomWorkspace) {
-        let Some(session) = session else { return };
-        if let Some(gain) = self.next_gain(Instant::now())
-            && workspace.set_peer_voice_gain(session, gain).is_err()
-        {
-            self.fail_pending();
+    pub(super) fn poll(
+        &mut self,
+        session: Option<SessionId>,
+        workspace: &mut (impl RoomWorkspace + campfire_application::contacts::Workspace),
+    ) {
+        if let Some(gain) = self.next_gain(Instant::now()) {
+            let result = match session {
+                Some(session) => workspace.set_peer_voice_gain(session, gain),
+                None => workspace.try_contact_request(
+                    campfire_application::contacts::Request::SetVoiceGain(gain),
+                ),
+            };
+            if result.is_err() {
+                self.fail_pending();
+            }
         }
     }
 
@@ -166,16 +172,31 @@ impl Panel {
         copy: ParticipantVoiceCopy,
         enabled: bool,
     ) -> Element<'a, Message> {
-        let editor = self.editors.get(&member.id);
-        let percent = editor.map_or(member.voice_activity.gain_percent, |editor| editor.percent);
+        self.controls_for(
+            &member.id,
+            member.voice_activity.gain_percent,
+            copy,
+            enabled,
+        )
+    }
+
+    pub(super) fn controls_for<'a>(
+        &'a self,
+        peer: &'a str,
+        saved_percent: u16,
+        copy: ParticipantVoiceCopy,
+        enabled: bool,
+    ) -> Element<'a, Message> {
+        let editor = self.editors.get(peer);
+        let percent = editor.map_or(saved_percent, |editor| editor.percent);
         let level: Element<'_, Message> = if enabled {
             slider(0..=MAX_PEER_GAIN_PERCENT, percent, move |value| {
-                Message::Edit(member.id.clone(), value)
+                Message::Edit(peer.to_owned(), value)
             })
             .height(18)
             .width(Length::Fill)
             .style(appearance::fields::slider)
-            .on_release(Message::Save(member.id.clone()))
+            .on_release(Message::Save(peer.to_owned()))
             .into()
         } else {
             container(
@@ -205,7 +226,7 @@ impl Panel {
                     .width(43)
                     .padding([2, 0])
                     .style(appearance::link)
-                    .on_press_maybe(enabled.then(|| Message::Reset(member.id.clone()))),
+                    .on_press_maybe(enabled.then(|| Message::Reset(peer.to_owned()))),
                 text(crate::localization::tr!(voice_reset_volume)).size(12),
                 tooltip::Position::Top,
             ),
