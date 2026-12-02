@@ -2,7 +2,7 @@
 use super::*;
 use iced::{
     advanced::{Shell, clipboard},
-    widget::{mouse_area, row, space, stack},
+    widget::{column, container, mouse_area, row, scrollable, space, stack},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -20,6 +20,16 @@ fn renderer() -> iced_tiny_skia::Renderer {
 
 fn panel(content: TestElement, behavior: Behavior<'static, Action>) -> TestElement {
     Element::new(Panel { content, behavior })
+}
+
+fn window_pointer(content: TestElement) -> TestElement {
+    panel(
+        content,
+        Behavior::WindowPointer(Box::new(|message, pointer| match message {
+            Action::Open(target, _) => Action::Open(target, pointer),
+            other => other,
+        })),
+    )
 }
 
 fn trigger_tile(id: u8, button: mouse::Button) -> TestElement {
@@ -67,13 +77,123 @@ fn menu_over_tiles(button: mouse::Button) -> TestElement {
         space().width(80).height(60).into(),
         Behavior::Dismiss(Box::new(|| Action::Dismiss)),
     );
-    stack![
-        base,
-        panel(menu, Behavior::Position(Point::new(40.0, 40.0))),
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    window_pointer(
+        stack![
+            base,
+            panel(menu, Behavior::Position(Point::new(40.0, 40.0))),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+    )
+}
+
+fn offset_scroll_area(content: TestElement, height: u32) -> TestElement {
+    window_pointer(
+        container(
+            scrollable(content)
+                .anchor_bottom()
+                .width(300)
+                .height(height),
+        )
+        .padding(iced::Padding {
+            top: 80.0,
+            left: 220.0,
+            ..iced::Padding::ZERO
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+    )
+}
+
+#[test]
+fn scrolling_history_opens_each_message_at_the_window_cursor_instead_of_the_bottom_edge() {
+    // At the bottom of 1440 px of history, Scrollable adds 1080 px to the
+    // cursor seen by each child. Those content coordinates must not escape.
+    let rows = column((0..12).map(|id| trigger_tile(id, mouse::Button::Right)));
+    let mut element = offset_scroll_area(rows.into(), 360);
+    let mut tree = Tree::new(element.as_widget());
+    let viewport = Size::new(800.0, 600.0);
+    let node = layout_element(&mut element, &mut tree, viewport);
+    for (target, point) in [
+        (9, Point::new(250.0, 100.0)),
+        (10, Point::new(250.0, 260.0)),
+        (11, Point::new(250.0, 420.0)),
+    ] {
+        let (messages, captured) = dispatch(
+            &mut element,
+            &mut tree,
+            &node,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+            mouse::Cursor::Available(point),
+        );
+        assert!(captured);
+        assert_eq!(messages, vec![Action::Open(target, point)]);
+        let Action::Open(_, anchor) = messages[0] else {
+            unreachable!()
+        };
+        let mut menu = panel(
+            space().width(180).height(280).into(),
+            Behavior::Position(anchor),
+        );
+        let mut menu_tree = Tree::new(menu.as_widget());
+        let menu_node = layout_element(&mut menu, &mut menu_tree, viewport);
+        assert_eq!(
+            menu_node.children()[0].bounds().position(),
+            Point::new(point.x, point.y.min(312.0)),
+            "only a menu that would exceed the window should move upward"
+        );
+    }
+
+    // No CursorMoved or rebuilt layout between the wheel and right click:
+    // a cached translation/global-pointer subscription would be stale here.
+    let pointer = Point::new(250.0, 260.0);
+    let (_, captured) = dispatch(
+        &mut element,
+        &mut tree,
+        &node,
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 240.0 },
+        }),
+        mouse::Cursor::Available(pointer),
+    );
+    assert!(captured);
+    let (messages, captured) = dispatch(
+        &mut element,
+        &mut tree,
+        &node,
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        mouse::Cursor::Available(pointer),
+    );
+    assert!(captured);
+    assert_eq!(messages, vec![Action::Open(8, pointer)]);
+}
+
+#[test]
+fn nested_horizontal_and_vertical_scroll_keep_window_coordinates_for_context_menus() {
+    let horizontal = scrollable(row((0..12).map(|id| trigger_tile(id, mouse::Button::Right))))
+        .horizontal()
+        .anchor_right()
+        .width(300)
+        .height(120);
+    let mut element = offset_scroll_area(column![space().height(720), horizontal].into(), 240);
+    let mut tree = Tree::new(element.as_widget());
+    let node = layout_element(&mut element, &mut tree, Size::new(800.0, 600.0));
+    for (target, pointer) in [
+        (10, Point::new(250.0, 220.0)),
+        (11, Point::new(450.0, 220.0)),
+    ] {
+        let (messages, captured) = dispatch(
+            &mut element,
+            &mut tree,
+            &node,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+            mouse::Cursor::Available(pointer),
+        );
+        assert!(captured);
+        assert_eq!(messages, vec![Action::Open(target, pointer)]);
+    }
 }
 
 #[test]
@@ -152,10 +272,10 @@ fn ellipsis_button() -> TestElement {
             .padding(0)
             .on_press(())
             .into();
-    panel(
+    window_pointer(panel(
         button.map(move |()| Action::Open(1, activation.get())),
         Behavior::ButtonAnchor(position),
-    )
+    ))
 }
 
 #[test]
