@@ -1,4 +1,5 @@
 //! Native file pickers and push-to-talk input for the room session.
+mod clipboard;
 use crate::global_shortcuts::TalkInput;
 use campfire_application::desktop as platform;
 use campfire_application::profile::preferences::TalkShortcut;
@@ -33,6 +34,12 @@ impl platform::DesktopUi for DesktopUi {
             .set_title(title)
             .pick_files()
             .unwrap_or_default()
+    }
+
+    fn clipboard_image(
+        &self,
+    ) -> Result<Option<std::sync::Arc<[u8]>>, platform::ClipboardImageError> {
+        clipboard::read_image()
     }
 
     fn pick_avatar(&self, title: &str, filter: &str) -> Option<PathBuf> {

@@ -74,7 +74,7 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
         talk_input::subscription(state.settings.talk_binding().filter(|_| {
             state.voice.channel.is_some() && !state.voice.muted && !state.voice.deafened
         })),
-        settings::zoom_shortcuts().map(Message::Settings),
+        settings::zoom_shortcuts(state.settings.talk_binding()).map(Message::Settings),
         state.activation.subscription().map(Message::Activation),
         state.tray.subscription().map(Message::Tray),
         iced::event::listen_with(|event, status, id| match event {

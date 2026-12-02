@@ -1,8 +1,9 @@
 //! Appearance settings, with live preview and one pending profile write.
 
-use super::super::appearance;
+use super::super::{appearance, local_shortcuts};
 use campfire_application::profile::preferences::{
-    AccentChoice, Appearance, ChatDensity, InterfacePreferences, InterfaceScale, ThemeChoice,
+    AccentChoice, Appearance, ChatDensity, InterfacePreferences, InterfaceScale, ShortcutBinding,
+    TalkShortcut, ThemeChoice,
 };
 use iced::{
     Alignment, Color, Element, Length, Subscription, Theme, border, event,
@@ -202,30 +203,46 @@ impl Editor {
     }
 }
 
-pub(super) fn zoom_shortcuts() -> Subscription<Message> {
+pub(super) fn zoom_shortcuts(talk: Option<TalkShortcut>) -> Subscription<Message> {
     event::listen_with(|event, status, _| {
         if status != event::Status::Ignored {
             return None;
         }
-        let iced::Event::Keyboard(Event::KeyPressed {
-            key,
-            modifiers,
-            repeat: false,
-            ..
-        }) = event
-        else {
-            return None;
-        };
-        if !modifiers.control() || modifiers.alt() || modifiers.logo() {
-            return None;
-        }
-        match key.as_ref() {
-            Key::Character("=" | "+") => Some(Message::ZoomIn),
-            Key::Character("-") if !modifiers.shift() => Some(Message::ZoomOut),
-            Key::Character("0") if !modifiers.shift() => Some(Message::ResetZoom),
+        match event {
+            iced::Event::Keyboard(event) => Some(event),
             _ => None,
         }
     })
+    .with(talk)
+    .filter_map(|(talk, event)| zoom_shortcut(event, talk))
+}
+
+fn zoom_shortcut(event: Event, talk: Option<TalkShortcut>) -> Option<Message> {
+    let Event::KeyPressed {
+        key,
+        modifiers,
+        repeat: false,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if !modifiers.control() || modifiers.alt() || modifiers.logo() {
+        return None;
+    }
+    let (message, virtual_key) = match key.as_ref() {
+        Key::Character("=" | "+") => (Message::ZoomIn, 0xbb),
+        Key::Character("-") if !modifiers.shift() => (Message::ZoomOut, 0xbd),
+        Key::Character("0") if !modifiers.shift() => (Message::ResetZoom, u16::from(b'0')),
+        _ => return None,
+    };
+    let chord = ShortcutBinding {
+        virtual_key,
+        control: true,
+        alt: false,
+        shift: modifiers.shift(),
+    };
+    (!local_shortcuts::reserved_for_talk(chord, talk)).then_some(message)
 }
 
 fn hint(label: &str) -> iced::widget::Text<'_> {
@@ -274,6 +291,136 @@ fn options<T: Copy + PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::keyboard::{
+        Location, Modifiers,
+        key::{Code, Physical},
+    };
+
+    fn key_press(character: &str, modifiers: Modifiers, repeat: bool) -> Event {
+        Event::KeyPressed {
+            key: Key::Character(character.into()),
+            modified_key: Key::Character(character.into()),
+            physical_key: Physical::Code(match character {
+                "0" => Code::Digit0,
+                "-" => Code::Minus,
+                _ => Code::Equal,
+            }),
+            location: Location::Standard,
+            modifiers,
+            text: None,
+            repeat,
+        }
+    }
+
+    #[test]
+    fn zoom_preserves_scale_when_push_to_talk_reserves_the_chord() {
+        let initial = InterfacePreferences {
+            scale: InterfaceScale::default().increased(),
+            ..Default::default()
+        };
+        for (character, modifiers, talk) in [
+            (
+                "0",
+                Modifiers::CTRL,
+                TalkShortcut {
+                    virtual_key: u16::from(b'0'),
+                    ..Default::default()
+                },
+            ),
+            (
+                "0",
+                Modifiers::CTRL,
+                TalkShortcut {
+                    virtual_key: u16::from(b'0'),
+                    control: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "-",
+                Modifiers::CTRL,
+                TalkShortcut {
+                    virtual_key: 0xa3,
+                    ..Default::default()
+                },
+            ),
+            (
+                "+",
+                Modifiers::CTRL | Modifiers::SHIFT,
+                TalkShortcut {
+                    virtual_key: 0xa3,
+                    shift: true,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let mut editor = Editor::new(initial);
+            if let Some(message) = zoom_shortcut(key_press(character, modifiers, false), Some(talk))
+            {
+                editor.update(message);
+            }
+            assert_eq!(editor.preferences(), initial);
+            assert!(!editor.is_saving());
+        }
+    }
+
+    #[test]
+    fn zoom_still_works_with_push_to_talk_disabled_or_a_different_chord() {
+        for talk in [
+            None,
+            Some(TalkShortcut::default()),
+            Some(TalkShortcut {
+                virtual_key: u16::from(b'0'),
+                shift: true,
+                ..Default::default()
+            }),
+            Some(TalkShortcut {
+                virtual_key: u16::from(b'0'),
+                alt: true,
+                ..Default::default()
+            }),
+        ] {
+            assert!(matches!(
+                zoom_shortcut(key_press("0", Modifiers::CTRL, false), talk),
+                Some(Message::ResetZoom)
+            ));
+        }
+        for character in ["=", "+"] {
+            for modifiers in [Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT] {
+                assert!(matches!(
+                    zoom_shortcut(key_press(character, modifiers, false), None),
+                    Some(Message::ZoomIn)
+                ));
+            }
+        }
+        assert!(matches!(
+            zoom_shortcut(key_press("-", Modifiers::CTRL, false), None),
+            Some(Message::ZoomOut)
+        ));
+    }
+
+    #[test]
+    fn zoom_ignores_repeat_and_unrelated_modifiers() {
+        for character in ["0", "-", "+", "="] {
+            assert!(zoom_shortcut(key_press(character, Modifiers::CTRL, true), None).is_none());
+            for modifiers in [
+                Modifiers::empty(),
+                Modifiers::CTRL | Modifiers::ALT,
+                Modifiers::CTRL | Modifiers::LOGO,
+            ] {
+                assert!(zoom_shortcut(key_press(character, modifiers, false), None).is_none());
+            }
+        }
+        for character in ["0", "-"] {
+            assert!(
+                zoom_shortcut(
+                    key_press(character, Modifiers::CTRL | Modifiers::SHIFT, false),
+                    None
+                )
+                .is_none()
+            );
+        }
+    }
 
     #[test]
     fn a_failed_save_restores_the_previous_palette_and_scale() {

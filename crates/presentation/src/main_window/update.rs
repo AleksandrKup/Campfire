@@ -310,6 +310,7 @@ pub(super) fn update<
                 let (focus, _) = state.chat_mentions.update(
                     chat_mentions::Message::Close,
                     state.drafts.text(),
+                    state.drafts.selection(),
                     &state.members,
                 );
                 return focus.map(Message::ChatMentions);
@@ -538,11 +539,13 @@ pub(super) fn update<
         Message::TimelinePosition(ticket, offset) => {
             return state.timeline.position_set(ticket, offset);
         }
-        Message::Draft(draft)
+        Message::DraftAction(action)
             if state.room_input_available() && !state.sending && state.transition.is_none() =>
         {
-            state.chat_mentions.close();
-            state.drafts.edit(draft);
+            if action.is_edit() {
+                state.chat_mentions.close();
+            }
+            state.drafts.perform(action);
         }
         Message::ChatMentions(chat_mentions::Message::Navigate(id, _))
             if state.window != Some(id) => {}
@@ -550,12 +553,15 @@ pub(super) fn update<
             if matches!(message, chat_mentions::Message::Toggle) {
                 state.chat_media.close();
             }
-            let (effect, edited) =
-                state
-                    .chat_mentions
-                    .update(message, state.drafts.text(), &state.members);
-            if let Some(draft) = edited {
+            let (effect, edited) = state.chat_mentions.update(
+                message,
+                state.drafts.text(),
+                state.drafts.selection(),
+                &state.members,
+            );
+            if let Some((draft, cursor_byte)) = edited {
                 state.drafts.edit(draft);
+                state.drafts.move_cursor_to(cursor_byte);
             }
             return effect.map(Message::ChatMentions);
         }

@@ -7,6 +7,7 @@ use crate::{
 };
 use campfire_domain::chat::channels::TextChannel;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub use campfire_domain::chat::attachments::MAX_ATTACHMENTS;
 
@@ -61,8 +62,10 @@ pub enum FileOperation {
 #[derive(Debug)]
 pub enum FileAction {
     Pick,
+    PasteImage,
     Send {
         paths: Vec<PathBuf>,
+        clipboard_images: Vec<Arc<[u8]>>,
         caption: String,
     },
     List {
@@ -93,6 +96,7 @@ pub enum FileError {
     FileUnavailable,
     ReadHistory,
     OpenPicker,
+    Clipboard(crate::desktop::ClipboardImageError),
     Prepare,
     Download,
     Verify,
@@ -138,6 +142,7 @@ pub enum FileUpdate {
         target: FileTarget,
     },
     Picked(Result<Vec<PathBuf>, FileError>),
+    Pasted(Result<Option<Arc<[u8]>>, FileError>),
     Sent(Result<(), FileError>),
     Listed(Result<FilePage, FileError>),
     File {

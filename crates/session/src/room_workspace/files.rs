@@ -249,6 +249,7 @@ impl Controller {
             };
             let update = match action {
                 FileAction::Pick => FileUpdate::Picked(Err(error)),
+                FileAction::PasteImage => FileUpdate::Pasted(Err(error)),
                 FileAction::Send { .. } => FileUpdate::Sent(Err(error)),
                 FileAction::List { .. } => FileUpdate::Listed(Err(error)),
                 FileAction::File { target, operation } => FileUpdate::File {
@@ -281,11 +282,39 @@ impl Controller {
                     }
                 }
             }
-            FileAction::Send { paths, caption } => {
+            FileAction::PasteImage => {
+                if self.file_jobs.picker.is_some() {
+                    FileUpdate::Pasted(Err(FileError::Busy))
+                } else {
+                    let ui = self.ui.clone();
+                    match PendingJob::start(
+                        destination.clone(),
+                        ticket,
+                        FileUpdate::Pasted(Err(FileError::Clipboard(
+                            campfire_application::desktop::ClipboardImageError::Unavailable,
+                        ))),
+                        move || {
+                            FileUpdate::Pasted(ui.clipboard_image().map_err(FileError::Clipboard))
+                        },
+                    ) {
+                        Ok(job) => {
+                            self.file_jobs.picker = Some(job);
+                            return;
+                        }
+                        Err(error) => error,
+                    }
+                }
+            }
+            FileAction::Send {
+                paths,
+                clipboard_images,
+                caption,
+            } => {
                 if session.transfers.offer.is_some() {
                     FileUpdate::Sent(Err(FileError::Busy))
                 } else {
-                    match session.offer_files(destination.channel, paths, caption) {
+                    match session.offer_files(destination.channel, paths, clipboard_images, caption)
+                    {
                         Ok(()) => {
                             session.transfers.offer = Some((destination, ticket));
                             return;
@@ -395,12 +424,15 @@ impl Session {
         &self,
         channel: campfire_application::room::TextChannel,
         paths: Vec<PathBuf>,
+        clipboard_images: Vec<Arc<[u8]>>,
         mut caption: String,
     ) -> Result<(), FileError> {
-        if paths.is_empty() || paths.iter().any(|path| !path.is_absolute()) {
+        if (paths.is_empty() && clipboard_images.is_empty())
+            || paths.iter().any(|path| !path.is_absolute())
+        {
             return Err(FileError::NoFiles);
         }
-        if paths.len() > MAX_ATTACHMENTS {
+        if paths.len().saturating_add(clipboard_images.len()) > MAX_ATTACHMENTS {
             return Err(FileError::TooManyFiles);
         }
         caption.truncate(caption.trim_end().len());
@@ -412,7 +444,7 @@ impl Session {
                 paths,
                 caption,
                 channel,
-                clipboard_images: Vec::new(),
+                clipboard_images,
             })
             .map_err(|_| FileError::Queue(QueueUnavailable::Full))
     }

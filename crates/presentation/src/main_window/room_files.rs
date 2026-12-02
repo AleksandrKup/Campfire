@@ -17,7 +17,7 @@ use iced::{
     Alignment, Element, Length, Subscription,
     widget::{button, column, container, row, scrollable, space, text, text_editor, text_input},
 };
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 #[derive(Clone, Copy)]
 pub struct RoomFilesCopy {
@@ -28,6 +28,7 @@ pub struct RoomFilesCopy {
     pub cancel: &'static str,
     pub send: &'static str,
     pub remove: &'static str,
+    pub clipboard_image: &'static str,
     pub caption: &'static str,
     pub query: &'static str,
     pub find: &'static str,
@@ -51,6 +52,7 @@ pub struct RoomFilesCopy {
 pub(super) enum Message {
     Image(images::Action),
     Pick,
+    PasteImage,
     Dropped(PathBuf),
     Remove(usize),
     Caption(text_editor::Action),
@@ -80,6 +82,7 @@ pub(super) struct State {
 #[derive(Default)]
 struct Selection {
     paths: Vec<PathBuf>,
+    clipboard_images: Vec<Arc<[u8]>>,
     caption: text_editor::Content,
 }
 
@@ -167,15 +170,23 @@ impl State {
                 self.picker = Some(ticket);
                 FileAction::Pick
             }
+            Message::PasteImage if self.picker.is_none() && self.accepts_drop() => {
+                self.picker = Some(ticket);
+                FileAction::PasteImage
+            }
             Message::Dropped(path) if !self.is_sending() && self.catalog.is_none() => {
                 self.select(vec![path]);
                 return None;
             }
             Message::Remove(index) if !self.is_sending() => {
-                if let Some(selection) = &mut self.selection
-                    && index < selection.paths.len()
-                {
-                    selection.paths.remove(index);
+                if let Some(selection) = &mut self.selection {
+                    if index < selection.paths.len() {
+                        selection.paths.remove(index);
+                    } else if let Some(image_index) = index.checked_sub(selection.paths.len())
+                        && image_index < selection.clipboard_images.len()
+                    {
+                        selection.clipboard_images.remove(image_index);
+                    }
                     self.error = None;
                 }
                 return None;
@@ -188,13 +199,13 @@ impl State {
                 return None;
             }
             Message::Send if !self.is_sending() && self.picker.is_none() => {
-                let selection = self
-                    .selection
-                    .as_ref()
-                    .filter(|files| !files.paths.is_empty())?;
+                let selection = self.selection.as_ref().filter(|files| {
+                    !files.paths.is_empty() || !files.clipboard_images.is_empty()
+                })?;
                 self.sending = Some(ticket);
                 FileAction::Send {
                     paths: selection.paths.clone(),
+                    clipboard_images: selection.clipboard_images.clone(),
                     caption: selection.caption.text(),
                 }
             }
@@ -307,6 +318,14 @@ impl State {
         }
         let same_channel = destination.channel == event.destination.channel;
         match event.update {
+            FileUpdate::Pasted(result) if same_channel && self.picker == Some(event.ticket) => {
+                self.picker = None;
+                match result {
+                    Ok(Some(image)) => self.select_image(image),
+                    Ok(None) => {}
+                    Err(error) => self.error = Some(error),
+                }
+            }
             FileUpdate::Picked(result) if same_channel && self.picker == Some(event.ticket) => {
                 self.picker = None;
                 match result {
@@ -403,6 +422,10 @@ impl State {
     }
 
     fn select(&mut self, paths: Vec<PathBuf>) {
+        let image_count = self
+            .selection
+            .as_ref()
+            .map_or(0, |selected| selected.clipboard_images.len());
         let mut combined = self
             .selection
             .as_ref()
@@ -410,7 +433,7 @@ impl State {
         for path in paths {
             if path.is_absolute() && !combined.contains(&path) {
                 combined.push(path);
-                if combined.len() > MAX_ATTACHMENTS {
+                if combined.len().saturating_add(image_count) > MAX_ATTACHMENTS {
                     self.error = Some(FileError::TooManyFiles);
                     return;
                 }
@@ -421,6 +444,21 @@ impl State {
             return;
         }
         self.selection.get_or_insert_with(Selection::default).paths = combined;
+        self.error = None;
+    }
+
+    fn select_image(&mut self, image: Arc<[u8]>) {
+        let selection = self.selection.get_or_insert_with(Selection::default);
+        if selection
+            .paths
+            .len()
+            .saturating_add(selection.clipboard_images.len())
+            >= MAX_ATTACHMENTS
+        {
+            self.error = Some(FileError::TooManyFiles);
+            return;
+        }
+        selection.clipboard_images.push(image);
         self.error = None;
     }
 
@@ -450,6 +488,22 @@ impl State {
                             appearance::MUTED,
                             copy.remove,
                             editable.then_some(Message::Remove(index)),
+                        ),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center),
+                );
+            }
+            for (index, _) in selection.clipboard_images.iter().enumerate() {
+                paths = paths.push(
+                    row![
+                        text(format!("{} {}.png", copy.clipboard_image, index + 1))
+                            .width(Length::Fill),
+                        appearance::icon_button(
+                            appearance::Icon::Close,
+                            appearance::MUTED,
+                            copy.remove,
+                            editable.then_some(Message::Remove(selection.paths.len() + index)),
                         ),
                     ]
                     .spacing(7)
@@ -505,8 +559,11 @@ impl State {
                                 .style(appearance::quiet)
                                 .on_press_maybe(editable.then_some(Message::Close)),
                             button(copy.send).style(appearance::accent).on_press_maybe(
-                                (editable && self.picker.is_none() && !selection.paths.is_empty())
-                                    .then_some(Message::Send)
+                                (editable
+                                    && self.picker.is_none()
+                                    && (!selection.paths.is_empty()
+                                        || !selection.clipboard_images.is_empty()))
+                                .then_some(Message::Send)
                             ),
                         ]
                         .spacing(8),
@@ -789,6 +846,98 @@ mod tests {
             session_id: SessionId::unique(),
             channel,
         }
+    }
+
+    fn paste_image(state: &mut State, bytes: Arc<[u8]>) {
+        let request = state.update(Message::PasteImage).unwrap();
+        state.apply(FileEvent {
+            destination: request.destination,
+            ticket: request.ticket,
+            update: FileUpdate::Pasted(Ok(Some(bytes))),
+        });
+    }
+
+    #[test]
+    fn pasted_image_needs_confirmation_and_survives_failed_send() {
+        let mut state = State::default();
+        state.set_destination(Some(destination(TextChannel::General)));
+        let image: Arc<[u8]> = [1, 2, 3].into();
+        paste_image(&mut state, image.clone());
+        assert!(state.dialog_open());
+        assert!(!state.is_sending());
+        let request = state.update(Message::Send).unwrap();
+        assert!(
+            matches!(request.action, FileAction::Send { paths, clipboard_images, .. }
+            if paths.is_empty() && clipboard_images == [image.clone()])
+        );
+        state.reject(request.ticket, FileError::Busy);
+        let retry = state.update(Message::Send).unwrap();
+        assert!(
+            matches!(retry.action, FileAction::Send { clipboard_images, .. }
+            if clipboard_images == [image])
+        );
+    }
+
+    #[test]
+    fn clipboard_result_cannot_cross_channel_or_reopen_cancelled_dialog() {
+        for cancel in [false, true] {
+            let mut state = State::default();
+            let original = destination(TextChannel::General);
+            state.set_destination(Some(original.clone()));
+            let request = state.update(Message::PasteImage).unwrap();
+            assert!(state.update(Message::PasteImage).is_none());
+            if cancel {
+                state.update(Message::Close);
+            } else {
+                state.set_destination(Some(Destination {
+                    channel: TextChannel::Games,
+                    ..original.clone()
+                }));
+                state.set_destination(Some(original));
+            }
+            state.apply(FileEvent {
+                destination: request.destination,
+                ticket: request.ticket,
+                update: FileUpdate::Pasted(Ok(Some([1, 2, 3].into()))),
+            });
+            assert!(!state.dialog_open());
+        }
+    }
+
+    #[test]
+    fn ordinary_text_clipboard_keeps_attachment_dialog_closed() {
+        let mut state = State::default();
+        state.set_destination(Some(destination(TextChannel::General)));
+        let request = state.update(Message::PasteImage).unwrap();
+        state.apply(FileEvent {
+            destination: request.destination,
+            ticket: request.ticket,
+            update: FileUpdate::Pasted(Ok(None)),
+        });
+        assert!(!state.dialog_open());
+        assert!(state.error().is_none());
+    }
+
+    #[test]
+    fn image_and_file_selection_share_the_limit_and_remove_correct_item() {
+        let mut state = State::default();
+        state.set_destination(Some(destination(TextChannel::General)));
+        state.update(Message::Dropped(std::env::temp_dir().join("selected-file")));
+        for index in 0..MAX_ATTACHMENTS - 1 {
+            paste_image(&mut state, vec![index as u8].into());
+        }
+        paste_image(&mut state, [255].into());
+        assert_eq!(state.error, Some(FileError::TooManyFiles));
+        state.update(Message::Remove(1));
+        let selection = state.selection.as_ref().unwrap();
+        assert_eq!(selection.paths.len(), 1);
+        assert_eq!(selection.clipboard_images.len(), MAX_ATTACHMENTS - 2);
+        assert_eq!(selection.clipboard_images[0].as_ref(), &[1]);
+        paste_image(&mut state, [255].into());
+        assert!(state.error.is_none());
+        state.update(Message::Close);
+        assert!(!state.dialog_open());
+        assert!(state.update(Message::Send).is_none());
     }
 
     #[test]

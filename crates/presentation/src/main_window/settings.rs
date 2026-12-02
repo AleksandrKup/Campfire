@@ -724,6 +724,8 @@ fn settings_scroll<'a>(content: impl Into<Element<'a, Message>>) -> Scrollable<'
         .height(Length::Fill)
 }
 
-pub(super) fn zoom_shortcuts() -> Subscription<Message> {
-    interface::zoom_shortcuts().map(Message::Interface)
+pub(super) fn zoom_shortcuts(
+    talk: Option<campfire_application::profile::preferences::TalkShortcut>,
+) -> Subscription<Message> {
+    interface::zoom_shortcuts(talk).map(Message::Interface)
 }

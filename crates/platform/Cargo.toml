@@ -10,6 +10,8 @@ test-support = ["campfire-infrastructure/test-support", "campfire-media/test-sup
 
 [dependencies]
 anyhow = "1"
+arboard = { version = "=3.7.0", features = ["wayland-data-control"] }
+image.workspace = true
 bytes.workspace = true
 campfire-application.workspace = true
 campfire-audio.workspace = true

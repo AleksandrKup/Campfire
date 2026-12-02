@@ -729,6 +729,7 @@ fn room_files_copy() -> crate::RoomFilesCopy {
         send: tr!(send),
         remove: tr!(remove),
         caption: tr!(add_a_message_to_the_files),
+        clipboard_image: tr!(clipboard_image_name),
         query: tr!(file_name_or_sender),
         find: tr!(refresh),
         previous: tr!(previous),
@@ -756,6 +757,17 @@ fn room_files_copy() -> crate::RoomFilesCopy {
             FileError::FileUnavailable => tr!(iced_file_unavailable).into(),
             FileError::ReadHistory => tr!(could_not_read_message_history).into(),
             FileError::OpenPicker => tr!(iced_file_picker_failed).into(),
+            FileError::Clipboard(error) => match error {
+                campfire_application::desktop::ClipboardImageError::Unavailable => {
+                    tr!(clipboard_image_unavailable).into()
+                }
+                campfire_application::desktop::ClipboardImageError::TooLarge => {
+                    tr!(clipboard_image_too_large).into()
+                }
+                campfire_application::desktop::ClipboardImageError::InvalidImage => {
+                    tr!(clipboard_image_invalid).into()
+                }
+            },
             FileError::Prepare => tr!(could_not_prepare_attachment).into(),
             FileError::Download => tr!(iced_file_download_failed).into(),
             FileError::Verify => tr!(iced_file_verify_failed).into(),

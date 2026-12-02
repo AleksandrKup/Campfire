@@ -1,4 +1,4 @@
-use super::{Action, Panel, appearance};
+use super::{Action, Panel, appearance, selectable};
 use crate::localization::tr;
 use campfire_application::{
     chat::{
@@ -9,7 +9,7 @@ use campfire_application::{
 };
 use iced::{
     Element, Font, Length, font,
-    widget::{button, column, container, rich_text, row, span, text},
+    widget::{button, column, container, row, span, text},
 };
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 use std::{borrow::Cow, ops::Range};
@@ -396,24 +396,12 @@ impl Formatted {
         fallback: Cow<'a, str>,
     ) -> Element<'a, Action> {
         if self.blocks.is_empty() {
-            return text(fallback)
-                .size(15)
-                .line_height(1.42)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .width(Length::Fill)
-                .into();
+            return selectable::plain(fallback, 15.0, 1.42, Font::DEFAULT);
         }
         let mut content = column![].spacing(4).width(Length::Fill);
         for block in &self.blocks {
             content = match block {
-                RenderBlock::Paragraph(spans) => content.push(
-                    rich_text(spans.as_slice())
-                        .size(15)
-                        .line_height(1.42)
-                        .wrapping(text::Wrapping::WordOrGlyph)
-                        .width(Length::Fill)
-                        .on_link_click(Action::OpenLink),
-                ),
+                RenderBlock::Paragraph(spans) => content.push(selectable::rich(spans)),
                 RenderBlock::Code(language, code) => content.push(
                     container(
                         column![
@@ -423,11 +411,7 @@ impl Formatted {
                                     .style(appearance::quiet)
                                     .on_press_with(|| Action::Copy(code.clone()))
                             ],
-                            text(code)
-                                .font(Font::MONOSPACE)
-                                .size(14)
-                                .wrapping(text::Wrapping::WordOrGlyph)
-                                .width(Length::Fill)
+                            selectable::plain(code.as_str().into(), 14.0, 1.3, Font::MONOSPACE)
                         ]
                         .spacing(4),
                     )

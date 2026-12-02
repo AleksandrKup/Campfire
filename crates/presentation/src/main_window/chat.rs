@@ -13,9 +13,7 @@ use campfire_application::{
 };
 use iced::{
     Alignment, Element, Font, Length, Padding, font,
-    widget::{
-        button, column, container, responsive, row, rule, scrollable, text, text_input, tooltip,
-    },
+    widget::{button, column, container, responsive, row, rule, scrollable, text, tooltip},
 };
 use std::borrow::Cow;
 
@@ -570,13 +568,10 @@ fn composer<Workspace: RoomWorkspace, Exporter>(
                 .then_some(Message::Files(room_files::Message::Pick)),
         ),
         chat_mentions::composer_input(
-            text_input(&placeholder, state.drafts.text())
-                .padding([10, 2])
-                .size(15)
-                .width(Length::Fill)
-                .style(appearance::composer_input)
-                .on_input_maybe((room_ready && !state.sending).then_some(Message::Draft))
-                .on_submit_maybe(can_send.then_some(Message::Send)),
+            state.drafts.content(),
+            placeholder,
+            room_ready && !state.sending,
+            can_send,
         ),
         tooltip(
             button(text("@").size(17).color(if state.chat_mentions.is_open() {

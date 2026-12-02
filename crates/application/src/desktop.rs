@@ -84,7 +84,16 @@ pub trait DesktopUi: Send + Sync + 'static {
     fn talk_input(&self, label: &'static str) -> Box<dyn TalkInput>;
     fn pick_update(&self, label: &str, extension: &str) -> Option<PathBuf>;
     fn pick_attachments(&self, title: &str) -> Vec<PathBuf>;
+    /// Read and encode a clipboard image on a blocking worker, without creating a source file.
+    fn clipboard_image(&self) -> Result<Option<Arc<[u8]>>, ClipboardImageError>;
     fn pick_avatar(&self, title: &str, filter: &str) -> Option<PathBuf>;
     fn pick_game(&self, title: &str, executable_label: &str) -> Option<PathBuf>;
     fn pick_backup(&self, directory: &Path, title: &str, filter: &str) -> Option<PathBuf>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardImageError {
+    Unavailable,
+    TooLarge,
+    InvalidImage,
 }
