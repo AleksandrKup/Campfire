@@ -12,6 +12,8 @@ use campfire_application::{
 use iced::widget::image;
 use std::{collections::HashMap, fmt};
 
+#[cfg(test)]
+mod layout_tests;
 mod view;
 #[cfg(test)]
 mod volume_tests;

@@ -26,6 +26,10 @@ struct Slot {
     pending: Option<Arc<DecodedVideoFrame>>,
     #[cfg(windows)]
     last_native: u64,
+    #[cfg(windows)]
+    fallback_native: Option<Arc<DecodedVideoFrame>>,
+    #[cfg(windows)]
+    raster_drawn: bool,
 }
 
 type StreamSlot = Arc<Mutex<Slot>>;
@@ -82,6 +86,8 @@ impl LiveFrames {
         #[cfg(windows)]
         if frame.surface().native().is_some() {
             latest.last_native = frame.frame_id();
+            latest.fallback_native = None;
+            latest.raster_drawn = false;
             latest.visible = Some(Frame::Native(frame));
             return;
         }
@@ -112,7 +118,9 @@ impl LiveFrames {
         let slot = slot.lock().unwrap_or_else(|error| error.into_inner());
         match slot.visible.as_ref()? {
             Frame::Native(frame) => Some(frame.clone()),
-            Frame::Raster(_) => None,
+            // Keep the last native picture visible until the renderer has uploaded
+            // and actually drawn its raster replacement, not merely converted it.
+            Frame::Raster(_) => slot.fallback_native.clone(),
         }
     }
 }
@@ -153,6 +161,10 @@ fn start_converter() -> std::io::Result<ConversionQueue> {
                 if frame.frame_id() <= slot.last_native {
                     continue;
                 }
+                #[cfg(windows)]
+                if let Some(Frame::Native(previous)) = slot.visible.take() {
+                    slot.fallback_native = Some(previous);
+                }
                 slot.visible = Some(Frame::Raster(image));
             }
         })?;
@@ -163,6 +175,14 @@ impl VideoSource for LiveFrames {
     fn prepare(&self, peer: &str, now: std::time::Instant) -> Option<std::time::Duration> {
         let slot = self.slot(peer)?;
         let mut latest = slot.lock().unwrap_or_else(|error| error.into_inner());
+        #[cfg(windows)]
+        if latest.raster_drawn {
+            // record_draw queues an Iced primitive; the window presents it after
+            // drawing. Detach the old native plane only on the next redraw so
+            // it cannot expose the avatar before that raster paint is visible.
+            latest.fallback_native = None;
+            latest.raster_drawn = false;
+        }
         let (frame, next) = latest.playout.as_ref()?.take_due(now);
         if let Some(frame) = frame {
             self.publish_to(&slot, &mut latest, frame);
@@ -171,13 +191,18 @@ impl VideoSource for LiveFrames {
     }
 
     fn record_draw(&self, peer: &str, frame_id: u64) {
-        if let Some(slot) = self.slot(peer)
-            && let Some(playout) = &slot
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .playout
-        {
-            playout.record_draw(frame_id);
+        if let Some(slot) = self.slot(peer) {
+            #[allow(unused_mut)]
+            let mut slot = slot.lock().unwrap_or_else(|error| error.into_inner());
+            #[cfg(windows)]
+            if frame_id > slot.last_native {
+                // Upload may trail the newest converted frame. Any ready raster
+                // newer than the native picture safely replaces it.
+                slot.raster_drawn = slot.fallback_native.is_some();
+            }
+            if let Some(playout) = &slot.playout {
+                playout.record_draw(frame_id);
+            }
         }
     }
 

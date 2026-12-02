@@ -356,9 +356,35 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     pub async fn linux_x11_capture_reaches_the_isolated_decoder() -> Result<()> {
         use crate::media::video::{Player, encoder_options::EncoderMode};
+        use campfire_application::capture_catalog::CaptureJob;
         use std::time::Duration;
 
         campfire_networking::test_support::validate_ui_fixture_directory()?;
+        for attempt in 1..=3 {
+            let preview = PreviewCapture::start(Source::Display(None))?;
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let frame = loop {
+                if let Some(frame) = preview.poll()? {
+                    break frame;
+                }
+                anyhow::ensure!(
+                    Instant::now() < deadline,
+                    "X11 preview {attempt} did not arrive from the isolated worker"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            anyhow::ensure!((frame.width, frame.height) == (640, 360));
+            anyhow::ensure!(frame.rgba.len() == 640 * 360 * 4);
+            drop(preview);
+        }
+        let cancelled = PreviewCapture::start(Source::Display(None))?;
+        let cancellation_started = Instant::now();
+        drop(cancelled);
+        anyhow::ensure!(
+            cancellation_started.elapsed() < Duration::from_secs(5),
+            "Cancelling an X11 preview blocked waiting for capture"
+        );
+
         let (sender, mut packets) = tokio::sync::mpsc::channel(8);
         let mut pending = Sharing::prepare(
             Source::Display(None),
@@ -412,7 +438,9 @@ pub(crate) mod tests {
                 && stages.enqueue_wait_us.is_some(),
             "Capture worker timings did not reach the application"
         );
-        println!("X11 capture, H.264 encode/decode and playout passed ({presented} frames)");
+        println!(
+            "X11 preview IPC (3 captures and immediate cancellation), H.264 encode/decode and playout passed ({presented} frames)"
+        );
         Ok(())
     }
 

@@ -1,0 +1,225 @@
+use super::*;
+use campfire_application::live_video::RasterFrame;
+use iced::{Color, Font, advanced::renderer::Headless};
+use std::{sync::Mutex, time::Instant};
+
+struct Source {
+    frame: Mutex<Option<RasterFrame>>,
+    drawn: Mutex<Vec<u64>>,
+}
+
+impl VideoSource for Source {
+    fn prepare(&self, _: &str, _: Instant) -> Option<Duration> {
+        None
+    }
+    fn record_draw(&self, _: &str, frame: u64) {
+        self.drawn.lock().unwrap().push(frame);
+    }
+    fn raster(&self, _: &str) -> Option<RasterFrame> {
+        self.frame.lock().unwrap().clone()
+    }
+    #[cfg(windows)]
+    fn open_scene(&self, _: isize) -> Option<std::rc::Rc<dyn NativeScene>> {
+        None
+    }
+    #[cfg(windows)]
+    fn use_raster(&self, _: &str) {}
+}
+
+fn exercise_renderer(mut renderer: Renderer, width: u32, height: u32, frames: u64) {
+    exercise_renderer_with_paint_hook(&mut renderer, width, height, frames, |_, _| {});
+}
+
+fn exercise_renderer_with_paint_hook(
+    renderer: &mut Renderer,
+    width: u32,
+    height: u32,
+    frames: u64,
+    mut after_paint: impl FnMut(u64, bool),
+) {
+    let source = Arc::new(Source {
+        frame: Mutex::new(None),
+        drawn: Mutex::new(Vec::new()),
+    });
+    let video = LiveVideo::new(source.clone());
+    let mut tile: Element<'_, ()> = video.tile("peer");
+    let mut tree = Tree::new(tile.as_widget());
+    let size = Size::new(64.0, 36.0);
+    let viewport = Rectangle::with_size(size);
+    let node =
+        tile.as_widget_mut()
+            .layout(&mut tree, renderer, &layout::Limits::new(Size::ZERO, size));
+    let theme = Theme::Dark;
+    let draw = |renderer: &mut Renderer| {
+        iced::advanced::Renderer::reset(renderer, viewport);
+        tile.as_widget().draw(
+            &tree,
+            renderer,
+            &theme,
+            &renderer::Style {
+                text_color: Color::WHITE,
+            },
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &viewport,
+        );
+        renderer.screenshot(Size::new(64, 36), 1.0, Color::BLACK)
+    };
+    for frame in 1..=frames {
+        let color = if frame % 2 == 0 {
+            [225, 15, 20, 255]
+        } else {
+            [20, 225, 15, 255]
+        };
+        *source.frame.lock().unwrap() = Some(RasterFrame {
+            id: frame,
+            width,
+            height,
+            pixels: color.repeat(width as usize * height as usize).into(),
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let pixels = draw(renderer);
+            let drawn = source.drawn.lock().unwrap().last().copied();
+            after_paint(frame, drawn == Some(frame));
+            if frame > 1 && drawn != Some(frame) {
+                let center = (18 * 64 + 32) * 4;
+                let expected = if frame % 2 == 0 {
+                    [20, 225, 15, 255]
+                } else {
+                    [225, 15, 20, 255]
+                };
+                assert!(
+                    pixels[center..center + 4]
+                        .iter()
+                        .zip(expected)
+                        .all(|(actual, previous)| (*actual as i16 - previous as i16).abs() <= 3),
+                    "The last ready image changed while frame {frame} was uploading"
+                );
+            }
+            if drawn == Some(frame) {
+                let center = (18 * 64 + 32) * 4;
+                let actual = &pixels[center..center + 4];
+                for (actual, expected) in actual.iter().zip(color) {
+                    assert!(
+                        (*actual as i16 - expected as i16).abs() <= 3,
+                        "frame {frame}: got {actual}, expected {expected}"
+                    );
+                }
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "frame {frame} did not finish its GPU upload"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if frame % 50 == 0 {
+            eprintln!(
+                "raster soak: pid={}, completed {frame}/{frames}",
+                std::process::id()
+            );
+        }
+    }
+    *source.frame.lock().unwrap() = None;
+    let pixels = draw(renderer);
+    assert!(
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [0, 0, 0, 255])
+    );
+    let state = tree.state.downcast_ref::<TileState>();
+    assert!(state.raster.borrow().current().is_none());
+}
+
+#[path = "raster_multiwindow_tests.rs"]
+mod multiwindow;
+
+#[cfg(windows)]
+#[test]
+fn fully_clipped_tile_releases_its_native_visual() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Layer(Arc<AtomicUsize>);
+    impl NativeLayer for Layer {
+        fn paint(
+            &mut self,
+            _: &str,
+            _: TileBounds,
+            _: &[campfire_application::live_video::TileOcclusion],
+            _: f32,
+        ) {
+        }
+    }
+    impl Drop for Layer {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let video = LiveVideo::new(Arc::new(Source {
+        frame: Mutex::new(None),
+        drawn: Mutex::new(Vec::new()),
+    }));
+    let mut tile: Element<'_, ()> = video.tile("peer");
+    let mut tree = Tree::new(tile.as_widget());
+    let dropped = Arc::new(AtomicUsize::new(0));
+    *tree.state.downcast_ref::<TileState>().layer.borrow_mut() =
+        Some(Box::new(Layer(dropped.clone())));
+    let mut renderer = Renderer::Secondary(iced_tiny_skia::Renderer::new(Font::DEFAULT, 16.into()));
+    let node = tile.as_widget_mut().layout(
+        &mut tree,
+        &renderer,
+        &layout::Limits::new(Size::ZERO, Size::new(64.0, 36.0)),
+    );
+    tile.as_widget().draw(
+        &tree,
+        &mut renderer,
+        &Theme::Dark,
+        &renderer::Style {
+            text_color: Color::WHITE,
+        },
+        Layout::new(&node),
+        mouse::Cursor::Unavailable,
+        &Rectangle {
+            x: 100.0,
+            y: 100.0,
+            width: 100.0,
+            height: 100.0,
+        },
+    );
+    assert_eq!(dropped.load(Ordering::Relaxed), 1);
+    assert!(
+        tree.state
+            .downcast_ref::<TileState>()
+            .layer
+            .borrow()
+            .is_none()
+    );
+}
+
+#[test]
+fn software_tile_draws_ready_pixels_and_releases_a_stopped_stream() {
+    exercise_renderer(
+        Renderer::Secondary(iced_tiny_skia::Renderer::new(Font::DEFAULT, 16.into())),
+        640,
+        360,
+        12,
+    );
+}
+
+#[test]
+#[ignore = "Explicit synthetic 4K GPU upload soak; no screen capture or network"]
+fn gpu_raster_tile_replaces_300_4k_frames_without_blank_uploads() {
+    let renderer = pollster::block_on(<Renderer as Headless>::new(
+        Font::DEFAULT,
+        16.into(),
+        Some("wgpu"),
+    ))
+    .expect("A GPU renderer is required for this opt-in test");
+    assert!(
+        matches!(renderer, Renderer::Primary(_)),
+        "GPU test must not use tiny-skia"
+    );
+    exercise_renderer(renderer, 3840, 2160, 300);
+}

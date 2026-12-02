@@ -195,12 +195,12 @@ impl Panel {
         members: &'a [RoomParticipant],
     ) -> Option<Element<'a, Message>> {
         self.dialog_open().then(|| {
-            responsive(move |available| {
-                container(self.dialog_view(members, available))
-                    .center(Length::Fill)
-                    .into()
-            })
-            .into()
+            // The modal wrapper centers this card and masks native video with
+            // its bounds. A fill-sized responsive root would hide every tile.
+            responsive(move |available| self.dialog_view(members, available))
+                .width(Length::Shrink)
+                .height(Length::Shrink)
+                .into()
         })
     }
 

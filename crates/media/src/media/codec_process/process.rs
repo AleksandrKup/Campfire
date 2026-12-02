@@ -76,6 +76,16 @@ struct State {
 #[derive(Default, Clone)]
 pub struct Control(Arc<Mutex<State>>);
 impl Control {
+    #[cfg(all(feature = "test-support", windows))]
+    pub(crate) fn worker_id(&self) -> Option<u32> {
+        self.0
+            .lock()
+            .unwrap()
+            .worker
+            .as_ref()
+            .map(|worker| worker.process.id())
+    }
+
     pub(super) fn retire(&self) {
         let worker = self.0.lock().unwrap().worker.take();
         drop(worker);

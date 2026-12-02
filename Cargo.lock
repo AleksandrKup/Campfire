@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "campfire"
-version = "0.2.12"
+version = "0.2.13"
 dependencies = [
  "anyhow",
  "bytes",
@@ -888,7 +888,9 @@ dependencies = [
  "campfire-application",
  "iced",
  "iced_tiny_skia",
+ "iced_wgpu",
  "jiff",
+ "pollster",
  "pulldown-cmark",
  "serde_json",
  "tiny-skia",

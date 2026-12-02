@@ -3,11 +3,17 @@ use campfire_application::live_video::VideoSource;
 #[cfg(windows)]
 use campfire_application::live_video::{NativeLayer, NativeScene, TileBounds};
 use iced::{
-    Element, Length, Rectangle, Renderer, Theme, mouse,
-    widget::{Action, canvas, image::Handle as ImageHandle},
-    window,
+    Element, Event, Length, Rectangle, Renderer, Size, Theme,
+    advanced::{
+        Clipboard, Layout, Shell, Widget, image, layout, renderer,
+        widget::{Tree, tree},
+    },
+    mouse, window,
 };
 use std::{sync::Arc, time::Duration};
+mod raster;
+#[cfg(test)]
+mod raster_tests;
 
 #[cfg(windows)]
 mod chrome;
@@ -18,7 +24,7 @@ pub(crate) use occlusion::OverlayPlacement;
 #[cfg(any(windows, test))]
 mod popup;
 
-/// Owned by the Iced daemon. Native layers are owned by their canvas widget state.
+/// Owned by the Iced daemon. Native layers are owned by their tile widget state.
 pub(crate) struct LiveVideo {
     source: Arc<dyn VideoSource>,
     #[cfg(windows)]
@@ -120,15 +126,12 @@ impl LiveVideo {
     }
 
     fn layer<'a, M: 'a>(&'a self, peer: &'a str, #[cfg(windows)] layer: Layer) -> Element<'a, M> {
-        canvas::Canvas::new(Tile {
+        Element::new(Tile {
             video: self,
             peer,
             #[cfg(windows)]
             layer,
         })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
     }
 }
 
@@ -148,46 +151,94 @@ struct Tile<'a> {
 
 #[derive(Default)]
 struct TileState {
-    raster: std::cell::RefCell<Option<(u64, ImageHandle)>>,
+    raster: std::cell::RefCell<raster::Uploads<image::Allocation>>,
+    staged_upload: std::cell::RefCell<Option<StagedUpload>>,
     #[cfg(windows)]
     layer: std::cell::RefCell<Option<Box<dyn NativeLayer>>>,
 }
 
-impl<M> canvas::Program<M> for Tile<'_> {
-    type State = TileState;
+struct StagedUpload {
+    handle: image::Handle,
+    completion: std::sync::mpsc::SyncSender<Result<image::Allocation, ()>>,
+}
+
+impl StagedUpload {
+    fn lease(self, renderer: &mut Renderer) {
+        iced::advanced::Renderer::allocate_image(renderer, &self.handle, move |result| {
+            // A closed tile drops the receiver, so late results release their lease.
+            let _ = self.completion.try_send(result.map_err(|_| ()));
+        });
+    }
+}
+
+impl<M> Widget<M, Theme, Renderer> for Tile<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<TileState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(TileState::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::atomic(limits, Length::Fill, Length::Fill)
+    }
 
     fn update(
-        &self,
-        _: &mut TileState,
-        event: &canvas::Event,
-        _: Rectangle,
+        &mut self,
+        _: &mut Tree,
+        event: &Event,
+        _: Layout<'_>,
         _: mouse::Cursor,
-    ) -> Option<Action<M>> {
+        _: &Renderer,
+        _: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        _: &Rectangle,
+    ) {
         #[cfg(windows)]
         if matches!(self.layer, Layer::RasterUnderChrome) {
-            return None;
+            return;
         }
-        if let canvas::Event::Window(window::Event::RedrawRequested(now)) = event {
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
             let cadence = Duration::from_micros(16_667);
             let delay = self
                 .video
                 .source
                 .prepare(self.peer, *now)
                 .unwrap_or(cadence);
-            Some(Action::request_redraw_at(*now + delay.min(cadence)))
-        } else {
-            None
+            shell.request_redraw_at(*now + delay.min(cadence));
         }
     }
 
     fn draw(
         &self,
-        state: &TileState,
-        renderer: &Renderer,
+        tree: &Tree,
+        renderer: &mut Renderer,
         _: &Theme,
-        bounds: Rectangle,
+        _: &renderer::Style,
+        layout: Layout<'_>,
         _: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
+        viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_ref::<TileState>();
+        let bounds = layout.bounds();
+        if bounds.intersection(viewport).is_none() {
+            // DirectComposition is not clipped by Iced's viewport. Detach the
+            // native visual when a retained widget moves entirely off-screen.
+            #[cfg(windows)]
+            state.layer.borrow_mut().take();
+            return;
+        }
+        // The previous paint primed wgpu's RGBA upload path. Joining its pending
+        // work avoids allocate_image's fresh-image loader, which invalidates the
+        // layout of every window each time an animated image finishes loading.
+        if let Some(upload) = state.staged_upload.borrow_mut().take() {
+            upload.lease(renderer);
+        }
         #[cfg(windows)]
         {
             let paint_native =
@@ -229,7 +280,8 @@ impl<M> canvas::Program<M> for Tile<'_> {
                 Layer::Regular => paint_native(&[]),
                 Layer::NativeAboveChrome(chrome) => {
                     chrome.with_bounds(paint_native);
-                    return Vec::new();
+                    state.raster.borrow_mut().select(None);
+                    return;
                 }
                 Layer::RasterUnderChrome => {
                     // This widget can retain its state if native chrome becomes active.
@@ -238,33 +290,48 @@ impl<M> canvas::Program<M> for Tile<'_> {
             }
         }
         let Some(frame) = self.video.source.raster(self.peer) else {
-            state.raster.borrow_mut().take();
-            return Vec::new();
+            state.raster.borrow_mut().select(None);
+            return;
         };
-        self.video.source.record_draw(self.peer, frame.id);
         let mut raster = state.raster.borrow_mut();
-        if raster.as_ref().is_some_and(|(id, _)| *id != frame.id) {
-            *raster = None;
+        raster.select(Some(self.peer));
+        if let Some(completion) = raster.begin(frame.id) {
+            let handle = image::Handle::from_rgba(frame.width, frame.height, frame.pixels);
+            let upload = StagedUpload { handle, completion };
+            if matches!(renderer, Renderer::Primary(_)) {
+                // Iced 0.14 processes RGBA uploads before applying opacity. This
+                // priming image is invisible; the last completed image stays below.
+                image::Renderer::draw_image(
+                    renderer,
+                    image::Image::new(&upload.handle).opacity(0.0_f32),
+                    bounds,
+                    *viewport,
+                );
+                *state.staged_upload.borrow_mut() = Some(upload);
+            } else {
+                // tiny-skia loads RGBA synchronously without a GPU or a relayout.
+                upload.lease(renderer);
+                raster.poll();
+            }
         }
-        let (_, handle) = raster.get_or_insert_with(|| {
-            (
-                frame.id,
-                ImageHandle::from_rgba(frame.width, frame.height, frame.pixels),
-            )
-        });
-        let scale = (bounds.width / frame.width as f32).min(bounds.height / frame.height as f32);
-        let width = frame.width as f32 * scale;
-        let height = frame.height as f32 * scale;
-        let mut canvas = canvas::Frame::new(renderer, bounds.size());
-        canvas.draw_image(
+        let Some((id, allocation)) = raster.current() else {
+            return;
+        };
+        let size = allocation.size();
+        let scale = (bounds.width / size.width as f32).min(bounds.height / size.height as f32);
+        let width = size.width as f32 * scale;
+        let height = size.height as f32 * scale;
+        image::Renderer::draw_image(
+            renderer,
+            image::Image::new(allocation.handle()),
             Rectangle {
-                x: (bounds.width - width) * 0.5,
-                y: (bounds.height - height) * 0.5,
+                x: bounds.x + (bounds.width - width) * 0.5,
+                y: bounds.y + (bounds.height - height) * 0.5,
                 width,
                 height,
             },
-            &*handle,
+            *viewport,
         );
-        vec![canvas.into_geometry()]
+        self.video.source.record_draw(self.peer, *id);
     }
 }

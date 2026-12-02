@@ -49,7 +49,6 @@ mod stream_statistics {
             unit,
             stage_rates_separate_packet_arrival_decoding_and_distinct_draws
         );
-
     }
 }
 
@@ -76,7 +75,6 @@ mod screen {
                 unit,
                 original_4k_and_explicit_resolution_limits_use_the_expected_dimensions
             );
-
         }
     }
 
@@ -84,6 +82,7 @@ mod screen {
         mod tests {
 
             slot_case!(result, a_local_frame_is_resized_and_keeps_its_visible_color);
+            slot_case!(result, repeated_local_previews_release_their_worker_after_success_and_cancellation, #[cfg(windows)], #[ignore = "Repeated WGC preview of a fixture-owned 4K window, checks child exit on success and cancellation"]);
         }
     }
 
@@ -240,7 +239,10 @@ pub(crate) mod video {
                 overflow_keeps_the_latest_valid_keyframe_and_following_frames
             );
 
-            slot_case!(unit, decoder_recovery_requests_a_keyframe_before_the_queue_overflows);
+            slot_case!(
+                unit,
+                decoder_recovery_requests_a_keyframe_before_the_queue_overflows
+            );
 
             slot_case!(
                 unit,
@@ -250,7 +252,10 @@ pub(crate) mod video {
 
         mod playout {
             mod tests {
-                slot_case!(unit, a_paint_just_before_the_deadline_does_not_cause_two_frames_to_collide);
+                slot_case!(
+                    unit,
+                    a_paint_just_before_the_deadline_does_not_cause_two_frames_to_collide
+                );
 
                 slot_case!(unit, bounded_bursts_keep_order_and_a_stalled_ui_catches_up);
 
