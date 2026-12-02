@@ -13,7 +13,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
         mpsc::SyncSender,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 impl Session {
@@ -61,18 +61,16 @@ impl Session {
                 (value.volume.clamp(0.0, 2.0) * 100.0).round() as u16
             }),
             muted: config.is_some_and(|config| config.muted),
-            audio_attached: false,
+            audio: AudioAttachment::new(Instant::now()),
             local,
         };
         if !local {
-            stream.audio_attached =
-                match voice.watch_screen_audio(peer, stream.gain(), connection, settings) {
-                    Ok(()) => true,
-                    Err(error) => {
-                        eprintln!("stream audio output: {error:#}");
-                        false
-                    }
-                };
+            let gain = stream.gain();
+            stream.audio.try_attach(Instant::now(), || {
+                voice
+                    .watch_screen_audio(peer, gain, connection, settings)
+                    .is_ok()
+            });
         }
         self.monitors.insert(peer.to_owned(), stream);
         self.next_sample = Instant::now();
@@ -88,7 +86,7 @@ impl Session {
         if let Some(stream) = self.monitors.remove(peer) {
             connection.screen_delivery().unwatch(peer);
             self.media.remove_frame(peer);
-            if stream.audio_attached {
+            if stream.audio.attached {
                 voice.unwatch_screen_audio(peer);
             }
             if !stream.local
@@ -130,6 +128,7 @@ impl Session {
         connection: &RoomConnection,
         members: &[campfire_networking::room::Member],
         voice: &mut WorkspaceVoice,
+        settings: &Settings,
         publish: &mut impl FnMut(Event),
     ) {
         let sending = self.active.is_some();
@@ -145,11 +144,25 @@ impl Session {
             if !sharing {
                 connection.screen_delivery().unwatch(peer);
                 self.media.remove_frame(peer);
-                if stream.audio_attached {
+                if stream.audio.attached {
                     voice.unwatch_screen_audio(peer);
                 }
                 publish(Event::MonitorStopped(peer.clone()));
                 return false;
+            }
+            if !stream.local {
+                let gain = stream.gain();
+                if stream.audio.try_attach(now, || {
+                    voice
+                        .watch_screen_audio(peer, gain, connection, settings)
+                        .is_ok()
+                }) {
+                    // Audio availability must refresh even if the image is static.
+                    stream.reported = None;
+                }
+                if stream.audio.take_error() {
+                    publish(Event::Failed(Error::AudioPlayback));
+                }
             }
             let frames = stream.monitor.frames.load(Relaxed);
             let decoded = stream.player.summary();
@@ -207,7 +220,7 @@ pub(super) struct WatchedStream {
     pub(super) previous_drops: Option<campfire_application::media_statistics::VideoDropCounts>,
     pub(super) volume: u16,
     pub(super) muted: bool,
-    pub(super) audio_attached: bool,
+    audio: AudioAttachment,
     pub(super) local: bool,
 }
 
@@ -255,8 +268,52 @@ impl WatchedStream {
             local: self.local,
             volume: self.volume,
             muted: self.muted,
-            audio_available: self.audio_attached,
+            audio_available: self.audio.attached,
         }
+    }
+}
+
+/// A failed output device is retried without stopping video or spamming notices.
+struct AudioAttachment {
+    attached: bool,
+    next_attempt: Instant,
+    delay: Duration,
+    failure_seen: bool,
+    error_pending: bool,
+}
+
+impl AudioAttachment {
+    fn new(now: Instant) -> Self {
+        Self {
+            attached: false,
+            next_attempt: now,
+            delay: Duration::from_secs(1),
+            failure_seen: false,
+            error_pending: false,
+        }
+    }
+
+    fn try_attach(&mut self, now: Instant, attach: impl FnOnce() -> bool) -> bool {
+        if self.attached || now < self.next_attempt {
+            return false;
+        }
+        if attach() {
+            self.attached = true;
+            self.failure_seen = false;
+            self.error_pending = false;
+            self.delay = Duration::from_secs(1);
+            true
+        } else {
+            self.error_pending |= !self.failure_seen;
+            self.failure_seen = true;
+            self.next_attempt = now + self.delay;
+            self.delay = (self.delay * 2).min(Duration::from_secs(8));
+            false
+        }
+    }
+
+    fn take_error(&mut self) -> bool {
+        std::mem::take(&mut self.error_pending)
     }
 }
 
@@ -308,6 +365,60 @@ impl VideoPacketSink for Monitor {
 pub(in crate::room_workspace) mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    pub fn screen_audio_output_failure_retries_without_spam_and_recovers() {
+        let now = Instant::now();
+        let mut audio = AudioAttachment::new(now);
+        let mut attempts = 0;
+        assert!(!audio.try_attach(now, || {
+            attempts += 1;
+            false
+        }));
+        assert!(audio.take_error());
+        for millisecond in 1..1000 {
+            assert!(
+                !audio.try_attach(now + Duration::from_millis(millisecond), || {
+                    attempts += 1;
+                    false
+                })
+            );
+            assert!(!audio.take_error());
+        }
+        assert_eq!(
+            attempts, 1,
+            "normal polling must not reopen an unavailable device each frame"
+        );
+        assert!(!audio.try_attach(now + Duration::from_secs(1), || {
+            attempts += 1;
+            false
+        }));
+        assert!(
+            !audio.take_error(),
+            "same failure episode only produces one visible notice"
+        );
+        assert!(!audio.try_attach(now + Duration::from_secs(2), || {
+            attempts += 1;
+            true
+        }));
+        assert!(audio.try_attach(now + Duration::from_secs(3), || {
+            attempts += 1;
+            true
+        }));
+        assert!(audio.attached);
+        assert_eq!(attempts, 3);
+        assert!(!audio.try_attach(now + Duration::from_secs(100), || {
+            panic!("a recovered stream must not be attached twice")
+        }));
+        assert!(!audio.take_error());
+
+        let mut unavailable = AudioAttachment::new(now);
+        let mut time = now;
+        for _ in 0..10 {
+            unavailable.try_attach(time, || false);
+            assert!(unavailable.next_attempt.duration_since(time) <= Duration::from_secs(8));
+            time = unavailable.next_attempt;
+        }
+    }
 
     struct Decoder(SyncSender<Bytes>);
 

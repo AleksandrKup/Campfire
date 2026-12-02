@@ -125,6 +125,10 @@ impl Form {
         &self.saved.name
     }
 
+    pub(crate) fn draft(&self) -> &Preferences {
+        &self.draft
+    }
+
     pub(crate) fn reset_draft(&mut self) {
         if !self.is_saving() {
             self.draft.clone_from(&self.saved);

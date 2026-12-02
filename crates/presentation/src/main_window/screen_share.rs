@@ -7,12 +7,14 @@ use campfire_application::{
         AudioApplicationId, EncoderMode, Error, Event, Incoming, Outgoing, Preferences, Preview,
         Request, ScreenAudioSelection, ShareQuality, ShareResolution, StartRequest, Workspace,
     },
-    session::SessionId,
+    session::{QueueUnavailable, SessionId},
 };
 use iced::widget::image;
 use std::{collections::HashMap, fmt};
 
 mod view;
+#[cfg(test)]
+mod volume_tests;
 
 #[derive(Clone, Copy)]
 pub struct ScreenShareCopy {
@@ -144,6 +146,8 @@ pub(super) struct Panel {
     pending_control: bool,
     incoming: HashMap<String, Incoming>,
     volume_edits: HashMap<String, u16>,
+    volume_saves: HashMap<String, std::time::Instant>,
+    volume_session: Option<SessionId>,
     error: Option<Error>,
 }
 
@@ -176,6 +180,8 @@ impl Panel {
             pending_control: false,
             incoming: HashMap::new(),
             volume_edits: HashMap::new(),
+            volume_saves: HashMap::new(),
+            volume_session: None,
             error: None,
         }
     }
@@ -185,8 +191,12 @@ impl Panel {
     }
 
     pub(super) fn needs_poll(&self) -> bool {
-        self.dialog
-            && (self.listing || self.previewing || self.scanning_audio || self.scanning_graphics)
+        !self.volume_saves.is_empty()
+            || self.dialog
+                && (self.listing
+                    || self.previewing
+                    || self.scanning_audio
+                    || self.scanning_graphics)
     }
 
     pub(super) fn dialog_open(&self) -> bool {
@@ -214,6 +224,8 @@ impl Panel {
         self.audio_applications.clear();
         self.incoming.clear();
         self.volume_edits.clear();
+        self.volume_saves.clear();
+        self.volume_session = None;
         self.outgoing = Outgoing::Idle;
         self.viewer_reports.clear();
         self.pending_control = false;
@@ -221,6 +233,7 @@ impl Panel {
     }
 
     pub(super) fn poll(&mut self, workspace: &mut impl Workspace) {
+        self.flush_volumes(workspace, false);
         if self.scanning_graphics
             && let Some(result) = workspace.poll_graphics_adapters()
         {
@@ -301,17 +314,36 @@ impl Panel {
             }
             Event::ViewerReports(reports) => self.viewer_reports = reports,
             Event::Incoming(incoming) => {
+                if self.volume_edits.get(&incoming.peer) == Some(&incoming.volume)
+                    && !self.volume_saves.contains_key(&incoming.peer)
+                {
+                    self.volume_edits.remove(&incoming.peer);
+                }
                 self.incoming.insert(incoming.peer.clone(), incoming);
+                self.clear_recovered_audio_error();
             }
             Event::MonitorStopped(peer) => {
                 self.incoming.remove(&peer);
                 self.volume_edits.remove(&peer);
+                self.volume_saves.remove(&peer);
+                self.clear_recovered_audio_error();
             }
             Event::MonitorFailed { error, .. } => self.monitor_error(error),
             Event::Failed(error) => {
                 self.pending_control = false;
                 self.error = Some(error);
             }
+        }
+    }
+
+    fn clear_recovered_audio_error(&mut self) {
+        if self.error == Some(Error::AudioPlayback)
+            && self
+                .incoming
+                .values()
+                .all(|stream| stream.local || stream.audio_available)
+        {
+            self.error = None;
         }
     }
 
@@ -322,6 +354,7 @@ impl Panel {
         workspace: &mut impl Workspace,
     ) {
         let Some(session) = session else { return };
+        self.volume_session = Some(session);
         self.error = None;
         let result = match message {
             Message::Open | Message::Refresh => {
@@ -449,40 +482,46 @@ impl Panel {
                 .screen_share(session, Request::Stop)
                 .map(|()| self.pending_control = true),
             Message::Monitor(peer, enabled) => {
-                workspace.screen_share(session, Request::Monitor { peer, enabled })
+                let save = if enabled || !self.volume_saves.contains_key(&peer) {
+                    Ok(())
+                } else {
+                    self.save_volume(&peer, session, workspace)
+                };
+                save.and_then(|()| {
+                    workspace.screen_share(session, Request::Monitor { peer, enabled })
+                })
             }
             Message::EditVolume(peer, volume) => {
-                self.volume_edits.insert(peer, volume);
-                Ok(())
+                let volume = volume.min(200);
+                self.volume_edits.insert(peer.clone(), volume);
+                self.volume_saves.insert(
+                    peer.clone(),
+                    std::time::Instant::now() + std::time::Duration::from_millis(150),
+                );
+                workspace.screen_share(session, Request::PreviewVolume { peer, volume })
             }
-            Message::SaveVolume(peer) => {
-                let Some(volume) = self.volume_edits.remove(&peer) else {
-                    return;
-                };
-                let Some(stream) = self.incoming.get(&peer) else {
-                    return;
-                };
-                workspace.screen_share(
-                    session,
-                    Request::SetVolume {
-                        peer,
-                        volume,
-                        muted: stream.muted,
-                    },
-                )
-            }
+            Message::SaveVolume(peer) => self.save_volume(&peer, session, workspace),
             Message::Mute(peer) => {
                 let Some(stream) = self.incoming.get(&peer) else {
                     return;
                 };
-                workspace.screen_share(
-                    session,
-                    Request::SetVolume {
-                        peer,
-                        volume: stream.volume,
-                        muted: !stream.muted,
-                    },
-                )
+                let volume = self
+                    .volume_edits
+                    .get(&peer)
+                    .copied()
+                    .unwrap_or(stream.volume);
+                workspace
+                    .screen_share(
+                        session,
+                        Request::SetVolume {
+                            peer: peer.clone(),
+                            volume,
+                            muted: !stream.muted,
+                        },
+                    )
+                    .map(|()| {
+                        self.volume_saves.remove(&peer);
+                    })
             }
         };
         if let Err(error) = result {
@@ -495,6 +534,7 @@ impl Panel {
         session: Option<SessionId>,
         workspace: &mut impl Workspace,
     ) {
+        self.flush_volumes(workspace, true);
         if self.dialog {
             self.dialog = false;
             self.stop_preview(workspace);
@@ -505,6 +545,58 @@ impl Panel {
         {
             self.error = Some(error);
         }
+    }
+
+    pub(super) fn has_pending_volume_save(&self) -> bool {
+        !self.volume_saves.is_empty()
+    }
+
+    pub(super) fn flush_volumes(&mut self, workspace: &mut impl Workspace, force: bool) {
+        let now = std::time::Instant::now();
+        let peers: Vec<_> = self
+            .volume_saves
+            .iter()
+            .filter(|(_, deadline)| force || **deadline <= now)
+            .map(|(peer, _)| peer.clone())
+            .collect();
+        for peer in peers {
+            self.update(Message::SaveVolume(peer), self.volume_session, workspace);
+        }
+    }
+
+    fn save_volume(
+        &mut self,
+        peer: &str,
+        session: SessionId,
+        workspace: &mut impl Workspace,
+    ) -> Result<(), Error> {
+        let Some(volume) = self.volume_edits.get(peer).copied() else {
+            self.volume_saves.remove(peer);
+            return Ok(());
+        };
+        let Some(stream) = self.incoming.get(peer) else {
+            self.volume_saves.remove(peer);
+            return Ok(());
+        };
+        let result = workspace.screen_share(
+            session,
+            Request::SetVolume {
+                peer: peer.to_owned(),
+                volume,
+                muted: stream.muted,
+            },
+        );
+        if result == Err(Error::Queue(QueueUnavailable::Full)) {
+            self.volume_saves.insert(
+                peer.to_owned(),
+                std::time::Instant::now() + std::time::Duration::from_millis(150),
+            );
+        } else {
+            // A closed worker or permanent failure cannot recover by polling. The
+            // caller presents this error, but shutdown must not wait on it forever.
+            self.volume_saves.remove(peer);
+        }
+        result
     }
 
     pub(super) fn has_watchers(&self) -> bool {

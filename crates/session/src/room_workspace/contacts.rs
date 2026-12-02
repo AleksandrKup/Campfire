@@ -19,6 +19,13 @@ impl Workspace for DesktopRoomWorkspace {
 
 impl Controller {
     pub(super) fn send_contacts_snapshot(&self) {
+        self.contact_output.send(Event::VoiceGains(
+            self.settings
+                .voice_volumes
+                .iter()
+                .map(|(peer, percent)| (peer.clone(), *percent))
+                .collect(),
+        ));
         self.contact_output.send(Event::Friends(
             self.settings
                 .friends
@@ -42,6 +49,10 @@ impl Controller {
     pub(super) fn contact_request(&mut self, request: Request) {
         match request {
             Request::Manage(request) => self.manage_friend(request),
+            Request::SetVoiceGain(gain) => {
+                let result = self.save_friend_voice_gain(gain);
+                self.contact_output.send(Event::VoiceGain(result));
+            }
             Request::ReadHistory(contact) => {
                 let result = self
                     .send_contact_command(contact, |id| Ok(actor::Command::ReadDirectHistory(id)));

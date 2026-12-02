@@ -18,7 +18,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 RoomEvent::Left
                     | RoomEvent::Library(_)
                     | RoomEvent::Unread(_)
-                    | RoomEvent::GameActivity(_)
+                    | RoomEvent::GameActivity { .. }
                     | RoomEvent::NetworkSettings(_)
                     | RoomEvent::NotificationsChanged(_)
                     | RoomEvent::HistoryRetention(_)
@@ -56,7 +56,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 self.clipboard_invitation = Some(invite);
                 self.status = Some(self.copy.invite_copied.into());
             }
-            RoomEvent::GameActivity(title) => self.settings.set_playing_game(title),
+            RoomEvent::GameActivity { title, error } => {
+                self.settings.set_playing_game(title, error)
+            }
             RoomEvent::ProfileFingerprints(fingerprints) => {
                 if let Some(panel) = self
                     .profile_card
@@ -171,6 +173,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     .as_ref()
                     .and_then(|panel| panel.peer.as_ref())
                     && !members.iter().any(|member| &member.id == peer)
+                    && self.contacts.friend_by_peer(peer).is_none()
                 {
                     self.profile_card = None;
                 }
@@ -388,6 +391,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     .as_ref()
                     .is_some_and(|room| room.session_id == session)
                 {
+                    if let Ok(gain) = &result {
+                        self.contacts.update_voice_gain(gain);
+                    }
                     self.participant_voice.apply(&mut self.members, result);
                 }
             }

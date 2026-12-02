@@ -9,6 +9,7 @@ const RECENT_UPLOADS: usize = 32;
 #[derive(Clone)]
 pub(crate) struct Upload {
     attachment_id: String,
+    name: String,
     pub peer_id: String,
     pub progress: Arc<TransferProgress>,
 }
@@ -36,6 +37,28 @@ impl Drop for UploadPause {
 }
 
 impl Uploads {
+    pub(crate) fn snapshot(&self) -> Vec<super::progress::OutgoingTransfer> {
+        self.0
+            .lock()
+            .unwrap()
+            .transfers
+            .iter()
+            .map(|upload| super::progress::OutgoingTransfer {
+                attachment_id: upload.attachment_id.clone(),
+                name: upload.name.clone(),
+                recipient: upload.peer_id.clone(),
+                progress: upload.progress.snapshot(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn cancel(&self, attachment: &str, recipient: &str) {
+        for upload in &self.0.lock().unwrap().transfers {
+            if upload.attachment_id == attachment && upload.peer_id == recipient {
+                upload.progress.cancel();
+            }
+        }
+    }
     pub(crate) fn pause_when_idle(&self) -> Option<UploadPause> {
         let mut state = self.0.lock().unwrap();
         if state.restarting
@@ -92,6 +115,7 @@ impl Uploads {
         });
         uploads.transfers.push_front(Upload {
             attachment_id: attachment.id.clone(),
+            name: attachment.name.clone(),
             peer_id: peer_id.into(),
             progress: progress.clone(),
         });

@@ -2,7 +2,7 @@
 mod automatic_images;
 use campfire_networking::{files, history::RoomArchive, room::Command};
 
-use super::{Controller, Output, Session};
+use super::{Controller, HistoryService, Output, Session};
 use crate::chat::{ChatMessage, MAX_CHAT_MESSAGE_BYTES, MessageKey, attachments::Attachment};
 use campfire_application::{
     chat::{
@@ -10,8 +10,9 @@ use campfire_application::{
         attachment_storage::LocalCopies,
         room_actions::MessageTarget,
         room_files::{
-            ArchivedFiles, Destination, FileAction, FileError, FileEvent, FileOperation, FilePage,
-            FileRequest, FileStatus, FileTarget, FileUpdate, MAX_ATTACHMENTS,
+            ArchivedFiles, Destination, FileAction, FileError, FileEvent, FileFilter,
+            FileOperation, FilePage, FileRequest, FileStatus, FileTarget, FileUpdate,
+            MAX_ATTACHMENTS, OutgoingFile, TransferDetails, supports_image,
         },
     },
     room::RoomEvent,
@@ -22,7 +23,8 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        mpsc::{self, Receiver, TryRecvError},
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
     },
     time::{Duration, Instant},
 };
@@ -30,12 +32,169 @@ use std::{
 const FILE_PAGE_SIZE: usize = 20;
 const MAX_ACTIVE_TRANSFERS: usize = 16;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+const MAX_LOCATE_JOBS: usize = 32;
 
 #[derive(Default)]
 pub(super) struct FileJobs {
     picker: Option<PendingJob>,
     archive: Option<PendingJob>,
     reveal: Option<PendingJob>,
+    locator: Option<Locator>,
+}
+
+#[derive(Clone)]
+struct LocateRequest {
+    destination: Destination,
+    ticket: SessionId,
+    target: FileTarget,
+    row: campfire_infrastructure::history::rooms::Row,
+    own: bool,
+    cancelled: Arc<AtomicBool>,
+}
+
+struct LocateResult {
+    request: LocateRequest,
+    status: FileStatus,
+}
+
+/// One reusable disk worker, with a bound on queued, executing and completed
+/// requests together. A slow portable drive never blocks the room worker.
+struct Locator {
+    requests: SyncSender<LocateRequest>,
+    results: Receiver<LocateResult>,
+    pending: Vec<LocateRequest>,
+    running: bool,
+}
+
+impl Locator {
+    fn start(
+        mut locate: impl FnMut(&LocateRequest) -> FileStatus + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (requests, receive) = mpsc::sync_channel::<LocateRequest>(MAX_LOCATE_JOBS);
+        let (send, results) = mpsc::sync_channel(MAX_LOCATE_JOBS);
+        std::thread::Builder::new()
+            .name("campfire-file-locator".into())
+            .spawn(move || {
+                while let Ok(request) = receive.recv() {
+                    let status = if request.cancelled.load(Ordering::Acquire) {
+                        failed(FileOperation::Locate, FileError::DestinationChanged)
+                    } else {
+                        locate(&request)
+                    };
+                    if send.send(LocateResult { request, status }).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            requests,
+            results,
+            pending: Vec::new(),
+            running: true,
+        })
+    }
+
+    fn enqueue(&mut self, request: LocateRequest) -> Result<(), FileError> {
+        if self.pending.len() >= MAX_LOCATE_JOBS {
+            return Err(FileError::Busy);
+        }
+        match self.requests.try_send(request.clone()) {
+            Ok(()) => {
+                self.pending.push(request);
+                Ok(())
+            }
+            Err(TrySendError::Full(_)) => Err(FileError::Busy),
+            Err(TrySendError::Disconnected(_)) => Err(FileError::ReadHistory),
+        }
+    }
+
+    fn poll(&mut self, current: impl Fn(&LocateRequest) -> bool) -> Vec<LocateResult> {
+        for request in &self.pending {
+            if !current(request) {
+                request.cancelled.store(true, Ordering::Release);
+            }
+        }
+        let mut completed = Vec::new();
+        loop {
+            let result = match self.results.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.running = false;
+                    completed.extend(
+                        self.pending
+                            .drain(..)
+                            .filter(|request| current(request))
+                            .map(|request| LocateResult {
+                                request,
+                                status: failed(FileOperation::Locate, FileError::ReadHistory),
+                            }),
+                    );
+                    break;
+                }
+            };
+            self.pending
+                .retain(|request| request.ticket != result.request.ticket);
+            if current(&result.request) {
+                completed.push(result);
+            }
+        }
+        completed
+    }
+}
+
+impl Drop for Locator {
+    fn drop(&mut self) {
+        for request in &self.pending {
+            request.cancelled.store(true, Ordering::Release);
+        }
+    }
+}
+
+fn locate_file(
+    request: &LocateRequest,
+    history: &HistoryService,
+    files: &impl LocalCopies,
+) -> FileStatus {
+    let result = (|| {
+        let records = history
+            .timeline_rows(
+                &request.destination.room_id,
+                std::slice::from_ref(&request.row),
+            )
+            .map_err(|_| FileError::ReadHistory)?;
+        let attachment = records
+            .iter()
+            .find(|record| request.row.key.matches(&record.message) && !record.message.is_deleted())
+            .and_then(|record| {
+                record
+                    .message
+                    .files()
+                    .find(|file| file.id == request.target.file_id)
+            })
+            .ok_or(FileError::FileUnavailable)?;
+        let local = if request.own {
+            files.existing_outgoing(attachment)
+        } else {
+            files.existing_download(attachment)
+        };
+        Ok(if local.is_some() {
+            FileStatus::Downloaded
+        } else {
+            FileStatus::Missing
+        })
+    })();
+    result.unwrap_or_else(|error| failed(FileOperation::Locate, error))
+}
+
+fn locate_is_current(session: Option<&Session>, request: &LocateRequest) -> bool {
+    session.is_some_and(|session| {
+        session.connection.identity() == request.destination.session_id
+            && session
+                .room
+                .as_ref()
+                .is_some_and(|room| room.id == request.destination.room_id)
+    })
 }
 
 struct PendingJob {
@@ -96,6 +255,8 @@ pub(super) struct Transfers {
     active: HashMap<String, ActiveFile>,
     last_poll: Option<Instant>,
     offer: Option<(Destination, SessionId)>,
+    last_upload_poll: Option<Instant>,
+    uploads: Vec<OutgoingFile>,
 }
 
 struct ActiveFile {
@@ -125,6 +286,24 @@ impl ActiveFile {
 impl FileJobs {
     pub(super) fn picking_attachments(&self) -> bool {
         self.picker.is_some()
+    }
+
+    fn locate(
+        &mut self,
+        request: LocateRequest,
+        history: HistoryService,
+        files: campfire_infrastructure::attachments::LocalAttachments,
+    ) -> Result<(), FileError> {
+        if self.locator.as_ref().is_none_or(|locator| !locator.running) {
+            self.locator = Some(
+                Locator::start(move |request| locate_file(request, &history, &files))
+                    .map_err(|_| FileError::ReadHistory)?,
+            );
+        }
+        self.locator
+            .as_mut()
+            .expect("created locator")
+            .enqueue(request)
     }
 }
 
@@ -196,6 +375,15 @@ impl Transfers {
                 return true;
             };
             let snapshot = progress.snapshot();
+            send(
+                output,
+                file.destination.clone(),
+                file.ticket,
+                FileUpdate::Transfer {
+                    target: file.target.clone(),
+                    details: transfer_details(&snapshot),
+                },
+            );
             let status = match snapshot.phase {
                 TransferPhase::Waiting => FileStatus::Queued,
                 TransferPhase::Receiving => FileStatus::Downloading {
@@ -252,6 +440,7 @@ impl Controller {
                 FileAction::PasteImage => FileUpdate::Pasted(Err(error)),
                 FileAction::Send { .. } => FileUpdate::Sent(Err(error)),
                 FileAction::List { .. } => FileUpdate::Listed(Err(error)),
+                FileAction::CancelUpload { .. } => FileUpdate::Uploads(Vec::new()),
                 FileAction::File { target, operation } => FileUpdate::File {
                     target,
                     status: failed(operation, error),
@@ -323,7 +512,16 @@ impl Controller {
                     }
                 }
             }
-            FileAction::List { query, page } => {
+            FileAction::CancelUpload { file_id, recipient } => {
+                session.connection.cancel_upload(&file_id, &recipient);
+                session.transfers.last_upload_poll = None;
+                return;
+            }
+            FileAction::List {
+                query,
+                page,
+                filter,
+            } => {
                 if self.file_jobs.archive.is_some() {
                     FileUpdate::Listed(Err(FileError::Busy))
                 } else {
@@ -341,6 +539,7 @@ impl Controller {
                                 &own,
                                 &query,
                                 page,
+                                filter,
                             ))
                         },
                     ) {
@@ -350,6 +549,40 @@ impl Controller {
                         }
                         Err(error) => error,
                     }
+                }
+            }
+            FileAction::File {
+                target,
+                operation: FileOperation::Locate,
+            } => {
+                let key =
+                    MessageKey::from_parts(&target.message.author_id, &target.message.message_id);
+                let result = session
+                    .index
+                    .row(&key)
+                    .filter(|row| !row.deleted)
+                    .cloned()
+                    .ok_or(FileError::FileUnavailable)
+                    .and_then(|row| {
+                        self.file_jobs.locate(
+                            LocateRequest {
+                                destination: destination.clone(),
+                                ticket,
+                                row,
+                                own: target.message.author_id == session.own_id,
+                                target: target.clone(),
+                                cancelled: Arc::new(AtomicBool::new(false)),
+                            },
+                            self.history.clone(),
+                            self.attachment_files.clone(),
+                        )
+                    });
+                match result {
+                    Ok(()) => return,
+                    Err(error) => FileUpdate::File {
+                        target,
+                        status: failed(FileOperation::Locate, error),
+                    },
                 }
             }
             FileAction::File {
@@ -416,6 +649,76 @@ impl Controller {
         PendingJob::poll(&mut self.file_jobs.picker, &self.output);
         PendingJob::poll(&mut self.file_jobs.archive, &self.output);
         PendingJob::poll(&mut self.file_jobs.reveal, &self.output);
+        if let Some(locator) = &mut self.file_jobs.locator {
+            let session = self.room.as_ref();
+            for mut result in locator.poll(|request| locate_is_current(session, request)) {
+                result.status =
+                    match session.and_then(|session| session.index.row(&result.request.row.key)) {
+                        Some(row)
+                            if !row.deleted
+                                && row.offset == result.request.row.offset
+                                && row.received_at == result.request.row.received_at =>
+                        {
+                            result.status
+                        }
+                        Some(row) if !row.deleted => failed(FileOperation::Locate, FileError::Busy),
+                        _ => failed(FileOperation::Locate, FileError::FileUnavailable),
+                    };
+                send(
+                    &self.output,
+                    result.request.destination,
+                    result.request.ticket,
+                    FileUpdate::File {
+                        target: result.request.target,
+                        status: result.status,
+                    },
+                );
+            }
+        }
+        if let Some(session) = self.room.as_mut()
+            && let Some(room) = &session.room
+            && session
+                .transfers
+                .last_upload_poll
+                .is_none_or(|last| last.elapsed() >= PROGRESS_INTERVAL)
+        {
+            session.transfers.last_upload_poll = Some(Instant::now());
+            let uploads: Vec<_> = session
+                .connection
+                .uploads()
+                .into_iter()
+                .map(|upload| {
+                    let recipient_name = session
+                        .members
+                        .iter()
+                        .find(|member| member.address.id.to_string() == upload.recipient)
+                        .map(|member| member.name.clone())
+                        .unwrap_or_else(|| upload.recipient.chars().take(12).collect());
+                    OutgoingFile {
+                        file_id: upload.attachment_id,
+                        name: upload.name,
+                        recipient: upload.recipient,
+                        recipient_name,
+                        status: outgoing_status(&upload.progress),
+                        details: transfer_details(&upload.progress),
+                        cancellable: upload.progress.phase.cancellable(),
+                    }
+                })
+                .collect();
+            if uploads != session.transfers.uploads {
+                session.transfers.uploads.clone_from(&uploads);
+                send(
+                    &self.output,
+                    Destination {
+                        room_id: room.id.clone(),
+                        session_id: session.connection.identity(),
+                        channel: Default::default(),
+                    },
+                    session.connection.identity(),
+                    FileUpdate::Uploads(uploads),
+                );
+            }
+        }
     }
 }
 
@@ -498,7 +801,10 @@ impl Session {
                 attachment,
             },
             FileOperation::Verify if !own && local.is_some() => Command::VerifyFile(attachment),
-            FileOperation::Verify | FileOperation::Cancel | FileOperation::Reveal => {
+            FileOperation::Locate
+            | FileOperation::Verify
+            | FileOperation::Cancel
+            | FileOperation::Reveal => {
                 return Err(FileError::FileUnavailable);
             }
         };
@@ -587,11 +893,12 @@ fn archive_page(
     own_id: &str,
     query: &str,
     number: usize,
+    filter: FileFilter,
 ) -> Result<FilePage, FileError> {
     let query = query.to_lowercase();
     let terms: Vec<_> = query.split_whitespace().collect();
     let matches = |message: &ChatMessage| {
-        if message.is_deleted() || !message.has_files() {
+        if !catalog_accepts(message, filter) {
             return false;
         }
         if terms.is_empty() {
@@ -599,9 +906,14 @@ fn archive_page(
         }
         let author = message.name.to_lowercase();
         let filenames = message.file_names().to_lowercase();
+        let media = message
+            .media
+            .as_ref()
+            .map(|media| media.name().to_lowercase())
+            .unwrap_or_default();
         terms
             .iter()
-            .all(|term| author.contains(term) || filenames.contains(term))
+            .all(|term| author.contains(term) || filenames.contains(term) || media.contains(term))
     };
     let mut tail = VecDeque::with_capacity(FILE_PAGE_SIZE);
     let mut total = 0usize;
@@ -639,6 +951,10 @@ fn archive_page(
         .into_iter()
         .rev()
         .map(|message| ArchivedFiles {
+            timestamp: message.timestamp,
+            channel: message.channel,
+            media: message.media.as_ref().map(Into::into),
+            media_payload: message.media.clone().map(Arc::new),
             files: message.files().cloned().collect(),
             own: message.author == own_id,
             author: message.name,
@@ -653,4 +969,254 @@ fn archive_page(
         number,
         pages,
     })
+}
+
+fn catalog_accepts(message: &ChatMessage, filter: FileFilter) -> bool {
+    !message.is_deleted()
+        && match filter {
+            FileFilter::All => message.has_files() || message.media.is_some(),
+            FileFilter::Files => message.has_files(),
+            FileFilter::Images => message.files().any(|file| supports_image(&file.name)),
+            FileFilter::Media => message.media.is_some(),
+        }
+}
+
+fn transfer_details(snapshot: &files::progress::TransferSnapshot) -> TransferDetails {
+    TransferDetails {
+        bytes_per_second: snapshot.bytes_per_second.max(0.0).round() as u64,
+        resumed_bytes: snapshot.resumed,
+        error: match &snapshot.phase {
+            files::progress::TransferPhase::Failed(error) => {
+                Some(error.chars().take(512).collect())
+            }
+            _ => None,
+        },
+    }
+}
+
+fn outgoing_status(snapshot: &files::progress::TransferSnapshot) -> FileStatus {
+    use files::progress::TransferPhase;
+    match snapshot.phase {
+        TransferPhase::Waiting => FileStatus::Queued,
+        TransferPhase::Receiving | TransferPhase::Sending => FileStatus::Downloading {
+            received: snapshot.transferred,
+            total: snapshot.total,
+        },
+        TransferPhase::Saving | TransferPhase::Confirming => FileStatus::Saving,
+        TransferPhase::Complete => FileStatus::Downloaded,
+        TransferPhase::Cancelled => FileStatus::Cancelled,
+        TransferPhase::Failed(_) => failed(FileOperation::Download, FileError::Download),
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub(super) mod tests {
+    use super::*;
+
+    fn locate_request(session_id: SessionId, index: usize) -> LocateRequest {
+        let target = FileTarget {
+            message: MessageTarget {
+                author_id: "peer".into(),
+                message_id: format!("message-{index}"),
+            },
+            file_id: format!("file-{index}"),
+        };
+        LocateRequest {
+            destination: Destination {
+                room_id: "room".into(),
+                session_id,
+                channel: Default::default(),
+            },
+            ticket: SessionId::unique(),
+            row: campfire_infrastructure::history::rooms::Row {
+                key: MessageKey::from_parts(&target.message.author_id, &target.message.message_id),
+                offset: Some(index as u64),
+                received_at: 1,
+                deleted: false,
+            },
+            target,
+            own: false,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn finish_locator(locator: &mut Locator, session: SessionId) -> Vec<LocateResult> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut results = Vec::new();
+        while !locator.pending.is_empty() {
+            results.extend(locator.poll(|request| request.destination.session_id == session));
+            assert!(Instant::now() < deadline, "file locator did not complete");
+            if !locator.pending.is_empty() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        results
+    }
+
+    pub fn file_locator_is_bounded_reuses_worker_and_discards_replaced_sessions() {
+        let (entered, started) = mpsc::sync_channel(MAX_LOCATE_JOBS);
+        let (release, blocked) = mpsc::sync_channel(1);
+        let mut locator = Locator::start(move |_| {
+            entered.send(std::thread::current().id()).unwrap();
+            blocked.recv().unwrap();
+            FileStatus::Downloaded
+        })
+        .unwrap();
+        let old = SessionId::unique();
+        for index in 0..MAX_LOCATE_JOBS {
+            locator.enqueue(locate_request(old, index)).unwrap();
+        }
+        let worker = started.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(
+            locator.enqueue(locate_request(old, MAX_LOCATE_JOBS)),
+            Err(FileError::Busy)
+        );
+        assert_eq!(locator.pending.len(), MAX_LOCATE_JOBS);
+        let current = SessionId::unique();
+        assert!(
+            locator
+                .poll(|request| request.destination.session_id == current)
+                .is_empty()
+        );
+        release.send(()).unwrap();
+        assert!(
+            finish_locator(&mut locator, current).is_empty(),
+            "old session replies cannot reach the new room"
+        );
+        assert!(
+            started.try_recv().is_err(),
+            "queued obsolete requests must skip disk access"
+        );
+
+        locator.enqueue(locate_request(current, 0)).unwrap();
+        assert_eq!(
+            started.recv_timeout(Duration::from_secs(3)).unwrap(),
+            worker,
+            "a new file reuses the same disk worker"
+        );
+        release.send(()).unwrap();
+        let results = finish_locator(&mut locator, current);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, FileStatus::Downloaded);
+    }
+
+    pub fn file_locator_error_does_not_prevent_a_later_retry() {
+        let mut first = true;
+        let mut locator = Locator::start(move |_| {
+            if std::mem::take(&mut first) {
+                failed(FileOperation::Locate, FileError::ReadHistory)
+            } else {
+                FileStatus::Missing
+            }
+        })
+        .unwrap();
+        let session = SessionId::unique();
+        locator.enqueue(locate_request(session, 0)).unwrap();
+        assert_eq!(
+            finish_locator(&mut locator, session)[0].status,
+            failed(FileOperation::Locate, FileError::ReadHistory)
+        );
+        locator.enqueue(locate_request(session, 0)).unwrap();
+        assert_eq!(
+            finish_locator(&mut locator, session)[0].status,
+            FileStatus::Missing
+        );
+        assert!(locator.pending.is_empty());
+    }
+
+    pub fn file_catalog_keeps_media_filters_timestamps_and_old_pages() {
+        use campfire_domain::chat::media::{ChatMedia, MediaKind};
+        let fixtures = campfire_infrastructure::storage::test_fixture_root();
+        let root = fixtures.join(format!(
+            "attachment-catalog-{}",
+            campfire_infrastructure::random_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let history = campfire_networking::history::new_storage(root.clone());
+        let room = "a".repeat(64);
+        let own = campfire_networking::identity::SecretKey::generate()
+            .public()
+            .to_string();
+        for index in 0..25 {
+            let message = ChatMessage {
+                id: format!("message-{index}"),
+                author: own.clone(),
+                name: "Каталог".into(),
+                text: String::new(),
+                timestamp: 1000 + index,
+                channel: campfire_application::room::TextChannel::Games,
+                revision: None,
+                attachment: None,
+                reply_to: None,
+                attachments: if index % 3 == 2 {
+                    vec![]
+                } else {
+                    vec![Attachment {
+                        id: format!("file-{index}"),
+                        name: if index % 3 == 0 {
+                            "photo.PNG".into()
+                        } else {
+                            "archive.zip".into()
+                        },
+                        size: 4,
+                        sha256: "a".repeat(64),
+                    }]
+                },
+                media: (index % 3 == 2).then(|| {
+                    ChatMedia::from_encoded_png(MediaKind::Sticker, "Кот".into(), "aGVsbG8=".into())
+                        .unwrap()
+                }),
+            };
+            history.append(&room, &message, 2000 + index).unwrap();
+        }
+        let first = archive_page(&history, &room, &own, "", 0, FileFilter::All).unwrap();
+        assert_eq!(first.entries.len(), 20);
+        assert_eq!(first.pages, 2);
+        assert_eq!(first.entries[0].timestamp, 1024);
+        assert_eq!(
+            first.entries[0].channel,
+            campfire_application::room::TextChannel::Games
+        );
+        let old = archive_page(&history, &room, &own, "", 1, FileFilter::All).unwrap();
+        assert_eq!(old.entries.len(), 5);
+        assert_eq!(old.entries[4].message.message_id, "message-0");
+        let media = archive_page(&history, &room, &own, "кот", 0, FileFilter::Media).unwrap();
+        assert_eq!(media.entries.len(), 8);
+        assert!(
+            media
+                .entries
+                .iter()
+                .all(|entry| entry.media_payload.is_some() && entry.files.is_empty())
+        );
+        let images = archive_page(&history, &room, &own, "", 0, FileFilter::Images).unwrap();
+        assert_eq!(images.entries.len(), 9);
+        let files = archive_page(&history, &room, &own, "", 0, FileFilter::Files).unwrap();
+        assert_eq!(files.entries.len(), 17);
+        drop(history);
+        let root = root.canonicalize().unwrap();
+        assert!(root.starts_with(fixtures.canonicalize().unwrap()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    pub fn file_progress_preserves_resume_rate_and_failure_reason() {
+        use files::progress::{TransferPhase, TransferSnapshot};
+        let snapshot = TransferSnapshot {
+            phase: TransferPhase::Failed("Peer disconnected during transfer".into()),
+            transferred: 50,
+            resumed: 25,
+            total: 100,
+            bytes_per_second: 2500.4,
+        };
+        let details = transfer_details(&snapshot);
+        assert_eq!(details.resumed_bytes, 25);
+        assert_eq!(details.bytes_per_second, 2500);
+        assert_eq!(
+            details.error.as_deref(),
+            Some("Peer disconnected during transfer")
+        );
+        assert!(matches!(
+            outgoing_status(&snapshot),
+            FileStatus::Failed { .. }
+        ));
+    }
 }

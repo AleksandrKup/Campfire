@@ -91,6 +91,36 @@ fn explicit_preview_and_live_decoder_share_the_same_packet_bytes() {
     test_support::explicit_preview_and_live_decoder_share_the_same_packet_bytes();
 }
 
+#[test]
+fn screen_audio_output_failure_retries_without_spam_and_recovers() {
+    test_support::screen_audio_output_failure_retries_without_spam_and_recovers();
+}
+
+#[test]
+fn file_catalog_keeps_media_filters_timestamps_and_old_pages() {
+    test_support::file_catalog_keeps_media_filters_timestamps_and_old_pages();
+}
+
+#[test]
+fn file_progress_preserves_resume_rate_and_failure_reason() {
+    test_support::file_progress_preserves_resume_rate_and_failure_reason();
+}
+
+#[test]
+fn file_locator_is_bounded_reuses_worker_and_discards_replaced_sessions() {
+    test_support::file_locator_is_bounded_reuses_worker_and_discards_replaced_sessions();
+}
+
+#[test]
+fn file_locator_error_does_not_prevent_a_later_retry() {
+    test_support::file_locator_error_does_not_prevent_a_later_retry();
+}
+
+#[test]
+fn upload_cancellation_preserves_other_recipients_and_snapshot_metadata() {
+    campfire_networking::files::progress::upload_cancellation_preserves_other_recipients_and_snapshot_metadata();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "Requires an explicit synthetic ALSA playback device. Opens no microphone or physical audio device"]
@@ -119,4 +149,9 @@ fn friend_avatar_restores_legacy_png_and_survives_restart_and_replacement() {
 #[test]
 fn friend_avatar_removal_and_new_delivery_win_over_pending_restore() {
     test_support::friend_avatar_removal_and_new_delivery_win_over_pending_restore();
+}
+
+#[test]
+fn a_blocked_context_read_never_blocks_its_caller_or_creates_parallel_readers() {
+    test_support::a_blocked_context_read_never_blocks_its_caller_or_creates_parallel_readers();
 }

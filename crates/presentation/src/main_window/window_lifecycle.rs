@@ -19,8 +19,15 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         )
     }
 
-    pub(super) fn close_when_idle(&mut self) -> Task<Message> {
-        if !self.settings.is_writing()
+    pub(super) fn close_when_idle(&mut self) -> Task<Message>
+    where
+        Workspace: campfire_application::screen_share::Workspace,
+    {
+        if self.close_request.is_some() {
+            self.screen_share.flush_volumes(&mut self.workspace, true);
+        }
+        if !self.screen_share.has_pending_volume_save()
+            && !self.settings.is_writing()
             && !self.overlay.needs_poll()
             && !self.startup_changing
             && !self.library_pending

@@ -35,6 +35,81 @@ pub(super) fn update<
     state: &mut MainWindow<Workspace, Exporter>,
     message: Message,
 ) -> Task<Message> {
+    refresh_contact_visibility(state);
+    if matches!(
+        &message,
+        Message::Leave
+            | Message::OpenSaved(_)
+            | Message::Contacts(
+                contacts::Message::OpenRoom(_)
+                    | contacts::Message::Call(_)
+                    | contacts::Message::PrivateCall(_)
+            )
+            | Message::Call(_)
+            | Message::CallSelection(call_panel::selection::Action::Private)
+            | Message::CloseRequested(_)
+            | Message::Tray(TrayEvent::Exit)
+            | Message::Library(_)
+            | Message::RoomEntry(_)
+            | Message::JumpToChat(_)
+            | Message::HistorySearch(history_search::Message::Jump(_))
+            | Message::Files(room_files::Message::Jump(..))
+    ) {
+        state.screen_share.flush_volumes(&mut state.workspace, true);
+        // A room change must not discard a save rejected by a full queue.
+        // Closing keeps its pending request and retries through close_when_idle.
+        if state.screen_share.has_pending_volume_save()
+            && !matches!(
+                &message,
+                Message::CloseRequested(_) | Message::Tray(TrayEvent::Exit)
+            )
+        {
+            return Task::none();
+        }
+    }
+    let task = update_inner(state, message);
+    refresh_contact_visibility(state);
+    task
+}
+
+fn refresh_contact_visibility<Workspace: RoomWorkspace, Exporter>(
+    state: &mut MainWindow<Workspace, Exporter>,
+) {
+    let visible = state.focused
+        && !state.tray_visibility.is_hidden()
+        && state.close_request.is_none()
+        && state.contacts.is_open()
+        && !state.settings.is_open()
+        && !state.room_entry.is_open()
+        && !state.room_management.open
+        && state.profile_card.is_none()
+        && !state.chat_web.is_open()
+        && state.call_panel.selection.is_none()
+        && state.call_panel.snapshot.incoming.is_none()
+        && !state.call_panel.missed_open
+        && !state.screen_share.dialog_open()
+        && !state.chat_actions.dialog_open()
+        && !state.files.dialog_open()
+        && state.hovering_files.is_none();
+    state.contacts.set_view_visible(visible);
+}
+
+fn update_inner<
+    Workspace: RoomWorkspace
+        + ProfileWorkspace
+        + VoiceWorkspace
+        + ScreenShareWorkspace
+        + ContactWorkspace
+        + AvatarWorkspace
+        + BackupWorkspace
+        + NetworkWorkspace
+        + NotificationWorkspace
+        + RetentionWorkspace,
+    Exporter: ReportExporter,
+>(
+    state: &mut MainWindow<Workspace, Exporter>,
+    message: Message,
+) -> Task<Message> {
     let talk_binding = state
         .settings
         .talk_binding()
@@ -111,6 +186,7 @@ pub(super) fn update<
             state.close_request = state.window;
         }
         Message::Tray(TrayEvent::ToggleStartup)
+        | Message::Settings(settings::Message::ToggleStartup)
             if !state.startup_changing && state.close_request.is_none() =>
         {
             state.startup_changing = true;
@@ -191,7 +267,36 @@ pub(super) fn update<
         Message::Contacts(contacts::Message::Call(contact))
             if state.contacts.is_open() && state.can_change_room() =>
         {
+            state.contacts.dismiss_menu();
+            state.request_call(CallRequest::CallFriend(contact));
+        }
+        Message::Contacts(contacts::Message::PrivateCall(contact))
+            if state.contacts.is_open() && state.can_change_room() =>
+        {
+            state.contacts.dismiss_menu();
             state.request_call(CallRequest::CallContacts([contact].into_iter().collect()));
+        }
+        Message::Contacts(contacts::Message::Profile(peer)) if state.contacts.is_open() => {
+            if state.contacts.friend_by_peer(&peer).is_some()
+                && state
+                    .workspace
+                    .profile_fingerprints(Some(peer.clone()))
+                    .is_ok()
+            {
+                state.contacts.dismiss_menu();
+                state.profile_card = Some(profile_card::Panel {
+                    peer: Some(peer),
+                    fingerprints: None,
+                    show_fingerprints: false,
+                });
+            }
+        }
+        Message::Contacts(contacts::Message::Voice(message)) if state.contacts.is_open() => {
+            state.participant_voice.update(
+                message,
+                state.room.as_ref().map(|room| room.session_id),
+                &mut state.workspace,
+            );
         }
         Message::Contacts(contacts::Message::MissedCalls) if state.contacts.is_open() => {
             match state.workspace.call(CallRequest::ReadMissed) {
@@ -289,6 +394,13 @@ pub(super) fn update<
             if state.call_panel.snapshot.incoming.is_some() {
                 return Task::none();
             }
+            if state.chat_actions.menu_target().is_some() {
+                state
+                    .chat_actions
+                    .update(chat_actions::Message::DismissMenu);
+                return Task::none();
+            }
+            state.contacts.dismiss_menu();
             if state.call_panel.selection.take().is_some()
                 || state.call_panel.tile_menu.take().is_some()
                 || std::mem::take(&mut state.call_panel.missed_open)
@@ -414,8 +526,8 @@ pub(super) fn update<
                 state.chat_actions.complete(Err(error));
             }
         }
-        Message::Reactions(super::reactions::Message::Open(target))
-            if state.chat_actions.menu_target() == Some(&target)
+        Message::Reactions(super::reactions::Message::Set(request))
+            if state.chat_actions.menu_target() == Some(&request.target)
                 && !state.chat_actions.is_busy()
                 && state.panels_are_closed()
                 && !state.room_entry.is_open()
@@ -423,9 +535,11 @@ pub(super) fn update<
                 && state.transition.is_none()
                 && state.room.is_some() =>
         {
-            state.chat_actions.update(chat_actions::Message::Cancel);
+            state
+                .chat_actions
+                .update(chat_actions::Message::DismissMenu);
             state.reactions.update(
-                super::reactions::Message::Open(target),
+                super::reactions::Message::Set(request),
                 &mut state.workspace,
             );
         }
@@ -451,6 +565,53 @@ pub(super) fn update<
                 .files
                 .image(action, state.attachment_images.as_ref())
                 .map(Message::Files);
+        }
+        Message::Files(room_files::Message::Jump(target, channel))
+            if state.files.dialog_open() && state.can_change_room() =>
+        {
+            if let Some(room) = state.room.as_ref() {
+                let room = room.id.clone();
+                state.files.update(room_files::Message::Close);
+                state.go_to_message(timeline::Jump {
+                    room,
+                    channel,
+                    target,
+                });
+            }
+        }
+        Message::ChatMedia(message) | Message::Files(room_files::Message::Media(message)) => {
+            let editable = state.can_edit_composer();
+            if editable
+                && matches!(
+                    message,
+                    chat_media::Message::Toggle | chat_media::Message::Insert(_)
+                )
+            {
+                state.chat_mentions.close();
+            }
+            let session = state.room.as_ref().map(|room| room.session_id);
+            let (work, emoji) =
+                state
+                    .chat_media
+                    .update(message, state.media_library.as_ref(), session, editable);
+            if let Some(emoji) = emoji
+                && state.drafts.text().len() + emoji.len()
+                    <= campfire_application::chat::media::MAX_CHAT_MESSAGE_BYTES
+            {
+                let mut text = String::with_capacity(state.drafts.text().len() + emoji.len());
+                text.push_str(state.drafts.text());
+                text.push_str(emoji);
+                state.drafts.edit(text);
+            }
+            return work.map(Message::ChatMedia);
+        }
+        Message::Files(message @ room_files::Message::Inspect(..)) => {
+            if let Some(request) = state.files.update(message) {
+                let ticket = request.ticket;
+                if let Err(error) = state.workspace.files(request) {
+                    state.files.reject(ticket, error);
+                }
+            }
         }
         Message::Files(message)
             if state.panels_are_closed()
@@ -564,32 +725,6 @@ pub(super) fn update<
                 state.drafts.move_cursor_to(cursor_byte);
             }
             return effect.map(Message::ChatMentions);
-        }
-        Message::ChatMedia(message) => {
-            let editable = state.can_edit_composer();
-            if editable
-                && matches!(
-                    message,
-                    chat_media::Message::Toggle | chat_media::Message::Insert(_)
-                )
-            {
-                state.chat_mentions.close();
-            }
-            let session = state.room.as_ref().map(|room| room.session_id);
-            let (work, emoji) =
-                state
-                    .chat_media
-                    .update(message, state.media_library.as_ref(), session, editable);
-            if let Some(emoji) = emoji
-                && state.drafts.text().len() + emoji.len()
-                    <= campfire_application::chat::media::MAX_CHAT_MESSAGE_BYTES
-            {
-                let mut text = String::with_capacity(state.drafts.text().len() + emoji.len());
-                text.push_str(state.drafts.text());
-                text.push_str(emoji);
-                state.drafts.edit(text);
-            }
-            return work.map(Message::ChatMedia);
         }
         Message::Send if state.can_send() => {
             state.chat_mentions.close();
@@ -717,6 +852,12 @@ pub(super) fn update<
         Message::Tick | Message::EventsReady => {
             let drain_events = matches!(message, Message::EventsReady);
             state.screen_share.poll(&mut state.workspace);
+            if let Some(request) = state.files.poll() {
+                let ticket = request.ticket;
+                if let Err(error) = state.workspace.files(request) {
+                    state.files.reject(ticket, error);
+                }
+            }
             state.participant_voice.poll(
                 state
                     .room
@@ -759,6 +900,11 @@ pub(super) fn update<
                     {
                         continue;
                     }
+                    if let campfire_application::contacts::Event::VoiceGain(result) = &event {
+                        state
+                            .participant_voice
+                            .apply(&mut state.members, result.clone());
+                    }
                     state.contacts.apply(event);
                 }
             }
@@ -800,7 +946,18 @@ pub(super) fn update<
                 }
             }
             if state.close_request.is_none() {
-                state.chat_actions.refresh_shared_pins(&mut state.workspace);
+                if state.room.is_some() && state.transition.is_none() {
+                    state.chat_actions.refresh_shared_pins(&mut state.workspace);
+                    state.chat_actions.refresh_context(
+                        state
+                            .timeline
+                            .rows(&state.messages)
+                            .iter()
+                            .filter(|entry| entry.message.channel == state.drafts.channel())
+                            .map(|entry| &entry.message),
+                        &mut state.workspace,
+                    );
+                }
                 state.mark_visible_chat();
             }
             let overlay_task = update_overlay(state, None);
@@ -850,7 +1007,15 @@ pub(super) fn update<
             if !focused && state.window == Some(id) {
                 call_panel::stage::update(state, call_panel::stage::Action::Dismiss);
             }
-            state.focused = focused;
+            if state.window == Some(id) {
+                state.focused = focused;
+            }
+            if !focused && state.window == Some(id) {
+                state.contacts.dismiss_menu();
+                state
+                    .chat_actions
+                    .update(chat_actions::Message::DismissMenu);
+            }
             if focused {
                 if state.window == Some(id) {
                     state.tray_visibility.restored();

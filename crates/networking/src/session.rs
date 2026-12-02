@@ -240,6 +240,14 @@ impl RoomConnection {
     pub fn revoke_uploads(&self, message: &str) {
         self.runtime.revoke_uploads(message);
     }
+
+    pub fn uploads(&self) -> Vec<crate::files::progress::OutgoingTransfer> {
+        self.runtime.uploads.snapshot()
+    }
+
+    pub fn cancel_upload(&self, attachment: &str, recipient: &str) {
+        self.runtime.uploads.cancel(attachment, recipient);
+    }
 }
 
 fn send_pending_admissions(

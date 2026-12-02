@@ -48,6 +48,9 @@ pub trait TrayPlatform: Send + Sync {
     fn set_labels(&self, labels: TrayLabels);
     fn next_event(&self) -> TrayEvents<'_>;
     fn toggle_startup(&self) -> StartupChange<'_>;
+    fn startup_enabled(&self) -> bool {
+        false
+    }
 }
 
 /// Native overlay and shortcut registrations belong to the window thread.
@@ -81,6 +84,9 @@ pub trait TalkInput {
 }
 
 pub trait DesktopUi: Send + Sync + 'static {
+    fn steam_name(&self) -> Option<String> {
+        None
+    }
     fn talk_input(&self, label: &'static str) -> Box<dyn TalkInput>;
     fn pick_update(&self, label: &str, extension: &str) -> Option<PathBuf>;
     fn pick_attachments(&self, title: &str) -> Vec<PathBuf>;

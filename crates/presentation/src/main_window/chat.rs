@@ -2,7 +2,7 @@
 
 use super::{
     MainWindow, Message, appearance, channel_index, chat_actions, chat_media, chat_mentions,
-    contacts, navigation, room_files,
+    contacts, context_menu, navigation, room_files,
 };
 use appearance::{Icon, avatar, icon, icon_button};
 use campfire_application::{
@@ -21,6 +21,18 @@ const CONVERSATION_WIDTH: f32 = 860.0;
 const CONVERSATION_GUTTER: u16 = 24;
 
 pub(super) type MediaCaption = fn(&str, &MediaPreview) -> Option<String>;
+
+pub(super) fn archive_timestamp(timestamp: u64) -> String {
+    i64::try_from(timestamp)
+        .ok()
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+        .map(|time| {
+            time.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%d.%m.%Y %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
 
 pub(super) fn display_text<'a>(
     text: &'a str,
@@ -443,6 +455,20 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
     if let Some(time) = entry.time.as_deref() {
         title = title.push(text(time).size(12).color(appearance::MUTED));
     }
+    if message.edited {
+        title = title.push(
+            text(crate::localization::tr!(message_edited))
+                .size(12)
+                .color(appearance::MUTED),
+        );
+    }
+    if state.chat_actions.personally_pinned(message) {
+        title = title.push(tooltip(
+            icon(Icon::Pin, 12.0, appearance::MUTED),
+            text(copy.chat_actions.mine).size(12),
+            tooltip::Position::Top,
+        ));
+    }
     if !message.deleted {
         title = title.push(
             chat_actions::inline_actions(message, &state.chat_actions, copy.chat_actions, can_act)
@@ -458,8 +484,13 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
             .rows(&state.messages)
             .iter()
             .map(|entry| &entry.message)
-            .find(|original| target.matches(original));
-        details = details.push(chat_actions::reply_quote(original, copy.chat_actions));
+            .find(|original| target.matches(original))
+            .or_else(|| state.chat_actions.original(target));
+        let loading = original.is_none() && !state.chat_actions.reference_known(target);
+        details = details.push(
+            chat_actions::reply_quote(original, copy.chat_actions, loading)
+                .map(Message::ChatActions),
+        );
     }
     if message.deleted {
         details = details.push(text(copy.message_deleted).size(15).color(appearance::MUTED));
@@ -508,7 +539,7 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
                     .map(Message::Files),
             );
         }
-        if let Some(reactions) = state.reactions.view(message, copy.reactions, room_ready) {
+        if let Some(reactions) = state.reactions.view(message, room_ready, &state.members) {
             details = details.push(reactions.map(Message::Reactions));
         }
     }
@@ -530,7 +561,7 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
         entry = entry.push(avatar(&message.author_id, &message.author, image, 34.0));
     }
     let entry = entry.push(details).width(Length::Fill);
-    if highlight {
+    let content = if highlight {
         container(entry)
             .padding(5)
             .style(|theme: &iced::Theme| container::Style {
@@ -547,6 +578,16 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
             .into()
     } else {
         entry.into()
+    };
+    if !message.deleted && state.transition.is_none() {
+        context_menu::trigger(content, iced::mouse::Button::Right, move |anchor| {
+            Message::ChatActions(chat_actions::Message::OpenMenu {
+                target: message.into(),
+                anchor,
+            })
+        })
+    } else {
+        content
     }
 }
 

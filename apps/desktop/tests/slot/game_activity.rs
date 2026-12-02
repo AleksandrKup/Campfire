@@ -20,6 +20,11 @@ fn disabled_or_hidden_activity_does_not_start_a_process_probe() {
     test_support::disabled_or_hidden_activity_does_not_start_a_process_probe();
 }
 
+#[test]
+fn detection_errors_publish_once_and_clear_without_a_game_title_change() {
+    test_support::detection_errors_publish_once_and_clear_without_a_game_title_change();
+}
+
 #[cfg(windows)]
 #[test]
 fn steam_needs_no_executable_and_never_republishes_a_cancelled_probe() {

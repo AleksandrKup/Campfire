@@ -262,6 +262,7 @@ fn view_page<R: Reply>(
 
 fn view_message<R>(message: &ChatMessage<R>) -> ArchivedMessage {
     ArchivedMessage {
+        timestamp: message.timestamp,
         author: message.name.clone(),
         text: message.text.clone(),
         attachments: message.file_names(),

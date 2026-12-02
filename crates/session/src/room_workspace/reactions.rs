@@ -169,6 +169,7 @@ impl Session {
                     emoji,
                     count: actors.len(),
                     own: actors.contains(&self.own_id),
+                    actors: actors.iter().cloned().collect(),
                 })
             })
             .collect()

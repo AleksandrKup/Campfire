@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 pub struct DesktopUi;
 
 impl platform::DesktopUi for DesktopUi {
+    fn steam_name(&self) -> Option<String> {
+        campfire_infrastructure::steam::local_profile(false).map(|profile| profile.nickname)
+    }
     fn pick_game(
         &self,
         title: &str,

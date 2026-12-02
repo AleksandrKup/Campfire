@@ -66,7 +66,7 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
     });
     let rows = overlay.visible_rows(members.len());
     let mut participants = Column::new();
-    for member in members.iter().take(rows) {
+    for &member in members.iter().take(rows) {
         let suffix = if member.voice_activity.deafened {
             copy.sound_off
         } else if member.voice_activity.muted {
@@ -82,7 +82,20 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
         });
         participants = participants.push(
             row![
-                appearance::avatar(&member.id, &member.name, avatar, 24.0),
+                container(appearance::avatar(&member.id, &member.name, avatar, 24.0))
+                    .padding(2)
+                    .style(move |_| container::Style {
+                        border: iced::Border {
+                            color: if speaking(member) {
+                                appearance::ONLINE
+                            } else {
+                                iced::Color::TRANSPARENT
+                            },
+                            width: 1.5,
+                            radius: 14.0.into(),
+                        },
+                        ..Default::default()
+                    }),
                 text(format!("{}{suffix}", member.name))
                     .size(font_size)
                     .wrapping(text::Wrapping::None)

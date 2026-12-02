@@ -78,6 +78,7 @@ pub(super) enum Message {
     After(String),
     Before(String),
     Files(FileFilter),
+    ResetFilters,
     Submit,
     Newer,
     Older,
@@ -191,6 +192,14 @@ impl Panel {
             }
             Message::Files(filter) => {
                 self.filters.files = filter;
+                self.reset_results();
+            }
+            Message::ResetFilters => {
+                let query = std::mem::take(&mut self.filters.text);
+                self.filters = Filters {
+                    text: query,
+                    ..Filters::default()
+                };
                 self.reset_results();
             }
             Message::Submit if !self.busy && self.filters.is_active() => {
@@ -450,6 +459,11 @@ impl Panel {
             ]
             .spacing(8),
             file_buttons.wrap(),
+            button(text(crate::localization::tr!(search_reset_filters)).size(13))
+                .style(appearance::quiet)
+                .on_press_maybe(
+                    (self.filters.active_filters() != 0).then_some(Message::ResetFilters)
+                ),
         ]
         .spacing(8)
         .into()
@@ -482,7 +496,12 @@ impl Panel {
                     } else {
                         snippet
                     };
-                    let mut summary = column![text(&hit.message.author).size(13)];
+                    let mut summary = column![
+                        text(&hit.message.author).size(13),
+                        text(super::chat::archive_timestamp(hit.message.timestamp))
+                            .size(12)
+                            .color(appearance::MUTED),
+                    ];
                     if matches!(self.scope, Some(Scope::All(_))) {
                         summary = summary.push(
                             text(room_label(&hit.room_name, copy.saved_room))
@@ -539,6 +558,9 @@ impl Panel {
         let message_view = |message: &'a ArchivedMessage, formatted: &'a chat_web::Formatted| {
             let mut body = column![
                 text(&message.author).size(14),
+                text(super::chat::archive_timestamp(message.timestamp))
+                    .size(12)
+                    .color(appearance::MUTED),
                 formatted
                     .text_view(display_text(
                         &message.text,
@@ -601,4 +623,56 @@ fn limit_input(mut value: String, characters: usize) -> String {
         value.truncate(index);
     }
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+
+    struct Search {
+        cancellations: Rc<Cell<usize>>,
+    }
+    impl HistorySearch for Search {
+        fn start(&mut self, _: Request) -> Result<(), SearchError> {
+            Ok(())
+        }
+        fn page(&mut self, _: Direction) -> Result<(), SearchError> {
+            Ok(())
+        }
+        fn context(&mut self, _: usize) -> Result<(), SearchError> {
+            Ok(())
+        }
+        fn poll(&mut self) -> Option<Result<Found, SearchError>> {
+            None
+        }
+        fn cancel(&mut self) {
+            self.cancellations.set(self.cancellations.get() + 1);
+        }
+    }
+
+    #[test]
+    fn reset_filters_keeps_query_and_invalidates_the_old_results_and_worker() {
+        let cancellations = Rc::new(Cell::new(0));
+        let mut panel = Panel::new(Box::new(Search {
+            cancellations: cancellations.clone(),
+        }));
+        let _ = panel.open(Scope::All(Vec::new()));
+        panel.filters = Filters {
+            text: "искомое сообщение".into(),
+            author: "Друг".into(),
+            after: "2026-01-01".into(),
+            before: "2026-02-01".into(),
+            files: FileFilter::WithFiles,
+        };
+        panel.busy = true;
+        panel.error = Some(SearchError::InvalidRange);
+        let before = cancellations.get();
+        let _ = panel.update(Message::ResetFilters);
+        assert_eq!(panel.filters.text, "искомое сообщение");
+        assert_eq!(panel.filters.active_filters(), 0);
+        assert_eq!(cancellations.get(), before + 1);
+        assert!(!panel.busy);
+        assert!(panel.error.is_none());
+    }
 }

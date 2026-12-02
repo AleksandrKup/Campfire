@@ -138,6 +138,7 @@ pub struct Activity {
     probe: Option<Probe>,
     next_probe: Option<Instant>,
     last_public_name: Option<String>,
+    last_public_error: Option<String>,
     pub error: Option<String>,
 }
 impl Activity {
@@ -175,7 +176,12 @@ impl Activity {
             Ok(None)
         };
         let selection = match selected {
-            Ok(selection) => selection,
+            Ok(selection) => {
+                if selection.is_none() {
+                    self.error = None;
+                }
+                selection
+            }
             Err(error) => {
                 self.error = Some(error.to_string());
                 None
@@ -213,8 +219,9 @@ impl Activity {
             }
         }
         let published = self.public_name(preferences, visible);
-        let changed = published != self.last_public_name;
+        let changed = published != self.last_public_name || self.error != self.last_public_error;
         self.last_public_name = published;
+        self.last_public_error.clone_from(&self.error);
         changed
     }
 }

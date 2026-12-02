@@ -342,6 +342,104 @@ pub fn loopback_workspaces_cancel_and_confirm_private_contact_calls(
     })?;
     let call_contact = || Request::CallContacts([contact].into_iter().collect());
 
+    // The ordinary friend action must reuse the existing room, rather than
+    // silently replacing it with the explicit private-call route below.
+    host.events.clear();
+    guest.events.clear();
+    host.workspace.call(Request::CallFriend(contact))?;
+    let shared_call = wait_for(&mut guest, &mut host, incoming)?;
+    assert!(!shared_call.private_call);
+    guest.workspace.call(Request::Answer {
+        invitation: shared_call.invitation,
+        accept: true,
+    })?;
+    wait_for(&mut guest, &mut host, |event| match event {
+        RoomEvent::VoiceChanged(state) if state.channel == Some(VoiceChannel::General) => {
+            assert!(!state.muted, "the first call must use the unmuted default");
+            Some(())
+        }
+        _ => None,
+    })?;
+    // Test a deliberate microphone choice across leaving voice, changing
+    // channels and accepting a private call; muting is not the default.
+    guest
+        .workspace
+        .voice(campfire_application::room::VoiceRequest::SetMuted(true))?;
+    wait_for(&mut guest, &mut host, |event| match event {
+        RoomEvent::VoiceChanged(state)
+            if state.channel == Some(VoiceChannel::General) && state.muted =>
+        {
+            Some(())
+        }
+        _ => None,
+    })?;
+    wait_for(&mut host, &mut guest, |event| match event {
+        RoomEvent::Call(Event::Changed(snapshot))
+            if snapshot
+                .outgoing
+                .iter()
+                .any(|call| call.phase == CallPhase::Accepted) =>
+        {
+            Some(())
+        }
+        _ => None,
+    })?;
+    host.workspace.call(Request::End)?;
+    guest.workspace.call(Request::End)?;
+    wait_for(&mut host, &mut guest, |event| match event {
+        RoomEvent::VoiceChanged(state) if state.channel.is_none() => Some(()),
+        _ => None,
+    })?;
+    wait_for(&mut guest, &mut host, |event| match event {
+        RoomEvent::VoiceChanged(state) if state.channel.is_none() => {
+            assert!(state.muted, "leaving a call must retain microphone mute");
+            Some(())
+        }
+        _ => None,
+    })?;
+    guest
+        .workspace
+        .voice(campfire_application::room::VoiceRequest::Join(
+            VoiceChannel::Games,
+        ))?;
+    wait_for(&mut guest, &mut host, |event| match event {
+        RoomEvent::VoiceChanged(state) if state.channel == Some(VoiceChannel::Games) => {
+            assert!(state.muted, "changing voice channels must retain mute");
+            Some(())
+        }
+        _ => None,
+    })?;
+    wait_for(&mut host, &mut guest, |event| match event {
+        RoomEvent::Members(members)
+            if members.iter().any(|member| {
+                !member.local && member.voice_channel == Some(VoiceChannel::Games)
+            }) =>
+        {
+            Some(())
+        }
+        RoomEvent::MemberActivity { peer: _, activity }
+            if activity.channel == Some(VoiceChannel::Games) =>
+        {
+            Some(())
+        }
+        _ => None,
+    })?;
+    host.workspace.call(Request::CallFriend(contact))?;
+    wait_for(&mut host, &mut guest, |event| match event {
+        RoomEvent::VoiceChanged(state) if state.channel == Some(VoiceChannel::Games) => Some(()),
+        _ => None,
+    })?;
+    host.workspace.call(Request::End)?;
+    guest.workspace.call(Request::End)?;
+    wait_for(&mut host, &mut guest, |event| match event {
+        RoomEvent::VoiceChanged(state) if state.channel.is_none() => Some(()),
+        _ => None,
+    })?;
+    wait_for(&mut guest, &mut host, |event| match event {
+        RoomEvent::VoiceChanged(state) if state.channel.is_none() => Some(()),
+        _ => None,
+    })?;
+
     // Dispatch cancellation after the remote prompt exists. The contact actor
     // must deliver cancellation after the temporary room's owner has left it.
     host.workspace.call(call_contact()).unwrap();
@@ -372,8 +470,10 @@ pub fn loopback_workspaces_cancel_and_confirm_private_contact_calls(
         .unwrap();
     guest.events.clear();
 
-    host.workspace.call(call_contact()).unwrap();
+    // With no current room, the ordinary action falls back to a private call.
+    host.workspace.call(Request::CallFriend(contact)).unwrap();
     let call = wait_for(&mut guest, &mut host, incoming)?;
+    assert!(call.private_call);
     assert_ne!(call.invitation, cancelled.invitation);
     let private = wait_for(&mut host, &mut guest, opened)?;
     assert!(private.private_call);
@@ -439,5 +539,43 @@ pub fn loopback_workspaces_cancel_and_confirm_private_contact_calls(
     wait_for(&mut host, &mut guest, |event| {
         matches!(event, RoomEvent::Left).then_some(())
     })?;
+    // No room remains. Both the saved gain and public fingerprints must still
+    // be available for this established friend, without opening an audio device.
+    let saved = crate::profile_settings::load(&host.settings)?.value;
+    let room_peer = saved
+        .friends
+        .iter()
+        .find(|friend| friend.address.id.as_bytes() == &contact)
+        .context("saved friend")?
+        .room_peer
+        .clone();
+    host.workspace
+        .try_contact_request(contacts::Request::SetVoiceGain(
+            campfire_application::voice::PeerGain {
+                peer: room_peer.clone(),
+                percent: 175,
+            },
+        ))?;
+    let gain = wait_contact(&mut host, &mut guest, |event| match event {
+        contacts::Event::VoiceGain(result) => Some(result),
+        _ => None,
+    })?;
+    assert_eq!(gain.unwrap().percent, 175);
+    assert_eq!(
+        crate::profile_settings::load(&host.settings)?
+            .value
+            .voice_volumes
+            .get(&room_peer),
+        Some(&175)
+    );
+    host.workspace
+        .profile_fingerprints(Some(room_peer.clone()))?;
+    let keys = wait_for(&mut host, &mut guest, |event| match event {
+        RoomEvent::ProfileFingerprints(keys) if keys.peer.as_ref() == Some(&room_peer) => {
+            Some(keys.clone())
+        }
+        _ => None,
+    })?;
+    assert!(keys.room.is_some() && keys.contact.is_some());
     Ok(())
 }

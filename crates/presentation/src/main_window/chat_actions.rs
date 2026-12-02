@@ -2,22 +2,29 @@
 
 use super::appearance::{self, Icon};
 use super::chat::{MediaCaption, display_text};
+use super::local_shortcuts;
 use campfire_application::{
     chat::room_actions::{
         ChatAction, ChatActionError, ChatActionResult, MessageTarget, PinPreview, PinScope,
     },
+    profile::preferences::{ShortcutBinding, TalkShortcut},
     room::{RoomMessage, RoomWorkspace},
     session::QueueUnavailable,
 };
 use iced::{
-    Element, Length,
+    Element, Length, Point,
     keyboard::{Key, key::Named},
     widget::{button, column, container, row, rule, scrollable, space, text, text_editor},
 };
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
+
+#[cfg(test)]
+mod menu_tests;
 
 #[derive(Clone, Copy)]
 pub struct ChatActionsCopy {
@@ -44,7 +51,11 @@ pub struct ChatActionsCopy {
 
 #[derive(Clone, Debug)]
 pub(super) enum Message {
-    ToggleMenu(MessageTarget),
+    OpenMenu {
+        target: MessageTarget,
+        anchor: Point,
+    },
+    DismissMenu,
     Reply {
         target: MessageTarget,
         author: String,
@@ -80,15 +91,91 @@ enum Dialog {
 pub(super) struct State {
     reply: Option<(MessageTarget, String)>,
     menu: Option<MessageTarget>,
+    menu_anchor: Option<Point>,
     dialog: Option<Dialog>,
     pending: bool,
     error: Option<ChatActionError>,
     can_manage_shared_pins: bool,
     shared_pins: HashMap<String, HashSet<String>>,
     refresh_shared: bool,
+    personal_pins: HashSet<MessageTarget>,
+    context_loaded: bool,
+    loading_context: Option<u64>,
+    context_retry: Option<Instant>,
+    context_error: Option<ChatActionError>,
+    references: HashMap<MessageTarget, Option<RoomMessage>>,
 }
 
 impl State {
+    pub(super) fn refresh_context<'a>(
+        &mut self,
+        messages: impl Iterator<Item = &'a RoomMessage>,
+        workspace: &mut impl RoomWorkspace,
+    ) {
+        self.refresh_context_with(messages, |action| workspace.chat_action(action));
+    }
+
+    fn refresh_context_with<'a>(
+        &mut self,
+        messages: impl Iterator<Item = &'a RoomMessage>,
+        mut request: impl FnMut(ChatAction) -> Result<(), ChatActionError>,
+    ) {
+        if self.pending
+            || self.loading_context.is_some()
+            || self.dialog.is_some()
+            || self
+                .context_retry
+                .is_some_and(|retry| Instant::now() < retry)
+        {
+            return;
+        }
+        let wanted: HashSet<_> = messages
+            .filter_map(|message| message.reply_to.clone())
+            .collect();
+        self.references.retain(|target, _| wanted.contains(target));
+        let mut missing: Vec<_> = wanted
+            .into_iter()
+            .filter(|target| !self.references.contains_key(target))
+            .take(96)
+            .collect();
+        missing.sort_by(|left, right| {
+            (&left.author_id, &left.message_id).cmp(&(&right.author_id, &right.message_id))
+        });
+        if self.context_loaded && missing.is_empty() {
+            self.context_retry = None;
+            self.context_error = None;
+            return;
+        }
+        // A replaced room must never accept another room's late pin/reference result.
+        static NEXT_CONTEXT_TICKET: AtomicU64 = AtomicU64::new(1);
+        let ticket = NEXT_CONTEXT_TICKET.fetch_add(1, Ordering::Relaxed);
+        match request(ChatAction::LoadContext {
+            ticket,
+            targets: missing,
+        }) {
+            Ok(()) => self.loading_context = Some(ticket),
+            Err(error) => {
+                self.context_retry = Some(Instant::now() + Duration::from_secs(2));
+                self.context_error = Some(error);
+            }
+        }
+    }
+
+    pub(super) fn original(&self, target: &MessageTarget) -> Option<&RoomMessage> {
+        self.references.get(target)?.as_ref()
+    }
+
+    pub(super) fn reference_known(&self, target: &MessageTarget) -> bool {
+        self.references.contains_key(target)
+    }
+
+    pub(super) fn personally_pinned(&self, message: &RoomMessage) -> bool {
+        self.personal_pins.contains(&message.into())
+    }
+
+    pub(super) fn menu_anchor(&self) -> Option<Point> {
+        self.menu_anchor
+    }
     pub(super) fn new(can_manage_shared_pins: bool) -> Self {
         Self {
             can_manage_shared_pins,
@@ -140,7 +227,8 @@ impl State {
     }
 
     pub(super) fn needs_pin_refresh(&self) -> bool {
-        self.refresh_shared && !self.pending
+        (self.refresh_shared || self.context_retry.is_some() && self.loading_context.is_none())
+            && !self.pending
     }
 
     pub(super) fn update(&mut self, message: Message) -> Option<ChatAction> {
@@ -148,10 +236,15 @@ impl State {
             return None;
         }
         self.error = None;
-        let previous_menu = self.menu.take();
+        self.menu = None;
+        self.menu_anchor = None;
         let action = match message {
-            Message::ToggleMenu(target) => {
-                self.menu = (previous_menu.as_ref() != Some(&target)).then_some(target);
+            Message::OpenMenu { target, anchor } => {
+                self.menu = Some(target);
+                self.menu_anchor = Some(anchor);
+                return None;
+            }
+            Message::DismissMenu => {
                 return None;
             }
             Message::Reply { target, author } => {
@@ -208,11 +301,34 @@ impl State {
     }
 
     pub(super) fn complete(&mut self, result: Result<ChatActionResult, ChatActionError>) {
+        if let Ok(ChatActionResult::Context { ticket, result }) = result {
+            if self.loading_context != Some(ticket) {
+                return;
+            }
+            self.loading_context = None;
+            match result {
+                Ok(context) => {
+                    self.context_retry = None;
+                    self.context_error = None;
+                    self.context_loaded = true;
+                    self.personal_pins = context.personal_pins.into_iter().collect();
+                    for reference in context.references {
+                        self.references.insert(reference.target, reference.message);
+                    }
+                }
+                Err(error) => {
+                    self.context_retry = Some(Instant::now() + Duration::from_secs(2));
+                    self.context_error = Some(error);
+                }
+            }
+            return;
+        }
         if !self.pending {
             return;
         }
         self.pending = false;
         match result {
+            Ok(ChatActionResult::Context { .. }) => unreachable!("handled independently above"),
             Ok(ChatActionResult::Changed) => self.dialog = None,
             Ok(ChatActionResult::Pins { scope, pins }) => {
                 self.dialog = Some(Dialog::Pins(scope, pins))
@@ -220,15 +336,22 @@ impl State {
             Ok(ChatActionResult::PinChanged {
                 scope,
                 target,
-                pinned: false,
+                pinned,
             }) => {
-                if let Some(Dialog::Pins(active_scope, pins)) = &mut self.dialog
+                if scope == PinScope::Personal {
+                    if pinned {
+                        self.personal_pins.insert(target.clone());
+                    } else {
+                        self.personal_pins.remove(&target);
+                    }
+                }
+                if !pinned
+                    && let Some(Dialog::Pins(active_scope, pins)) = &mut self.dialog
                     && *active_scope == scope
                 {
                     pins.retain(|pin| pin.target != target);
                 }
             }
-            Ok(ChatActionResult::PinChanged { .. }) => {}
             Err(error) => self.error = Some(error),
         }
     }
@@ -246,7 +369,7 @@ impl State {
     }
 
     pub(super) fn error(&self) -> Option<&ChatActionError> {
-        self.error.as_ref()
+        self.error.as_ref().or(self.context_error.as_ref())
     }
 
     pub(super) fn reply_target(&self) -> Option<MessageTarget> {
@@ -258,6 +381,9 @@ impl State {
     }
 
     pub(super) fn message_changed(&mut self, message: &RoomMessage) {
+        if let Some(original) = self.references.get_mut(&MessageTarget::from(message)) {
+            *original = (!message.deleted).then(|| message.clone());
+        }
         if message.deleted
             && self
                 .menu
@@ -265,6 +391,7 @@ impl State {
                 .is_some_and(|target| target.matches(message))
         {
             self.menu = None;
+            self.menu_anchor = None;
         }
         if message.deleted
             && self
@@ -303,7 +430,11 @@ impl State {
         )
     }
 
-    pub(super) fn view(&self, copy: ChatActionsCopy) -> Option<Element<'_, Message>> {
+    pub(super) fn view(
+        &self,
+        copy: ChatActionsCopy,
+        talk: Option<TalkShortcut>,
+    ) -> Option<Element<'_, Message>> {
         let can_act = !self.pending;
         let cancel = can_act.then_some(Message::Cancel);
         let submit = can_act.then_some(Message::Submit);
@@ -330,8 +461,8 @@ impl State {
                     .style(appearance::fields::text_editor)
                     .height(160)
                     .padding(8)
-                    .key_binding(|press| {
-                        if press.key == Key::Named(Named::Enter) && press.modifiers.command() {
+                    .key_binding(move |press| {
+                        if edit_submit_allowed(&press, talk) {
                             return Some(text_editor::Binding::Custom(Message::Submit));
                         }
                         text_editor::Binding::from_key_press(press)
@@ -504,27 +635,48 @@ pub(super) fn inline_actions<'a>(
     let mut reply = button(text(copy.reply).size(14))
         .style(appearance::link)
         .padding([1, 5]);
-    let mut more = button(appearance::icon(Icon::More, 16.0, appearance::MUTED))
-        .style(
-            if state
-                .menu
-                .as_ref()
-                .is_some_and(|target| target.matches(message))
-            {
-                appearance::selected
-            } else {
-                appearance::link
-            },
-        )
-        .padding([1, 4]);
     if enabled {
         reply = reply.on_press_with(move || Message::Reply {
             target: message.into(),
             author: message.author.clone(),
         });
-        more = more.on_press_with(move || Message::ToggleMenu(message.into()));
     }
-    row![reply, more].align_y(iced::Alignment::Center).into()
+    reply.into()
+}
+
+pub(super) fn context_menu<'a>(
+    message: Option<&'a RoomMessage>,
+    state: &State,
+    reactions: &super::reactions::Controls,
+    copy: ChatActionsCopy,
+    reaction_copy: super::reactions::ReactionCopy,
+    enabled: bool,
+) -> Element<'a, super::Message> {
+    let mut content = column![].spacing(6);
+    if let Some(message) = message {
+        content = content
+            .push(
+                reactions
+                    .menu_buttons(message, reaction_copy, enabled)
+                    .map(super::Message::Reactions),
+            )
+            .push(rule::horizontal(1).style(appearance::rule_style));
+    }
+    if let Some(actions) = message.and_then(|message| menu_actions(message, state, copy, enabled)) {
+        content = content.push(actions.map(super::Message::ChatActions));
+    } else {
+        content = content.push(text((copy.error)(&ChatActionError::Unavailable)));
+    }
+    // At high DPI or in a small restored window, keep every action reachable.
+    container(
+        scrollable(content)
+            .height(Length::Shrink)
+            .style(appearance::fields::scrollable),
+    )
+    .padding(8)
+    .width(264)
+    .style(appearance::dialog)
+    .into()
 }
 
 pub(super) fn menu_actions<'a>(
@@ -558,14 +710,15 @@ pub(super) fn menu_actions<'a>(
         } else {
             edit
         });
-        actions = actions.push(rule::horizontal(1).style(appearance::rule_style));
     }
-    let pin = action_button(copy.pin);
-    actions = actions.push(if enabled {
+    actions = actions.push(rule::horizontal(1).style(appearance::rule_style));
+    let pinned = state.personally_pinned(message);
+    let pin = action_button(if pinned { copy.unpin } else { copy.pin });
+    actions = actions.push(if enabled && state.context_loaded {
         pin.on_press_with(move || Message::Pin {
             scope: PinScope::Personal,
             target: message.into(),
-            pinned: true,
+            pinned: !pinned,
         })
     } else {
         pin
@@ -605,14 +758,30 @@ pub(super) fn menu_actions<'a>(
 fn action_button<'a>(label: &'static str) -> button::Button<'a, Message> {
     button(text(label).size(13))
         .style(appearance::link)
-        .padding([7, 9])
+        .padding([6, 8])
         .width(Length::Fill)
 }
 
-pub(super) fn reply_quote<'a, ParentMessage: 'a>(
+fn edit_submit_allowed(press: &text_editor::KeyPress, talk: Option<TalkShortcut>) -> bool {
+    matches!(press.status, text_editor::Status::Focused { .. })
+        && press.key == Key::Named(Named::Enter)
+        && press.modifiers.command()
+        && !local_shortcuts::reserved_for_talk(
+            ShortcutBinding {
+                virtual_key: 0x0d,
+                control: press.modifiers.control(),
+                alt: press.modifiers.alt(),
+                shift: press.modifiers.shift(),
+            },
+            talk,
+        )
+}
+
+pub(super) fn reply_quote<'a>(
     original: Option<&'a RoomMessage>,
     copy: ChatActionsCopy,
-) -> Element<'a, ParentMessage> {
+    loading: bool,
+) -> Element<'a, Message> {
     let mut quote = row![text(copy.reply).size(12)].spacing(6);
     if let Some(message) = original.filter(|message| !message.deleted) {
         let body = display_text(&message.text, message.media.as_ref(), copy.media_caption);
@@ -631,8 +800,263 @@ pub(super) fn reply_quote<'a, ParentMessage: 'a>(
         quote = quote
             .push(text(&message.author).size(12))
             .push(text(preview).size(12));
+    } else if loading {
+        quote = quote.push(text("…").size(12));
     } else {
         quote = quote.push(text((copy.error)(&ChatActionError::Unavailable)).size(12));
     }
-    quote.into()
+    let action = original
+        .filter(|message| !message.deleted)
+        .map(|message| Message::Jump(message.into(), message.channel));
+    button(quote)
+        .style(appearance::link)
+        .padding([2, 0])
+        .on_press_maybe(action)
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use campfire_application::chat::room_actions::ChatContext;
+    use iced::keyboard::{
+        Modifiers,
+        key::{Code, Physical},
+    };
+
+    fn target() -> MessageTarget {
+        MessageTarget {
+            author_id: "author".into(),
+            message_id: "original".into(),
+        }
+    }
+
+    fn original() -> RoomMessage {
+        RoomMessage {
+            author_id: "author".into(),
+            id: "original".into(),
+            author: "Друг".into(),
+            text: "Старая запись из архива".into(),
+            media: None,
+            media_payload: None,
+            timestamp: 100,
+            edited: false,
+            channel: Default::default(),
+            own: false,
+            deleted: false,
+            editable: false,
+            reply_to: None,
+            reactions: Vec::new(),
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn referenced_original_and_personal_pin_survive_context_and_live_changes() {
+        let mut state = State {
+            loading_context: Some(1),
+            ..State::default()
+        };
+        state.complete(Ok(ChatActionResult::Context {
+            ticket: 1,
+            result: Ok(ChatContext {
+                personal_pins: vec![target()],
+                references: vec![PinPreview {
+                    target: target(),
+                    message: Some(original()),
+                }],
+            }),
+        }));
+        assert_eq!(
+            state.original(&target()).unwrap().text,
+            "Старая запись из архива"
+        );
+        assert!(state.personally_pinned(&original()));
+        let mut changed = original();
+        changed.text = "Исправлено".into();
+        changed.edited = true;
+        state.message_changed(&changed);
+        assert!(state.original(&target()).unwrap().edited);
+        let action = state.update(Message::Pin {
+            scope: PinScope::Personal,
+            target: target(),
+            pinned: false,
+        });
+        assert!(matches!(
+            action,
+            Some(ChatAction::SetPin { pinned: false, .. })
+        ));
+        state.complete(Ok(ChatActionResult::PinChanged {
+            scope: PinScope::Personal,
+            target: target(),
+            pinned: false,
+        }));
+        assert!(!state.personally_pinned(&original()));
+        changed.deleted = true;
+        state.message_changed(&changed);
+        assert!(state.original(&target()).is_none());
+    }
+
+    #[test]
+    fn menu_reopens_at_the_new_cursor_and_dismissal_preserves_reply() {
+        let mut state = State::default();
+        state.update(Message::Reply {
+            target: target(),
+            author: "Друг".into(),
+        });
+        for anchor in [Point::new(10.0, 20.0), Point::new(800.0, 600.0)] {
+            state.update(Message::OpenMenu {
+                target: target(),
+                anchor,
+            });
+            assert_eq!(state.menu_anchor(), Some(anchor));
+            assert_eq!(state.menu_target(), Some(&target()));
+        }
+        state.update(Message::DismissMenu);
+        assert!(state.menu_target().is_none());
+        assert_eq!(state.reply_target(), Some(target()));
+    }
+
+    #[test]
+    fn editing_submit_requires_focused_editor_and_yields_to_push_to_talk() {
+        let mut press = text_editor::KeyPress {
+            key: Key::Named(Named::Enter),
+            modified_key: Key::Named(Named::Enter),
+            physical_key: Physical::Code(Code::Enter),
+            modifiers: Modifiers::CTRL,
+            text: None,
+            status: text_editor::Status::Active,
+        };
+        assert!(!edit_submit_allowed(&press, None));
+        press.status = text_editor::Status::Focused { is_hovered: true };
+        assert!(edit_submit_allowed(&press, None));
+        assert!(!edit_submit_allowed(
+            &press,
+            Some(TalkShortcut {
+                virtual_key: 0xa3,
+                ..TalkShortcut::default()
+            })
+        ));
+        assert!(edit_submit_allowed(&press, Some(TalkShortcut::default())));
+    }
+
+    #[test]
+    fn failed_original_read_does_not_cache_a_false_missing_message() {
+        let mut state = State {
+            loading_context: Some(1),
+            ..State::default()
+        };
+        state.complete(Ok(ChatActionResult::Context {
+            ticket: 1,
+            result: Err(ChatActionError::Persist),
+        }));
+        assert!(!state.context_loaded);
+        assert!(!state.references.contains_key(&target()));
+        assert!(state.context_retry.is_some());
+        assert!(!state.is_busy());
+    }
+
+    #[test]
+    fn archived_context_does_not_block_actions_or_complete_an_unrelated_change() {
+        let mut state = State {
+            loading_context: Some(2),
+            ..State::default()
+        };
+        assert!(
+            !state.is_busy(),
+            "reading old reply references must not block room navigation"
+        );
+        state.update(Message::OpenMenu {
+            target: target(),
+            anchor: Point::new(25.0, 40.0),
+        });
+        assert!(state.menu_target().is_some());
+        state.update(Message::Edit {
+            target: target(),
+            text: "changed".into(),
+        });
+        assert!(matches!(
+            state.update(Message::Submit),
+            Some(ChatAction::Edit { .. })
+        ));
+        state.complete(Ok(ChatActionResult::Context {
+            ticket: 2,
+            result: Err(ChatActionError::Persist),
+        }));
+        assert!(
+            state.is_busy(),
+            "a background failure must not finish the pending edit"
+        );
+        assert!(state.dialog_open());
+        state.complete(Ok(ChatActionResult::Changed));
+        assert!(!state.is_busy());
+        assert!(!state.dialog_open());
+    }
+
+    #[test]
+    fn a_late_context_from_a_replaced_room_cannot_replace_current_pins() {
+        let mut state = State {
+            loading_context: Some(3),
+            ..State::default()
+        };
+        state.complete(Ok(ChatActionResult::Context {
+            ticket: 2,
+            result: Ok(ChatContext {
+                personal_pins: vec![target()],
+                references: vec![],
+            }),
+        }));
+        assert_eq!(state.loading_context, Some(3));
+        assert!(!state.personally_pinned(&original()));
+        assert!(!state.context_loaded);
+    }
+
+    #[test]
+    fn an_open_context_menu_allows_initial_pin_loading_and_a_failed_read_retry() {
+        let mut state = State::default();
+        let anchor = Point::new(30.0, 40.0);
+        state.update(Message::OpenMenu {
+            target: target(),
+            anchor,
+        });
+        let mut request = None;
+        state.refresh_context_with(std::iter::empty(), |action| {
+            request = Some(action);
+            Ok(())
+        });
+        let Some(ChatAction::LoadContext { ticket, targets }) = request else {
+            panic!("the open menu must not prevent initial personal pin loading");
+        };
+        assert!(targets.is_empty());
+        assert!(!state.is_busy());
+        state.complete(Ok(ChatActionResult::Context {
+            ticket,
+            result: Err(ChatActionError::Persist),
+        }));
+        state.context_retry = Some(Instant::now());
+        let mut retry = None;
+        state.refresh_context_with(std::iter::empty(), |action| {
+            retry = Some(action);
+            Ok(())
+        });
+        let Some(ChatAction::LoadContext {
+            ticket: retry_ticket,
+            ..
+        }) = retry
+        else {
+            panic!("an archive failure must retry while its menu remains open");
+        };
+        assert_ne!(ticket, retry_ticket);
+        state.complete(Ok(ChatActionResult::Context {
+            ticket: retry_ticket,
+            result: Ok(ChatContext {
+                personal_pins: vec![target()],
+                references: vec![],
+            }),
+        }));
+        assert!(state.personally_pinned(&original()));
+        assert_eq!(state.menu_target(), Some(&target()));
+        assert_eq!(state.menu_anchor(), Some(anchor));
+        assert!(!state.needs_pin_refresh());
+    }
 }

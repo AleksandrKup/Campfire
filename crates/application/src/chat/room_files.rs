@@ -53,10 +53,24 @@ pub struct FileTarget {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileOperation {
+    Locate,
     Download,
     Cancel,
     Verify,
     Reveal,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FileFilter {
+    #[default]
+    All,
+    Files,
+    Images,
+    Media,
+}
+
+impl FileFilter {
+    pub const ALL: [Self; 4] = [Self::All, Self::Files, Self::Images, Self::Media];
 }
 
 #[derive(Debug)]
@@ -71,6 +85,11 @@ pub enum FileAction {
     List {
         query: String,
         page: usize,
+        filter: FileFilter,
+    },
+    CancelUpload {
+        file_id: String,
+        recipient: String,
     },
     File {
         target: FileTarget,
@@ -109,6 +128,10 @@ pub struct ArchivedFiles {
     pub author: String,
     pub own: bool,
     pub files: Vec<FileInfo>,
+    pub media: Option<super::MediaPreview>,
+    pub media_payload: Option<Arc<super::media::ChatMedia>>,
+    pub channel: TextChannel,
+    pub timestamp: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +143,7 @@ pub struct FilePage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileStatus {
+    Missing,
     Queued,
     Downloading {
         received: u64,
@@ -136,8 +160,31 @@ pub enum FileStatus {
     },
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TransferDetails {
+    pub bytes_per_second: u64,
+    pub resumed_bytes: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutgoingFile {
+    pub file_id: String,
+    pub name: String,
+    pub recipient: String,
+    pub recipient_name: String,
+    pub status: FileStatus,
+    pub details: TransferDetails,
+    pub cancellable: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileUpdate {
+    Uploads(Vec<OutgoingFile>),
+    Transfer {
+        target: FileTarget,
+        details: TransferDetails,
+    },
     Automatic {
         target: FileTarget,
     },

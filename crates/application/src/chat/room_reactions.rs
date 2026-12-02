@@ -11,11 +11,13 @@ pub struct ReactionRequest {
     pub enabled: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReactionCount {
     pub emoji: ReactionEmoji,
     pub count: usize,
     pub own: bool,
+    /// Authenticated member keys, resolved to display names by the presentation.
+    pub actors: Vec<String>,
 }
 
 pub type ReactionSummary = Vec<ReactionCount>;
