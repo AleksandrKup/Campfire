@@ -3,6 +3,25 @@
 use anyhow::{Result, ensure};
 use bytes::{BufMut, Bytes, BytesMut};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VideoCodec {
+    #[default]
+    H264,
+    H265,
+}
+impl VideoCodec {
+    pub fn is_keyframe(self, bytes: &[u8]) -> bool {
+        match self {
+            Self::H264 => is_keyframe(bytes),
+            Self::H265 => bytes.windows(5).any(|unit| {
+                unit[..3] == [0, 0, 1]
+                    && unit[3] & 0x80 == 0
+                    && unit[4] & 7 != 0
+                    && matches!((unit[3] >> 1) & 63, 16..=21)
+            }),
+        }
+    }
+}
 pub const MAX_VIDEO_PACKET_BYTES: usize = 16 * 1024 * 1024;
 const VIDEO_HEADER_BYTES: usize = 45;
 const KEYFRAME_OFFSET: usize = 36;
@@ -26,6 +45,7 @@ pub fn validate_dimensions(width: u32, height: u32) -> Result<()> {
 
 #[derive(Clone)]
 pub struct EncodedVideoPacket {
+    pub codec: VideoCodec,
     pub session: u64,
     pub sequence: u64,
     pub timestamp: u64,
@@ -56,7 +76,11 @@ impl EncodedVideoPacket {
         bytes.put_u32(self.width);
         bytes.put_u32(self.height);
         bytes.put_u8(u8::from(self.keyframe));
-        bytes.put_u64(0); // Reserved, must be zero in this wire version.
+        bytes.put_u8(match self.codec {
+            VideoCodec::H264 => 0,
+            VideoCodec::H265 => 1,
+        });
+        bytes.extend_from_slice(&[0; 7]);
         bytes.extend_from_slice(&self.payload);
         Ok(bytes.freeze())
     }
@@ -68,10 +92,15 @@ impl EncodedVideoPacket {
             "Неизвестный формат трансляции"
         );
         ensure!(
-            bytes[KEYFRAME_OFFSET] <= 1 && bytes[KEYFRAME_OFFSET + 1..45] == [0; 8],
+            bytes[KEYFRAME_OFFSET] <= 1 && bytes[37] <= 1 && bytes[38..45] == [0; 7],
             "Неверный заголовок трансляции"
         );
         let packet = Self {
+            codec: if bytes[37] == 0 {
+                VideoCodec::H264
+            } else {
+                VideoCodec::H265
+            },
             session: u64::from_be_bytes(bytes[4..12].try_into()?),
             sequence: u64::from_be_bytes(bytes[12..20].try_into()?),
             timestamp: u64::from_be_bytes(bytes[20..28].try_into()?),
@@ -82,7 +111,7 @@ impl EncodedVideoPacket {
         };
         validate_dimensions(packet.width, packet.height)?;
         ensure!(
-            packet.keyframe == is_keyframe(&packet.payload),
+            packet.keyframe == packet.codec.is_keyframe(&packet.payload),
             "Неверный тип видеокадра"
         );
         Ok(packet)

@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "campfire"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4646,8 +4646,6 @@ dependencies = [
 [[package]]
 name = "moq-video"
 version = "0.1.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5751b7de8faed81e1e4bd8c6af67e579d8ae248cee81c20fe9d564f1e1db883e"
 dependencies = [
  "anyhow",
  "ashpd",

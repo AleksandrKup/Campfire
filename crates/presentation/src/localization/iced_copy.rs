@@ -246,7 +246,12 @@ fn screen_share_copy() -> crate::ScreenShareCopy {
         automatic_bitrate: tr!(adjust_video_bitrate_automatically),
         bitrate_limit: |limit| format!("{}: {limit}", tr!(maximum_mbps)),
         bitrate_floor: |floor| format!("{}: {floor}", tr!(minimum_mbps)),
-        encoders: [tr!(iced_share_hardware), tr!(iced_share_software)],
+        encoders: [
+            tr!(iced_share_hardware),
+            tr!(iced_share_software),
+            tr!(iced_share_hevc),
+            tr!(iced_share_codec_auto),
+        ],
         audio: tr!(iced_share_audio),
         audio_sources: [
             tr!(iced_share_audio_follow),
@@ -370,6 +375,7 @@ fn screen_share_copy() -> crate::ScreenShareCopy {
             Error::Capture => tr!(iced_share_error_capture),
             Error::PermissionDenied => tr!(iced_share_permission_denied),
             Error::Encoder => tr!(iced_share_encoder_failed),
+            Error::CodecCompatibility => tr!(iced_share_codec_incompatible),
             Error::Audio => tr!(iced_share_error_audio),
             Error::AudioPlayback => tr!(iced_share_audio_playback_failed),
             Error::NotConnected => tr!(iced_share_error_room),

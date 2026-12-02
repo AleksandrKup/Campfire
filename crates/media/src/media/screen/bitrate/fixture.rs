@@ -275,6 +275,7 @@ async fn send_video(
         let mut payload = vec![0x42; (bitrate / (8 * VIDEO_FPS)).max(4) as usize];
         payload[..4].copy_from_slice(&[0, 0, 1, if keyframe { 0x65 } else { 0x41 }]);
         let bytes = EncodedVideoPacket {
+            codec: Default::default(),
             session: 1,
             sequence,
             timestamp: sequence * 1_000_000 / VIDEO_FPS,

@@ -121,3 +121,73 @@ pub fn local_graphics_adapters_are_reported_without_device_identifiers() {
         assert_eq!(value.as_object().unwrap().len(), 3);
     }
 }
+
+#[cfg(windows)]
+pub fn hardware_hevc_roundtrip() -> anyhow::Result<()> {
+    anyhow::ensure!(
+        crate::media::video::supports_hevc_decode(),
+        "Real HEVC decoder probe failed"
+    );
+    hevc_roundtrip(Size::new(640, 360))?;
+    hevc_roundtrip(Size::new(3840, 2160))
+}
+
+#[cfg(windows)]
+fn hevc_roundtrip(size: Size) -> anyhow::Result<()> {
+    use crate::media::codec_process::{Control, PresentationDevices, RemoteDecoder};
+    use campfire_networking::video_wire::VideoCodec;
+    use std::sync::Arc;
+    let mut frame = Frame::new(
+        Surface::I420(I420::new(size, vec![128; I420::len(size)?])?),
+        moq_net::Timestamp::from_micros(0)?,
+    );
+    let mut encoder = VideoEncoder::with_mode(
+        size.width,
+        size.height,
+        60,
+        40_000_000,
+        EncoderMode::HardwareHevc,
+    )?;
+    let mut packets = Vec::new();
+    for number in 0..12 {
+        frame.timestamp = moq_net::Timestamp::from_micros(number * 16_667)?;
+        packets.extend(encoder.encode(&frame)?);
+    }
+    packets.extend(encoder.flush()?);
+    anyhow::ensure!(packets.len() == 12);
+    let first = EncodedVideoPacket::parse(packets[0].clone())?;
+    anyhow::ensure!(first.codec == VideoCodec::H265 && first.keyframe);
+    campfire_networking::test_support::validate_ui_fixture_directory()?;
+    let settings = campfire_infrastructure::storage::test_fixture_root();
+    std::fs::write(settings.join("hevc-probe.cfv"), &packets[0])?;
+    let control = Control::default();
+    let mut decoder = RemoteDecoder::start(&control, Arc::new(PresentationDevices::default()))?;
+    let mut decoded = 0;
+    for packet in packets {
+        let output = decoder.decode(&packet, false)?;
+        decoded += output.frames;
+        if let Some(frame) = output.frame {
+            anyhow::ensure!(frame.size() == size);
+        }
+    }
+    anyhow::ensure!(decoded > 0);
+    let mut fallback = VideoEncoder::with_mode(
+        size.width,
+        size.height,
+        60,
+        4_000_000,
+        EncoderMode::Software,
+    )?;
+    let mut fallback_packets = fallback.encode(&frame)?;
+    fallback_packets.extend(fallback.flush()?);
+    let mut fallback_decoded = 0;
+    for packet in fallback_packets {
+        fallback_decoded += decoder.decode(&packet, false)?.frames;
+    }
+    anyhow::ensure!(fallback_decoded > 0, "H.264 did not recover after H.265");
+    println!(
+        "HEVC {}x{} at 60 FPS target: {decoded} frames; H.264 fallback: {fallback_decoded}",
+        size.width, size.height
+    );
+    Ok(())
+}

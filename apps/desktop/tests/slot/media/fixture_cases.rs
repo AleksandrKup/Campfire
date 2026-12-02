@@ -353,3 +353,7 @@ pub(crate) mod video {
         }
     }
 }
+
+slot_case!(result, hardware_hevc_roundtrip, #[cfg(windows)], #[ignore = "Requires HEVC hardware encoder and decoder"]);
+
+slot_case!(result, automatic_capture_switches_hevc_h264_without_restarting_source, #[cfg(windows)], #[ignore = "Fixture-owned WGC 4K capture with changing viewer codec capabilities"]);

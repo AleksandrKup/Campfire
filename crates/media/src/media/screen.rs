@@ -198,6 +198,7 @@ impl Sharing {
                         Instant::now(),
                         send_pressure.feedback(),
                     );
+                    let mut hevc_encoder_failed = false;
                     let mut keyframe_request = send_pressure.feedback().keyframe_request;
                     loop {
                         let mut capture = tokio::select! {
@@ -228,9 +229,19 @@ impl Sharing {
                                     "Размер источника изменился"
                                 );
                                 let frame = quality::resize_frame(frame, encoded_size)?;
+                                let feedback = send_pressure.feedback();
+                                let compatible = feedback.hevc_compatible;
+                                let selected_mode = match quality.encoder {
+                                    campfire_application::screen_share::EncoderMode::Automatic if compatible && !hevc_encoder_failed => campfire_application::screen_share::EncoderMode::HardwareHevc,
+                                    campfire_application::screen_share::EncoderMode::Automatic => campfire_application::screen_share::EncoderMode::Hardware,
+                                    mode => mode,
+                                };
+                                if quality.encoder == campfire_application::screen_share::EncoderMode::HardwareHevc && feedback.viewers > 0 && !compatible {
+                                    return Err(CaptureError { cause: CaptureFailure::CodecCompatibility, detail: "H.265 не поддерживается всеми зрителями. Выберите автоматический кодек или H.264".into() }.into());
+                                }
                                 if encoder
                                     .as_ref()
-                                    .is_some_and(|active| !active.matches_input(&frame))
+                                    .is_some_and(|active| !active.matches_input(&frame) || !active.matches_mode(selected_mode))
                                 {
                                     encoder.take();
                                 }
@@ -243,13 +254,19 @@ impl Sharing {
                                             &frame,
                                             quality.frames_per_second,
                                             bitrate,
-                                            quality.encoder,
+                                            selected_mode,
                                             idle,
-                                        ).map_err(encoder_failure)?;
+                                        ).or_else(|error| {
+                                            if quality.encoder == campfire_application::screen_share::EncoderMode::Automatic && selected_mode == campfire_application::screen_share::EncoderMode::HardwareHevc {
+                                                hevc_encoder_failed = true;
+                                                VideoEncoder::for_sharing(&frame, quality.frames_per_second, bitrate, campfire_application::screen_share::EncoderMode::Hardware, idle)
+                                            } else { Err(error) }
+                                        }).map_err(encoder_failure)?;
                                         counters.set_encoder(prepared.backend_name());
                                         encoder.insert(prepared)
                                     }
                                 };
+                                let selected_mode = if hevc_encoder_failed && quality.encoder == campfire_application::screen_share::EncoderMode::Automatic { campfire_application::screen_share::EncoderMode::Hardware } else { selected_mode };
                                 if waiting.is_none() {
                                     let feedback = send_pressure.feedback();
                                     adaptive.adjust_encoder(
@@ -261,7 +278,7 @@ impl Sharing {
                                                 &frame,
                                                 quality.frames_per_second,
                                                 target,
-                                                quality.encoder,
+                                                selected_mode,
                                                 idle,
                                             )
                                         },
@@ -271,7 +288,19 @@ impl Sharing {
                                         active_encoder.request_keyframe();
                                     }
                                 }
-                                let packets = active_encoder.encode(&frame).map_err(encoder_failure)?;
+                                let packets = match active_encoder.encode(&frame) {
+                                    Ok(packets) => packets,
+                                    Err(_) if quality.encoder == campfire_application::screen_share::EncoderMode::Automatic && selected_mode == campfire_application::screen_share::EncoderMode::HardwareHevc => {
+                                        hevc_encoder_failed = true;
+                                        let bitrate = adaptive.prepare_encoder(&counters, send_pressure.feedback());
+                                        let mut fallback = VideoEncoder::for_sharing(&frame, quality.frames_per_second, bitrate, campfire_application::screen_share::EncoderMode::Hardware, idle).map_err(encoder_failure)?;
+                                        let packets = fallback.encode(&frame).map_err(encoder_failure)?;
+                                        counters.set_encoder(fallback.backend_name());
+                                        encoder = Some(fallback);
+                                        packets
+                                    }
+                                    Err(error) => return Err(encoder_failure(error).into()),
+                                };
                                 counters.record_encode_time(encoding_started.elapsed());
                                 packets
                             } else {

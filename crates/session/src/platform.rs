@@ -67,6 +67,9 @@ impl CaptureCatalog for Catalog {
 }
 
 pub trait RoomMedia {
+    fn supports_hevc_decode(&self) -> bool {
+        false
+    }
     fn prepare_video(
         &self,
         source: ScreenSource,

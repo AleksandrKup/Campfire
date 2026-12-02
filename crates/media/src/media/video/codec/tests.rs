@@ -13,6 +13,7 @@ pub fn maximum_sequence_does_not_overflow_decoder() {
     decoder.session = Some(1);
     decoder.last = Some(u64::MAX);
     let packet = EncodedVideoPacket {
+        codec: Default::default(),
         session: 1,
         sequence: 0,
         timestamp: 0,

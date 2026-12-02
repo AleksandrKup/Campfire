@@ -489,8 +489,10 @@ impl Session {
         let speaking = self.voice.speaking();
         let advertised = (state, speaking);
         let capture = self.sharing.presence();
+        let hevc_decode = self.sharing.supports_hevc_decode();
         let named_room = self.room.as_ref().filter(|_| self.room_name_pending);
-        if named_room.is_none()
+        if self.sharing.hevc_advertised == Some(hevc_decode)
+            && named_room.is_none()
             && !self.sharing.telemetry_pending()
             && capture == self.sharing.advertised
             && (self.published_voice == Some(advertised)
@@ -511,6 +513,7 @@ impl Session {
                     state.deafened,
                     speaking,
                 );
+                presence.hevc_decode = hevc_decode;
                 presence.sharing = capture.0;
                 presence.system_audio = capture.1;
                 self.sharing.fill_media_report(&mut presence);
@@ -520,6 +523,7 @@ impl Session {
         {
             self.published_voice = Some(advertised);
             self.sharing.advertised = capture;
+            self.sharing.hevc_advertised = Some(hevc_decode);
             self.sharing.telemetry_sent();
             if named_room.is_some() {
                 self.room_name_pending = false;

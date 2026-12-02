@@ -266,9 +266,14 @@ pub(super) struct Session {
     last_reported: Outgoing,
     previous_audio_drops: Option<(u64, u64)>,
     pub(super) advertised: (bool, bool),
+    pub(super) hevc_advertised: Option<bool>,
+    pub(super) hevc_failed: bool,
 }
 
 impl Session {
+    pub(super) fn supports_hevc_decode(&self) -> bool {
+        !self.hevc_failed && self.media.supports_hevc_decode()
+    }
     pub(super) fn busy_for_update(&self) -> bool {
         self.pending.is_some() || self.active.is_some() || !self.monitors.is_empty()
     }
@@ -287,6 +292,8 @@ impl Session {
             last_reported: Outgoing::Idle,
             previous_audio_drops: None,
             advertised: (false, false),
+            hevc_advertised: None,
+            hevc_failed: false,
         }
     }
     pub(super) fn is_watching(&self) -> bool {
@@ -412,6 +419,7 @@ impl Session {
                     let error = match cause {
                         Some(CaptureFailure::PermissionDenied) => Error::PermissionDenied,
                         Some(CaptureFailure::Encoder) => Error::Encoder,
+                        Some(CaptureFailure::CodecCompatibility) => Error::CodecCompatibility,
                         Some(CaptureFailure::Source) | None => Error::Capture,
                     };
                     self.pending = None;

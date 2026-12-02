@@ -287,6 +287,7 @@ pub(crate) mod tests {
 
     fn packet(sequence: u64, keyframe: bool, payload_is_idr: bool) -> Bytes {
         EncodedVideoPacket {
+            codec: Default::default(),
             session: 1,
             sequence,
             timestamp: sequence * 16_667,

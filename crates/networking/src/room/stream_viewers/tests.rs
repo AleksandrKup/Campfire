@@ -221,3 +221,71 @@ fn watch(handle: &RoomHandle, publisher: EndpointId, enabled: bool) {
         })
         .unwrap();
 }
+
+pub(crate) fn hevc_uses_capabilities_of_every_current_viewer() {
+    let root = crate::storage::test_fixture_root().join(format!("hevc-viewers-{}", random_id()));
+    let profile = |name: &str| {
+        let directory = root.join(name).join("DataCampfire/Settings");
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    };
+    let host = start_automatically_approved_fixture(profile("host"), "Host".into(), None, true);
+    let (host_id, invitation) = ready(&host);
+    let alice = start_automatically_approved_fixture(
+        profile("alice"),
+        "Alice".into(),
+        Some(invitation.clone()),
+        true,
+    );
+    let (alice_id, _) = ready(&alice);
+    let bob =
+        start_automatically_approved_fixture(profile("bob"), "Bob".into(), Some(invitation), true);
+    let (bob_id, _) = ready(&bob);
+    for handle in [&host, &alice, &bob] {
+        wait_for_members(handle, |members| members.len() == 3);
+    }
+    let advertise = |handle: &RoomHandle, hevc_decode| {
+        handle
+            .commands
+            .blocking_send(Command::Presence(Presence {
+                sharing: true,
+                hevc_decode,
+                ..Presence::default()
+            }))
+            .unwrap()
+    };
+    advertise(&host, true);
+    watch(&alice, host_id, true);
+    watch(&bob, host_id, true);
+    wait_for_viewers(&host, host_id, true, &[alice_id, bob_id]);
+    assert!(!host.video_send_pressure.feedback().hevc_compatible);
+    advertise(&alice, true);
+    wait_for_members(&host, |members| {
+        members
+            .iter()
+            .any(|member| member.address.id == alice_id && member.presence.hevc_decode)
+    });
+    assert!(!host.video_send_pressure.feedback().hevc_compatible);
+    advertise(&bob, true);
+    let wait = |expected| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while host.video_send_pressure.feedback().hevc_compatible != expected {
+            assert!(
+                Instant::now() < deadline,
+                "HEVC compatibility did not become {expected}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait(true);
+    advertise(&bob, false);
+    wait(false);
+    watch(&bob, host_id, false);
+    wait(true);
+    advertise(&host, false);
+    wait(false);
+    drop(bob);
+    drop(alice);
+    drop(host);
+    std::fs::remove_dir_all(root).unwrap();
+}

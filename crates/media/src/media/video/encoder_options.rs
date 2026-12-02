@@ -10,13 +10,17 @@ pub(crate) fn encoder_label(mode: EncoderMode) -> &'static str {
         EncoderMode::Hardware => "Аппаратный H.264 · Media Foundation",
         #[cfg(target_os = "linux")]
         EncoderMode::Hardware => "Аппаратный H.264 · NVENC / VA-API",
+        EncoderMode::Automatic => "Автоматически · H.265 / H.264",
+        EncoderMode::HardwareHevc => "Аппаратный H.265 · HEVC",
         EncoderMode::Software => "Программный H.264 · OpenH264",
     }
 }
 
 pub(super) fn encoder_kind(mode: EncoderMode) -> moq_video::encode::Kind {
     match mode {
-        EncoderMode::Hardware => moq_video::encode::Kind::Hardware,
+        EncoderMode::Hardware | EncoderMode::HardwareHevc | EncoderMode::Automatic => {
+            moq_video::encode::Kind::Hardware
+        }
         EncoderMode::Software => moq_video::encode::Kind::Software,
     }
 }

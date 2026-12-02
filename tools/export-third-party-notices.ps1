@@ -20,7 +20,7 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
         }
     }
     $references = if (Test-Path -LiteralPath assets/licenses/reference.json) { Get-Content -LiteralPath assets/licenses/reference.json -Raw | ConvertFrom-Json } else { $null }
-    $patchedVersions = @{ 'noq-udp' = '1.4.1'; 'igd-next' = '0.18.0' }
+    $patchedVersions = @{ 'noq-udp' = '1.4.1'; 'igd-next' = '0.18.0'; 'moq-video' = '0.1.23' }
     $missing = @()
     $packages = @(
         foreach ($package in ($metadata.packages | Sort-Object name,version)) {

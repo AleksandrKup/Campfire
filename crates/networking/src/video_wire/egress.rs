@@ -2,7 +2,7 @@ use campfire_application::media_statistics::SendPressureSample;
 use std::{
     sync::{
         Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -11,6 +11,8 @@ use std::{
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct VideoEgressFeedback {
     pub viewers: usize,
+    #[serde(default)]
+    pub hevc_compatible: bool,
     pub blocked_writes: u64,
     pub delay_samples: u64,
     pub loss_samples: u64,
@@ -25,6 +27,7 @@ pub struct VideoEgressFeedback {
 #[derive(Default)]
 pub struct VideoSendPressure {
     viewers: AtomicUsize,
+    hevc_compatible: AtomicBool,
     blocked_writes: AtomicU64,
     delay_samples: AtomicU64,
     loss_samples: AtomicU64,
@@ -46,6 +49,7 @@ impl VideoSendPressure {
 
     pub fn update_from_client(&self, feedback: VideoEgressFeedback) {
         self.set_viewers(feedback.viewers);
+        self.set_hevc_compatible(feedback.hevc_compatible);
         *self.bandwidth_sample.lock().unwrap() = feedback
             .bandwidth_estimate_bps
             .map(|bps| (Instant::now(), bps));
@@ -61,6 +65,10 @@ impl VideoSendPressure {
             feedback.high_latency_path_active.then(Instant::now);
     }
 
+    pub fn set_hevc_compatible(&self, compatible: bool) {
+        self.hevc_compatible.store(compatible, Ordering::Relaxed);
+    }
+
     pub fn set_viewers(&self, viewers: usize) {
         self.viewers.store(viewers, Ordering::Relaxed);
     }
@@ -70,6 +78,7 @@ impl VideoSendPressure {
         let pressure = self.sample();
         VideoEgressFeedback {
             viewers,
+            hevc_compatible: self.hevc_compatible.load(Ordering::Relaxed),
             blocked_writes: pressure.blocked_writes,
             delay_samples: pressure.delay_samples,
             loss_samples: pressure.loss_samples,

@@ -222,6 +222,7 @@ pub(crate) fn outgoing_media_continues_while_chat_history_write_and_room_events_
     let send_screen = |sequence: u64| {
         let keyframe = sequence == 1;
         let frame = EncodedVideoPacket {
+            codec: Default::default(),
             session: 1,
             sequence,
             timestamp: sequence * 20_000,
