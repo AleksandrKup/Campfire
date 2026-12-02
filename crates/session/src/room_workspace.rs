@@ -37,6 +37,7 @@ mod contacts;
 mod diagnostics;
 mod drafts;
 mod files;
+mod friend_avatars;
 mod friend_online;
 mod friends;
 mod handle;
@@ -217,7 +218,7 @@ struct Controller {
     paths: DataPaths,
     settings: Settings,
     local_avatar: Option<Avatar>,
-    friend_avatars: avatars::RemoteAvatars,
+    friend_avatars: friend_avatars::FriendAvatars,
     avatar_picker: Option<avatar_settings::Picker>,
     updates: updates::Updates,
     diagnostics: diagnostics::Diagnostics,
@@ -406,6 +407,7 @@ impl Controller {
                 );
             }
             self.poll_contacts();
+            self.poll_friend_avatars();
             self.poll_room();
             self.poll_timeline();
             self.persist_unread(false);
@@ -470,6 +472,10 @@ pub mod test_support {
     pub use super::calls::tests::loopback_workspaces_cancel_accept_and_leave_room_calls;
     #[cfg(target_os = "linux")]
     pub use super::calls::tests::loopback_workspaces_cancel_and_confirm_private_contact_calls;
+    pub use super::friend_avatars::tests::{
+        friend_avatar_removal_and_new_delivery_win_over_pending_restore,
+        friend_avatar_restores_legacy_png_and_survives_restart_and_replacement,
+    };
     pub use super::profile_backup::tests::dismissing_settings_invalidates_a_late_file_selection;
     pub use super::retention::tests::a_slow_event_consumer_does_not_shorten_the_cleanup_retry_delay;
     pub use super::retention::tests::cleanup_retries_busy_rooms_and_releases_the_deferred_room_when_it_closes;

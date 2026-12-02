@@ -44,6 +44,17 @@ impl Session {
 }
 
 impl RemoteAvatars {
+    pub(super) fn restore(&mut self, peer: EndpointId, avatar: &ProfileAvatar) {
+        let current = self.members.entry(peer).or_insert(MemberAvatar {
+            digest: avatar.digest(),
+            image: None,
+            request_at: Instant::now(),
+        });
+        if current.digest == avatar.digest() && current.image.is_none() {
+            current.image = avatar.display_avatar();
+        }
+    }
+
     pub(super) fn update(
         &mut self,
         advertised: impl Iterator<Item = (EndpointId, AvatarDigest)>,

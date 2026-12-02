@@ -111,3 +111,12 @@ fn loopback_workspaces_cancel_and_confirm_private_contact_calls() -> anyhow::Res
         desktop_platform(),
     )
 }
+#[test]
+fn friend_avatar_restores_legacy_png_and_survives_restart_and_replacement() {
+    test_support::friend_avatar_restores_legacy_png_and_survives_restart_and_replacement();
+}
+
+#[test]
+fn friend_avatar_removal_and_new_delivery_win_over_pending_restore() {
+    test_support::friend_avatar_removal_and_new_delivery_win_over_pending_restore();
+}
