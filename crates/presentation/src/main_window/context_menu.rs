@@ -9,6 +9,7 @@ use std::{cell::Cell, rc::Rc};
 const WINDOW_MARGIN: f32 = 8.0;
 
 enum Behavior<'a, Message> {
+    WindowPointer(Box<dyn Fn(Message, Point) -> Message + 'a>),
     Position(Point),
     Dismiss(Box<dyn Fn() -> Message + 'a>),
     Trigger(mouse::Button, Box<dyn Fn(Point) -> Message + 'a>),
@@ -18,6 +19,18 @@ enum Behavior<'a, Message> {
 struct Panel<'a, Message, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
     behavior: Behavior<'a, Message>,
+}
+
+/// Resolve menu anchors at the window boundary, before scrollable widgets add
+/// their content offsets to the cursor passed to their children.
+pub(super) fn with_window_pointer<'a, Message: 'a>(
+    content: Element<'a, Message>,
+    remap: impl Fn(Message, Point) -> Message + 'a,
+) -> Element<'a, Message> {
+    Element::new(Panel {
+        content,
+        behavior: Behavior::WindowPointer(Box::new(remap)),
+    })
 }
 
 pub(crate) fn positioned<'a, Message: 'a>(
@@ -149,6 +162,33 @@ impl<Message, Renderer: iced::advanced::Renderer> Widget<Message, Theme, Rendere
         shell: &mut iced::advanced::Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if let Behavior::WindowPointer(remap) = &self.behavior
+            && matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+            )
+            && let Some(position) = cursor.position()
+        {
+            let mut messages = Vec::new();
+            let mut child_shell = iced::advanced::Shell::new(&mut messages);
+            if shell.is_event_captured() {
+                child_shell.capture_event();
+            }
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout.children().next().unwrap(),
+                cursor,
+                renderer,
+                clipboard,
+                &mut child_shell,
+                viewport,
+            );
+            // Use this event's actual position; caching CursorMoved or a scroll
+            // offset would be stale after wheel scrolling in the same event batch.
+            shell.merge(child_shell, |message| remap(message, position));
+            return;
+        }
         let pointer = match event {
             Event::Touch(
                 iced::touch::Event::FingerPressed { position, .. }
@@ -211,7 +251,7 @@ impl<Message, Renderer: iced::advanced::Renderer> Widget<Message, Theme, Rendere
                     return;
                 }
             }
-            Behavior::Position(_) => {}
+            Behavior::Position(_) | Behavior::WindowPointer(_) => {}
             Behavior::ButtonAnchor(position) => {
                 let bounds = layout.bounds();
                 position.set(Point::new(bounds.x, bounds.y + bounds.height));

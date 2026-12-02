@@ -95,9 +95,22 @@ pub(super) fn window_view<Workspace: RoomWorkspace, Exporter>(
     } else {
         None
     };
-    state
+    let content = state
         .live_video
-        .overlay(content, panel, VideoOverlayPlacement::CenterModal)
+        .overlay(content, panel, VideoOverlayPlacement::CenterModal);
+    super::context_menu::with_window_pointer(content, menu_at_window_pointer)
+}
+
+fn menu_at_window_pointer(mut message: Message, position: iced::Point) -> Message {
+    match &mut message {
+        Message::ChatActions(chat_actions::Message::OpenMenu { anchor, .. })
+        | Message::Contacts(contacts::Message::FriendMenu(_, anchor))
+        | Message::CallStage(call_panel::stage::Action::Menu { anchor, .. }) => {
+            *anchor = position;
+        }
+        _ => {}
+    }
+    message
 }
 
 fn window_content<Workspace: RoomWorkspace, Exporter>(
