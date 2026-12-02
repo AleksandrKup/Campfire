@@ -60,6 +60,7 @@ pub struct VideoEncoder {
     input: Option<EncoderInput>,
 }
 impl VideoEncoder {
+    #[cfg(feature = "test-support")]
     pub fn new(
         width: u32,
         height: u32,
