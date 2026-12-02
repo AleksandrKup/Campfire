@@ -251,3 +251,66 @@ pub fn closing_a_shared_window_reports_the_source_end() -> Result<()> {
     );
     Ok(())
 }
+
+pub fn automatic_capture_switches_hevc_h264_without_restarting_source() -> Result<()> {
+    use campfire_networking::video_wire::{VideoCodec, VideoSendPressure};
+    campfire_networking::test_support::validate_ui_fixture_directory()?;
+    let window = SourceWindow::start()?;
+    let pressure = Arc::new(VideoSendPressure::default());
+    pressure.set_viewers(1);
+    pressure.set_hevc_compatible(true);
+    let (sender, mut packets) = tokio::sync::mpsc::channel(8);
+    let mut pending = Sharing::prepare(
+        Source::Window(format!("window:{}", window.id)),
+        sender,
+        ShareQuality {
+            encoder: EncoderMode::Automatic,
+            resolution: ShareResolution::Original,
+            frames_per_second: 60,
+            minimum_bitrate_mbps: 0,
+            bitrate_limit_mbps: Some(40),
+        },
+        pressure.clone(),
+        &Arc::default(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !pending.ready()? {
+        ensure!(Instant::now() < deadline, "Automatic capture did not start");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let sharing = pending.activate();
+    let mut previous_session = None;
+    for (compatible, codec) in [
+        (true, VideoCodec::H265),
+        (false, VideoCodec::H264),
+        (true, VideoCodec::H265),
+    ] {
+        pressure.set_hevc_compatible(compatible);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Ok(error) = sharing.errors.try_recv() {
+                anyhow::bail!("Automatic capture failed: {error}");
+            }
+            if let Ok(bytes) = packets.try_recv() {
+                let packet = EncodedVideoPacket::parse(bytes)?;
+                ensure!((packet.width, packet.height) == (WIDTH as u32, HEIGHT as u32));
+                if packet.codec == codec
+                    && packet.keyframe
+                    && previous_session != Some(packet.session)
+                {
+                    previous_session = Some(packet.session);
+                    println!("Automatic 4K capture: {codec:?}, new keyframe received");
+                    break;
+                }
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Automatic capture did not switch to {codec:?}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    drop(sharing);
+    drop(window);
+    Ok(())
+}

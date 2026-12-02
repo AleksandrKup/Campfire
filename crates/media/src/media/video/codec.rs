@@ -11,7 +11,10 @@ use std::sync::{
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
 use super::encoder_options::{EncoderMode, encoder_kind, encoder_label};
-use super::{EncodedVideoPacket, is_keyframe, validate_dimensions};
+#[cfg(all(feature = "test-support", windows))]
+use super::is_keyframe;
+use super::{EncodedVideoPacket, validate_dimensions};
+use campfire_networking::video_wire::VideoCodec;
 
 enum EncoderInput {
     SystemMemory,
@@ -47,6 +50,7 @@ impl EncoderInput {
 
 pub struct VideoEncoder {
     inner: encode::Encoder,
+    mode: EncoderMode,
     session: u64,
     sequence: u64,
     width: u32,
@@ -86,6 +90,11 @@ impl VideoEncoder {
         let mut config =
             encode::Config::new(width, height, moq_video::Rate::new(frames_per_second, 1)?);
         config.kind = encoder_kind(mode);
+        config.codec = if mode == EncoderMode::HardwareHevc {
+            encode::Codec::H265
+        } else {
+            encode::Codec::H264
+        };
         config.bitrate = Some(moq_net::bandwidth::Rate::from_bps(bits_per_second));
         config.gop = encode::Gop::Keyframe {
             interval: frames_per_second / 2,
@@ -96,6 +105,7 @@ impl VideoEncoder {
         ))?;
         Ok(Self {
             inner,
+            mode,
             session: rand::random(),
             sequence: 0,
             width,
@@ -114,7 +124,8 @@ impl VideoEncoder {
     ) -> Result<Self> {
         let size = first_frame.size();
         if let Some(mut cached) = idle.take()
-            && mode == EncoderMode::Hardware
+            && mode != EncoderMode::Software
+            && cached.mode == mode
             && cached.is_reusable()
             && (cached.width, cached.height, cached.frames_per_second)
                 == (size.width, size.height, frames_per_second)
@@ -127,20 +138,19 @@ impl VideoEncoder {
             cached.sequence = 0;
             return Ok(cached);
         }
-        let mut encoder = match mode {
-            EncoderMode::Hardware => {
-                Self::new(size.width, size.height, frames_per_second, bits_per_second)
-            }
-            EncoderMode::Software => Self::with_mode(
-                size.width,
-                size.height,
-                frames_per_second,
-                bits_per_second,
-                mode,
-            ),
-        }?;
+        let mut encoder = Self::with_mode(
+            size.width,
+            size.height,
+            frames_per_second,
+            bits_per_second,
+            mode,
+        )?;
         encoder.input = Some(EncoderInput::from_surface(&first_frame.surface)?);
         Ok(encoder)
+    }
+
+    pub(crate) fn matches_mode(&self, mode: EncoderMode) -> bool {
+        self.mode == mode
     }
 
     pub(crate) fn matches_input(&self, frame: &Frame) -> bool {
@@ -175,12 +185,22 @@ impl VideoEncoder {
             .into_iter()
             .map(|frame| {
                 let packet = EncodedVideoPacket {
+                    codec: if self.mode == EncoderMode::HardwareHevc {
+                        VideoCodec::H265
+                    } else {
+                        VideoCodec::H264
+                    },
                     session: self.session,
                     sequence: self.sequence,
                     timestamp: frame.timestamp.as_micros().try_into()?,
                     width: self.width,
                     height: self.height,
-                    keyframe: is_keyframe(&frame.payload),
+                    keyframe: if self.mode == EncoderMode::HardwareHevc {
+                        VideoCodec::H265
+                    } else {
+                        VideoCodec::H264
+                    }
+                    .is_keyframe(&frame.payload),
                     payload: frame.payload,
                 };
                 self.sequence += 1;
@@ -258,12 +278,13 @@ impl DecodedVideoFrame {
 pub(crate) struct ReusableDecoder {
     inner: decode::Decoder,
     parameter_sets: Option<[u8; 32]>,
+    codec: VideoCodec,
     drained: bool,
 }
 
 impl ReusableDecoder {
-    fn reuse_for(mut self, parameter_sets: Option<[u8; 32]>) -> Option<Self> {
-        if self.parameter_sets != parameter_sets || !self.can_reuse() {
+    fn reuse_for(mut self, parameter_sets: Option<[u8; 32]>, codec: VideoCodec) -> Option<Self> {
+        if self.codec != codec || self.parameter_sets != parameter_sets || !self.can_reuse() {
             return None;
         }
         if !self.drained {
@@ -278,18 +299,34 @@ impl ReusableDecoder {
     }
 }
 
+#[cfg(all(feature = "test-support", windows))]
 fn h264_parameter_sets(payload: &Bytes) -> Option<[u8; 32]> {
+    parameter_sets(payload, VideoCodec::H264)
+}
+
+fn parameter_sets(payload: &Bytes, codec: VideoCodec) -> Option<[u8; 32]> {
     use moq_mux::codec::annexb::NalIterator;
 
     let mut payload = payload.clone();
     let mut units = NalIterator::new(&mut payload);
+    let mut has_vps = codec == VideoCodec::H264;
     let mut has_sps = false;
     let mut has_pps = false;
     let mut digest = Sha256::new();
+    digest.update([match codec {
+        VideoCodec::H264 => 0,
+        VideoCodec::H265 => 1,
+    }]);
     let mut add_unit = |unit: Bytes| {
-        match unit.first().map(|byte| byte & 31) {
-            Some(7) => has_sps = true,
-            Some(8) => has_pps = true,
+        match unit.first().map(|byte| match codec {
+            VideoCodec::H264 => byte & 31,
+            VideoCodec::H265 => (byte >> 1) & 63,
+        }) {
+            Some(32) if codec == VideoCodec::H265 => has_vps = true,
+            Some(7) if codec == VideoCodec::H264 => has_sps = true,
+            Some(33) if codec == VideoCodec::H265 => has_sps = true,
+            Some(8) if codec == VideoCodec::H264 => has_pps = true,
+            Some(34) if codec == VideoCodec::H265 => has_pps = true,
             _ => return,
         }
         digest.update((unit.len() as u64).to_le_bytes());
@@ -301,7 +338,7 @@ fn h264_parameter_sets(payload: &Bytes) -> Option<[u8; 32]> {
     if let Some(last) = units.flush().ok()? {
         add_unit(last);
     }
-    (has_sps && has_pps).then(|| digest.finalize().into())
+    (has_vps && has_sps && has_pps).then(|| digest.finalize().into())
 }
 
 pub struct VideoDecoder {
@@ -388,7 +425,11 @@ impl VideoDecoder {
         idle: Option<&mut IdleCodec<ReusableDecoder>>,
         drain: bool,
     ) -> Result<Vec<Frame>> {
-        if self.session != Some(packet.session)
+        if self
+            .inner
+            .as_ref()
+            .is_some_and(|decoder| decoder.codec != packet.codec)
+            || self.session != Some(packet.session)
             || self
                 .last
                 .is_some_and(|last| last.checked_add(1) != Some(packet.sequence))
@@ -400,7 +441,10 @@ impl VideoDecoder {
                 self.skipped_packets = self.skipped_packets.saturating_add(1);
                 return Ok(vec![]);
             }
-            let catalog = moq_mux::codec::h264::config(&packet.payload)?;
+            let catalog = match packet.codec {
+                VideoCodec::H264 => moq_mux::codec::h264::config(&packet.payload)?,
+                VideoCodec::H265 => moq_mux::codec::h265::config(&packet.payload)?,
+            };
             let width = catalog.coded_width.context("В потоке нет ширины")?;
             let height = catalog.coded_height.context("В потоке нет высоты")?;
             validate_dimensions(width, height)?;
@@ -408,16 +452,19 @@ impl VideoDecoder {
                 (width, height) == (packet.width, packet.height),
                 "Разрешение потока не совпало с заголовком"
             );
-            let parameter_sets = h264_parameter_sets(&packet.payload);
+            let parameter_sets = parameter_sets(&packet.payload, packet.codec);
             let cached = self
                 .inner
                 .take()
                 .or_else(|| idle.and_then(IdleCodec::take))
-                .and_then(|codec| codec.reuse_for(parameter_sets));
+                .and_then(|codec| codec.reuse_for(parameter_sets, packet.codec));
             self.inner = Some(match cached {
                 Some(codec) => codec,
                 None => {
                     let mut config = decode::Config::new();
+                    if packet.codec == VideoCodec::H265 {
+                        config.coded_size = Some(moq_video::Size::new(width, height));
+                    }
                     #[cfg(windows)]
                     {
                         config.kind = decode::Kind::Hardware;
@@ -429,6 +476,7 @@ impl VideoDecoder {
                     ReusableDecoder {
                         inner: decode::Decoder::new(&catalog, &config)?,
                         parameter_sets,
+                        codec: packet.codec,
                         drained: false,
                     }
                 }
@@ -438,7 +486,7 @@ impl VideoDecoder {
         } else if packet.keyframe
             && let Some(codec) = &mut self.inner
         {
-            codec.parameter_sets = h264_parameter_sets(&packet.payload);
+            codec.parameter_sets = parameter_sets(&packet.payload, packet.codec);
         }
         self.last = Some(packet.sequence);
         let decoder = &mut self.inner.as_mut().context("Декодер не запущен")?.inner;

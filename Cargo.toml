@@ -66,3 +66,5 @@ opt-level = 3
 [patch.crates-io]
 noq-udp = { path = "vendor/noq-udp" }
 igd-next = { path = "vendor/igd-next" }
+
+moq-video = { path = "vendor/moq-video" }

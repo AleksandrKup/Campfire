@@ -760,6 +760,9 @@ pub mod room {
     }
     pub mod stream_viewers {
         pub mod tests {
+            pub fn hevc_uses_capabilities_of_every_current_viewer() {
+                crate::room::stream_viewers::tests::hevc_uses_capabilities_of_every_current_viewer()
+            }
             pub fn viewer_lists_follow_each_publisher_and_clear_on_unwatch_disconnect_and_stop() {
                 crate::room::stream_viewers::tests::viewer_lists_follow_each_publisher_and_clear_on_unwatch_disconnect_and_stop()
             }

@@ -200,6 +200,8 @@ pub struct Presence {
     pub muted: bool,
     pub deafened: bool,
     pub sharing: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hevc_decode: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stream_target_bps: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

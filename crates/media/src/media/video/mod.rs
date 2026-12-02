@@ -1,8 +1,8 @@
 pub(super) use crate::media::stream_statistics::StreamStatistics;
 pub use campfire_networking::video_wire::EncodedVideoPacket;
-pub(super) use campfire_networking::video_wire::{
-    MAX_VIDEO_PACKET_BYTES, is_keyframe, validate_dimensions,
-};
+#[cfg(all(feature = "test-support", windows))]
+pub(super) use campfire_networking::video_wire::is_keyframe;
+pub(super) use campfire_networking::video_wire::{MAX_VIDEO_PACKET_BYTES, validate_dimensions};
 
 pub(crate) mod codec;
 pub mod encoder_options;
@@ -38,4 +38,16 @@ pub fn decode_share_preview(
         height,
         rgba,
     })
+}
+
+/// Probe the actual decoder in a disposable process; no capture or playback devices.
+pub fn supports_hevc_decode() -> bool {
+    use crate::media::codec_process::{Client, Command, Control, Reply};
+    let Ok(mut client) = Client::start(&Control::default()) else {
+        return false;
+    };
+    matches!(
+        client.call(&Command::ProbeHevc, &[]),
+        Ok((Reply::HevcSupport(true), _))
+    )
 }

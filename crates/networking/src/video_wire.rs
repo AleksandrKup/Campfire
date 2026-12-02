@@ -14,7 +14,9 @@ mod receiver;
 
 pub use egress::{VideoEgressFeedback, VideoSendPressure};
 use egress::{VideoPathDelay, VideoPathLoss};
-pub use packet::{EncodedVideoPacket, MAX_VIDEO_PACKET_BYTES, is_keyframe, validate_dimensions};
+pub use packet::{
+    EncodedVideoPacket, MAX_VIDEO_PACKET_BYTES, VideoCodec, is_keyframe, validate_dimensions,
+};
 pub use receiver::receive;
 
 const VIDEO_SEND_TIMEOUT: Duration = Duration::from_millis(250);
@@ -149,6 +151,7 @@ pub mod test_support {
 
     fn frame(sequence: u64, keyframe: bool) -> Bytes {
         EncodedVideoPacket {
+            codec: Default::default(),
             session: 1,
             sequence,
             timestamp: sequence * 16_667,

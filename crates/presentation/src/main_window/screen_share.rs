@@ -33,7 +33,7 @@ pub struct ScreenShareCopy {
     pub automatic_bitrate: &'static str,
     pub bitrate_limit: fn(u32) -> String,
     pub bitrate_floor: fn(u32) -> String,
-    pub encoders: [&'static str; 2],
+    pub encoders: [&'static str; 4],
     pub audio: &'static str,
     pub audio_sources: [&'static str; 3],
     pub audio_application: &'static str,

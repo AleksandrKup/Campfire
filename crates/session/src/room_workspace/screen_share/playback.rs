@@ -114,9 +114,12 @@ impl Session {
         }
     }
 
-    pub(super) fn poll_player_errors(&self, publish: &mut impl FnMut(Event)) {
+    pub(super) fn poll_player_errors(&mut self, publish: &mut impl FnMut(Event)) {
         for stream in self.monitors.values() {
             if let Some(error) = stream.player.take_error() {
+                if stream.monitor.hevc.load(Relaxed) {
+                    self.hevc_failed = true;
+                }
                 eprintln!("screen player: {error}");
                 publish(Event::Failed(Error::Capture));
             }
@@ -320,6 +323,7 @@ impl AudioAttachment {
 pub(in super::super) struct Monitor {
     decoder: Weak<dyn VideoPacketSink>,
     frames: AtomicU64,
+    hevc: AtomicBool,
     waiting: AtomicBool,
     preview: Mutex<Option<SyncSender<Bytes>>>,
 }
@@ -329,6 +333,7 @@ impl Monitor {
         Self {
             decoder,
             frames: 0.into(),
+            hevc: false.into(),
             waiting: false.into(),
             preview: Mutex::new(None),
         }
@@ -347,6 +352,12 @@ impl Monitor {
 
 impl VideoPacketSink for Monitor {
     fn submit(&self, packet: Bytes) -> bool {
+        if let Ok(frame) = EncodedVideoPacket::parse(packet.clone()) {
+            self.hevc.store(
+                frame.codec == campfire_networking::video_wire::VideoCodec::H265,
+                Relaxed,
+            );
+        }
         self.frames.fetch_add(1, Relaxed);
         if self.waiting.load(Relaxed)
             && EncodedVideoPacket::is_queue_keyframe(&packet)
@@ -435,6 +446,7 @@ pub(in crate::room_workspace) mod tests {
         let monitor = Monitor::new(Arc::downgrade(&decoder));
         let packet = || {
             EncodedVideoPacket {
+                codec: Default::default(),
                 session: 1,
                 sequence: 2,
                 timestamp: 3,

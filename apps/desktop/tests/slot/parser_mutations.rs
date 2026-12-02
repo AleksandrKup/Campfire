@@ -25,6 +25,7 @@ fn exercise_media(cases: usize, seed: u64) {
     use bytes::Bytes;
     use campfire_audio::voice_codec;
     let video = EncodedVideoPacket {
+        codec: Default::default(),
         session: 1,
         sequence: u64::MAX,
         timestamp: 0,
@@ -83,4 +84,35 @@ fn exercise_media(cases: usize, seed: u64) {
     println!(
         "Media mutation seed={seed}, cases={cases}, accepted video={accepted_video}, voice={accepted_voice}"
     );
+}
+
+#[test]
+fn video_packets_identify_hevc_and_validate_random_access_units() {
+    use bytes::Bytes;
+    use campfire_networking::video_wire::{EncodedVideoPacket, VideoCodec};
+    for kind in 0..64 {
+        let packet = EncodedVideoPacket {
+            codec: VideoCodec::H265,
+            session: 1,
+            sequence: 0,
+            timestamp: 0,
+            width: 640,
+            height: 360,
+            keyframe: matches!(kind, 16..=21),
+            payload: Bytes::from(vec![0, 0, 0, 1, kind << 1, 1, 128]),
+        };
+        let bytes = packet.pack().unwrap();
+        let decoded = EncodedVideoPacket::parse(bytes.clone()).unwrap();
+        assert_eq!(decoded.codec, VideoCodec::H265);
+        assert_eq!(
+            EncodedVideoPacket::is_queue_keyframe(&bytes),
+            packet.keyframe
+        );
+        let mut wrong = bytes.to_vec();
+        wrong[37] = 2;
+        assert!(EncodedVideoPacket::parse(wrong.into()).is_err());
+        let mut wrong = bytes.to_vec();
+        wrong[36] ^= 1;
+        assert!(EncodedVideoPacket::parse(wrong.into()).is_err());
+    }
 }

@@ -45,6 +45,7 @@ pub(crate) enum Command {
     Next(VideoEgressFeedback),
     CapturePreview(CaptureSource),
     DecodePreview,
+    ProbeHevc,
     Decode {
         wait_for_keyframe: bool,
         #[cfg(windows)]
@@ -84,6 +85,7 @@ pub(crate) enum Image {
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Reply {
     Ready,
+    HevcSupport(bool),
     Preview {
         width: u32,
         height: u32,
@@ -175,6 +177,12 @@ fn serve_requests(mut input: impl Read, mut output: impl Write) -> Result<()> {
         };
         let result = (|| -> Result<(Reply, Bytes)> {
             match request {
+                Command::ProbeHevc => {
+                    let supported = VideoDecoder::new()
+                        .preview_frame(Bytes::from_static(include_bytes!("video/hevc-probe.cfv")))
+                        .is_ok();
+                    Ok((Reply::HevcSupport(supported), Bytes::new()))
+                }
                 Command::Capture {
                     source,
                     quality,

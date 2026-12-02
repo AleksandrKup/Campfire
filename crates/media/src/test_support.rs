@@ -108,3 +108,9 @@ pub fn decoded_frame(
         0,
     )
 }
+
+#[cfg(windows)]
+pub use crate::media::video::encoder_options::tests::hardware_hevc_roundtrip;
+
+#[cfg(windows)]
+pub use crate::media::screen::source_end_fixture::automatic_capture_switches_hevc_h264_without_restarting_source;

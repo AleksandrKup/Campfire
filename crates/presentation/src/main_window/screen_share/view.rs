@@ -399,6 +399,21 @@ impl Panel {
                 value: EncoderMode::Software,
             },
         ];
+        let mut encoders = encoders.to_vec();
+        encoders.insert(
+            1,
+            Choice {
+                name: copy.encoders[2].to_owned(),
+                value: EncoderMode::HardwareHevc,
+            },
+        );
+        encoders.insert(
+            0,
+            Choice {
+                name: copy.encoders[3].to_owned(),
+                value: EncoderMode::Automatic,
+            },
+        );
         let encoder = encoders
             .iter()
             .find(|choice| choice.value == self.quality.encoder)

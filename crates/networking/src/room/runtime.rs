@@ -361,6 +361,16 @@ pub(super) async fn run_room_service(
             }
         }));
     loop {
+        // Missing capability (including older clients) is conservatively H.264.
+        video_send_pressure.set_hevc_compatible(
+            own.presence.hevc_decode
+                && !viewers.is_empty()
+                && viewers.keys().all(|id| {
+                    peers
+                        .get(id)
+                        .is_some_and(|(member, _, _)| member.presence.hevc_decode)
+                }),
+        );
         tokio::select! {
             _ = shutdown.changed() => break,
             changed = contact_address.changed() => {

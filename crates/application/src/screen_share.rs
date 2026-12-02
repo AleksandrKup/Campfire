@@ -116,6 +116,7 @@ pub enum Error {
     Capture,
     PermissionDenied,
     Encoder,
+    CodecCompatibility,
     Audio,
     NotConnected,
     Queue(QueueUnavailable),
@@ -128,6 +129,7 @@ pub enum CaptureFailure {
     Source,
     PermissionDenied,
     Encoder,
+    CodecCompatibility,
 }
 
 /// The adapter keeps its diagnostic while the UI localizes the typed cause.
@@ -296,9 +298,16 @@ mod tests {
 pub enum EncoderMode {
     #[default]
     Hardware,
+    HardwareHevc,
+    Automatic,
     Software,
 }
 
 impl EncoderMode {
-    pub const ALL: [Self; 2] = [Self::Hardware, Self::Software];
+    pub const ALL: [Self; 4] = [
+        Self::Automatic,
+        Self::Hardware,
+        Self::HardwareHevc,
+        Self::Software,
+    ];
 }

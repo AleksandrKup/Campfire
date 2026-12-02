@@ -555,6 +555,7 @@ mod room {
         mod tests {
             network_cases!((room::stream_viewers::tests);
                 viewer_lists_follow_each_publisher_and_clear_on_unwatch_disconnect_and_stop,
+                hevc_uses_capabilities_of_every_current_viewer,
             );
         }
     }

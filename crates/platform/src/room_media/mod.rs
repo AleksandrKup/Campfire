@@ -67,6 +67,7 @@ impl platform::Media for DesktopMedia {
             frames: self.frames.clone(),
             encoders: EncoderPool::default(),
             players: PlayerWorkers::default(),
+            hevc_decode: hevc_probe(),
         })
     }
 
@@ -93,9 +94,13 @@ struct RoomMedia {
     frames: LiveFrames,
     encoders: EncoderPool,
     players: PlayerWorkers,
+    hevc_decode: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl platform::RoomMedia for RoomMedia {
+    fn supports_hevc_decode(&self) -> bool {
+        self.hevc_decode.load(std::sync::atomic::Ordering::Acquire)
+    }
     fn prepare_video(
         &self,
         source: ScreenSource,
@@ -198,4 +203,24 @@ pub mod test_support {
     #[cfg(windows)]
     pub use super::live_video::composition::fixture_cases::*;
     pub use super::live_video::fixture_cases::*;
+}
+
+fn hevc_probe() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    static PROBE: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
+        std::sync::OnceLock::new();
+    PROBE
+        .get_or_init(|| {
+            let supported = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let result = supported.clone();
+            let _ = std::thread::Builder::new()
+                .name("campfire-hevc-probe".into())
+                .spawn(move || {
+                    result.store(
+                        campfire_media::video::supports_hevc_decode(),
+                        std::sync::atomic::Ordering::Release,
+                    );
+                });
+            supported
+        })
+        .clone()
 }

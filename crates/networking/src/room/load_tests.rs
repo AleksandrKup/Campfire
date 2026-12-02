@@ -279,6 +279,7 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
         .unwrap();
     // Video transport: 4K metadata, ordered GOPs and sixty paced packets.
     let keyframe = crate::video_wire::EncodedVideoPacket {
+        codec: Default::default(),
         session: 1,
         sequence: 0,
         timestamp: 0,
@@ -304,6 +305,7 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
     let mut received_video = 0;
     for sequence in 1..=60u64 {
         let frame = crate::video_wire::EncodedVideoPacket {
+            codec: Default::default(),
             session: 1,
             sequence,
             timestamp: sequence * 1_000_000 / 60,

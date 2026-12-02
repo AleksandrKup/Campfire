@@ -7,6 +7,7 @@ use super::*;
 pub(crate) mod p2p;
 pub fn video_packets_preserve_native_resolution_and_reject_bad_headers() {
     let packet = EncodedVideoPacket {
+        codec: Default::default(),
         session: 1,
         sequence: 0,
         timestamp: 0,
@@ -74,7 +75,8 @@ pub fn received_keyframe_preview_decodes_in_the_codec_worker() -> anyhow::Result
     use base64::{Engine, engine::general_purpose::STANDARD};
     // One 64 × 64 red IDR frame and its SPS/PPS, encoded from a synthetic color source.
     let packet = EncodedVideoPacket {
-        session: 1,
+        codec: Default::default(),
+session: 1,
         sequence: 0,
         timestamp: 0,
         width: 64,
