@@ -284,6 +284,11 @@ pub(crate) fn hevc_uses_capabilities_of_every_current_viewer() {
     wait(true);
     advertise(&host, false);
     wait(false);
+    // Drop requests asynchronous shutdown; wait before deleting the profiles
+    // so the final peer-address writes cannot race with directory removal.
+    bob.stop_and_wait().unwrap();
+    alice.stop_and_wait().unwrap();
+    host.stop_and_wait().unwrap();
     drop(bob);
     drop(alice);
     drop(host);
