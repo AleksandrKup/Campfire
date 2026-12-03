@@ -173,7 +173,8 @@ pub(super) struct Admission {
     approved: Mutex<BTreeMap<PublicKey, ApprovalAuthority>>,
     own_permit: Mutex<Option<Permit>>,
     #[cfg(feature = "test-support")]
-    pub(super) retry_once: Mutex<BTreeMap<PublicKey, std::sync::mpsc::Sender<()>>>,
+    pub(super) retry_once:
+        Mutex<BTreeMap<PublicKey, (AdmissionFailure, std::sync::mpsc::Sender<()>)>>,
 }
 
 impl Admission {
@@ -437,9 +438,11 @@ impl Admission {
         self.ensure_access(member.address.id)?;
         self.invite.ensure_private_call_member(member.address.id)?;
         #[cfg(feature = "test-support")]
-        if let Some(observed) = self.retry_once.lock().unwrap().remove(&member.address.id) {
+        if let Some((failure, observed)) =
+            self.retry_once.lock().unwrap().remove(&member.address.id)
+        {
             let _ = observed.send(());
-            return Err(AdmissionFailure::AwaitingApproval.into());
+            return Err(failure.into());
         }
         if self.invite.private_call_members.is_some() {
             invitation.ensure_unexpired_at(clock())?;

@@ -15,7 +15,7 @@ use campfire_application::chat::attachment_storage::{
 };
 use campfire_application::network_settings::upnp::{MappingFailure, MappingReason};
 use campfire_application::room::admission::AdmissionFailure;
-use campfire_application::room::notice::{Delivery, Notice};
+use campfire_application::room::notice::{ConnectionCause, Delivery, Notice, Operation};
 use campfire_application::session::Identity;
 use campfire_infrastructure::profile_avatar::ProfileAvatar;
 use std::{
@@ -62,6 +62,15 @@ fn send_own_presence(own: &Member, peers: &ConnectedPeers) -> bool {
 fn contact_needs_retry(sender: &mpsc::Sender<RoomMessage>, address: &iroh::EndpointAddr) -> bool {
     matches!(
         sender.try_send(RoomMessage::Contact(address.clone())),
+        Err(mpsc::error::TrySendError::Full(_))
+    )
+}
+
+fn own_address_needs_retry(sender: &mpsc::Sender<RoomMessage>, own: &Member) -> bool {
+    matches!(
+        sender.try_send(RoomMessage::Roster(super::connections::discovery_roster(
+            std::iter::once(own),
+        ))),
         Err(mpsc::error::TrySendError::Full(_))
     )
 }
@@ -213,6 +222,7 @@ pub(super) async fn run_room_service(
     let mut pending_watch_updates = BTreeMap::<String, bool>::new();
     let mut presence_needs_retry = false;
     let mut pending_contacts = HashSet::new();
+    let mut pending_own_addresses = HashSet::new();
     let chats = settings
         .parent()
         .context("Не найдена DataCampfire")?
@@ -229,7 +239,7 @@ pub(super) async fn run_room_service(
     if !is_host {
         connecting.connect(
             endpoint.clone(),
-            invite.host.clone(),
+            directory.connection_route(&invite.host),
             super::connections::Handshake {
                 member: own.clone(),
             },
@@ -407,6 +417,9 @@ pub(super) async fn run_room_service(
                 if let Some(address) = &own.contact {
                     pending_contacts.retain(|id| peers.get(id).is_some_and(|(_, _, sender)| contact_needs_retry(sender, address)));
                 }
+                pending_own_addresses.retain(|id| {
+                    peers.get(id).is_some_and(|(_, _, sender)| own_address_needs_retry(sender, &own))
+                });
                 if presence_needs_retry {
                     presence_needs_retry = send_own_presence(&own, &peers);
                 }
@@ -700,8 +713,8 @@ pub(super) async fn run_room_service(
                     let _ = completed.send(());
                 }
                 #[cfg(feature = "test-support")]
-                Some(Command::RetryFixtureAdmissionOnce { peer, armed, observed }) => {
-                    admission.retry_once.lock().unwrap().insert(peer, observed);
+                Some(Command::RetryFixtureAdmissionOnce { peer, failure, armed, observed }) => {
+                    admission.retry_once.lock().unwrap().insert(peer, (failure, observed));
                     let _ = armed.send(());
                 }
                 #[cfg(feature = "test-support")]
@@ -718,6 +731,9 @@ pub(super) async fn run_room_service(
                 }
                 Some(Command::NetworkChanged) => {
                     connecting.cancel_all();
+                    if let Some(mapping) = router_mapping.as_ref() {
+                        mapping.network_changed();
+                    }
                     if incoming_room.is_none() {
                         endpoint.network_change().await;
                     }
@@ -764,19 +780,19 @@ pub(super) async fn run_room_service(
                 InternalRoomEvent::Received(ref id, _, _) if peers.get(id).is_some_and(|(member, _, _)| admission.access.is_revoked(member.address.id)) => continue,
                 InternalRoomEvent::InvitationUpdated(updated) => {
                     invite = updated;
+                    directory.retry_after_admission_change();
                     let _ = events.send(Event::InvitationUpdated(invite.clone())).await;
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::InvitationUpdated(updated))
                     if id == invite.host.id.to_string() && !is_host => {
                     if admission.remember_invitation(updated.clone()).is_ok_and(|changed| changed) {
                         invite = updated;
+                        directory.retry_after_admission_change();
                         let _ = events.send(Event::InvitationUpdated(invite.clone())).await;
                     }
                 }
-                InternalRoomEvent::AdmissionRejected(id) => {
-                    if !peers.contains_key(&id) {
-                        rejected.insert(id);
-                    }
+                InternalRoomEvent::AdmissionRenewed => {
+                    directory.retry_after_admission_change();
                 }
                 InternalRoomEvent::AdmissionRequested { id, member, decision } => {
                     let key = member.address.id.to_string();
@@ -1084,6 +1100,16 @@ pub(super) async fn run_room_service(
                         InternalRoomEvent::Failed(notice) => (None, notice),
                         InternalRoomEvent::DialFailed { id, attempt, notice } => {
                             if !connecting.complete(&id, &attempt) { continue; }
+                            // Only an explicit refusal blocks retries for this room session.
+                            // Expired credentials can be renewed through the creator or an
+                            // organizer. A failure from an obsolete attempt cannot block a
+                            // replacement attempt because completion is checked first.
+                            if !peers.contains_key(&id)
+                                && matches!(notice, Notice::Connection(Operation::Dial,
+                                    ConnectionCause::Admission(AdmissionFailure::Rejected)))
+                            {
+                                rejected.insert(id.clone());
+                            }
                             DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission }
                                 .connect_missing(&mut directory, &peers, &mut connecting, &rejected, Some(&id));
                             (Some(id), notice)
@@ -1128,7 +1154,12 @@ pub(super) async fn run_room_service(
                 let current_address = endpoint.addr();
                 if current_address != own.address {
                     own.address = current_address;
-                    broadcast_roster(&peers, std::slice::from_ref(&own));
+                    pending_own_addresses.clear();
+                    for (id, (_, _, sender)) in &peers {
+                        if own_address_needs_retry(sender, &own) {
+                            pending_own_addresses.insert(id.clone());
+                        }
+                    }
                 }
                 if is_host && own.address != invite.host && !own.address.addrs.is_empty() {
                     let mut refreshed = invite.clone();
@@ -1174,7 +1205,7 @@ pub(super) async fn run_room_service(
                 {
                     connecting.connect(
                         endpoint.clone(),
-                        invite.host.clone(),
+                        directory.connection_route(&invite.host),
                         super::connections::Handshake { member: own.clone() },
                         internal.clone(),
                         admission.clone(),

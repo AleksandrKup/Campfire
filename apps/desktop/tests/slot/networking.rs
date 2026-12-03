@@ -378,6 +378,8 @@ mod room {
             admitted_peers_recover_after_individual_and_simultaneous_restarts_without_the_creator,
             lower_key_guest_can_dial_the_other_guest_while_both_see_the_creator,
             three_clients_recover_after_a_temporary_admission_refusal_without_restart,
+            three_clients_retry_after_expired_admission_without_restart,
+            a_new_guest_uses_the_creator_address_learned_through_a_common_member,
             creator_recovers_a_returning_guest_through_their_common_member,
             surviving_mesh_recovers_one_dropped_edge_without_restarting_members,
             resume_notifications_keep_the_live_room_and_voice_route -> anyhow::Result<()>,
@@ -527,6 +529,7 @@ mod room {
         mod tests {
             network_cases!((room::runtime::tests);
                 a_full_peer_queue_retries_the_current_contact_and_stops_after_disconnect,
+                a_full_peer_queue_retries_the_latest_own_address_without_stale_metadata,
             );
             network_cases!(async (room::runtime::tests);
                 cancelled_candidate_preserves_live_link_and_old_events_are_rejected -> anyhow::Result<()>,

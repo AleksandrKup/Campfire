@@ -540,6 +540,12 @@ pub mod room {
         pub fn three_clients_recover_after_a_temporary_admission_refusal_without_restart() {
             crate::room::discovery_tests::three_clients_recover_after_a_temporary_admission_refusal_without_restart()
         }
+        pub fn three_clients_retry_after_expired_admission_without_restart() {
+            crate::room::discovery_tests::three_clients_retry_after_expired_admission_without_restart()
+        }
+        pub fn a_new_guest_uses_the_creator_address_learned_through_a_common_member() {
+            crate::room::discovery_tests::a_new_guest_uses_the_creator_address_learned_through_a_common_member()
+        }
         pub fn creator_recovers_a_returning_guest_through_their_common_member() {
             crate::room::discovery_tests::creator_recovers_a_returning_guest_through_their_common_member()
         }
@@ -734,6 +740,9 @@ pub mod room {
         pub mod tests {
             pub fn a_full_peer_queue_retries_the_current_contact_and_stops_after_disconnect() {
                 crate::room::runtime::tests::a_full_peer_queue_retries_the_current_contact_and_stops_after_disconnect()
+            }
+            pub fn a_full_peer_queue_retries_the_latest_own_address_without_stale_metadata() {
+                crate::room::runtime::tests::a_full_peer_queue_retries_the_latest_own_address_without_stale_metadata()
             }
             pub async fn cancelled_candidate_preserves_live_link_and_old_events_are_rejected()
             -> anyhow::Result<()> {

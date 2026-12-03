@@ -242,16 +242,11 @@ async fn establish_handshake(
                 expired_invitation,
                 retryable,
             } => {
-                if retryable && !expired_invitation {
-                    bail!(AdmissionFailure::AwaitingApproval);
-                }
-                let _ = internal
-                    .send(InternalRoomEvent::AdmissionRejected(
-                        connection.remote_id().to_string(),
-                    ))
-                    .await;
                 if expired_invitation {
                     bail!(AdmissionFailure::InvitationExpired);
+                }
+                if retryable {
+                    bail!(AdmissionFailure::AwaitingApproval);
                 }
                 bail!(AdmissionFailure::Rejected);
             }
@@ -337,8 +332,7 @@ async fn establish_handshake(
             Ok(granted) => granted,
             Err(error) => {
                 if !outgoing {
-                    let retryable = error.downcast_ref::<AdmissionFailure>()
-                        == Some(&AdmissionFailure::AwaitingApproval);
+                    let retryable = retryable_admission_failure(&error);
                     let _ = write_wire(
                         &mut send_stream,
                         &if error.downcast_ref::<AdmissionFailure>()
@@ -384,6 +378,7 @@ async fn establish_handshake(
         }
         if let Some(grant) = grant {
             admission.remember_permit(grant)?;
+            let _ = internal.send(InternalRoomEvent::AdmissionRenewed).await;
         }
         granted
     };
@@ -488,4 +483,21 @@ fn policy_members(
         }
     }
     members.into_iter().collect()
+}
+
+fn retryable_admission_failure(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<AdmissionFailure>(),
+        Some(
+            AdmissionFailure::AwaitingApproval
+                | AdmissionFailure::PermitExpired
+                | AdmissionFailure::AuthorityUnavailable
+                | AdmissionFailure::AuthorityChanged
+                | AdmissionFailure::AuthorityExpired
+                | AdmissionFailure::InvitationFromFuture
+                | AdmissionFailure::InvitationSuperseded
+                | AdmissionFailure::ClosedBeforeApproval
+                | AdmissionFailure::LocalPolicyUnreadable
+        )
+    ) || error.downcast_ref::<std::io::Error>().is_some()
 }

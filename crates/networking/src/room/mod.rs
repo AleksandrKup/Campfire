@@ -96,6 +96,7 @@ pub enum Command {
     #[cfg(feature = "test-support")]
     RetryFixtureAdmissionOnce {
         peer: iroh::PublicKey,
+        failure: campfire_application::room::admission::AdmissionFailure,
         armed: std::sync::mpsc::Sender<()>,
         observed: std::sync::mpsc::Sender<()>,
     },
@@ -344,7 +345,7 @@ enum InternalRoomEvent {
     AccessChanged(AccessDecision),
     OwnAccessRevoked,
     InvitationUpdated(Invite),
-    AdmissionRejected(String),
+    AdmissionRenewed,
     AdmissionRequested {
         id: String,
         member: Member,
