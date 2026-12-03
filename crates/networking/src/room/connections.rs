@@ -4,7 +4,7 @@ use super::{InternalRoomEvent, Member};
 use anyhow::{Context, Result, bail, ensure};
 use campfire_application::room::admission::AdmissionFailure;
 use campfire_application::room::notice::{ConnectionCause, ConnectionFailure, Notice, Operation};
-use iroh::{Endpoint, EndpointAddr, endpoint::Connection};
+use iroh::{Endpoint, EndpointAddr, TransportAddr, endpoint::Connection};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
@@ -34,15 +34,80 @@ pub(super) fn discovery_roster<'a>(members: impl IntoIterator<Item = &'a Member>
         .collect()
 }
 
+const MAX_ROSTER_ADDRESS_HINTS: usize = 8;
+
+fn observed_member(member: &Member, connection: Option<&Connection>) -> Member {
+    let mut route = EndpointAddr::new(member.address.id);
+    if let Some(socket) = connection
+        .filter(|connection| connection.remote_id() == member.address.id)
+        .and_then(|connection| {
+            connection
+                .paths()
+                .into_iter()
+                .find(|path| path.is_selected())
+                .and_then(|path| match path.remote_addr() {
+                    TransportAddr::Ip(socket) => Some(*socket),
+                    _ => None,
+                })
+        })
+        .filter(|socket| usable_socket(*socket))
+    {
+        route.addrs.insert(TransportAddr::Ip(socket));
+    }
+    for hint in &member.address.addrs {
+        if route.addrs.len() == MAX_ROSTER_ADDRESS_HINTS {
+            break;
+        }
+        if let TransportAddr::Ip(socket) = hint
+            && usable_socket(*socket)
+        {
+            route.addrs.insert(hint.clone());
+        }
+    }
+    Member {
+        address: route,
+        name: member.name.clone(),
+        structured_calls: member.structured_calls,
+        presence: Default::default(),
+        contact: None,
+    }
+}
+
+fn usable_socket(socket: std::net::SocketAddr) -> bool {
+    socket.port() != 0 && !socket.ip().is_unspecified() && !socket.ip().is_multicast()
+}
+
+pub(super) fn connected_roster(
+    own: &Member,
+    peers: &BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)>,
+) -> Vec<Member> {
+    std::iter::once(observed_member(own, None))
+        .chain(
+            peers
+                .values()
+                .map(|(member, connection, _)| observed_member(member, Some(connection))),
+        )
+        .collect()
+}
+
 pub(super) fn broadcast_roster(
     peers: &BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)>,
-    members: &[Member],
+    own: &Member,
+    last_sent: &mut Option<Vec<EndpointAddr>>,
 ) {
     // Discovery only uses endpoint addresses. Live reports already travel
     // directly from their authors and can outgrow the roster frame in a mesh.
-    let routes = discovery_roster(members);
+    let routes = connected_roster(own, peers);
+    let addresses: Vec<_> = routes.iter().map(|member| member.address.clone()).collect();
+    if last_sent.as_ref() == Some(&addresses) {
+        return;
+    }
+    let mut delivered = true;
     for (_, _, sender) in peers.values() {
-        let _ = sender.try_send(RoomMessage::Roster(routes.clone()));
+        delivered &= sender.try_send(RoomMessage::Roster(routes.clone())).is_ok();
+    }
+    if delivered {
+        *last_sent = Some(addresses);
     }
 }
 fn connect_to_member(
@@ -500,4 +565,110 @@ fn retryable_admission_failure(error: &anyhow::Error) -> bool {
                 | AdmissionFailure::LocalPolicyUnreadable
         )
     ) || error.downcast_ref::<std::io::Error>().is_some()
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) async fn roster_uses_authenticated_observed_tuple_without_accumulating_hints()
+    -> Result<()> {
+        let first = super::super::loopback_endpoint_builder()?
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await?;
+        let second = super::super::loopback_endpoint_builder()?.bind().await?;
+        let result = tokio::time::timeout(Duration::from_secs(8), async {
+            let (incoming, outgoing) = tokio::join!(
+                async {
+                    let accepted = first.accept().await.context("No incoming connection")?;
+                    Ok::<_, anyhow::Error>(accepted.await?)
+                },
+                second.connect(first.addr(), ALPN)
+            );
+            let incoming = incoming?;
+            let _outgoing = outgoing?;
+            let observed = incoming
+                .paths()
+                .into_iter()
+                .find(|path| path.is_selected())
+                .and_then(|path| match path.remote_addr() {
+                    TransportAddr::Ip(socket) => Some(*socket),
+                    _ => None,
+                })
+                .context("No selected direct path")?;
+            let mut advertised = EndpointAddr::new(second.id());
+            for port in 1..=32 {
+                advertised = advertised.with_ip_addr(([127, 0, 0, 1], port).into());
+            }
+            let member = Member {
+                address: advertised.clone(),
+                name: "Guest".into(),
+                structured_calls: true,
+                presence: Default::default(),
+                contact: None,
+            };
+            let listed = observed_member(&member, Some(&incoming));
+            ensure!(listed.address.ip_addrs().any(|socket| *socket == observed));
+            ensure!(listed.address.addrs.len() == MAX_ROSTER_ADDRESS_HINTS);
+            ensure!(member.address == advertised);
+            ensure!(listed.presence == Default::default());
+
+            let own = Member {
+                address: first.addr(),
+                name: "Owner".into(),
+                structured_calls: true,
+                presence: Default::default(),
+                contact: None,
+            };
+            let (sender, mut receiver) = mpsc::channel(1);
+            sender.try_send(RoomMessage::Watch(true))?;
+            let peers = BTreeMap::from([(
+                member.address.id.to_string(),
+                (member.clone(), incoming.clone(), sender.clone()),
+            )]);
+            let mut last_sent = None;
+            broadcast_roster(&peers, &own, &mut last_sent);
+            ensure!(
+                last_sent.is_none(),
+                "A full queue must not acknowledge the roster"
+            );
+            ensure!(matches!(receiver.try_recv(), Ok(RoomMessage::Watch(true))));
+            broadcast_roster(&peers, &own, &mut last_sent);
+            ensure!(last_sent.is_some());
+            let RoomMessage::Roster(routes) = receiver.try_recv()? else {
+                bail!("The roster was not retried after the queue drained");
+            };
+            ensure!(routes.len() == 2);
+            ensure!(
+                routes[1]
+                    .address
+                    .ip_addrs()
+                    .any(|socket| *socket == observed)
+            );
+            broadcast_roster(&peers, &own, &mut last_sent);
+            ensure!(matches!(
+                receiver.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+
+            let unrelated = Member {
+                address: EndpointAddr::new(iroh::SecretKey::generate().public())
+                    .with_ip_addr(([127, 0, 0, 1], 123).into()),
+                ..member
+            };
+            let unrelated_listed = observed_member(&unrelated, Some(&incoming));
+            ensure!(
+                !unrelated_listed
+                    .address
+                    .ip_addrs()
+                    .any(|socket| *socket == observed)
+            );
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        tokio::join!(first.close(), second.close());
+        result??;
+        Ok(())
+    }
 }

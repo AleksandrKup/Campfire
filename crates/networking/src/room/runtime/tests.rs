@@ -10,6 +10,10 @@ use iroh::endpoint::Side;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+pub(crate) async fn orphaned_common_member_announces_despite_a_lower_connected_key() -> Result<()> {
+    super::peers::tests::orphaned_common_member_announces_despite_a_lower_connected_key().await
+}
+
 pub(crate) fn a_full_peer_queue_retries_the_current_contact_and_stops_after_disconnect() {
     let id = iroh::SecretKey::generate().public();
     let previous = iroh::EndpointAddr::new(id);

@@ -242,6 +242,104 @@ pub(crate) fn admitted_peers_recover_after_individual_and_simultaneous_restarts_
     stop(second);
 }
 
+pub(crate) fn orphaned_room_connects_guests_discovered_through_a_common_member() {
+    let fixture = Fixture::new();
+    let lower_path = fixture.settings("lower-guest");
+    let common_path = fixture.settings("common-member");
+    let newcomer_path = fixture.settings("newcomer");
+    let mut identities = [
+        iroh::SecretKey::generate(),
+        iroh::SecretKey::generate(),
+        iroh::SecretKey::generate(),
+    ];
+    identities.sort_by_key(iroh::SecretKey::public);
+    for (path, identity) in [
+        (&lower_path, &identities[0]),
+        (&common_path, &identities[1]),
+        (&newcomer_path, &identities[2]),
+    ] {
+        std::fs::write(path.join("identity.key"), identity.to_bytes()).unwrap();
+    }
+    let host = connect(&fixture.settings("host"), "Creator", None);
+    let (invitation, _) = ready(&host);
+    let lower = connect(&lower_path, "Lower guest", Some(invitation.clone()));
+    let (_, lower_id) = ready(&lower);
+    approve(&host, &lower_id);
+    members(&host, 2);
+    members(&lower, 2);
+    let common = connect(&common_path, "Common member", Some(invitation));
+    let (_, common_id) = ready(&common);
+    approve(&host, &common_id);
+    for participant in [&host, &lower, &common] {
+        members(participant, 3);
+    }
+    host.commands
+        .blocking_send(Command::CreateInvitation(
+            super::InvitationLifetime::OneHour,
+        ))
+        .unwrap();
+    let Event::InvitationUpdated(mut invitation) = event_matching(&host, |event| {
+        matches!(event, Event::InvitationUpdated(updated)
+            if updated.validity.automatic_admission
+                && updated.participant_routes.iter().any(|route| route.id.to_string() == common_id))
+    }) else {
+        unreachable!()
+    };
+    invitation
+        .participant_routes
+        .retain(|route| route.id.to_string() == common_id);
+    invitation.validate().unwrap();
+    stop(host);
+    for participant in [&lower, &common] {
+        members(participant, 2);
+    }
+
+    // The newcomer knows only the common member, while the lower guest has
+    // never seen the newcomer's identity or address.
+    let newcomer = connect(&newcomer_path, "Newcomer", Some(invitation));
+    let (completed, blocked) = std::sync::mpsc::channel();
+    newcomer
+        .commands
+        .blocking_send(Command::BlockFixtureDial {
+            peer: identities[0].public(),
+            completed,
+        })
+        .unwrap();
+    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (_, newcomer_id) = ready(&newcomer);
+    for participant in [&lower, &common, &newcomer] {
+        super::admission_tests::members_with_timeout(participant, 3, Duration::from_secs(35));
+    }
+    message(&lower, &newcomer, "Найден без создателя");
+    message(&newcomer, &lower, "Новый участник на связи");
+    super::tests::join_fixture_voice(&[&lower, &common, &newcomer]);
+    let packet = campfire_audio::voice_codec::VoiceEncoder::new()
+        .unwrap()
+        .encode(
+            campfire_audio::voice_codec::VoiceHeader {
+                session: 503,
+                sequence: 0,
+            },
+            &[0; campfire_audio::voice_codec::FRAME_SAMPLES],
+        )
+        .unwrap();
+    for (speaker, listener, expected_author) in [
+        (&lower, &newcomer, &lower_id),
+        (&newcomer, &lower, &newcomer_id),
+    ] {
+        speaker.audio.blocking_send(packet.clone()).unwrap();
+        let (author, received) = listener
+            .audio_events
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(&author, expected_author);
+        assert_eq!(received, packet);
+    }
+    stop(newcomer);
+    stop(common);
+    stop(lower);
+}
+
 pub(crate) fn lower_key_guest_can_dial_the_other_guest_while_both_see_the_creator() {
     let fixture = Fixture::new();
     let lower_path = fixture.settings("lower");

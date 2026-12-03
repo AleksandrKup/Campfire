@@ -129,6 +129,65 @@ pub(super) fn prefer_replacement(
     current != preferred && candidate == preferred
 }
 pub(super) fn coordinates_discovery(own_id: &str, host_id: &str, peers: &ConnectedPeers) -> bool {
-    own_id == host_id
-        || (!peers.contains_key(host_id) && peers.keys().all(|peer| own_id < peer.as_str()))
+    own_id == host_id || !peers.contains_key(host_id)
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) mod tests {
+    use super::*;
+    use anyhow::{Context, Result, ensure};
+    use std::time::Duration;
+
+    pub(crate) async fn orphaned_common_member_announces_despite_a_lower_connected_key()
+    -> Result<()> {
+        let mut identities = [iroh::SecretKey::generate(), iroh::SecretKey::generate()];
+        identities.sort_by_key(iroh::SecretKey::public);
+        let lower = super::super::super::loopback_endpoint_builder()?
+            .secret_key(identities[0].clone())
+            .bind()
+            .await?;
+        let common = super::super::super::loopback_endpoint_builder()?
+            .secret_key(identities[1].clone())
+            .alpns(vec![super::super::super::ALPN.to_vec()])
+            .bind()
+            .await?;
+        let result = tokio::time::timeout(Duration::from_secs(8), async {
+            let (incoming, outgoing) = tokio::join!(
+                async {
+                    let accepted = common.accept().await.context("No incoming connection")?;
+                    Ok::<_, anyhow::Error>(accepted.await?)
+                },
+                lower.connect(common.addr(), super::super::super::ALPN)
+            );
+            let incoming = incoming?;
+            let _outgoing = outgoing?;
+            let (sender, _receiver) = mpsc::channel(1);
+            let member = Member {
+                address: lower.addr(),
+                name: "Lower key".into(),
+                structured_calls: true,
+                presence: Default::default(),
+                contact: None,
+            };
+            let mut peers = ConnectedPeers::new();
+            peers.insert(lower.id().to_string(), (member, incoming, sender));
+            let absent_host = iroh::SecretKey::generate().public().to_string();
+            ensure!(common.id().to_string() > lower.id().to_string());
+            ensure!(coordinates_discovery(
+                &common.id().to_string(),
+                &absent_host,
+                &peers
+            ));
+            ensure!(!coordinates_discovery(
+                &common.id().to_string(),
+                &lower.id().to_string(),
+                &peers
+            ));
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        tokio::join!(lower.close(), common.close());
+        result??;
+        Ok(())
+    }
 }

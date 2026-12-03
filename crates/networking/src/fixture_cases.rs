@@ -424,6 +424,12 @@ pub mod room {
         }
     }
     pub mod connections {
+        pub mod tests {
+            pub async fn roster_uses_authenticated_observed_tuple_without_accumulating_hints()
+            -> anyhow::Result<()> {
+                crate::room::connections::tests::roster_uses_authenticated_observed_tuple_without_accumulating_hints().await
+            }
+        }
         pub mod pending {
             pub mod tests {
                 pub async fn stale_completion_cannot_remove_a_replacement_and_acceptance_does_not_abort_setup()
@@ -533,6 +539,9 @@ pub mod room {
         pub fn admitted_peers_recover_after_individual_and_simultaneous_restarts_without_the_creator()
          {
             crate::room::discovery_tests::admitted_peers_recover_after_individual_and_simultaneous_restarts_without_the_creator()
+        }
+        pub fn orphaned_room_connects_guests_discovered_through_a_common_member() {
+            crate::room::discovery_tests::orphaned_room_connects_guests_discovered_through_a_common_member()
         }
         pub fn lower_key_guest_can_dial_the_other_guest_while_both_see_the_creator() {
             crate::room::discovery_tests::lower_key_guest_can_dial_the_other_guest_while_both_see_the_creator()
@@ -738,6 +747,10 @@ pub mod room {
     }
     pub mod runtime {
         pub mod tests {
+            pub async fn orphaned_common_member_announces_despite_a_lower_connected_key()
+            -> anyhow::Result<()> {
+                crate::room::runtime::tests::orphaned_common_member_announces_despite_a_lower_connected_key().await
+            }
             pub fn a_full_peer_queue_retries_the_current_contact_and_stops_after_disconnect() {
                 crate::room::runtime::tests::a_full_peer_queue_retries_the_current_contact_and_stops_after_disconnect()
             }
