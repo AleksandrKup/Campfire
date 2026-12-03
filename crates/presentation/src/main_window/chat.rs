@@ -539,7 +539,11 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
                     .map(Message::Files),
             );
         }
-        if let Some(reactions) = state.reactions.view(message, room_ready, &state.members) {
+        if let Some(reactions) =
+            state
+                .reactions
+                .view(message, room_ready, &state.members, &state.contacts)
+        {
             details = details.push(reactions.map(Message::Reactions));
         }
     }

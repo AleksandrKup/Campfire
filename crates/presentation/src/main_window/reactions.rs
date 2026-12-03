@@ -1,6 +1,6 @@
 //! Reaction picker and counters for a message in the active room.
 
-use super::appearance;
+use super::{appearance, contacts};
 use campfire_application::{
     chat::room_reactions::{ReactionEmoji, ReactionError, ReactionRequest},
     contacts::RoomParticipant,
@@ -10,6 +10,7 @@ use iced::{
     Alignment, Element, Font,
     widget::{button, container, row, text, tooltip},
 };
+use std::collections::HashMap;
 
 #[cfg(test)]
 mod tests;
@@ -30,9 +31,76 @@ pub(super) struct Controls {
     pending: bool,
     error: Option<ReactionError>,
     unavailable: bool,
+    known_authors: HashMap<String, AuthorName>,
+}
+
+struct AuthorName {
+    name: String,
+    /// Live room names take priority over historical message names.
+    message_timestamp: Option<u64>,
 }
 
 impl Controls {
+    pub(super) fn remember_members(&mut self, members: &[RoomParticipant]) {
+        for member in members {
+            if !member.name.trim().is_empty() {
+                self.known_authors.insert(
+                    member.id.clone(),
+                    AuthorName {
+                        name: member.name.clone(),
+                        message_timestamp: None,
+                    },
+                );
+            }
+        }
+    }
+
+    pub(super) fn remember_message(&mut self, message: &RoomMessage) {
+        if message.author.trim().is_empty()
+            || self
+                .known_authors
+                .get(&message.author_id)
+                .is_some_and(|known| {
+                    known
+                        .message_timestamp
+                        .is_none_or(|timestamp| timestamp >= message.timestamp)
+                })
+        {
+            return;
+        }
+        self.known_authors.insert(
+            message.author_id.clone(),
+            AuthorName {
+                name: message.author.clone(),
+                message_timestamp: Some(message.timestamp),
+            },
+        );
+    }
+
+    fn author_name<'a>(
+        &'a self,
+        author: &str,
+        members: &'a [RoomParticipant],
+        contacts: &'a contacts::Panel,
+    ) -> &'a str {
+        members
+            .iter()
+            .find(|member| member.id == author && !member.name.trim().is_empty())
+            .map(|member| member.name.as_str())
+            .or_else(|| {
+                contacts
+                    .friend_by_peer(author)
+                    .filter(|friend| !friend.name.trim().is_empty())
+                    .map(|friend| friend.name.as_str())
+            })
+            .or_else(|| {
+                self.known_authors
+                    .get(author)
+                    .map(|known| known.name.as_str())
+            })
+            .unwrap_or_else(|| crate::localization::tr!(member))
+    }
+
     pub(super) fn is_busy(&self) -> bool {
         self.pending
     }
@@ -73,6 +141,7 @@ impl Controls {
         message: &'a RoomMessage,
         enabled: bool,
         members: &[RoomParticipant],
+        contacts: &contacts::Panel,
     ) -> Option<Element<'a, Message>> {
         if message.deleted {
             return None;
@@ -87,13 +156,7 @@ impl Controls {
             let authors = reaction
                 .actors
                 .iter()
-                .map(|author| {
-                    members
-                        .iter()
-                        .find(|peer| &peer.id == author)
-                        .map(|peer| peer.name.clone())
-                        .unwrap_or_else(|| author.chars().take(8).collect())
-                })
+                .map(|author| self.author_name(author, members, contacts))
                 .collect::<Vec<_>>()
                 .join(", ");
             counters = counters.push(

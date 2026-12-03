@@ -135,6 +135,10 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     });
                 }
                 let count = history.len().saturating_sub(MAX_VISIBLE_MESSAGES);
+                self.reactions = reactions::Controls::default();
+                for message in &history {
+                    self.reactions.remember_message(message);
+                }
                 self.messages = history
                     .into_iter()
                     .skip(count)
@@ -142,7 +146,6 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     .collect();
                 self.drafts.restore(room.id.clone(), drafts);
                 self.chat_actions = chat_actions::State::new(room.can_manage_shared_pins);
-                self.reactions = reactions::Controls::default();
                 self.files.set_destination(Some(FileDestination {
                     room_id: room.id.clone(),
                     session_id: room.session_id,
@@ -165,6 +168,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 }
             }
             RoomEvent::Members(mut members) => {
+                self.reactions.remember_members(&members);
                 if let Some(local) = members.iter_mut().find(|member| member.local) {
                     local.sync_local_voice(self.voice);
                 }
@@ -217,6 +221,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 }
             }
             RoomEvent::Message(message) => {
+                self.reactions.remember_message(&message);
                 if message.deleted {
                     self.files.deleted(&message);
                 }
@@ -246,6 +251,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             RoomEvent::Timeline { request, result } => {
                 self.timeline
                     .apply(request, result, &self.time_zone, &self.members);
+                for entry in self.timeline.rows(&self.messages) {
+                    self.reactions.remember_message(&entry.message);
+                }
             }
             RoomEvent::NetworkSettings(event) => self.settings.apply_network(event),
             RoomEvent::NotificationsChanged(event) => {
