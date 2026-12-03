@@ -4,7 +4,7 @@ use anyhow::Result;
 use anyhow::ensure;
 #[cfg(any(windows, target_os = "linux"))]
 use campfire_application::network_settings::binding::AdapterFailure;
-use campfire_application::network_settings::upnp::{MappingFailure, MappingReason, RequestFailure};
+use campfire_application::network_settings::upnp::{MappingReason, RequestFailure};
 use igd_next::{
     AddAnyPortError, AddPortError, GatewayIpVersion, GetExternalIpError, PortMappingEntry,
     PortMappingProtocol, RequestError, SearchError, SearchOptions,
@@ -15,15 +15,22 @@ use igd_next::{
 };
 use iroh::Endpoint;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::{
     io::Read,
-    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     num::NonZeroU16,
-    path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
+    path::Path,
+    sync::mpsc::{self, Receiver},
     time::Duration,
 };
-use tokio::{sync::oneshot, task::JoinHandle, time};
+use tokio::{
+    sync::{Notify, oneshot},
+    task::JoinHandle,
+    time,
+};
+
+pub(crate) mod lifecycle;
 
 const LEASE_SECONDS: u32 = 180;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(6);
@@ -55,6 +62,7 @@ impl RememberedPort {
 
 pub(super) struct RouterMapping {
     stop: Option<oneshot::Sender<()>>,
+    network_changed: Arc<Notify>,
     worker: JoinHandle<()>,
     status: Receiver<PortMappingStatus>,
 }
@@ -64,9 +72,22 @@ impl RouterMapping {
         let (stop, stopping) = oneshot::channel();
         let (changes, status) = mpsc::channel();
         let path = settings.join("room-upnp-port.json");
-        let worker = tokio::spawn(run(endpoint, port, path, changes, stopping));
+        let network_changed = Arc::new(Notify::new());
+        let worker = tokio::spawn(lifecycle::run(
+            lifecycle::Worker {
+                endpoint,
+                port,
+                remembered_path: path,
+                status: changes,
+                stopping,
+                network_changed: network_changed.clone(),
+                timing: lifecycle::Timing::default(),
+            },
+            lifecycle::SystemDiscovery,
+        ));
         Self {
             stop: Some(stop),
+            network_changed,
             worker,
             status,
         }
@@ -80,6 +101,10 @@ impl RouterMapping {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
+    }
+
+    pub(super) fn network_changed(&self) {
+        self.network_changed.notify_one();
     }
 
     pub(super) async fn finish(self) {
@@ -229,6 +254,7 @@ fn request_failure(error: RequestError) -> RequestFailure {
         RequestError::UnsupportedAction(_) | RequestError::ErrorCode(401, _) => {
             RequestFailure::UnsupportedAction
         }
+        RequestError::ErrorCode(606, _) => RequestFailure::NotAuthorized,
         RequestError::ErrorCode(code, _) => RequestFailure::RequestRejected(code),
         _ => RequestFailure::RequestFailed,
     }
@@ -292,6 +318,7 @@ async fn request_port(
     })
 }
 
+#[cfg(feature = "test-support")]
 async fn reserve_port(
     gateway: &Gateway<impl Provider>,
     local: SocketAddr,
@@ -316,6 +343,13 @@ async fn reserve_port(
             }
         }
     }
+    allocate_any_port(gateway, local).await
+}
+
+async fn allocate_any_port(
+    gateway: &Gateway<impl Provider>,
+    local: SocketAddr,
+) -> Result<NonZeroU16, MappingReason> {
     // A zero lease is permanent. Never retry with one.
     let port = time::timeout(
         IO_TIMEOUT,
@@ -356,94 +390,6 @@ async fn release_port(
     }
     time::timeout(IO_TIMEOUT, gateway.remove_port(UDP, port)).await??;
     Ok(())
-}
-
-async fn run(
-    endpoint: Endpoint,
-    port: u16,
-    remembered_path: PathBuf,
-    status: Sender<PortMappingStatus>,
-    mut stopping: oneshot::Receiver<()>,
-) {
-    let discovery = async {
-        let (source, expected_router) = router_route()?;
-        let (gateway, ip) = discover_router(source, expected_router).await?;
-        let local = SocketAddrV4::new(source, port);
-        Ok::<_, MappingReason>((gateway, local, ip))
-    };
-    let discovered = tokio::select! {
-        biased;
-        _ = &mut stopping => return,
-        result = discovery => result,
-    };
-    let result = async {
-        let (gateway, local, ip) = discovered?;
-        let cached = RememberedPort::load(&remembered_path);
-        let preferred = cached
-            .as_ref()
-            .filter(|entry| entry.gateway == gateway.addr.ip() && entry.local_port == local.port())
-            .map(|entry| entry.external_port);
-        let external_port = reserve_port(&gateway, local.into(), preferred).await?;
-        let granted = RememberedPort {
-            gateway: gateway.addr.ip(),
-            local_port: local.port(),
-            external_port,
-        };
-        if cached.as_ref() != Some(&granted)
-            && let Err(error) = serde_json::to_vec_pretty(&granted)
-                .map_err(anyhow::Error::from)
-                .and_then(|data| crate::storage::write_atomically(&remembered_path, &data))
-        {
-            eprintln!("UPnP port cache write: {error}");
-        }
-        Ok::<_, MappingReason>((gateway, local, SocketAddrV4::new(ip, external_port.get())))
-    }
-    .await;
-    let (gateway, local, mut address) = match result {
-        Ok(result) => result,
-        Err(reason) => {
-            let _ = status.send(PortMappingStatus::Unavailable(MappingFailure::Open(reason)));
-            return;
-        }
-    };
-    endpoint.add_external_addr(address.into()).await;
-    let _ = status.send(PortMappingStatus::Active {
-        external: address,
-        local,
-    });
-    let renewal_error = loop {
-        tokio::select! {
-            biased;
-            _ = &mut stopping => break None,
-            _ = time::sleep(Duration::from_secs(u64::from(LEASE_SECONDS / 3))) => {}
-        }
-        let renewal = async {
-            let ip = external_ip(&gateway).await?;
-            request_port(&gateway, local.into(), address.port()).await?;
-            Ok::<_, MappingReason>(SocketAddrV4::new(ip, address.port()))
-        }
-        .await;
-        match renewal {
-            Ok(updated) if updated != address => {
-                endpoint.remove_external_addr(&address.into()).await;
-                address = updated;
-                endpoint.add_external_addr(address.into()).await;
-                let _ = status.send(PortMappingStatus::Active {
-                    external: address,
-                    local,
-                });
-            }
-            Ok(_) => {}
-            Err(error) => break Some(error),
-        }
-    };
-    endpoint.remove_external_addr(&address.into()).await;
-    if let Some(reason) = renewal_error {
-        let _ = status.send(PortMappingStatus::Unavailable(MappingFailure::Renew(
-            reason,
-        )));
-    }
-    let _ = release_port(&gateway, local.into(), address.port()).await;
 }
 
 #[cfg(feature = "test-support")]

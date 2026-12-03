@@ -902,6 +902,15 @@ pub mod room {
     }
 }
 pub mod router_mapping {
+    pub async fn temporary_mapping_retries_discovery_and_renewal_without_duplicates() {
+        crate::router_mapping::lifecycle::tests::temporary_mapping_retries_discovery_and_renewal_without_duplicates().await
+    }
+    pub async fn unsupported_lookup_and_lost_allocation_do_not_create_extra_leases_after_restart() {
+        crate::router_mapping::lifecycle::tests::unsupported_lookup_and_lost_allocation_do_not_create_extra_leases_after_restart().await
+    }
+    pub async fn expired_mapping_is_withdrawn_and_shutdown_cancels_read_only_requests() {
+        crate::router_mapping::lifecycle::tests::expired_mapping_is_withdrawn_and_shutdown_cancels_read_only_requests().await
+    }
     pub async fn selects_another_wan_service_after_an_empty_external_address() -> anyhow::Result<()>
     {
         crate::router_mapping::selects_another_wan_service_after_an_empty_external_address().await

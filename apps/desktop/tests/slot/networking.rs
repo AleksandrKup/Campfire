@@ -611,6 +611,11 @@ mod room {
 }
 mod router_mapping {
     network_cases!(async (router_mapping);
+        temporary_mapping_retries_discovery_and_renewal_without_duplicates,
+        unsupported_lookup_and_lost_allocation_do_not_create_extra_leases_after_restart,
+        expired_mapping_is_withdrawn_and_shutdown_cancels_read_only_requests,
+    );
+    network_cases!(async (router_mapping);
         selects_another_wan_service_after_an_empty_external_address -> anyhow::Result<()>,
     );
     network_cases!((router_mapping);
