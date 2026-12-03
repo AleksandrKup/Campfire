@@ -549,6 +549,12 @@ pub mod room {
         pub fn three_clients_recover_after_a_temporary_admission_refusal_without_restart() {
             crate::room::discovery_tests::three_clients_recover_after_a_temporary_admission_refusal_without_restart()
         }
+        pub fn three_clients_retry_after_expired_admission_without_restart() {
+            crate::room::discovery_tests::three_clients_retry_after_expired_admission_without_restart()
+        }
+        pub fn a_new_guest_uses_the_creator_address_learned_through_a_common_member() {
+            crate::room::discovery_tests::a_new_guest_uses_the_creator_address_learned_through_a_common_member()
+        }
         pub fn creator_recovers_a_returning_guest_through_their_common_member() {
             crate::room::discovery_tests::creator_recovers_a_returning_guest_through_their_common_member()
         }
@@ -748,6 +754,9 @@ pub mod room {
             pub fn a_full_peer_queue_retries_the_current_contact_and_stops_after_disconnect() {
                 crate::room::runtime::tests::a_full_peer_queue_retries_the_current_contact_and_stops_after_disconnect()
             }
+            pub fn a_full_peer_queue_retries_the_latest_own_address_without_stale_metadata() {
+                crate::room::runtime::tests::a_full_peer_queue_retries_the_latest_own_address_without_stale_metadata()
+            }
             pub async fn cancelled_candidate_preserves_live_link_and_old_events_are_rejected()
             -> anyhow::Result<()> {
                 crate::room::runtime::tests::cancelled_candidate_preserves_live_link_and_old_events_are_rejected().await
@@ -893,6 +902,15 @@ pub mod room {
     }
 }
 pub mod router_mapping {
+    pub async fn temporary_mapping_retries_discovery_and_renewal_without_duplicates() {
+        crate::router_mapping::lifecycle::tests::temporary_mapping_retries_discovery_and_renewal_without_duplicates().await
+    }
+    pub async fn unsupported_lookup_and_lost_allocation_do_not_create_extra_leases_after_restart() {
+        crate::router_mapping::lifecycle::tests::unsupported_lookup_and_lost_allocation_do_not_create_extra_leases_after_restart().await
+    }
+    pub async fn expired_mapping_is_withdrawn_and_shutdown_cancels_read_only_requests() {
+        crate::router_mapping::lifecycle::tests::expired_mapping_is_withdrawn_and_shutdown_cancels_read_only_requests().await
+    }
     pub async fn selects_another_wan_service_after_an_empty_external_address() -> anyhow::Result<()>
     {
         crate::router_mapping::selects_another_wan_service_after_an_empty_external_address().await

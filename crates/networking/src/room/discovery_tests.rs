@@ -382,6 +382,20 @@ pub(crate) fn lower_key_guest_can_dial_the_other_guest_while_both_see_the_creato
 }
 
 pub(crate) fn three_clients_recover_after_a_temporary_admission_refusal_without_restart() {
+    three_clients_recover_after_admission_failure(
+        campfire_application::room::admission::AdmissionFailure::AwaitingApproval,
+    );
+}
+
+pub(crate) fn three_clients_retry_after_expired_admission_without_restart() {
+    three_clients_recover_after_admission_failure(
+        campfire_application::room::admission::AdmissionFailure::InvitationExpired,
+    );
+}
+
+fn three_clients_recover_after_admission_failure(
+    failure: campfire_application::room::admission::AdmissionFailure,
+) {
     let fixture = Fixture::new();
     let existing_path = fixture.settings("existing");
     let newcomer_path = fixture.settings("newcomer");
@@ -414,6 +428,7 @@ pub(crate) fn three_clients_recover_after_a_temporary_admission_refusal_without_
         .commands
         .blocking_send(Command::RetryFixtureAdmissionOnce {
             peer: newcomer_key,
+            failure,
             armed,
             observed,
         })
@@ -433,6 +448,56 @@ pub(crate) fn three_clients_recover_after_a_temporary_admission_refusal_without_
     message(&existing, &newcomer, "Reply on the recovered link");
     stop(newcomer);
     stop(existing);
+    stop(creator);
+}
+
+pub(crate) fn a_new_guest_uses_the_creator_address_learned_through_a_common_member() {
+    use std::net::{Ipv4Addr, UdpSocket};
+
+    let fixture = Fixture::new();
+    let creator = connect(&fixture.settings("creator"), "Creator", None);
+    let (original, _) = ready(&creator);
+    let common = connect(
+        &fixture.settings("common"),
+        "Common",
+        Some(original.clone()),
+    );
+    let (_, common_id) = ready(&common);
+    approve(&creator, &common_id);
+    members(&creator, 2);
+    members(&common, 2);
+    creator
+        .commands
+        .blocking_send(Command::CreateInvitation(
+            super::InvitationLifetime::OneHour,
+        ))
+        .unwrap();
+    let Event::InvitationUpdated(mut invitation) = event_matching(&creator, |event| {
+        matches!(event, Event::InvitationUpdated(updated)
+            if updated.validity.automatic_admission
+                && updated.participant_routes.iter().any(|route| route.id.to_string() == common_id))
+    }) else {
+        unreachable!()
+    };
+    // This key has never connected to the creator, so reverse recovery cannot
+    // rely on an approved member or a previously authenticated route.
+    let stale_creator = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    invitation.host = iroh::EndpointAddr::new(invitation.host.id)
+        .with_ip_addr(stale_creator.local_addr().unwrap());
+    let newcomer = connect(&fixture.settings("newcomer"), "Newcomer", Some(invitation));
+    ready(&newcomer);
+    members(&common, 3);
+    for participant in [&creator, &newcomer] {
+        super::admission_tests::members_with_timeout(participant, 3, Duration::from_secs(30));
+    }
+    message(
+        &newcomer,
+        &creator,
+        "The fresh creator route carries a direct message",
+    );
+    message(&creator, &newcomer, "The new guest is directly connected");
+    stop(newcomer);
+    stop(common);
     stop(creator);
 }
 

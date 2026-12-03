@@ -384,6 +384,8 @@ mod room {
             orphaned_room_connects_guests_discovered_through_a_common_member,
             lower_key_guest_can_dial_the_other_guest_while_both_see_the_creator,
             three_clients_recover_after_a_temporary_admission_refusal_without_restart,
+            three_clients_retry_after_expired_admission_without_restart,
+            a_new_guest_uses_the_creator_address_learned_through_a_common_member,
             creator_recovers_a_returning_guest_through_their_common_member,
             surviving_mesh_recovers_one_dropped_edge_without_restarting_members,
             resume_notifications_keep_the_live_room_and_voice_route -> anyhow::Result<()>,
@@ -536,6 +538,7 @@ mod room {
             );
             network_cases!((room::runtime::tests);
                 a_full_peer_queue_retries_the_current_contact_and_stops_after_disconnect,
+                a_full_peer_queue_retries_the_latest_own_address_without_stale_metadata,
             );
             network_cases!(async (room::runtime::tests);
                 cancelled_candidate_preserves_live_link_and_old_events_are_rejected -> anyhow::Result<()>,
@@ -607,6 +610,11 @@ mod room {
     }
 }
 mod router_mapping {
+    network_cases!(async (router_mapping);
+        temporary_mapping_retries_discovery_and_renewal_without_duplicates,
+        unsupported_lookup_and_lost_allocation_do_not_create_extra_leases_after_restart,
+        expired_mapping_is_withdrawn_and_shutdown_cancels_read_only_requests,
+    );
     network_cases!(async (router_mapping);
         selects_another_wan_service_after_an_empty_external_address -> anyhow::Result<()>,
     );

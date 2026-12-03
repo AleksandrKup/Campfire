@@ -67,6 +67,7 @@ pub(crate) fn reverse_dial_waits_for_the_preferred_direction_without_resetting_o
             )
             .is_empty()
     );
+    directory.retry_after_admission_change();
     assert_eq!(
         directory.pending_at(mode, |_| true, 1, start + REVERSE_DIAL_GRACE),
         vec![other]
@@ -329,6 +330,20 @@ pub(crate) fn fresh_roster_routes_take_precedence_in_a_full_saved_address_list()
         saved_candidate
             .ip_addrs()
             .any(|socket| *socket == fresh_socket)
+    );
+    let invitation_socket = "127.0.0.1:53242".parse().unwrap();
+    let creator_route = directory
+        .connection_route(&EndpointAddr::new(confirmed.id).with_ip_addr(invitation_socket));
+    assert_eq!(creator_route.addrs.len(), MAX_ADDRESS_HINTS);
+    assert!(
+        creator_route
+            .ip_addrs()
+            .any(|socket| *socket == fresh_socket)
+    );
+    assert!(
+        creator_route
+            .ip_addrs()
+            .any(|socket| *socket == invitation_socket)
     );
 }
 

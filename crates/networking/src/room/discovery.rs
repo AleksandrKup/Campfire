@@ -131,6 +131,12 @@ impl PeerDirectory {
         self.reverse_dial_waits.clear();
     }
 
+    pub(super) fn retry_after_admission_change(&mut self) {
+        // A fresh permit can unblock a failed handshake without changing the
+        // network. Do not postpone the reverse direction's existing grace period.
+        self.attempts.clear();
+    }
+
     fn remember_authenticated(&mut self, address: EndpointAddr) {
         self.remember_at(address, super::timestamp());
     }
@@ -203,6 +209,29 @@ impl PeerDirectory {
                 self.advertised.insert(address.id, address);
             }
         }
+    }
+
+    pub(super) fn connection_route(&self, fallback: &EndpointAddr) -> EndpointAddr {
+        // The creator is dialled separately from the other mesh peers, but its
+        // saved invitation must not hide newer routes learned from a peer.
+        // These are only dial hints: the normal QUIC identity and room admission
+        // checks still authenticate the endpoint before it can join the room.
+        let mut address = EndpointAddr::new(fallback.id);
+        for candidate in self
+            .advertised
+            .get(&fallback.id)
+            .into_iter()
+            .chain(std::iter::once(fallback))
+            .chain(self.confirmed.get(&fallback.id).map(|route| &route.address))
+        {
+            for route in &candidate.addrs {
+                if address.addrs.len() >= MAX_ADDRESS_HINTS {
+                    return address;
+                }
+                address.addrs.insert(route.clone());
+            }
+        }
+        address
     }
 
     pub(super) fn pending(

@@ -307,16 +307,11 @@ async fn establish_handshake(
                 expired_invitation,
                 retryable,
             } => {
-                if retryable && !expired_invitation {
-                    bail!(AdmissionFailure::AwaitingApproval);
-                }
-                let _ = internal
-                    .send(InternalRoomEvent::AdmissionRejected(
-                        connection.remote_id().to_string(),
-                    ))
-                    .await;
                 if expired_invitation {
                     bail!(AdmissionFailure::InvitationExpired);
+                }
+                if retryable {
+                    bail!(AdmissionFailure::AwaitingApproval);
                 }
                 bail!(AdmissionFailure::Rejected);
             }
@@ -402,8 +397,7 @@ async fn establish_handshake(
             Ok(granted) => granted,
             Err(error) => {
                 if !outgoing {
-                    let retryable = error.downcast_ref::<AdmissionFailure>()
-                        == Some(&AdmissionFailure::AwaitingApproval);
+                    let retryable = retryable_admission_failure(&error);
                     let _ = write_wire(
                         &mut send_stream,
                         &if error.downcast_ref::<AdmissionFailure>()
@@ -449,6 +443,7 @@ async fn establish_handshake(
         }
         if let Some(grant) = grant {
             admission.remember_permit(grant)?;
+            let _ = internal.send(InternalRoomEvent::AdmissionRenewed).await;
         }
         granted
     };
@@ -555,6 +550,23 @@ fn policy_members(
     members.into_iter().collect()
 }
 
+fn retryable_admission_failure(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<AdmissionFailure>(),
+        Some(
+            AdmissionFailure::AwaitingApproval
+                | AdmissionFailure::PermitExpired
+                | AdmissionFailure::AuthorityUnavailable
+                | AdmissionFailure::AuthorityChanged
+                | AdmissionFailure::AuthorityExpired
+                | AdmissionFailure::InvitationFromFuture
+                | AdmissionFailure::InvitationSuperseded
+                | AdmissionFailure::ClosedBeforeApproval
+                | AdmissionFailure::LocalPolicyUnreadable
+        )
+    ) || error.downcast_ref::<std::io::Error>().is_some()
+}
+
 #[cfg(feature = "test-support")]
 pub(crate) mod tests {
     use super::*;
@@ -601,6 +613,45 @@ pub(crate) mod tests {
             ensure!(listed.address.addrs.len() == MAX_ROSTER_ADDRESS_HINTS);
             ensure!(member.address == advertised);
             ensure!(listed.presence == Default::default());
+
+            let own = Member {
+                address: first.addr(),
+                name: "Owner".into(),
+                structured_calls: true,
+                presence: Default::default(),
+                contact: None,
+            };
+            let (sender, mut receiver) = mpsc::channel(1);
+            sender.try_send(RoomMessage::Watch(true))?;
+            let peers = BTreeMap::from([(
+                member.address.id.to_string(),
+                (member.clone(), incoming.clone(), sender.clone()),
+            )]);
+            let mut last_sent = None;
+            broadcast_roster(&peers, &own, &mut last_sent);
+            ensure!(
+                last_sent.is_none(),
+                "A full queue must not acknowledge the roster"
+            );
+            ensure!(matches!(receiver.try_recv(), Ok(RoomMessage::Watch(true))));
+            broadcast_roster(&peers, &own, &mut last_sent);
+            ensure!(last_sent.is_some());
+            let RoomMessage::Roster(routes) = receiver.try_recv()? else {
+                bail!("The roster was not retried after the queue drained");
+            };
+            ensure!(routes.len() == 2);
+            ensure!(
+                routes[1]
+                    .address
+                    .ip_addrs()
+                    .any(|socket| *socket == observed)
+            );
+            broadcast_roster(&peers, &own, &mut last_sent);
+            ensure!(matches!(
+                receiver.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+
             let unrelated = Member {
                 address: EndpointAddr::new(iroh::SecretKey::generate().public())
                     .with_ip_addr(([127, 0, 0, 1], 123).into()),

@@ -500,6 +500,9 @@ async fn run_contact_service(
                     }
                 }
                 Some(Command::NetworkChanged) => {
+                    if let Some(mapping) = router_mapping.as_ref() {
+                        mapping.network_changed();
+                    }
                     endpoint.endpoint.network_change().await;
                     tick.reset_immediately();
                 }

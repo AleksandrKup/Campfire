@@ -3,7 +3,7 @@ use super::super::{
 };
 use super::{
     ConnectedPeers, acknowledge_candidate, contact_needs_retry, event_uses_active_connection,
-    prefer_replacement,
+    own_address_needs_retry, prefer_replacement,
 };
 use anyhow::Result;
 use iroh::endpoint::Side;
@@ -30,6 +30,33 @@ pub(crate) fn a_full_peer_queue_retries_the_current_contact_and_stops_after_disc
     assert!(matches!(receiver.try_recv(), Ok(RoomMessage::Contact(address)) if address == current));
     drop(receiver);
     assert!(!contact_needs_retry(&sender, &current));
+}
+
+pub(crate) fn a_full_peer_queue_retries_the_latest_own_address_without_stale_metadata() {
+    let id = iroh::SecretKey::generate().public();
+    let mut own = Member {
+        structured_calls: true,
+        name: "Fixture".into(),
+        address: iroh::EndpointAddr::new(id).with_ip_addr(([127, 0, 0, 1], 41001).into()),
+        presence: Presence::default(),
+        contact: None,
+    };
+    let (sender, mut receiver) = mpsc::channel(1);
+    sender.try_send(RoomMessage::Watch(true)).unwrap();
+    assert!(own_address_needs_retry(&sender, &own));
+    // A second mapping change must replace the queued retry, not replay an old port.
+    own.address = iroh::EndpointAddr::new(id).with_ip_addr(([127, 0, 0, 1], 41002).into());
+    assert!(own_address_needs_retry(&sender, &own));
+    assert!(matches!(receiver.try_recv(), Ok(RoomMessage::Watch(true))));
+    assert!(!own_address_needs_retry(&sender, &own));
+    let Ok(RoomMessage::Roster(members)) = receiver.try_recv() else {
+        panic!("The current address was not delivered after the queue drained");
+    };
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].address, own.address);
+    assert!(members[0].contact.is_none());
+    drop(receiver);
+    assert!(!own_address_needs_retry(&sender, &own));
 }
 
 pub(crate) async fn cancelled_candidate_preserves_live_link_and_old_events_are_rejected()
