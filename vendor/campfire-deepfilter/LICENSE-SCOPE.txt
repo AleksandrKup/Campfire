@@ -1,0 +1,14 @@
+DeepFilterNet3 embedded code and model attribution
+
+Upstream: https://github.com/Rikorose/DeepFilterNet
+Revision: 7b14b895fe7fc42cab72b4a4c1e49c982bd6404b
+Model: models/DeepFilterNet3_onnx.tar.gz
+Model SHA-256: c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616
+
+The upstream README at this revision explicitly applies the choice of MIT or
+Apache-2.0 to both code and model weights in the repository. This scope statement
+was verified at the pinned source, not inferred from a training dataset license:
+https://github.com/Rikorose/DeepFilterNet/blob/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b/README.md#license
+
+The original LICENSE-MIT and LICENSE-APACHE texts are retained alongside this
+notice. Local implementation changes are documented in README.md.

@@ -21,7 +21,9 @@ use std::{
     path::Path,
 };
 
-pub const SETTINGS_SCHEMA_VERSION: u32 = 7;
+// Noise suppression changed from a level string to an algorithm/strength object.
+// Older clients must reject the new schema instead of treating it as corruption.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 8;
 
 pub use campfire_application::room::SavedRoom;
 
@@ -159,7 +161,7 @@ impl Default for Settings {
             output_device: String::new(),
             microphone_gain_percent: 100,
             echo_cancellation: false,
-            noise_suppression: NoiseSuppression::Off,
+            noise_suppression: NoiseSuppression::default(),
             automatic_gain: false,
             voice_activation: VoiceActivation::default(),
             push_to_talk: false,

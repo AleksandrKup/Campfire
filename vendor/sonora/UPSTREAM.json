@@ -1,0 +1,120 @@
+{
+  "package": "sonora",
+  "version": "0.3.0",
+  "commit": "1632d47c1e77d0857f9145bd175134b348541e11",
+  "upstream_path": "crates/sonora",
+  "source_url": "https://static.crates.io/crates/sonora/sonora-0.3.0.crate",
+  "source_archive_sha256": "d461e6c9ad112f8728919387a4bc5639fd28631f2070171efad38676e907edd8",
+  "license": "BSD-3-Clause",
+  "hash_stage": "Original registry package, before local changes described in CAMPFIRE-PATCHES.md",
+  "files": [
+    {
+      "file": "src/audio_buffer.rs",
+      "sha256": "2b278d420fe38f54ebdb4ad602fbeaa9b02f74df8762f6ff42a0037b1e231d63"
+    },
+    {
+      "file": "src/audio_converter.rs",
+      "sha256": "1afa15713a1f6628b7ece1783da8ec0040b3bf4154080b54d145a3020854c9d3"
+    },
+    {
+      "file": "src/audio_processing_impl.rs",
+      "sha256": "46951e4e8835e1fdab431e54a315f3c31d0999f32df1df4f1ebcded3925f6a7c"
+    },
+    {
+      "file": "src/audio_processing.rs",
+      "sha256": "02b264efba797a3fb4f2bf3697a2f1e3847e298d5b8efbcf4fa8439c3c833d1b"
+    },
+    {
+      "file": "src/audio_samples_scaler.rs",
+      "sha256": "3bbebc1c86feb448afeca29a0076600b6a10603a048671d113f9fd2f906a863d"
+    },
+    {
+      "file": "src/capture_levels_adjuster.rs",
+      "sha256": "16bd2dedb7a8c1f1ee115f42f1d6210af3152aa3e4b951f4f6e2f4a93404c4ed"
+    },
+    {
+      "file": "src/config_selector.rs",
+      "sha256": "388f30cac296c496cc94bdfc9a5cd4ab28d191f868feba2073ffcf63ceab6b12"
+    },
+    {
+      "file": "src/config.rs",
+      "sha256": "8f2f8f2c52d33b6c6e6ba758a594bba4bb4a0a36a0a33174b956d26129559635"
+    },
+    {
+      "file": "src/denormal_disabler.rs",
+      "sha256": "58fc3567413cdd844eb28841f3e9252029b9cb496e6dd9c60abb82a138c6275d"
+    },
+    {
+      "file": "src/echo_canceller3.rs",
+      "sha256": "74445cfd417be323ce811629ff88dc0ef652c582d31d866d47c7ceb227a62749"
+    },
+    {
+      "file": "src/echo_detector.rs",
+      "sha256": "163e4de546b58ebce7a60fba784698fce20abfd9c20d97c6ac12597deee1d85f"
+    },
+    {
+      "file": "src/gain_controller2.rs",
+      "sha256": "3e5f8495ec25e7f5bf6fb713cb197a3f9a566cff284c1594625bf457ce655238"
+    },
+    {
+      "file": "src/high_pass_filter.rs",
+      "sha256": "ba7fcb623ed6c0d1a5d2f9bc283c3d259ccf9195d643775765f674daf7eb5b9d"
+    },
+    {
+      "file": "src/input_volume_controller.rs",
+      "sha256": "564f87f51b8fc8b96c6c6aba7d691ab7eb95a0ec99fe58ed1550bc48048dc4b9"
+    },
+    {
+      "file": "src/lib.rs",
+      "sha256": "61e7506155d57aa20bf9eb2c16512bdd781ffcaf9f12fce09e15170c88fca042"
+    },
+    {
+      "file": "src/residual_echo_detector.rs",
+      "sha256": "fa148396509cc8511025a8e10302ae302b3bfbc144333121b917979e044089ca"
+    },
+    {
+      "file": "src/rms_level.rs",
+      "sha256": "1471a486b2a98e4c1292201321e8db7257e6e6970612efc8ba001b83369033ab"
+    },
+    {
+      "file": "src/splitting_filter.rs",
+      "sha256": "a87b6b650711b782742ba87b9260988d12d71ca1499a9f8fe55ce9888e4d090d"
+    },
+    {
+      "file": "src/stats.rs",
+      "sha256": "2a2fab109580f3150adc0f43e1f35cf29b92030b0498612d8a65c1d0719c8cdd"
+    },
+    {
+      "file": "src/stream_config.rs",
+      "sha256": "ab0d4f14efd5cf1fc9fa00007cfc2976ab3c65051a58c7ae53be48fae0232b7d"
+    },
+    {
+      "file": "src/submodule_states.rs",
+      "sha256": "e06ef7c3652fac961c2bdbbcc926448b87d0624bc8928a4529856e9420caca96"
+    },
+    {
+      "file": "src/swap_queue.rs",
+      "sha256": "0d1ae61069b5d9fd84c24dfc0798ed426a49fe57f531f193ca625b40030d4125"
+    },
+    {
+      "file": "src/three_band_filter_bank.rs",
+      "sha256": "ca435abbb696393e538ab3b5ccfd76941e81dade517c8cd812fcdf1094db14fa"
+    },
+    {
+      "file": "src/echo_detector/circular_buffer.rs",
+      "sha256": "7174bea5df9e75a941f424365dbfbecd85b68b6446794046b019463753f5eb74"
+    },
+    {
+      "file": "src/echo_detector/mean_variance_estimator.rs",
+      "sha256": "febee8f725226050b2366a1bc2dbf230779b12b72679d52d7859914cdd405f35"
+    },
+    {
+      "file": "src/echo_detector/moving_max.rs",
+      "sha256": "656603d46a2d6fdffa0fe5b16f04474a6dd453bf58b798940c6a45e067cc80e6"
+    },
+    {
+      "file": "src/echo_detector/normalized_covariance_estimator.rs",
+      "sha256": "c493a0f42c9a7cc1b152752778b9e6a6d7782491e4aaf9cc54f28a566d288d66"
+    }
+  ]
+}

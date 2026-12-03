@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "purpose": "External prepared artifacts for local-only Campfire NS comparison; binaries are not vendored",
+  "rnnoise_commit": "904a876dce1f9ab8860c0a5000ed151f9f6eef58",
+  "deepfilternet_commit": "7b14b895fe7fc42cab72b4a4c1e49c982bd6404b",
+  "artifacts": [
+    {
+      "file": "sources.lock.json",
+      "bytes": 10528,
+      "sha256": "b0373f82d630cfc454bd282b7c0c7cff565e8ec01ada1cffb220b3edb5f38d79"
+    },
+    {
+      "file": "manifest.json",
+      "bytes": 23533,
+      "sha256": "7bbe1c058d13f701671a44a9ca2599afd805f2cbe7a86ff800371d800b811233"
+    },
+    {
+      "file": "corpus.py",
+      "bytes": 5113,
+      "sha256": "4c4b6aee0e11deead7902c7311903b1c16843639ff9c415af7ebce666afb189a"
+    },
+    {
+      "file": "evaluate.py",
+      "bytes": 9711,
+      "sha256": "7bd2f01bf555e9f27551cb8fd533466bec20e47ebf8b721ac2e85db495c5d265"
+    },
+    {
+      "file": "download-corpus.mjs",
+      "bytes": 6126,
+      "sha256": "862df8e11d696dee6f8df188c691adc8376bede5765c14ba0a5b385488e9a7af"
+    },
+    {
+      "file": "requirements-evaluation.txt",
+      "bytes": 59,
+      "sha256": "d8998b0f1b697c01ae33424abc980f3b2067c74f2b621e9c8d6e5f0e6fdc1238"
+    },
+    {
+      "file": "README-corpus.txt",
+      "bytes": 5092,
+      "sha256": "c4ff913fd506eab28444063dbeb3d274a7589dd136354cfa8696e066b019ae9a"
+    },
+    {
+      "file": "rnnoise/rnnoise-0.2.tar.gz",
+      "bytes": 2294308,
+      "sha256": "90fce4b00b9ff24c08dbfe31b82ffd43bae383d85c5535676d28b0a2b11c0d37"
+    },
+    {
+      "file": "rnnoise/rnnoise-0.2/src/rnnoise_data.c",
+      "bytes": 4901426,
+      "sha256": "dece58eabca6a722a0bd9dbc8dfadba27abac1271760fad65e1071f54717dc78"
+    },
+    {
+      "file": "rnnoise/rnnoise-0.2/src/rnnoise_data.h",
+      "bytes": 926,
+      "sha256": "09ff880bddd0fc74a2ae0e5ec6c8d65714031b08d0c3f672493acd9e189c5855"
+    },
+    {
+      "file": "deepfilter/Cargo.toml",
+      "bytes": 504,
+      "sha256": "7e59c682fcb50d7fb9337f76f72e5db39ce4c347995fe4965f667a51866fb3d7"
+    },
+    {
+      "file": "deepfilter/src/lib.rs",
+      "bytes": 3052,
+      "sha256": "1fb3aa6861c389ba4f6a3a1aae0cf12ab9773c6cb6e411a145d68030407ff042"
+    },
+    {
+      "file": "deepfilter/source/models/DeepFilterNet3_onnx.tar.gz",
+      "bytes": 7983136,
+      "sha256": "c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616"
+    },
+    {
+      "file": "rnnoise/manifest.json",
+      "bytes": 1984,
+      "sha256": "c984abdda5158b5c975fcf3f911eecef0b0ad7a9f52c7312318ee9dc887f0f9c"
+    },
+    {
+      "file": "rnnoise/README.txt",
+      "bytes": 4117,
+      "sha256": "1ae8bd1bde763ba9ed80ddf5489dc3d5f9cdc2e33ea77bbeb380cb18d15e5b67"
+    },
+    {
+      "file": "deepfilter/README.md",
+      "bytes": 4657,
+      "sha256": "4fcabd50771a0a7f83c85b267d20e40e37e5abb7a49119d9d111d8b7eb0d5d60"
+    },
+    {
+      "file": "deepfilter/source/libDF/Cargo.toml",
+      "bytes": 4803,
+      "sha256": "9a106e9bf354e15af103c543f36d7b5760324ad7c16573568223245efa19a550"
+    },
+    {
+      "file": "deepfilter/source/libDF/src/lib.rs",
+      "bytes": 20658,
+      "sha256": "66631ed4bacba2f4ffc708061b07b4524598bca7383acc3b69857a5e8d738f4b"
+    },
+    {
+      "file": "deepfilter/source/libDF/src/tract.rs",
+      "bytes": 38826,
+      "sha256": "38bdf6c8969d662c5d4bfd9e572f3afaec0ae10f6b7c3f9739f2c71f5c78a66d"
+    },
+    {
+      "file": "deepfilter/source/README.md",
+      "bytes": 13382,
+      "sha256": "8948b46ddb488f7980712bb5c19a3ca56f479651b9bdc4d14f4d8355625788e3"
+    }
+  ],
+  "evaluation": {
+    "estoi_regularization_seed": 0,
+    "rng_scope": "Seed each ESTOI call and restore caller NumPy random state",
+    "production_scope": "Experiment retains original upstream adapters, independent from modified production vendor"
+  }
+}

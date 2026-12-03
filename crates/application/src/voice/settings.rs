@@ -1,28 +1,114 @@
 use crate::{devices::AudioDevices, session::QueueUnavailable};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-const AUTOMATIC_GAIN_FLAG: u8 = 1 << 7;
+const AUTOMATIC_GAIN_FLAG: u32 = 1 << 31;
+const NOISE_ENABLED_FLAG: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 #[serde(rename_all = "snake_case")]
-pub enum NoiseSuppression {
+pub enum NoiseSuppressionAlgorithm {
     #[default]
-    Off,
-    Low,
-    Moderate,
-    High,
+    WebRtc,
+    RnNoise,
+    DeepFilterNet,
+}
+
+impl NoiseSuppressionAlgorithm {
+    #[inline]
+    fn decode(value: u32) -> Self {
+        match value {
+            value if value == Self::RnNoise as u32 => Self::RnNoise,
+            value if value == Self::DeepFilterNet as u32 => Self::DeepFilterNet,
+            _ => Self::WebRtc,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct NoiseSuppression {
+    pub enabled: bool,
+    pub algorithm: NoiseSuppressionAlgorithm,
+    pub strength_percent: u8,
+}
+
+impl Default for NoiseSuppression {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            algorithm: NoiseSuppressionAlgorithm::WebRtc,
+            strength_percent: Self::MAX_STRENGTH_PERCENT,
+        }
+    }
 }
 
 impl NoiseSuppression {
+    pub const MAX_STRENGTH_PERCENT: u8 = 100;
+
     #[inline]
-    fn decode(value: u8) -> Self {
-        match value {
-            value if value == Self::Low as u8 => Self::Low,
-            value if value == Self::Moderate as u8 => Self::Moderate,
-            value if value == Self::High as u8 => Self::High,
-            _ => Self::Off,
+    pub fn normalize(&mut self) {
+        self.strength_percent = self.strength_percent.min(Self::MAX_STRENGTH_PERCENT);
+    }
+
+    /// Keep the processing path and its delay at zero strength; only the
+    /// explicit switch bypasses it. Moving the slider must not jump in time.
+    #[inline]
+    pub fn is_active(self) -> bool {
+        self.enabled
+    }
+}
+
+impl<'de> Deserialize<'de> for NoiseSuppression {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum LegacyLevel {
+            Off,
+            Low,
+            Moderate,
+            High,
         }
+
+        fn default_strength() -> u8 {
+            NoiseSuppression::MAX_STRENGTH_PERCENT
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Legacy(LegacyLevel),
+            Current {
+                #[serde(default)]
+                enabled: bool,
+                #[serde(default)]
+                algorithm: NoiseSuppressionAlgorithm,
+                #[serde(default = "default_strength")]
+                strength_percent: u8,
+            },
+        }
+
+        let mut settings = match Stored::deserialize(deserializer)? {
+            Stored::Legacy(level) => Self {
+                enabled: !matches!(level, LegacyLevel::Off),
+                strength_percent: match level {
+                    LegacyLevel::Low => 33,
+                    LegacyLevel::Moderate => 67,
+                    LegacyLevel::High | LegacyLevel::Off => 100,
+                },
+                ..Self::default()
+            },
+            Stored::Current {
+                enabled,
+                algorithm,
+                strength_percent,
+            } => Self {
+                enabled,
+                algorithm,
+                strength_percent,
+            },
+        };
+        settings.normalize();
+        Ok(settings)
     }
 }
 
@@ -34,21 +120,31 @@ pub struct CaptureEffects {
 
 impl CaptureEffects {
     #[inline]
-    pub fn encode(self) -> u8 {
+    pub fn encode(mut self) -> u32 {
+        self.noise_suppression.normalize();
         let gain_flag = if self.automatic_gain {
             AUTOMATIC_GAIN_FLAG
         } else {
             0
         };
-        self.noise_suppression as u8 | gain_flag
+        u32::from(self.noise_suppression.enabled)
+            | (self.noise_suppression.algorithm as u32) << 1
+            | u32::from(self.noise_suppression.strength_percent) << 8
+            | gain_flag
     }
 
     #[inline]
-    pub fn decode(value: u8) -> Self {
-        Self {
-            noise_suppression: NoiseSuppression::decode(value & !AUTOMATIC_GAIN_FLAG),
+    pub fn decode(value: u32) -> Self {
+        let mut effects = Self {
+            noise_suppression: NoiseSuppression {
+                enabled: value & NOISE_ENABLED_FLAG != 0,
+                algorithm: NoiseSuppressionAlgorithm::decode((value >> 1) & 0b11),
+                strength_percent: ((value >> 8) & 0x7f) as u8,
+            },
             automatic_gain: value & AUTOMATIC_GAIN_FLAG != 0,
-        }
+        };
+        effects.noise_suppression.normalize();
+        effects
     }
 }
 
@@ -139,6 +235,7 @@ impl Preferences {
             .gain_percent
             .min(MAX_MICROPHONE_GAIN_PERCENT);
         self.processing.activation.normalize();
+        self.processing.effects.noise_suppression.normalize();
         self.shortcut.normalize();
     }
 }
@@ -189,3 +286,6 @@ pub trait Workspace {
     fn save_voice_preferences(&mut self, preferences: Preferences) -> Result<(), QueueUnavailable>;
     fn poll_voice_preferences_save(&mut self) -> Option<Result<(), SaveError>>;
 }
+
+#[cfg(test)]
+mod tests;

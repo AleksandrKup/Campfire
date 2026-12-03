@@ -96,19 +96,24 @@ impl Controls {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            counters = counters.push(tooltip(
-                reaction_button(
-                    message,
-                    emoji,
-                    reaction.own,
-                    Some(reaction.count),
-                    13,
-                    enabled,
-                ),
-                container(text(authors).size(13).wrapping(text::Wrapping::WordOrGlyph))
-                    .max_width(280),
-                tooltip::Position::Top,
-            ));
+            counters = counters.push(
+                tooltip(
+                    reaction_button(
+                        message,
+                        emoji,
+                        reaction.own,
+                        Some(reaction.count),
+                        13,
+                        enabled,
+                    ),
+                    container(text(authors).size(13).wrapping(text::Wrapping::WordOrGlyph))
+                        .max_width(280),
+                    tooltip::Position::Top,
+                )
+                .padding(8)
+                .gap(4)
+                .style(|theme| appearance::card(theme, 8.0)),
+            );
         }
         Some(counters.wrap().into())
     }

@@ -20,15 +20,27 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
         }
     }
     $references = if (Test-Path -LiteralPath assets/licenses/reference.json) { Get-Content -LiteralPath assets/licenses/reference.json -Raw | ConvertFrom-Json } else { $null }
-    $patchedVersions = @{ 'noq-udp' = '1.4.1'; 'igd-next' = '0.18.0'; 'moq-video' = '0.1.23' }
+    # Exact paths/versions make inclusion deliberate, including native wrappers
+    # which are workspace members but contain third-party sources and models.
+    $localPackages = @{
+        'noq-udp' = @{ version='1.4.1'; path='vendor/noq-udp' }
+        'igd-next' = @{ version='0.18.0'; path='vendor/igd-next' }
+        'moq-video' = @{ version='0.1.23'; path='vendor/moq-video' }
+        'sonora' = @{ version='0.3.0'; path='vendor/sonora' }
+        'sonora-ns' = @{ version='0.3.0'; path='vendor/sonora-ns' }
+        'campfire-rnnoise' = @{ version='0.1.0'; path='vendor/campfire-rnnoise' }
+        'campfire-deepfilter' = @{ version='0.1.0'; path='vendor/campfire-deepfilter' }
+        'campfire-libdf-runtime' = @{ version='0.5.7-pre'; path='vendor/campfire-deepfilter/runtime' }
+    }
     $missing = @()
     $packages = @(
         foreach ($package in ($metadata.packages | Sort-Object name,version)) {
-            if (-not $resolved.Contains($package.id) -or $workspacePackages.Contains($package.id)) { continue }
+            if (-not $resolved.Contains($package.id)) { continue }
             $root = [IO.Path]::GetFullPath((Split-Path -Parent $package.manifest_path)).TrimEnd('\','/')
-            $patchRoot = [IO.Path]::GetFullPath((Join-Path $repository "vendor/$($package.name)"))
-            $isLocalPatch = -not $package.source -and $patchedVersions[$package.name] -ceq $package.version -and
-                $root.Equals($patchRoot, [StringComparison]::OrdinalIgnoreCase)
+            $policy = $localPackages[$package.name]
+            $isLocalPatch = $policy -and -not $package.source -and $policy.version -ceq $package.version -and
+                $root.Equals([IO.Path]::GetFullPath((Join-Path $repository $policy.path)), [StringComparison]::OrdinalIgnoreCase)
+            if ($workspacePackages.Contains($package.id) -and -not $isLocalPatch) { continue }
             if (-not $isLocalPatch -and (-not $package.source -or -not $package.source.StartsWith('registry+'))) {
                 throw "Non-registry dependency requires an explicit notices policy: $($package.name)"
             }
@@ -85,7 +97,7 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
         schema_version = 1
         target = $Target
         cargo_lock_sha256 = (Get-FileHash -LiteralPath Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
-        scope = "Resolved $PlatformName default-feature dependencies including build and dev tools; packaged notices for registry packages and local networking patches"
+        scope = "Resolved $PlatformName default-feature dependencies including build and dev tools; packaged notices for registry packages and explicitly pinned local vendors, including embedded model notices"
         packages = $packages
         texts = @($texts.Keys | Sort-Object | ForEach-Object { [ordered]@{sha256=$_;text=$texts[$_]} })
         reference_licenses = @($references.documents)

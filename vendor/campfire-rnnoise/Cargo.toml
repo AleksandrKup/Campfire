@@ -1,0 +1,20 @@
+[package]
+name = "campfire-rnnoise"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Owned RNNoise frame processor with aligned spectral strength control"
+license-file = "LICENSE"
+build = "build.rs"
+
+[features]
+test-support = []
+
+[build-dependencies]
+cc = "=1.11.2"
+
+[package.metadata.rnnoise]
+upstream-version = "0.2"
+upstream-commit = "904a876dce1f9ab8860c0a5000ed151f9f6eef58"
+model-version = "0b50c45-full"
+model-license-status = "Official archive includes model and BSD-3-Clause COPYING; no separate model-specific statement found"

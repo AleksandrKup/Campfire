@@ -1,0 +1,214 @@
+{
+  "schema": 1,
+  "archive_directory_sha256": "2ad68f74443ad57a556fe62250aae1051327460a31a6ee59ff324e8d88cf16e7",
+  "archive_source_md5": "d2d5a45ec32f8fcbf201bde0447e20ba",
+  "assets": [
+    {
+      "file": "p226_003.wav",
+      "bytes": 746378,
+      "sha256": "77c152d799c7618fe671a054e95985b57fe051a603f719720b5eb3342c3197d2",
+      "kind": "speech",
+      "speaker": "p226",
+      "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/245452b6-6235-44b6-a6f9-e7eb19797769/content",
+      "member": "clean_trainset_28spk_wav/p226_003.wav",
+      "range": [
+        444044,
+        1021692
+      ],
+      "compressed_sha256": "dac0218d1f142374a88fa95ef4d80e47d9ea8608494de445b9e3c4be02f113b2",
+      "member_crc32": 1545563267,
+      "license": "CC-BY-4.0",
+      "attribution": "Cassia Valentini-Botinhao, University of Edinburgh CSTR (2017), DOI 10.7488/ds/2117",
+      "source": "https://datashare.ed.ac.uk/handle/10283/2791"
+    },
+    {
+      "file": "p226_005.wav",
+      "bytes": 712456,
+      "sha256": "ca7e72d1b7f6d79a342308aceae08079492b7f6e74df9bf6e69ea110dc810dea",
+      "kind": "speech",
+      "speaker": "p226",
+      "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/245452b6-6235-44b6-a6f9-e7eb19797769/content",
+      "member": "clean_trainset_28spk_wav/p226_005.wav",
+      "range": [
+        1397012,
+        1960974
+      ],
+      "compressed_sha256": "981a95f076c2350b850d8991bc03d36b72a0a786df4f9b89f110a341583837dd",
+      "member_crc32": 1026129889,
+      "license": "CC-BY-4.0",
+      "attribution": "Cassia Valentini-Botinhao, University of Edinburgh CSTR (2017), DOI 10.7488/ds/2117",
+      "source": "https://datashare.ed.ac.uk/handle/10283/2791"
+    },
+    {
+      "file": "p227_003.wav",
+      "bytes": 775724,
+      "sha256": "0040a6b480b6f4a293ba06da2fc68ae9c78ca6b853c927aa2cf6451d64f7897d",
+      "kind": "speech",
+      "speaker": "p227",
+      "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/245452b6-6235-44b6-a6f9-e7eb19797769/content",
+      "member": "clean_trainset_28spk_wav/p227_003.wav",
+      "range": [
+        84111066,
+        84686746
+      ],
+      "compressed_sha256": "c18aae84cdb837e38662146dddab33061a00fab408214e1a497c469a06ceecb1",
+      "member_crc32": 3442122514,
+      "license": "CC-BY-4.0",
+      "attribution": "Cassia Valentini-Botinhao, University of Edinburgh CSTR (2017), DOI 10.7488/ds/2117",
+      "source": "https://datashare.ed.ac.uk/handle/10283/2791"
+    },
+    {
+      "file": "p227_005.wav",
+      "bytes": 714284,
+      "sha256": "63619d529e04231d95fce5cfd15743a2298f96b12ec0d1a9f6eb827a4d91eee1",
+      "kind": "speech",
+      "speaker": "p227",
+      "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/245452b6-6235-44b6-a6f9-e7eb19797769/content",
+      "member": "clean_trainset_28spk_wav/p227_005.wav",
+      "range": [
+        85053085,
+        85611303
+      ],
+      "compressed_sha256": "285d327c6dc6e0ca7c4f54102d62e20cb18c4813e7571bff1dc91ba6044b6642",
+      "member_crc32": 1061739961,
+      "license": "CC-BY-4.0",
+      "attribution": "Cassia Valentini-Botinhao, University of Edinburgh CSTR (2017), DOI 10.7488/ds/2117",
+      "source": "https://datashare.ed.ac.uk/handle/10283/2791"
+    },
+    {
+      "file": "p228_003.wav",
+      "bytes": 818924,
+      "sha256": "9e9e93b03f6341828e87ae8dfe81fdad0f9bfe61fe7db22f4e8f76f0dd98978e",
+      "kind": "speech",
+      "speaker": "p228",
+      "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/245452b6-6235-44b6-a6f9-e7eb19797769/content",
+      "member": "clean_trainset_28spk_wav/p228_003.wav",
+      "range": [
+        164959590,
+        165592353
+      ],
+      "compressed_sha256": "9f042a12d60cea72dddebe9fc28d47fe62c6932370dbed3f4a5f894bb0f381e8",
+      "member_crc32": 565936959,
+      "license": "CC-BY-4.0",
+      "attribution": "Cassia Valentini-Botinhao, University of Edinburgh CSTR (2017), DOI 10.7488/ds/2117",
+      "source": "https://datashare.ed.ac.uk/handle/10283/2791"
+    },
+    {
+      "file": "p228_005.wav",
+      "bytes": 686794,
+      "sha256": "67036c99f6cb7d84e0ba195dd8587fd2f819dba6c0ced456d4c30101215319e6",
+      "kind": "speech",
+      "speaker": "p228",
+      "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/245452b6-6235-44b6-a6f9-e7eb19797769/content",
+      "member": "clean_trainset_28spk_wav/p228_005.wav",
+      "range": [
+        166037955,
+        166601005
+      ],
+      "compressed_sha256": "2fa105d42d2dbbcfb597eca20ca5ea1c615c010b0a676a2d18506a1187a5d3d5",
+      "member_crc32": 1655925070,
+      "license": "CC-BY-4.0",
+      "attribution": "Cassia Valentini-Botinhao, University of Edinburgh CSTR (2017), DOI 10.7488/ds/2117",
+      "source": "https://datashare.ed.ac.uk/handle/10283/2791"
+    },
+    {
+      "file": "p230_003.wav",
+      "bytes": 723248,
+      "sha256": "031141c2ba1860939cf3fbcf75429a376c8db404fe8e43b935346fbc8b771672",
+      "kind": "speech",
+      "speaker": "p230",
+      "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/245452b6-6235-44b6-a6f9-e7eb19797769/content",
+      "member": "clean_trainset_28spk_wav/p230_003.wav",
+      "range": [
+        254386761,
+        254955355
+      ],
+      "compressed_sha256": "ab256c65cfdec66036a01bbcbc038536cd99cdafec9a684059ff0376263a4118",
+      "member_crc32": 713803785,
+      "license": "CC-BY-4.0",
+      "attribution": "Cassia Valentini-Botinhao, University of Edinburgh CSTR (2017), DOI 10.7488/ds/2117",
+      "source": "https://datashare.ed.ac.uk/handle/10283/2791"
+    },
+    {
+      "file": "p230_005.wav",
+      "bytes": 709886,
+      "sha256": "a3087993328116057dab8298b8829e129657eca081380cb108ae4e05fc9e7387",
+      "kind": "speech",
+      "speaker": "p230",
+      "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/245452b6-6235-44b6-a6f9-e7eb19797769/content",
+      "member": "clean_trainset_28spk_wav/p230_005.wav",
+      "range": [
+        254955455,
+        255537386
+      ],
+      "compressed_sha256": "ecb2df7bb566ad15daa93f7a1c46f16d206483754b2d45d09ad2eaeb4a072e95",
+      "member_crc32": 262421585,
+      "license": "CC-BY-4.0",
+      "attribution": "Cassia Valentini-Botinhao, University of Edinburgh CSTR (2017), DOI 10.7488/ds/2117",
+      "source": "https://datashare.ed.ac.uk/handle/10283/2791"
+    },
+    {
+      "file": "voicebank-license.txt",
+      "bytes": 17416,
+      "sha256": "b34e17103bfb246f2549fc82a279e6ba28834e0cb42f76a92efc14b72e3a3723",
+      "kind": "license",
+      "url": "https://datashare.ed.ac.uk/server/api/core/bitstreams/7e7bc32f-e94a-436a-8e97-416a972c7e1a/content"
+    },
+    {
+      "file": "esc50-metadata.csv",
+      "bytes": 93742,
+      "sha256": "ca660da60191a97de289983a05821c9382d852a38a2ba8428980816b68cf6246",
+      "kind": "metadata",
+      "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/meta/esc50.csv"
+    },
+    {
+      "file": "esc50-license.txt",
+      "bytes": 284523,
+      "sha256": "f6aec3a3283a2efdcbb1feff334adad7ab17c097bdec0cbb4eebdb9e16886074",
+      "kind": "license",
+      "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/LICENSE"
+    },
+    {
+      "file": "1-17367-A-10.wav",
+      "bytes": 441044,
+      "sha256": "d732acd2e0c7c40405968010f49f250740c86998fc416eff2ed5330fc8c89dea",
+      "kind": "noise",
+      "noise": "rain",
+      "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-17367-A-10.wav",
+      "revision": "33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6",
+      "license": "CC-BY-3.0 (ESC-10 subset)",
+      "attribution": "- [1-17367-A.ogg]: clip derived from unlocki door to mod rain.wav (http://www.freesound.org/people/cognito%20perceptu/sounds/17367/) by cognito perceptu [CC0]",
+      "dataset_attribution": "Karol J. Piczak, ESC: Dataset for Environmental Sound Classification, DOI 10.7910/DVN/YDEPUT",
+      "source": "https://github.com/karolpiczak/ESC-50",
+      "metadata_row": "1-17367-A-10.wav,1,10,rain,True,17367,A"
+    },
+    {
+      "file": "1-21934-A-38.wav",
+      "bytes": 441044,
+      "sha256": "8d26e40e0e382b0d2d7f6dafcb132cfe703ee3f7f32780e878fdb5a1aaffcc28",
+      "kind": "noise",
+      "noise": "clock_tick",
+      "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-21934-A-38.wav",
+      "revision": "33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6",
+      "license": "CC-BY-3.0 (ESC-10 subset)",
+      "attribution": "- [1-21934-A.ogg]: clip derived from 20060810.peters.clock.01.flac (http://www.freesound.org/people/dobroide/sounds/21934/) by dobroide [CC-BY]",
+      "dataset_attribution": "Karol J. Piczak, ESC: Dataset for Environmental Sound Classification, DOI 10.7910/DVN/YDEPUT",
+      "source": "https://github.com/karolpiczak/ESC-50",
+      "metadata_row": "1-21934-A-38.wav,1,38,clock_tick,True,21934,A"
+    },
+    {
+      "file": "1-172649-A-40.wav",
+      "bytes": 441044,
+      "sha256": "23ad50d792907e1caa894e6e31bb623938ae0417606b830b433da11ca2ecb2f4",
+      "kind": "noise",
+      "noise": "helicopter",
+      "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-172649-A-40.wav",
+      "revision": "33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6",
+      "license": "CC-BY-3.0 (ESC-10 subset)",
+      "attribution": "- [1-172649-A.ogg]: clip derived from Small Helicopter Takes Off (http://www.freesound.org/people/senorstudy/sounds/172649/) by senorstudy [CC0]\n- [1-172649-B.ogg]: clip derived from Small Helicopter Takes Off (http://www.freesound.org/people/senorstudy/sounds/172649/) by senorstudy [CC0]\n- [1-172649-C.ogg]: clip derived from Small Helicopter Takes Off (http://www.freesound.org/people/senorstudy/sounds/172649/) by senorstudy [CC0]\n- [1-172649-D.ogg]: clip derived from Small Helicopter Takes Off (http://www.freesound.org/people/senorstudy/sounds/172649/) by senorstudy [CC0]\n- [1-172649-E.ogg]: clip derived from Small Helicopter Takes Off (http://www.freesound.org/people/senorstudy/sounds/172649/) by senorstudy [CC0]\n- [1-172649-F.ogg]: clip derived from Small Helicopter Takes Off (http://www.freesound.org/people/senorstudy/sounds/172649/) by senorstudy [CC0]",
+      "dataset_attribution": "Karol J. Piczak, ESC: Dataset for Environmental Sound Classification, DOI 10.7910/DVN/YDEPUT",
+      "source": "https://github.com/karolpiczak/ESC-50",
+      "metadata_row": "1-172649-A-40.wav,1,40,helicopter,True,172649,A"
+    }
+  ]
+}

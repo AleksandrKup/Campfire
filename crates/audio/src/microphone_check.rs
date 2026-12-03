@@ -10,7 +10,7 @@ use campfire_application::voice::{
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc,
     },
     thread::JoinHandle,
@@ -27,7 +27,7 @@ struct CheckLevels {
     peak: AtomicU32,
     gain_percent: AtomicU32,
     voice_activation: AtomicU32,
-    capture_effects: AtomicU8,
+    capture_effects: AtomicU32,
     clipped: AtomicBool,
     echo: AtomicBool,
     #[cfg(feature = "test-support")]
@@ -82,7 +82,7 @@ impl MicrophoneCheck {
                 processing.gain_percent.min(MAX_MICROPHONE_GAIN_PERCENT),
             )),
             voice_activation: AtomicU32::new(processing.activation.encode()),
-            capture_effects: AtomicU8::new(processing.effects.encode()),
+            capture_effects: AtomicU32::new(processing.effects.encode()),
             echo: AtomicBool::new(processing.echo_cancellation),
             ..Default::default()
         });

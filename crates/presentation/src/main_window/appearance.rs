@@ -36,7 +36,7 @@ pub(super) fn presence_color(mode: campfire_application::profile::status::Mode) 
     }
 }
 
-const DISABLED: Color = Color::from_rgb8(120, 126, 137);
+pub(super) const DISABLED: Color = Color::from_rgb8(120, 126, 137);
 pub(super) const WARNING: Color = Color::from_rgb8(245, 193, 117);
 pub(super) const ACCENT_INK: Color = Color::from_rgb8(22, 19, 23);
 const CONTROL_RADIUS: f32 = 8.0;

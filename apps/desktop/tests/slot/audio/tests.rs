@@ -75,3 +75,27 @@ fn a_loud_friend_at_two_hundred_percent_is_limited_after_mixing() {
 fn microphone_conversion_rejects_out_of_band_sound_before_opus() {
     test_support::microphone_conversion_rejects_out_of_band_sound_before_opus();
 }
+#[test]
+fn slow_capture_processing_keeps_callback_nonblocking_and_queue_bounded() {
+    test_support::slow_capture_processing_keeps_callback_nonblocking_and_queue_bounded();
+}
+
+#[test]
+fn capture_worker_rejects_audio_across_a_fast_mute_transition() {
+    test_support::capture_worker_rejects_audio_across_a_fast_mute_transition();
+}
+
+#[test]
+fn dropping_capture_does_not_wait_for_busy_processing() {
+    test_support::dropping_capture_does_not_wait_for_busy_processing();
+}
+
+#[test]
+fn resumed_capture_does_not_replay_pre_mute_opus_history() {
+    test_support::resumed_capture_does_not_replay_pre_mute_opus_history();
+}
+
+#[test]
+fn capture_queue_overflow_signals_a_fresh_opus_session() {
+    test_support::capture_queue_overflow_signals_a_fresh_opus_session();
+}
