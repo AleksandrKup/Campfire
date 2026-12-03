@@ -857,6 +857,12 @@ pub mod room {
             pub fn a_microphone_sender_keeps_its_capture_epoch_after_a_channel_move() {
                 crate::room::voice::tests::a_microphone_sender_keeps_its_capture_epoch_after_a_channel_move()
             }
+            pub fn a_stalled_voice_sender_keeps_recent_speech_and_discards_expired_frames() {
+                crate::room::voice::tests::a_stalled_voice_sender_keeps_recent_speech_and_discards_expired_frames()
+            }
+            pub fn an_empty_voice_queue_wakes_and_closes_without_losing_the_last_frame() {
+                crate::room::voice::tests::an_empty_voice_queue_wakes_and_closes_without_losing_the_last_frame()
+            }
             pub fn returning_to_a_channel_discards_its_old_listener_queue_without_blocking_the_gui()
             {
                 crate::room::voice::tests::returning_to_a_channel_discards_its_old_listener_queue_without_blocking_the_gui()

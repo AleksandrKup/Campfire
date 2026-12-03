@@ -357,3 +357,23 @@ pub(crate) mod video {
 slot_case!(result, hardware_hevc_roundtrip, #[cfg(windows)], #[ignore = "Requires HEVC hardware encoder and decoder"]);
 
 slot_case!(result, automatic_capture_switches_hevc_h264_without_restarting_source, #[cfg(windows)], #[ignore = "Fixture-owned WGC 4K capture with changing viewer codec capabilities"]);
+
+mod stability {
+    slot_case!(
+        unit,
+        encoding_stall_expires_despite_empty_replies_but_idle_sources_do_not
+    );
+    slot_case!(
+        result,
+        changed_video_parameters_are_rejected_before_decode_on_key_and_delta_frames
+    );
+    slot_case!(result, cropped_sps_cannot_hide_oversized_coded_surfaces);
+    slot_case!(
+        result,
+        h264_backend_failure_selects_working_software_without_misclassifying_data
+    );
+    slot_case!(
+        result,
+        decoder_errors_keep_packet_identity_across_both_codec_switches
+    );
+}

@@ -22,6 +22,7 @@ mod linux;
 pub(super) struct PreparedOutput {
     stream: Stream,
     pub(super) enabled: Arc<AtomicBool>,
+    pub(super) health: Arc<super::device_recovery::DeviceHealth>,
 }
 impl PreparedOutput {
     pub(super) fn prepare(
@@ -31,12 +32,12 @@ impl PreparedOutput {
         voice_inbox: super::voice_inbox::VoiceInbox,
         deafened: Arc<AtomicBool>,
         echo_reference: Arc<EchoReference>,
-        error_sender: &std::sync::mpsc::Sender<String>,
     ) -> Result<Self> {
         let output = find_device(output_id, Host::default_output_device)?
             .context("Наушники или колонки не найдены")?;
         let config = output.default_output_config()?;
-        let sender = error_sender.clone();
+        let health = Arc::new(super::device_recovery::DeviceHealth::default());
+        let callback_health = health.clone();
         let enabled = Arc::new(AtomicBool::new(false));
         let mut playback = OutputMixer {
             limiter: super::limiter::PeakLimiter::new(config.sample_rate()),
@@ -53,8 +54,7 @@ impl PreparedOutput {
         };
         let error = move |error: cpal::Error| {
             if error.kind() != cpal::ErrorKind::Xrun {
-                let _ =
-                    sender.send("Не удалось воспроизвести звук. Проверь устройство вывода".into());
+                callback_health.fail();
             }
         };
         let stream = match stream_format(&output, config.sample_format()) {
@@ -88,7 +88,11 @@ impl PreparedOutput {
             )?,
             _ => bail!("Формат устройства вывода пока не поддерживается"),
         };
-        Ok(Self { stream, enabled })
+        Ok(Self {
+            stream,
+            enabled,
+            health,
+        })
     }
     pub(super) fn start(&self) -> Result<()> {
         self.enabled.store(true, Ordering::Relaxed);
@@ -108,6 +112,7 @@ impl Audio {
         &self,
         sender: impl super::AudioPacketSender,
         input_id: &str,
+        health: Arc<super::device_recovery::DeviceHealth>,
     ) -> Result<Stream> {
         let input =
             find_device(input_id, Host::default_input_device)?.context("Микрофон не найден")?;
@@ -118,10 +123,9 @@ impl Audio {
             config.sample_rate(),
             config.channels() as usize,
         )?;
-        let sender = self.error_sender.clone();
         let error = move |error: cpal::Error| {
             if error.kind() != cpal::ErrorKind::Xrun {
-                let _ = sender.send("Микрофон недоступен. Проверь подключение устройства".into());
+                health.fail();
             }
         };
         let stream = match stream_format(&input, config.sample_format()) {

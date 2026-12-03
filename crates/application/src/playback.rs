@@ -3,6 +3,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The codec of the packet that failed, independent of later queued packets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamCodec {
+    H264,
+    H265,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecoderError {
+    pub codec: Option<StreamCodec>,
+    pub session: Option<u64>,
+    pub detail: String,
+}
+
+impl std::fmt::Display for DecoderError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.detail)
+    }
+}
+
+impl std::error::Error for DecoderError {}
+
 /// Polls one decoder's playout queue and errors without waiting for a new frame.
 pub trait FrameSource {
     type Frame;

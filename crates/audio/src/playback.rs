@@ -3,7 +3,7 @@ use bytes::Bytes;
 use campfire_application::media_statistics::VoicePlayoutStatistics;
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
@@ -135,12 +135,13 @@ pub(super) enum PlaybackChange {
     VoiceGain(String, u16),
     RemovePeer(String),
     ResetVoice,
+    RetainVoice(HashSet<String>),
     Notification(String, Vec<[f32; 2]>, u16),
     NotificationSettings(campfire_application::notifications::Sounds),
 }
 
 impl MixerControl {
-    fn push(&self, change: PlaybackChange) {
+    pub(super) fn push(&self, change: PlaybackChange) {
         self.commands.lock().unwrap().push_back(change);
     }
 
@@ -183,6 +184,7 @@ impl MixerControl {
                     channels.remove(&format!("screen:{peer}"));
                 }
                 PlaybackChange::ResetVoice => reset_voice_channels(channels),
+                PlaybackChange::RetainVoice(peers) => retain_voice_channels(channels, &peers),
                 PlaybackChange::Notification(name, samples, percent) => {
                     channels.insert(
                         name,
@@ -234,6 +236,15 @@ impl MixerControl {
             .then(|| statistics.clone())
     }
 }
+pub(super) fn retain_voice_channels(
+    channels: &mut HashMap<String, PlaybackChannel>,
+    peers: &HashSet<String>,
+) {
+    channels.retain(|name, _| {
+        name.starts_with("screen:") || name.starts_with("__") || peers.contains(name)
+    });
+}
+
 pub(super) fn reset_voice_channels(channels: &mut HashMap<String, PlaybackChannel>) {
     for (name, channel) in channels {
         if !name.starts_with("screen:") && !name.starts_with("__") {
@@ -440,6 +451,15 @@ impl Audio {
         self.playback_control
             .push(PlaybackChange::RemovePeer(peer.to_owned()));
     }
+    /// Drop departed voice decoders and revoke queued packets, keeping watched
+    /// screen audio and notification sounds on the same output device.
+    pub fn retain_voice_peers(&self, peers: &[String]) {
+        let peers = peers.iter().cloned().collect();
+        self.voice_inbox.retain_peers(&peers);
+        self.playback_control
+            .push(PlaybackChange::RetainVoice(peers));
+    }
+
     pub fn clear_voice_playback(&self) {
         self.voice_inbox.reset();
         self.playback_control.push(PlaybackChange::ResetVoice);

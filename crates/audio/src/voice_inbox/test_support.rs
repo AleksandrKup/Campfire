@@ -103,9 +103,18 @@ pub fn queued_voice_cannot_return_after_reset_removal_or_deafen() {
         match operation {
             "reset" => {
                 // Simulate a producer completing after the channel was cleared.
-                let stale = inbox.pending.lock().unwrap().pop_front().unwrap();
+                let stale = inbox
+                    .pending
+                    .lock()
+                    .unwrap()
+                    .peers
+                    .get_mut("friend")
+                    .unwrap()
+                    .packets
+                    .pop_front()
+                    .unwrap();
                 inbox.reset();
-                inbox.pending.lock().unwrap().push_back(stale);
+                inbox.insert(&mut mixer.lock().unwrap(), stale);
             }
             "remove" => inbox.remove_peer("friend"),
             "deafen" => output.deafened.store(true, Ordering::Relaxed),
@@ -123,7 +132,7 @@ pub fn queued_voice_cannot_return_after_reset_removal_or_deafen() {
 
 pub fn an_overloaded_inbox_recovers_recent_audio_without_seconds_of_backlog() {
     let (inbox, _, mut output) = fixture();
-    for packet in packets(MAX_PENDING_PACKETS * 2 + 1) {
+    for packet in packets(MAX_PENDING_PACKETS_PER_PEER * 2 + 1) {
         inbox.receive("friend".into(), &packet, 100);
     }
     std::thread::sleep(Duration::from_millis(200));
@@ -260,8 +269,17 @@ pub fn playback_preserves_voice_tones_without_audible_resampling_images() {
         let epoch = Instant::now() - Duration::from_secs(2);
         let receive = |sequence: usize| {
             inbox.receive("friend".into(), &packets[sequence], 100);
-            inbox.pending.lock().unwrap().back_mut().unwrap().arrived_at =
-                epoch + voice_codec::FRAME_DURATION * sequence as u32;
+            inbox
+                .pending
+                .lock()
+                .unwrap()
+                .peers
+                .get_mut("friend")
+                .unwrap()
+                .packets
+                .back_mut()
+                .unwrap()
+                .arrived_at = epoch + voice_codec::FRAME_DURATION * sequence as u32;
         };
         receive(0);
         receive(1);
@@ -301,4 +319,146 @@ pub fn playback_preserves_voice_tones_without_audible_resampling_images() {
         failures.is_empty(),
         "Unexpected voice output spectrum: {failures:?}"
     );
+}
+
+/// Exercise the real Opus/mixer inbox with normal speakers and one bursting source.
+pub fn a_bursting_or_repeated_source_cannot_evict_other_speakers() {
+    let encoded = packets(MAX_PENDING_PACKETS_PER_PEER + 1);
+    for normal_speakers in [10, 19] {
+        let (inbox, mixer, mut output) = fixture();
+        let allowed: HashSet<_> = (0..normal_speakers)
+            .map(|peer| format!("speaker-{peer}"))
+            .chain(["burst".into()])
+            .collect();
+        inbox.retain_peers(&allowed);
+        for peer in 0..normal_speakers {
+            for packet in &encoded[..3] {
+                inbox.receive(format!("speaker-{peer}"), packet, 100);
+            }
+        }
+        for sequence in 0..512_u64 {
+            let mut packet = encoded[0].to_vec();
+            packet[12..20].copy_from_slice(&sequence.to_be_bytes());
+            inbox.receive("burst".into(), &Bytes::from(packet), 100);
+        }
+        for _ in 0..1024 {
+            inbox.receive("burst".into(), &encoded[0], 100);
+        }
+        {
+            let pending = inbox.pending.lock().unwrap();
+            assert_eq!(
+                pending.peers["burst"].packets.len(),
+                MAX_PENDING_PACKETS_PER_PEER
+            );
+            for peer in 0..normal_speakers {
+                assert_eq!(pending.peers[&format!("speaker-{peer}")].packets.len(), 3);
+            }
+        }
+        let mut batch = VecDeque::new();
+        inbox.take_pending(&mut batch);
+        let first_round: HashSet<_> = batch
+            .iter()
+            .take(normal_speakers + 1)
+            .map(|packet| packet.peer.clone())
+            .collect();
+        assert_eq!(
+            first_round, allowed,
+            "one packet per source before second packet from any source"
+        );
+        let epoch = Instant::now() - Duration::from_secs(2);
+        for mut received in batch {
+            if received.peer != "burst" {
+                received.arrived_at =
+                    epoch + voice_codec::FRAME_DURATION * received.header.sequence as u32;
+            }
+            inbox.insert(&mut mixer.lock().unwrap(), received);
+        }
+        let mut samples = vec![0.0; FRAME_SAMPLES]; // 10 ms stereo.
+        output.render_output(&mut samples, 0, |sample| sample);
+        let channels = mixer.lock().unwrap();
+        for peer in 0..normal_speakers {
+            let channel = &channels[&format!("speaker-{peer}")];
+            assert!(channel.voice_playback.is_some());
+            assert_eq!(channel.samples.len(), FRAME_SAMPLES / 2);
+        }
+        assert!(samples.iter().all(|sample| sample.is_finite()));
+        assert!(samples.iter().any(|sample| sample.abs() > 0.01));
+    }
+}
+
+pub fn voice_cleanup_revokes_drained_packets_and_preserves_screen_audio() {
+    use crate::playback::{PlaybackChange, PlaybackChannel};
+    let encoded = packets(3);
+    let (inbox, mixer, mut output) = fixture();
+    mixer.lock().unwrap().extend([
+        ("screen:friend".into(), PlaybackChannel::default()),
+        ("__activity".into(), PlaybackChannel::default()),
+    ]);
+    for cycle in 0..40 {
+        let peer = format!("departing-{cycle}");
+        let allowed = HashSet::from([peer.clone()]);
+        inbox.retain_peers(&allowed);
+        output
+            .control
+            .push(PlaybackChange::RetainVoice(allowed.clone()));
+        for packet in &encoded {
+            inbox.receive(peer.clone(), packet, 100);
+        }
+        let mut samples = vec![0.0; FRAME_SAMPLES];
+        output.render_output(&mut samples, 0, |sample| sample);
+        assert!(mixer.lock().unwrap()[&peer].voice_playback.is_some());
+        let mut next = encoded[0].to_vec();
+        next[12..20].copy_from_slice(&3_u64.to_be_bytes());
+        let next = Bytes::from(next);
+        inbox.receive(peer.clone(), &next, 100);
+        let mut drained = VecDeque::new();
+        inbox.take_pending(&mut drained);
+        let stale = drained.pop_front().unwrap();
+        inbox.retain_peers(&HashSet::new());
+        output
+            .control
+            .push(PlaybackChange::RetainVoice(HashSet::new()));
+        inbox.receive(peer.clone(), &next, 100);
+        assert!(inbox.pending.lock().unwrap().peers.is_empty());
+        // Rejoining the same identity must not reactivate the previous lease.
+        inbox.retain_peers(&allowed);
+        inbox.insert(&mut mixer.lock().unwrap(), stale);
+        output.render_output(&mut samples, 0, |sample| sample);
+        let channels = mixer.lock().unwrap();
+        assert!(!channels.contains_key(&peer));
+        assert_eq!(channels.len(), 2);
+        assert!(channels.contains_key("screen:friend") && channels.contains_key("__activity"));
+    }
+}
+
+pub fn inbox_deduplicates_before_and_after_drain_without_rejecting_reordering() {
+    let (inbox, mixer, mut output) = fixture();
+    let encoded = packets(5);
+    for index in [0, 2, 1, 2, 0, 1] {
+        inbox.receive("friend".into(), &encoded[index], 100);
+    }
+    assert_eq!(
+        inbox.pending.lock().unwrap().peers["friend"].packets.len(),
+        3
+    );
+    output.render_output(&mut [0.0; 2], 0, |sample| sample);
+    for index in [0, 2, 1] {
+        inbox.receive("friend".into(), &encoded[index], 100);
+    }
+    assert!(
+        inbox.pending.lock().unwrap().peers["friend"]
+            .packets
+            .is_empty()
+    );
+    let old = encoded[4].clone();
+    let mut new = encoded[0].to_vec();
+    new[4..12].copy_from_slice(&99_u64.to_be_bytes());
+    inbox.receive("friend".into(), &Bytes::from(new), 100);
+    inbox.receive("friend".into(), &old, 100);
+    assert_eq!(
+        inbox.pending.lock().unwrap().peers["friend"].packets.len(),
+        1
+    );
+    output.render_output(&mut [0.0; 2], 0, |sample| sample);
+    assert_eq!(mixer.lock().unwrap()["friend"].session, Some(99));
 }

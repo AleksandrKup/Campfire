@@ -800,6 +800,7 @@ dependencies = [
  "campfire-audio",
  "campfire-infrastructure",
  "campfire-networking",
+ "h264-parser",
  "image",
  "iroh",
  "moq-mux",

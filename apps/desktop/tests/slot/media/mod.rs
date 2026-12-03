@@ -9,6 +9,19 @@ include!("fixture_cases.rs");
 pub(crate) use crate::storage::install_fixture_host;
 
 mod desktop_audio {
+    #[cfg(target_os = "linux")]
+    mod capture {
+        #[test]
+        fn pcm_backlog_keeps_only_recent_complete_frames() {
+            campfire_audio::desktop_capture::test_support::pcm_backlog_keeps_only_recent_complete_frames();
+        }
+
+        #[test]
+        fn slow_catalog_refresh_does_not_pause_pcm_and_stops_cleanly() -> anyhow::Result<()> {
+            campfire_audio::desktop_capture::test_support::slow_catalog_refresh_does_not_pause_pcm_and_stops_cleanly()
+        }
+    }
+
     #[cfg(windows)]
     mod tests {
         #[test]

@@ -37,6 +37,7 @@ impl Sharing {
         PendingSharing {
             sharing: Self {
                 process: Some(control),
+                encoder_progress: Arc::default(),
                 stop,
                 task: Some(task),
                 errors,
@@ -254,6 +255,7 @@ impl CaptureServer {
             .as_ref()
             .or_else(|| self.pending.as_ref().map(|pending| &pending.sharing))
             .context("Источник захвата закрыт")?;
+        sharing.encoder_progress.check(Instant::now())?;
         if let Ok(error) = sharing.errors.try_recv() {
             return Err(error.into());
         }
@@ -270,6 +272,7 @@ impl CaptureServer {
                 anyhow::bail!("Захват завершён");
             }
         };
+        sharing.encoder_progress.check(Instant::now())?;
         let stats = &sharing.stats;
         #[cfg(windows)]
         if let Some(window) = &self.window {

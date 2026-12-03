@@ -9,11 +9,12 @@ use rustix::{
 };
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs::File,
     io::{ErrorKind, Read},
     process::{Child, ChildStdout, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -24,6 +25,10 @@ const PACKET_TIME: Duration = Duration::from_millis(5);
 const SAMPLES: usize = 480;
 const PACKET_BYTES: usize = SAMPLES * 2;
 const MAX_CAPTURE_STREAMS: usize = 32;
+const MAX_BACKLOG_PACKETS: usize = 8;
+const MAX_READ_BYTES: usize = 256 * 1024;
+const CATALOG_REFRESH: Duration = Duration::from_millis(600);
+const CATALOG_FAILURE_GRACE: Duration = Duration::from_secs(5);
 
 pub struct PreparedSource(Option<ProcessTarget>);
 
@@ -362,9 +367,51 @@ fn streams(source: &PreparedSource, stop: &AtomicBool) -> Result<BTreeSet<Stream
 
 struct Monitor {
     _process: ChildProcess,
-    output: ChildStdout,
+    output: File,
+    pcm: PcmBuffer,
+}
+
+struct PcmBuffer {
+    packets: VecDeque<[u8; PACKET_BYTES]>,
     buffer: [u8; PACKET_BYTES],
     filled: usize,
+}
+
+impl Default for PcmBuffer {
+    fn default() -> Self {
+        Self {
+            packets: VecDeque::new(),
+            buffer: [0; PACKET_BYTES],
+            filled: 0,
+        }
+    }
+}
+
+impl PcmBuffer {
+    fn push(&mut self, mut bytes: &[u8], dropped: &AtomicU64) {
+        while !bytes.is_empty() {
+            let count = bytes.len().min(PACKET_BYTES - self.filled);
+            self.buffer[self.filled..self.filled + count].copy_from_slice(&bytes[..count]);
+            self.filled += count;
+            bytes = &bytes[count..];
+            if self.filled == PACKET_BYTES {
+                if self.packets.len() == MAX_BACKLOG_PACKETS {
+                    self.packets.pop_front();
+                    dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                self.packets.push_back(self.buffer);
+                self.filled = 0;
+            }
+        }
+    }
+
+    fn mix(&mut self, mixed: &mut [i32; SAMPLES]) {
+        if let Some(packet) = self.packets.pop_front() {
+            for (sample, bytes) in mixed.iter_mut().zip(packet.as_chunks::<2>().0) {
+                *sample += i32::from(i16::from_le_bytes(*bytes));
+            }
+        }
+    }
 }
 
 impl Monitor {
@@ -383,27 +430,81 @@ impl Monitor {
         )?;
         Ok(Self {
             _process: process,
-            output,
-            buffer: [0; PACKET_BYTES],
-            filled: 0,
+            output: File::from(OwnedFd::from(output)),
+            pcm: PcmBuffer::default(),
         })
     }
 
-    fn mix(&mut self, mixed: &mut [i32; SAMPLES]) -> Result<bool> {
-        while self.filled < PACKET_BYTES {
-            match self.output.read(&mut self.buffer[self.filled..]) {
+    fn mix(&mut self, mixed: &mut [i32; SAMPLES], dropped: &AtomicU64) -> Result<bool> {
+        // Drain available PCM independently of the output timer. A late wakeup
+        // must not strand stale audio in the child pipe indefinitely.
+        let mut bytes = [0; 4096];
+        let mut read = 0;
+        while read < MAX_READ_BYTES {
+            match self.output.read(&mut bytes) {
                 Ok(0) => return Ok(false),
-                Ok(bytes) => self.filled += bytes,
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(true),
+                Ok(length) => {
+                    read += length;
+                    self.pcm.push(&bytes[..length], dropped);
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        for (sample, bytes) in mixed.iter_mut().zip(self.buffer.as_chunks::<2>().0) {
-            *sample += i32::from(i16::from_le_bytes(*bytes));
-        }
-        self.filled = 0;
+        self.pcm.mix(mixed);
         Ok(true)
+    }
+}
+
+/// Discovery never runs on the PCM delivery thread. Only the latest complete
+/// snapshot is retained, and shutdown cancels a running pactl query as well.
+struct StreamCatalog {
+    latest: Arc<Mutex<Option<Result<BTreeSet<Stream>>>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StreamCatalog {
+    fn start(
+        stop: Arc<AtomicBool>,
+        refresh: Duration,
+        mut scan: impl FnMut(&AtomicBool) -> Result<BTreeSet<Stream>> + Send + 'static,
+    ) -> Result<Self> {
+        let latest = Arc::new(Mutex::new(None));
+        let output = latest.clone();
+        let stopped = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("screen-audio-catalog".into())
+            .spawn(move || {
+                while !stopped.load(Ordering::Relaxed) {
+                    let result = scan(&stopped);
+                    if stopped.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    *output.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
+                    std::thread::park_timeout(refresh);
+                }
+            })?;
+        Ok(Self {
+            latest,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    fn take(&self) -> Option<Result<BTreeSet<Stream>>> {
+        self.latest.try_lock().ok()?.take()
+    }
+}
+
+impl Drop for StreamCatalog {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            let _ = thread.join();
+        }
     }
 }
 
@@ -413,28 +514,58 @@ pub(super) fn run(
     stop: Arc<AtomicBool>,
     dropped_packets: Arc<AtomicU64>,
 ) -> Result<()> {
+    let catalog = StreamCatalog::start(stop.clone(), CATALOG_REFRESH, move |stop| {
+        streams(&source, stop)
+    })?;
+    run_capture(sender, stop, dropped_packets, catalog, Monitor::start)
+}
+
+fn run_capture(
+    sender: tokio::sync::mpsc::Sender<Bytes>,
+    stop: Arc<AtomicBool>,
+    dropped_packets: Arc<AtomicU64>,
+    catalog: StreamCatalog,
+    mut open_monitor: impl FnMut(&Stream) -> Result<Monitor>,
+) -> Result<()> {
     let session = rand::random::<u64>();
     let mut sequence = 0u64;
     let mut monitors = BTreeMap::<Stream, Monitor>::new();
-    let mut refresh = Instant::now();
+    let mut last_catalog_success = None;
+    let mut next_packet = Instant::now();
     while !stop.load(Ordering::Relaxed) && !sender.is_closed() {
-        let cycle = Instant::now();
-        if cycle >= refresh {
-            let selected = match streams(&source, &stop) {
+        if let Some(result) = catalog.take() {
+            let selected = match result {
                 Err(_) if stop.load(Ordering::Relaxed) => break,
-                result => result?,
+                Ok(selected) => {
+                    last_catalog_success = Some(Instant::now());
+                    Some(selected)
+                }
+                // A failed catalog query does not invalidate already running
+                // PCM monitors. Retry briefly before reporting a persistent
+                // server/source failure; never keep stale selection forever.
+                Err(_)
+                    if !monitors.is_empty()
+                        && last_catalog_success.is_some_and(|updated: Instant| {
+                            updated.elapsed() < CATALOG_FAILURE_GRACE
+                        }) =>
+                {
+                    None
+                }
+                Err(error) => return Err(error),
             };
-            monitors.retain(|stream, _| selected.contains(stream));
-            for stream in selected {
-                if let std::collections::btree_map::Entry::Vacant(slot) = monitors.entry(stream) {
-                    let monitor = Monitor::start(slot.key())?;
-                    slot.insert(monitor);
+            if let Some(selected) = selected {
+                monitors.retain(|stream, _| selected.contains(stream));
+                for stream in selected {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = monitors.entry(stream)
+                    {
+                        let monitor = open_monitor(slot.key())?;
+                        slot.insert(monitor);
+                    }
                 }
             }
-            refresh = Instant::now() + Duration::from_millis(600);
         }
         let mut samples = [0; SAMPLES];
-        monitors.retain(|_, monitor| monitor.mix(&mut samples).unwrap_or(false));
+        monitors.retain(|_, monitor| monitor.mix(&mut samples, &dropped_packets).unwrap_or(false));
         if !monitors.is_empty() {
             let mut packet = Vec::with_capacity(20 + PACKET_BYTES);
             packet.extend_from_slice(b"CFA2");
@@ -450,7 +581,14 @@ pub(super) fn run(
                 break;
             }
         }
-        std::thread::sleep(PACKET_TIME.saturating_sub(cycle.elapsed()));
+        next_packet += PACKET_TIME;
+        let now = Instant::now();
+        // Catch up brief scheduler jitter without accumulating one sleep's
+        // overshoot on every frame. A long stall resumes at bounded live PCM.
+        if now.saturating_duration_since(next_packet) >= PACKET_TIME * MAX_BACKLOG_PACKETS as u32 {
+            next_packet = now + PACKET_TIME;
+        }
+        std::thread::sleep(next_packet.saturating_duration_since(now));
     }
     Ok(())
 }
@@ -459,6 +597,130 @@ pub(super) fn run(
 pub(super) mod fixture_cases {
     use super::*;
     use campfire_application::devices::ScreenAudioApplication;
+
+    pub fn pcm_backlog_keeps_only_recent_complete_frames() {
+        let mut pcm = PcmBuffer::default();
+        let dropped = AtomicU64::new(0);
+        for value in 0i16..100 {
+            let bytes = [value.to_le_bytes(); SAMPLES].concat();
+            // Partial pipe reads must preserve channel and frame alignment.
+            pcm.push(&bytes[..317], &dropped);
+            pcm.push(&bytes[317..], &dropped);
+        }
+        assert_eq!(pcm.packets.len(), MAX_BACKLOG_PACKETS);
+        assert_eq!(pcm.filled, 0);
+        assert_eq!(dropped.load(Ordering::Relaxed), 92);
+        for value in 92..100 {
+            let mut mixed = [0; SAMPLES];
+            pcm.mix(&mut mixed);
+            assert!(mixed.iter().all(|sample| *sample == value));
+        }
+        let mut mixed = [0; SAMPLES];
+        pcm.mix(&mut mixed);
+        assert_eq!(mixed, [0; SAMPLES]);
+    }
+
+    pub fn slow_catalog_refresh_does_not_pause_pcm_and_stops_cleanly() -> Result<()> {
+        use std::{io::Write, os::unix::net::UnixStream};
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let scan_blocked = Arc::new(AtomicBool::new(false));
+        let waiting = scan_blocked.clone();
+        let monitor_ready = Arc::new(AtomicBool::new(false));
+        let ready = monitor_ready.clone();
+        let mut scans = 0;
+        let catalog = StreamCatalog::start(stop.clone(), Duration::from_millis(20), move |stop| {
+            scans += 1;
+            if scans == 2 {
+                while !ready.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                anyhow::bail!("Synthetic transient catalog failure");
+            }
+            if scans > 2 {
+                waiting.store(true, Ordering::Release);
+                // Stand in for a slow pactl call. It stays blocked throughout
+                // the assertion and must be cancelled by capture shutdown.
+                while !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            Ok(BTreeSet::from([Stream {
+                index: 1,
+                process: 1,
+                monitor: "synthetic".into(),
+            }]))
+        })?;
+        let (reader, mut writer) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        writer.set_write_timeout(Some(Duration::from_millis(200)))?;
+        let monitor_process = ChildProcess(Command::new("sleep").arg("30").spawn()?);
+        let monitor_process_id = monitor_process.0.id();
+        let mut prepared = Some(Monitor {
+            _process: monitor_process,
+            output: File::from(OwnedFd::from(reader)),
+            pcm: PcmBuffer::default(),
+        });
+        let producing = stop.clone();
+        let producer = std::thread::spawn(move || {
+            let frame = [8_192i16.to_le_bytes(); SAMPLES].concat();
+            let mut next = Instant::now();
+            while !producing.load(Ordering::Relaxed) && writer.write_all(&frame).is_ok() {
+                next += PACKET_TIME;
+                std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+        });
+        let (sender, mut received) = tokio::sync::mpsc::channel(16);
+        let capturing = stop.clone();
+        let capture = std::thread::spawn(move || {
+            run_capture(
+                sender,
+                capturing,
+                Arc::new(AtomicU64::new(0)),
+                catalog,
+                |_| {
+                    monitor_ready.store(true, Ordering::Release);
+                    prepared.take().context("Synthetic monitor opened twice")
+                },
+            )
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut audible_while_scanning = 0;
+        let mut valid_packets = true;
+        while Instant::now() < deadline && audible_while_scanning < 80 {
+            if let Ok(packet) = received.try_recv() {
+                if !crate::screen_audio::ScreenAudioInput::is_packet(&packet) {
+                    valid_packets = false;
+                    break;
+                }
+                if scan_blocked.load(Ordering::Acquire)
+                    && packet[20..]
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .all(|bytes| i16::from_le_bytes(*bytes) == 8_192)
+                {
+                    audible_while_scanning += 1;
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let stopping = Instant::now();
+        stop.store(true, Ordering::Relaxed);
+        let capture_result = capture.join().expect("capture thread panicked");
+        producer.join().expect("synthetic PCM producer panicked");
+        capture_result?;
+        assert!(valid_packets);
+        assert_eq!(
+            audible_while_scanning, 80,
+            "PCM stalled behind a catalog scan"
+        );
+        assert!(stopping.elapsed() < Duration::from_secs(1));
+        assert!(!std::path::Path::new(&format!("/proc/{monitor_process_id}")).exists());
+        Ok(())
+    }
 
     fn input(process: &str, binary: &str) -> SinkInput {
         SinkInput {

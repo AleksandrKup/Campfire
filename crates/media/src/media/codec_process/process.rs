@@ -226,7 +226,18 @@ impl Client {
                 data,
             )?;
             let (reply, data) = channel::receive(&mut self.output)?;
-            if let Reply::Error { capture, detail } = reply {
+            if let Reply::Error {
+                capture,
+                detail,
+                decoder_backend,
+            } = reply
+            {
+                if decoder_backend {
+                    return Err(crate::media::video::codec::DecoderBackendFailure(
+                        anyhow::Error::msg(detail),
+                    )
+                    .into());
+                }
                 return Err(match capture {
                     Some(cause) => {
                         campfire_application::screen_share::CaptureError { cause, detail }.into()

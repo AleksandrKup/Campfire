@@ -18,6 +18,10 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+pub fn initial_packet_loss_cannot_starve_screen_audio() {
+    super::screen_audio::initial_packet_loss_cannot_starve_screen_audio();
+}
+
 pub fn changing_voice_channels_clears_old_voice_but_keeps_screen_audio_notifications_and_volume() {
     let mut channels = HashMap::from([
         (

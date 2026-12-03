@@ -598,6 +598,8 @@ mod room {
                 presence_retains_its_legacy_voice_fields_and_normalizes_detached_routes,
                 real_quic_keeps_voice_channels_separate_and_moves_a_speaker_without_old_capture_frames,
                 a_microphone_sender_keeps_its_capture_epoch_after_a_channel_move,
+                a_stalled_voice_sender_keeps_recent_speech_and_discards_expired_frames,
+                an_empty_voice_queue_wakes_and_closes_without_losing_the_last_frame,
                 returning_to_a_channel_discards_its_old_listener_queue_without_blocking_the_gui,
                 replacing_or_stopping_a_connection_invalidates_already_received_frames,
                 voice_envelopes_reject_legacy_frames_unknown_channels_and_wrong_routes,

@@ -14,6 +14,9 @@ const HEADER_BYTES: usize = 20;
 const PACKET_BYTES: usize = HEADER_BYTES + FRAME_SAMPLES * 4;
 // Frames are 5 ms. Start with 40 ms and keep at most 120 ms of queued audio.
 const PREROLL_PACKETS: usize = 8;
+// Prefer an intact 40 ms preroll, but do not wait indefinitely for an ideal
+// network. The output clock allows a sparse, concealable start after 80 ms.
+const STARTUP_WAIT_SAMPLES: u32 = SAMPLE_RATE * 80 / 1_000;
 const RECOVERY_PACKETS: usize = 4;
 const RECOVERY_SPAN_PACKETS: u64 = RECOVERY_PACKETS as u64 + 2;
 const MAX_PACKETS: usize = 24;
@@ -23,6 +26,53 @@ pub(super) struct ScreenAudioPacket {
     pub(super) session: u64,
     pub(super) sequence: u64,
     payload: Bytes,
+}
+
+#[cfg(feature = "test-support")]
+pub(super) fn initial_packet_loss_cannot_starve_screen_audio() {
+    let packet = |sequence| ScreenAudioPacket {
+        session: 1,
+        sequence,
+        payload: Bytes::from([16_384i16.to_le_bytes(); FRAME_SAMPLES * 2].concat()),
+    };
+    // Both a new capture session and unmuting create a fresh buffer.
+    for missing in [0, 3, 7] {
+        let mut buffer = ScreenAudioBuffer::default();
+        let mut samples = VecDeque::new();
+        let mut first_played = None;
+        for sequence in 0..240 {
+            if sequence % 8 != missing {
+                buffer.insert(packet(sequence));
+            }
+            for _ in 0..FRAME_SAMPLES {
+                if samples.is_empty() {
+                    buffer.fill(&mut samples);
+                }
+                if let Some(sample) = samples.pop_front() {
+                    assert!(sample[0] > 0.0);
+                    first_played.get_or_insert(sequence);
+                } else if first_played.is_some_and(|first| sequence > first + 1) {
+                    panic!("audible gap after startup at packet {sequence}");
+                }
+            }
+        }
+        assert!(first_played.is_some_and(|sequence| sequence <= 17));
+        assert!(buffer.statistics().is_some());
+    }
+
+    let mut buffer = ScreenAudioBuffer::default();
+    let mut samples = VecDeque::new();
+    for sequence in 0..7 {
+        buffer.insert(packet(sequence));
+    }
+    for _ in 0..FRAME_SAMPLES {
+        buffer.fill(&mut samples);
+        assert!(samples.is_empty(), "the normal 40 ms preroll must remain");
+    }
+    buffer.insert(packet(7));
+    buffer.fill(&mut samples);
+    assert_eq!(samples.len(), FRAME_SAMPLES);
+    assert_eq!(buffer.played_through(), Some(0));
 }
 
 #[cfg(test)]
@@ -152,6 +202,7 @@ pub(super) struct ScreenAudioBuffer {
     needs_preroll_check: bool,
     last_sample: [f32; 2],
     silent_samples: u64,
+    startup_wait_samples: u32,
     statistics: ScreenAudioStatistics,
 }
 
@@ -208,7 +259,11 @@ impl ScreenAudioBuffer {
                 let start = if self.recovering {
                     self.recovery_start()
                 } else {
-                    self.contiguous_start(PREROLL_PACKETS)
+                    self.contiguous_start(PREROLL_PACKETS).or_else(|| {
+                        (self.startup_wait_samples >= STARTUP_WAIT_SAMPLES)
+                            .then(|| self.recovery_start())
+                            .flatten()
+                    })
                 };
                 let Some(first) = start else {
                     self.last_sample = [0.0; 2];
@@ -271,6 +326,15 @@ impl ScreenAudioBuffer {
     }
 
     fn record_silent_sample(&mut self) {
+        if self.played_through.is_none()
+            && !self.packets.is_empty()
+            && self.startup_wait_samples < STARTUP_WAIT_SAMPLES
+        {
+            self.startup_wait_samples += 1;
+            if self.startup_wait_samples == STARTUP_WAIT_SAMPLES {
+                self.needs_preroll_check = true;
+            }
+        }
         if self.recovering && self.played_through.is_some() {
             if self.silent_samples == 0 {
                 self.statistics.underruns = self.statistics.underruns.saturating_add(1);

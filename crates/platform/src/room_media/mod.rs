@@ -188,7 +188,7 @@ impl platform::StreamPlayer for StreamPlayer {
         self.player.input()
     }
 
-    fn take_error(&self) -> Option<String> {
+    fn take_error(&self) -> Option<campfire_application::playback::DecoderError> {
         self.player.take_error()
     }
 

@@ -18,7 +18,13 @@ pub(super) fn send<T: Serialize>(output: &mut impl Write, header: &T, data: &[u8
 }
 
 pub(super) fn receive<T: DeserializeOwned>(input: &mut impl Read) -> Result<(T, Vec<u8>)> {
-    receive_next(input)?.context("Процесс кодека закрыл канал")
+    receive_next(input)?.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "Процесс кодека закрыл канал",
+        )
+        .into()
+    })
 }
 
 pub(super) fn receive_next<T: DeserializeOwned>(
@@ -49,6 +55,11 @@ pub(super) fn receive_next<T: DeserializeOwned>(
 pub(crate) mod tests {
     use super::*;
     pub fn bounded_messages_preserve_binary_frames_and_check_lengths_before_reading() {
+        let eof = receive::<u8>(&mut &[][..]).unwrap_err();
+        assert!(super::super::super::video::player::needs_software_fallback(
+            Some(campfire_application::playback::StreamCodec::H264),
+            &eof
+        ));
         let mut message = Vec::new();
         send(&mut message, &7u8, &[0, 10, 13, 255]).unwrap();
         assert_eq!(

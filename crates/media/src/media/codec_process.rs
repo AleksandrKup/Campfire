@@ -47,6 +47,7 @@ pub(crate) enum Command {
     DecodePreview,
     ProbeHevc,
     Decode {
+        software_h264: bool,
         wait_for_keyframe: bool,
         #[cfg(windows)]
         cpu: bool,
@@ -99,6 +100,7 @@ pub(crate) enum Reply {
         skipped: u64,
     },
     Error {
+        decoder_backend: bool,
         capture: Option<CaptureFailure>,
         detail: String,
     },
@@ -219,10 +221,12 @@ fn serve_requests(mut input: impl Read, mut output: impl Write) -> Result<()> {
                     ))
                 }
                 Command::Decode {
+                    software_h264,
                     wait_for_keyframe,
                     #[cfg(windows)]
                     cpu,
                 } => {
+                    decoder.prefer_software_h264(software_h264);
                     if wait_for_keyframe {
                         decoder.wait_for_keyframe();
                     }
@@ -308,6 +312,7 @@ fn serve_requests(mut input: impl Read, mut output: impl Write) -> Result<()> {
                 channel::send(
                     &mut output,
                     &Reply::Error {
+                        decoder_backend: error.is::<super::video::codec::DecoderBackendFailure>(),
                         capture: error
                             .downcast_ref::<CaptureError>()
                             .map(|error| error.cause),
@@ -327,6 +332,7 @@ pub struct RemoteDecoder {
     #[cfg(windows)]
     presentation_devices: Arc<PresentationDevices>,
     cpu: Arc<AtomicBool>,
+    software_h264: bool,
 }
 pub struct Output {
     pub frame: Option<Arc<DecodedVideoFrame>>,
@@ -345,11 +351,16 @@ impl RemoteDecoder {
             #[cfg(windows)]
             presentation_devices,
             cpu: Arc::default(),
+            software_h264: false,
         })
+    }
+    pub(crate) fn prefer_software_h264(&mut self, software: bool) {
+        self.software_h264 |= software;
     }
     pub fn decode(&mut self, packet: &[u8], wait_for_keyframe: bool) -> Result<Output> {
         let (reply, data) = self.client.call(
             &Command::Decode {
+                software_h264: self.software_h264,
                 wait_for_keyframe,
                 #[cfg(windows)]
                 cpu: self.cpu.load(Ordering::Relaxed),
