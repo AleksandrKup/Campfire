@@ -12,8 +12,12 @@ target/ui-fixtures/slot-2/Campfire-test.exe
 фичей `ui-fixture` скрипт собирает EXE в `iced-fixture-build` внутри выбранного
 Cargo target. Оба слота используют этот кэш, а обычные сборки используют
 `debug` и `release` в корне Cargo target. Раннер копирует результат в выбранный
-слот и сверяет контрольную сумму. При смене checkout, HEAD, профиля или вида
-сборки он пересобирает выбранный пакет, используя кэш зависимостей. По умолчанию
+слот и сверяет контрольную сумму. Владение кэшем выбранного пакета учитывается
+отдельно для debug/release. Пакет очищается при смене checkout или неизвестной
+отметке; смену HEAD, флагов и вида цели обрабатывает Cargo без принудительной
+очистки. Отметки прежних раннеров читаются только для указанного в них профиля.
+Cargo вызывается всегда, проверки состава EXE и его контрольной суммы сохранены.
+По умолчанию
 собирается интеграционная цель из `apps/desktop/tests/slot/main.rs`
 пакета `campfire`. `-Package` выбирает библиотеку workspace и
 собирает её модульные тесты. Раннер сверяет идентификатор пакета, цель Cargo и тип
@@ -28,11 +32,31 @@ Cargo target. Оба слота используют этот кэш, а обы�
 
 ```powershell
 ./tools/run-local-tests.ps1 -Slot 1
+./tools/run-local-tests.ps1 -Slot 1 -Suite full
 ./tools/run-local-tests.ps1 -Slot 1 -Package campfire-domain -FixtureName library-domain
 ./tools/run-local-tests.ps1 -Slot 2 -BuildProfile release -TestArguments @('hardware_4k60', '--ignored', '--nocapture', '--test-threads=1')
 ./tools/run-ui-fixture.ps1 -Slot 1 -FixtureName appearance
 ./tools/run-ui-fixture.ps1 -Slot 2 -FixtureName chats -Wait
 ```
+
+Без явных `-TestArguments` пакет `campfire` запускает 24 основных проверки из
+`tools/quick-tests.json`. `-Suite full` возвращает полный обычный набор. Любые
+явные аргументы или выбор другого пакета сохраняют адресный выбор без добавления
+короткого набора. Все имена короткого набора проверяются по `--list`; пропуск,
+исчезновение или отключение одного из них считается ошибкой.
+
+В Ubuntu действуют те же правила: `CAMPFIRE_TEST_SUITE=quick` по умолчанию и
+`CAMPFIRE_TEST_SUITE=full` для полного набора. Примеры:
+
+```bash
+bash tools/run-local-tests.sh
+CAMPFIRE_TEST_SUITE=full bash tools/run-local-tests.sh
+bash tools/run-local-tests.sh 'media::audio::fixture_capture::'
+```
+
+Раннер отдельно показывает время компиляции и выполнения. Короткий набор не
+ускоряет саму компоновку монолитного тестового EXE. Выпускной профиль по-прежнему
+использует ThinLTO; отдельный большой кэш для быстрых проверок не создаётся.
 
 GUI-раннер открывает главное окно Iced с изолированным профилем. Для проверок
 кодеков, сети и звука по-прежнему используется `run-local-tests.ps1`.

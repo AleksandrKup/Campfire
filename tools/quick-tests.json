@@ -1,0 +1,28 @@
+{
+  "tests": [
+    "profile_settings_fixtures::tests::iced_profile_save_preserves_other_preferences",
+    "profile_settings_fixtures::tests::profile_preferences_track_the_committed_primary_after_write_errors",
+    "room_workspace_fixtures::friend_avatar_restores_legacy_png_and_survives_restart_and_replacement",
+    "history::message_changes::tests::edits_preserve_other_authors_receipts_unknown_fields_and_concurrent_appends",
+    "chat::revisions::tests::deletion_wins_over_out_of_order_edits_and_old_replay_snapshots",
+    "chat::attachments::tests::caption_edits_keep_all_files_and_deletion_removes_the_whole_group",
+    "networking_fixtures::files::tests::hostile_names_stay_in_download_directory",
+    "networking_fixtures::files::tests::corrupt_payload_never_becomes_a_downloaded_file",
+    "networking_fixtures::room::invitations::tests::invitation_deadline_is_signed_and_renewal_keeps_the_room_identity",
+    "networking_fixtures::room::runtime::tests::crossed_dials_choose_the_same_connection_at_both_ends",
+    "networking_fixtures::room::runtime::tests::cancelled_candidate_preserves_live_link_and_old_events_are_rejected",
+    "networking_fixtures::room::voice::tests::a_microphone_sender_keeps_its_capture_epoch_after_a_channel_move",
+    "media::audio::components::voice_codec::tests::accepts_only_framed_opus_and_handles_loss_in_playout_order",
+    "media::audio::components::voice_buffer::tests::reorders_before_playout_and_discards_duplicates_and_late_packets",
+    "media::audio::fixture_playback::a_bursting_or_repeated_source_cannot_evict_other_speakers",
+    "media::audio::tests::capture_queue_overflow_signals_a_fresh_opus_session",
+    "media::audio::tests::resumed_capture_does_not_replay_pre_mute_opus_history",
+    "media::audio::fixture_capture::noise_strength::off_bypasses_capture_exactly",
+    "media::audio::tests::initial_packet_loss_cannot_starve_screen_audio",
+    "media::audio::tests::screen_audio_masks_short_loss_and_reorders_packets_without_interface_polling",
+    "media::audio::device_recovery::failed_devices_retry_without_notice_flood_and_old_callbacks_are_isolated",
+    "network_video_fixtures::keyframe_requests_are_coalesced_and_reach_the_capture_worker",
+    "media::video::player::tests::overflow_keeps_the_latest_valid_keyframe_and_following_frames",
+    "networking_fixtures::room::stream_viewers::tests::hevc_uses_capabilities_of_every_current_viewer"
+  ]
+}

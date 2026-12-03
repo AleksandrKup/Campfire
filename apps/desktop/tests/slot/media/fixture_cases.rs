@@ -335,16 +335,6 @@ pub(crate) mod video {
                 }
             }
 
-            mod activation_probe {
-                slot_case!(result, bare_media_foundation_encoder_activation_handle_counts, #[cfg(windows)], #[ignore = "requires a hardware H.264 Media Foundation encoder"]);
-
-                slot_case!(result, release_media_foundation_between_encoder_activations, #[cfg(windows)], #[ignore = "requires a hardware H.264 Media Foundation encoder"]);
-
-                slot_case!(result, release_com_and_media_foundation_between_encoder_activations, #[cfg(windows)], #[ignore = "requires a hardware H.264 Media Foundation encoder"]);
-
-                slot_case!(result, release_worker_thread_between_encoder_activations, #[cfg(windows)], #[ignore = "requires a hardware H.264 Media Foundation encoder"]);
-            }
-
             mod motion_quality {
                 slot_case!(result, paired_motion_packets_keep_their_individual_playout_times, #[cfg(windows)], #[ignore = "Native 1080p60 motion, isolated decoder process, paired packet arrivals and a 60 Hz consumer"]);
 

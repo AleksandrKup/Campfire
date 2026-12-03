@@ -4,6 +4,7 @@ param(
     [string]$ProjectDirectory,
     [string]$TargetDirectory,
     [ValidateSet('debug', 'release')][string]$BuildProfile = 'debug',
+    [ValidateSet('quick', 'full')][string]$Suite = 'quick',
     [string[]]$TestArguments = @(),
     [switch]$IcedFixture,
     [switch]$NoWait,
@@ -16,6 +17,15 @@ $buildKind = if ($IcedFixture) { 'iced-fixture' } else { 'libtest' }
 $targetKind = if ($IcedFixture) { 'bin' } elseif ($Package -ceq 'campfire') { 'test' } else { 'lib' }
 $scriptProject = Split-Path -Parent $PSScriptRoot
 $projectRoot = if ($ProjectDirectory) { [IO.Path]::GetFullPath($ProjectDirectory) } else { $scriptProject }
+. (Join-Path $PSScriptRoot 'test-suites.ps1')
+. (Join-Path $PSScriptRoot 'test-runner-build.ps1')
+$quickCount = 0
+if (-not $IcedFixture -and $Package -ceq 'campfire' -and -not $TestArguments.Count -and $Suite -ceq 'quick') {
+    $quickTests = @(Get-CampfireQuickTests (Join-Path $projectRoot 'tools/quick-tests.json'))
+    $TestArguments = @('--exact') + $quickTests
+    $quickCount = $quickTests.Count
+    Write-Output "Quick checks: $quickCount tests; use -Suite full for the complete ordinary suite."
+}
 $commonGit = (git -C $projectRoot rev-parse --path-format=absolute --git-common-dir).Trim()
 if ($LASTEXITCODE) { throw 'Cannot locate the common repository directory' }
 $scriptCommonGit = (git -C $scriptProject rev-parse --path-format=absolute --git-common-dir).Trim()
@@ -60,9 +70,8 @@ try {
     if (Test-Path -LiteralPath $stampPath) {
         try { $stamp = Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json } catch { $stamp = $null }
     }
-    if (-not $stamp -or $stamp.project -ne $projectRoot -or $stamp.head -ne $head -or
-        $stamp.profile -ne $BuildProfile -or $stamp.kind -ne $buildKind) {
-        . (Join-Path $PSScriptRoot 'test-runner-build.ps1')
+    $owner = Get-CampfireTestPackageOwner $stamp $BuildProfile
+    if (-not $owner -or $owner.project -ne $projectRoot) {
         Clear-CampfireTestPackage $buildTarget $BuildProfile $Package
     }
     $build = if ($IcedFixture) { @('build', '--features', 'ui-fixture') } else { @('test', '--no-run') }
@@ -98,7 +107,7 @@ try {
             $binary.Dispose()
         }
     }
-    [IO.File]::WriteAllText($stampPath, (@{project=$projectRoot;head=$head;profile=$BuildProfile;kind=$buildKind} | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    Set-CampfireTestPackageOwner $stampPath $projectRoot $head $BuildProfile $buildKind
     $dataDirectory = Join-Path $slotDirectory "DataCampfire\Profiles\$FixtureName\DataCampfire"
     $settings = Join-Path $dataDirectory 'Settings'
     $diagnostics = Join-Path $settings 'Diagnostics'
@@ -115,24 +124,23 @@ try {
     if (-not $IcedFixture) {
         $listing = Start-Process -FilePath $runner -ArgumentList @('--list') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput (Join-Path $diagnostics 'tests.log') -RedirectStandardError (Join-Path $diagnostics 'tests.stderr.log')
         if ($listing.ExitCode) { throw "Cannot list the tests in the copied runner (exit 0x$($listing.ExitCode.ToString('X8')))" }
-        if ($TestArguments -contains '--exact') {
-            $names = @($TestArguments | Where-Object { -not $_.StartsWith('--') })
-            if ($names.Count -ne 1 -or -not ((Get-Content -LiteralPath (Join-Path $diagnostics 'tests.log')) -contains "$($names[0]): test")) {
-                throw 'The selected exact test is absent from the copied executable'
-            }
-        }
+        Assert-CampfireExactTests $TestArguments @(Get-Content -LiteralPath (Join-Path $diagnostics 'tests.log'))
         $parameters.WindowStyle = 'Hidden'
         if ($TestArguments.Count) { $parameters.ArgumentList = $TestArguments }
     }
     if (-not $NoWait) { $parameters.Wait = $true }
+    $executionTimer = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process @parameters
     if (-not $NoWait) {
         Get-Content -LiteralPath (Join-Path $diagnostics 'stdout.log') | Write-Output
         Get-Content -LiteralPath (Join-Path $diagnostics 'stderr.log') | Write-Output
         if ($process.ExitCode) { throw "Test slot $Slot failed; see its profile Diagnostics" }
-        if (-not $IcedFixture -and (Get-Content -LiteralPath (Join-Path $diagnostics 'stdout.log') -Raw) -match 'test result: ok\. 0 passed; 0 failed;') { throw 'No test executed; this is not a successful verification' }
+        if (-not $IcedFixture) {
+            Assert-CampfireTestResult (Get-Content -LiteralPath (Join-Path $diagnostics 'stdout.log') -Raw) $quickCount
+        }
     }
-    [pscustomobject]@{Slot=$Slot;ProcessId=$process.Id;Executable=$runner;DataDirectory=$dataDirectory;BuildProfile=$BuildProfile;BuildSeconds=[Math]::Round($timer.Elapsed.TotalSeconds, 2)}
+    $executionTimer.Stop()
+    [pscustomobject]@{Slot=$Slot;ProcessId=$process.Id;Executable=$runner;DataDirectory=$dataDirectory;BuildProfile=$BuildProfile;BuildSeconds=[Math]::Round($timer.Elapsed.TotalSeconds, 2);RunSeconds=$(if (-not $NoWait) {[Math]::Round($executionTimer.Elapsed.TotalSeconds, 2)});QuickChecks=$quickCount}
 } finally {
     Pop-Location
     $env:CAMPFIRE_TEST_RUNNER_ROOT = $previousRunnerRoot

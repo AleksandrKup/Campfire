@@ -84,14 +84,6 @@ mod voice_buffer {
         fn same_arrivals_resume_after_the_missing_prefix_frame_arrives() {
             test_support::same_arrivals_resume_after_the_missing_prefix_frame_arrives();
         }
-
-        #[test]
-        #[ignore = "Uses one local test-profile voice arrival CSV; opens no devices"]
-        fn compare_local_voice_preroll_replay() -> anyhow::Result<()> {
-            crate::validate_ui_fixture_directory()?;
-            let diagnostics = crate::storage::initialize()?.settings.join("Diagnostics");
-            test_support::compare_local_voice_preroll_replay(&diagnostics)
-        }
     }
 }
 

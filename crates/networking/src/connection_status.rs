@@ -1,6 +1,4 @@
 use std::time::{Duration, Instant};
-#[cfg(feature = "test-support")]
-pub(crate) mod direct_cadence;
 pub(crate) mod loss;
 pub use campfire_application::media_statistics::MediaRoute as Route;
 use loss::LossWindow;

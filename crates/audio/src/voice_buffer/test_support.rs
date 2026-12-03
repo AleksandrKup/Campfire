@@ -1,5 +1,4 @@
 pub use super::replay::{
-    compare_local_voice_preroll_replay,
     same_arrivals_preserve_steady_playback_and_resume_a_contiguous_burst_sooner,
     same_arrivals_resume_after_the_missing_prefix_frame_arrives,
 };

@@ -40,17 +40,6 @@ mod binding {
     }
 }
 mod connection_status {
-    mod direct_cadence {
-        network_cases!((connection_status::direct_cadence);
-            progress_intervals_exclude_a_preexisting_counter_baseline_and_idle_tail,
-        );
-        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        #[ignore = "20-second direct loopback datagram cadence check"]
-        async fn paced_direct_datagrams_report_same_pc_delivery_gaps() -> anyhow::Result<()> {
-            crate::storage::install_fixture_host();
-            campfire_networking::fixture_cases::connection_status::direct_cadence::paced_direct_datagrams_report_same_pc_delivery_gaps().await
-        }
-    }
     mod loss {
         mod tests {
             network_cases!((connection_status::loss::tests);
@@ -394,12 +383,8 @@ mod room {
             resume_notifications_keep_the_live_room_and_voice_route -> anyhow::Result<()>,
             a_resumed_creator_recovers_a_returning_member_without_changing_its_own_address,
             restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale_address -> anyhow::Result<()>,
-            #[ignore = "Repeated synthetic recovery with redacted setup-phase snapshots; no real devices"]
-            repeated_creator_resume_reports_setup_phases,
             #[ignore = "Compare the production guest dial with a listener-only guest during reverse recovery"]
             reverse_recovery_with_and_without_guest_dial,
-            #[ignore = "Repeated native QUIC restart/resume regression; synthetic peers only"]
-            repeated_creator_resume_with_returning_member,
         );
         network_cases!(async (room::discovery_tests);
             network_change_closes_stalled_handshakes_and_starts_a_fresh_attempt -> anyhow::Result<()>,

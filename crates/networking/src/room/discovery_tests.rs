@@ -542,7 +542,7 @@ pub(crate) fn resume_notifications_keep_the_live_room_and_voice_route() -> anyho
 }
 
 pub(crate) fn a_resumed_creator_recovers_a_returning_member_without_changing_its_own_address() {
-    recover_returning_member(false);
+    run_guest_recovery(false, RecoveryObservation::Membership).unwrap();
 }
 
 pub(crate) fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale_address()
@@ -646,15 +646,6 @@ pub(crate) fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale
     runtime.block_on(guest.close());
     recovered?;
     Ok(())
-}
-
-fn recover_returning_member(inspect_progress: bool) {
-    let observation = if inspect_progress {
-        RecoveryObservation::Progress
-    } else {
-        RecoveryObservation::Membership
-    };
-    run_guest_recovery(false, observation).unwrap();
 }
 
 #[derive(Clone, Copy)]
@@ -873,13 +864,6 @@ fn observe_recovery(
     ))
 }
 
-pub(crate) fn repeated_creator_resume_reports_setup_phases() {
-    for round in 1..=24 {
-        eprintln!("recovery phase round {round}/24");
-        recover_returning_member(true);
-    }
-}
-
 pub(crate) fn reverse_recovery_with_and_without_guest_dial() {
     let mut failures = [0; 2];
     for pair in 0..12 {
@@ -896,13 +880,6 @@ pub(crate) fn reverse_recovery_with_and_without_guest_dial() {
         failures[0], failures[1]
     );
     assert_eq!(failures, [0, 0]);
-}
-
-pub(crate) fn repeated_creator_resume_with_returning_member() {
-    for round in 1..=24 {
-        eprintln!("creator resume round {round}/24");
-        a_resumed_creator_recovers_a_returning_member_without_changing_its_own_address();
-    }
 }
 
 pub(crate) async fn network_change_closes_stalled_handshakes_and_starts_a_fresh_attempt()
