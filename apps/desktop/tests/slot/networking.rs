@@ -317,6 +317,11 @@ mod room {
         );
     }
     mod connections {
+        mod tests {
+            network_cases!(async (room::connections::tests);
+                roster_uses_authenticated_observed_tuple_without_accumulating_hints -> anyhow::Result<()>,
+            );
+        }
         mod pending {
             mod tests {
                 network_cases!(async (room::connections::pending::tests);
@@ -376,6 +381,7 @@ mod room {
         network_cases!((room::discovery_tests);
             a_creator_with_a_new_port_recovers_an_admitted_member_on_their_saved_route,
             admitted_peers_recover_after_individual_and_simultaneous_restarts_without_the_creator,
+            orphaned_room_connects_guests_discovered_through_a_common_member,
             lower_key_guest_can_dial_the_other_guest_while_both_see_the_creator,
             three_clients_recover_after_a_temporary_admission_refusal_without_restart,
             creator_recovers_a_returning_guest_through_their_common_member,
@@ -525,6 +531,9 @@ mod room {
     }
     mod runtime {
         mod tests {
+            network_cases!(async (room::runtime::tests);
+                orphaned_common_member_announces_despite_a_lower_connected_key -> anyhow::Result<()>,
+            );
             network_cases!((room::runtime::tests);
                 a_full_peer_queue_retries_the_current_contact_and_stops_after_disconnect,
             );
