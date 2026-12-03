@@ -37,6 +37,15 @@ function Invoke-BuildGuardCase([string]$Name, [bool]$SameProject, [bool]$ValidMa
     $packageStamp = @{project=$(if ($RunnerState -eq 'other') {'different-test-worktree'} else {$projectRoot});head=$source.Revision;profile='release'}
     $packageJson = if ($RunnerState -eq 'corrupt') {'interrupted cache metadata'} else {$packageStamp | ConvertTo-Json}
     [IO.File]::WriteAllText((Join-Path $caseRoot 'campfire-test-source.json'), $packageJson)
+    if ($RunnerState -like 'v2-*') {
+        $ownerPath = Join-Path $caseRoot 'campfire-test-source.json'
+        $releaseProject = if ($RunnerState -eq 'v2-other-release') { 'different-test-worktree' } else { $projectRoot }
+        $releaseRevision = if ($RunnerState -eq 'v2-stale-head') { '0' * 40 } else { $source.Revision }
+        Set-CampfireTestPackageOwner $ownerPath $releaseProject $releaseRevision release libtest
+        # The last operation is debug. Release must consult its own owner, not
+        # either the legacy last-operation fields or the owner of another profile.
+        Set-CampfireTestPackageOwner $ownerPath 'different-debug-worktree' $source.Revision debug libtest
+    }
     $manifest = @{
         schema_version=1;application='Campfire';profile='release'
         git_revision=$(if ($ValidManifest) {$source.Revision} else {'0' * 40})
@@ -83,6 +92,9 @@ Invoke-BuildGuardCase 'stale-cache-retries-once' $true $false 2 1 0
 Invoke-BuildGuardCase 'changed-worktree-cleans-first' $false $false 1 1 0
 Invoke-BuildGuardCase 'runner-switched-the-package' $true $true 1 1 1 'other'
 Invoke-BuildGuardCase 'interrupted-source-marker' $true $true 1 1 1 'corrupt'
+Invoke-BuildGuardCase 'v2-debug-does-not-invalidate-current-release' $true $true 1 0 1 'v2-other-debug'
+Invoke-BuildGuardCase 'v2-release-owner-still-requires-cleanup' $true $true 1 1 1 'v2-other-release'
+Invoke-BuildGuardCase 'v2-release-keeps-strict-revision-check' $true $true 1 1 1 'v2-stale-head'
 
 $changed = [pscustomobject]@{Revision=$source.Revision;Modified=$source.Modified;Changes='changed';LockHash=$source.LockHash}
 $rejected = $false

@@ -16,14 +16,6 @@ pub mod binding {
     }
 }
 pub mod connection_status {
-    pub mod direct_cadence {
-        pub fn progress_intervals_exclude_a_preexisting_counter_baseline_and_idle_tail() {
-            crate::connection_status::direct_cadence::progress_intervals_exclude_a_preexisting_counter_baseline_and_idle_tail()
-        }
-        pub async fn paced_direct_datagrams_report_same_pc_delivery_gaps() -> anyhow::Result<()> {
-            crate::connection_status::direct_cadence::paced_direct_datagrams_report_same_pc_delivery_gaps().await
-        }
-    }
     pub mod loss {
         pub mod tests {
             pub fn traffic_window_expires_old_loss_and_idle_is_not_zero_percent() {
@@ -564,14 +556,8 @@ pub mod room {
         -> anyhow::Result<()> {
             crate::room::discovery_tests::restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale_address()
         }
-        pub fn repeated_creator_resume_reports_setup_phases() {
-            crate::room::discovery_tests::repeated_creator_resume_reports_setup_phases()
-        }
         pub fn reverse_recovery_with_and_without_guest_dial() {
             crate::room::discovery_tests::reverse_recovery_with_and_without_guest_dial()
-        }
-        pub fn repeated_creator_resume_with_returning_member() {
-            crate::room::discovery_tests::repeated_creator_resume_with_returning_member()
         }
         pub async fn network_change_closes_stalled_handshakes_and_starts_a_fresh_attempt()
         -> anyhow::Result<()> {

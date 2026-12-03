@@ -4,6 +4,9 @@ use std::{env, fs, io, path::Path, process::Command};
 
 fn run_git(workspace: &Path, arguments: &[&str]) -> Option<String> {
     let output = Command::new("git")
+        // Reading status must not refresh the watched index and make our own
+        // build script dirty again immediately after it has finished.
+        .arg("--no-optional-locks")
         .current_dir(workspace)
         .args(arguments)
         .output()
@@ -26,22 +29,40 @@ pub fn generate(workspace: &Path) -> Result<(), Box<dyn std::error::Error>> {
             None
         }
     };
-    // Match the modified flag's scope without recursively watching target
-    // and portable profiles inside the checkout directory.
-    if let Some(paths) = git(&["ls-files", "-z"]) {
-        for path in paths.split('\0').filter(|path| !path.is_empty()) {
-            println!("cargo:rerun-if-changed={}", workspace.join(path).display());
-        }
-    }
-    for path in [
-        "Cargo.lock",
-        "Cargo.toml",
+    let recursive_watch_roots = [
         "build_support",
         "apps/desktop",
         "crates",
         "assets",
         ".cargo",
-    ] {
+    ];
+    let existing_watch_roots: Vec<_> = recursive_watch_roots
+        .iter()
+        .map(|path| workspace.join(path))
+        .filter(|path| path.is_dir())
+        .collect();
+    // Match the modified flag's scope without recursively watching target
+    // and portable profiles inside the checkout directory. Missing paths make
+    // Cargo rerun forever; an existing recursive source watch already detects
+    // both deletion and restoration beneath it. Keep uncovered missing paths
+    // (for example README.md) so restoring them cannot leave stale provenance.
+    if let Some(paths) = git(&["ls-files", "-z"]) {
+        for path in paths.split('\0').filter(|path| !path.is_empty()) {
+            let path = workspace.join(path);
+            if !path.exists()
+                && existing_watch_roots
+                    .iter()
+                    .any(|root| path.starts_with(root))
+            {
+                continue;
+            }
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+    for path in ["Cargo.lock", "Cargo.toml"]
+        .into_iter()
+        .chain(recursive_watch_roots)
+    {
         println!("cargo:rerun-if-changed={}", workspace.join(path).display());
     }
     // Worktrees keep HEAD and the index outside the checkout. Watch the

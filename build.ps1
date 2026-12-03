@@ -58,13 +58,14 @@ try {
     if (Test-Path -LiteralPath $packageStampPath) {
         try { $packageStamp = Get-Content -LiteralPath $packageStampPath -Raw | ConvertFrom-Json } catch { $packageStamp = $null }
     }
+    $packageOwner = Get-CampfireTestPackageOwner $packageStamp release
     # Reuse the verified package only for this exact checkout and tracked state.
     # Dependencies survive cleanup when switching worktrees or source revisions.
     $rebuilt = $false
     if ($null -eq $stamp -or $stamp.schema_version -ne 1 -or $stamp.project -ne $PSScriptRoot -or
         -not (Test-CampfireBuildSource $expectedSource $stamp.source) -or
-        $null -eq $packageStamp -or $packageStamp.project -ne $PSScriptRoot -or
-        $packageStamp.head -cne $expectedSource.Revision -or $packageStamp.profile -cne 'release') {
+        $null -eq $packageOwner -or $packageOwner.project -ne $PSScriptRoot -or
+        $packageOwner.head -cne $expectedSource.Revision) {
         Clear-CampfireTestPackage $buildTarget release
         $rebuilt = $true
     }
@@ -140,8 +141,7 @@ try {
     [IO.File]::WriteAllText($stampPath, ($stamp | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
     # The stable test runner uses this marker too. It must not trust an older
     # test checkout after a release build replaced the shared package output.
-    $packageStamp = @{project=$PSScriptRoot;head=$expectedSource.Revision;profile='release'}
-    [IO.File]::WriteAllText($packageStampPath, ($packageStamp | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    Set-CampfireTestPackageOwner $packageStampPath $PSScriptRoot $expectedSource.Revision release release-bin
     $updateManifest = Join-Path $distribution 'Campfire.update.json'
     if (Test-Path -LiteralPath $updateManifest) {
         Remove-Item -LiteralPath $updateManifest -Force

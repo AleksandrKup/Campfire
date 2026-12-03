@@ -49,14 +49,6 @@ pub use crate::media::stream_statistics::tests::stage_rates_separate_packet_arri
 #[cfg(windows)]
 pub use crate::media::video::codec::VideoEncoder;
 #[cfg(windows)]
-pub use crate::media::video::codec::tests::activation_probe::bare_media_foundation_encoder_activation_handle_counts;
-#[cfg(windows)]
-pub use crate::media::video::codec::tests::activation_probe::release_com_and_media_foundation_between_encoder_activations;
-#[cfg(windows)]
-pub use crate::media::video::codec::tests::activation_probe::release_media_foundation_between_encoder_activations;
-#[cfg(windows)]
-pub use crate::media::video::codec::tests::activation_probe::release_worker_thread_between_encoder_activations;
-#[cfg(windows)]
 pub use crate::media::video::codec::tests::decoder_reuse_requires_identical_complete_h264_parameter_sets;
 #[cfg(windows)]
 pub use crate::media::video::codec::tests::expired_media_foundation_codecs_do_not_accumulate_process_handles;

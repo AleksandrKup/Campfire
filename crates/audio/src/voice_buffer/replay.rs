@@ -1,18 +1,9 @@
 use super::{PACKET_DURATION, VoiceBuffer};
-use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use std::{
-    fs::File,
-    io::Read,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 const CALLBACK_PERIOD: Duration = Duration::from_millis(10);
 const PHASES_MS: [u64; 5] = [0, 2, 4, 6, 8];
-const MAX_TRACE_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_ARRIVALS: usize = 20_000;
-const MAX_SPAN: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy)]
 struct Arrival {
@@ -130,93 +121,4 @@ pub fn same_arrivals_resume_after_the_missing_prefix_frame_arrives() {
         assert!(started >= PACKET_DURATION, "gap, phase {phase}");
         assert!(started < old.first_played.expect("timer policy played a frame"));
     }
-}
-
-fn parse_network_arrivals(csv: &str) -> Result<(u64, Vec<Arrival>)> {
-    let mut lines = csv.lines();
-    let metadata = lines.next().context("Missing voice trace metadata")?;
-    let dropped = metadata
-        .strip_prefix("# dropped_trace_events=")
-        .context("Invalid voice trace metadata")?
-        .parse()?;
-    let header = lines.next().context("Missing voice trace columns")?;
-    ensure!(
-        matches!(
-            header,
-            "elapsed_us,stream,sequence,stage" | "elapsed_us,stream,sequence,stage,route"
-        ),
-        "Invalid voice trace columns"
-    );
-    let mut arrivals = Vec::new();
-    let mut source_stream = None;
-    for line in lines {
-        let mut fields = line.split(',');
-        let elapsed = fields.next().context("Missing elapsed time")?;
-        let stream = fields.next().context("Missing stream")?;
-        let sequence = fields.next().context("Missing sequence")?;
-        if fields.next() != Some("network") {
-            continue;
-        }
-        ensure!(arrivals.len() < MAX_ARRIVALS, "Too many network arrivals");
-        let stream = stream.parse::<u64>()?;
-        ensure!(
-            *source_stream.get_or_insert(stream) == stream,
-            "Expected one incoming voice stream"
-        );
-        arrivals.push(Arrival {
-            at: Duration::from_micros(elapsed.parse()?),
-            sequence: sequence.parse()?,
-        });
-    }
-    ensure!(!arrivals.is_empty(), "No network arrivals");
-    arrivals.sort_by_key(|arrival| arrival.at);
-    let origin = arrivals[0].at;
-    for arrival in &mut arrivals {
-        arrival.at -= origin;
-    }
-    ensure!(
-        arrivals.last().unwrap().at <= MAX_SPAN,
-        "Voice trace is too long"
-    );
-    Ok((dropped, arrivals))
-}
-
-pub fn compare_local_voice_preroll_replay(diagnostics: &Path) -> Result<()> {
-    let diagnostics = diagnostics.canonicalize()?;
-    let source = diagnostics
-        .join("voice-packet-timing-replay.csv")
-        .canonicalize()?;
-    ensure!(
-        source.parent() == Some(diagnostics.as_path()),
-        "Replay fixture must stay in Diagnostics"
-    );
-    let mut csv = String::new();
-    File::open(source)?
-        .take(MAX_TRACE_BYTES + 1)
-        .read_to_string(&mut csv)?;
-    ensure!(
-        csv.len() as u64 <= MAX_TRACE_BYTES,
-        "Voice trace is too large"
-    );
-    let (trace_drops, arrivals) = parse_network_arrivals(&csv)?;
-    println!(
-        "VOICE_PREROLL_REPLAY arrivals={} trace_drops={trace_drops} callback_ms={}",
-        arrivals.len(),
-        CALLBACK_PERIOD.as_millis()
-    );
-    for phase in PHASES_MS {
-        let [old, ready] = compare(&arrivals, phase);
-        println!(
-            "VOICE_PREROLL_PHASE phase_ms={phase} timer_played={} ready_played={} timer_concealed={} ready_concealed={} timer_first_ms={:?} ready_first_ms={:?} timer_max_gap_ms={} ready_max_gap_ms={}",
-            old.played,
-            ready.played,
-            old.concealed,
-            ready.concealed,
-            old.first_played.map(|at| at.as_millis()),
-            ready.first_played.map(|at| at.as_millis()),
-            old.largest_played_gap.as_millis(),
-            ready.largest_played_gap.as_millis(),
-        );
-    }
-    Ok(())
 }
