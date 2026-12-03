@@ -190,6 +190,7 @@ pub(super) async fn run_room_service(
     ));
     let mut peers = ConnectedPeers::new();
     let mut creator_roster_pending = false;
+    let mut last_sent_roster: Option<Vec<iroh::EndpointAddr>> = None;
     #[cfg(feature = "test-support")]
     let mut voice_trace_routes = BTreeMap::new();
     let mut active_authorizations = BTreeMap::<String, super::admission::Permit>::new();
@@ -864,12 +865,9 @@ pub(super) async fn run_room_service(
                         continue;
                     }
                     // Queue bootstrap routes before snapshots can fill this new control queue.
-                    let initial_roster = super::connections::discovery_roster(
-                        std::iter::once(&own)
-                            .chain(peers.values().map(|(entry, _, _)| entry))
-                            .filter(|entry| entry.address.id != member.address.id)
-                            .chain(std::iter::once(&member)),
-                    );
+                    let mut initial_roster = super::connections::connected_roster(&own, &peers);
+                    initial_roster.retain(|entry| entry.address.id != member.address.id);
+                    initial_roster.extend(super::connections::discovery_roster(std::iter::once(&member)));
                     if sender.try_send(RoomMessage::Roster(initial_roster)).is_err() {
                         connection.close(0u32.into(), b"bootstrap cancelled");
                         continue;
@@ -959,6 +957,7 @@ pub(super) async fn run_room_service(
                     }
                     rejected.remove(&id);
                     peers.insert(id, (member, connection, sender));
+                    last_sent_roster = None;
                     creator_roster_pending = !is_host;
                     DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission }
                         .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
@@ -969,7 +968,7 @@ pub(super) async fn run_room_service(
                     members.extend(peers.values().map(|(member, _, _)| member.clone()));
                     let _ = events.send(Event::Members(members.clone())).await;
                     if coordinates_discovery(&own_id, &invite.host.id.to_string(), &peers) {
-                        broadcast_roster(&peers, &members);
+                        broadcast_roster(&peers, &own, &mut last_sent_roster);
                     }
                 }
                 InternalRoomEvent::PreparedFiles { batch, channel, text } => {
@@ -1062,6 +1061,7 @@ pub(super) async fn run_room_service(
                     pending_watch_updates.remove(&id);
                     screen_egress.remove(&id);
                     if peers.remove(&id).is_some() {
+                        last_sent_roster = None;
                         #[cfg(feature = "test-support")]
                         crate::reconnect_fixture::record_room_link_lost(endpoint.id(), &id);
                         #[cfg(feature = "test-support")]
@@ -1075,7 +1075,7 @@ pub(super) async fn run_room_service(
                         let members = room_members(&own, &peers);
                         let _ = events.send(Event::Members(members.clone())).await;
                         if coordinates_discovery(&own_id, &invite.host.id.to_string(), &peers) {
-                            broadcast_roster(&peers, &members);
+                            broadcast_roster(&peers, &own, &mut last_sent_roster);
                         }
                     }
                 }
@@ -1128,7 +1128,8 @@ pub(super) async fn run_room_service(
                 let current_address = endpoint.addr();
                 if current_address != own.address {
                     own.address = current_address;
-                    broadcast_roster(&peers, std::slice::from_ref(&own));
+                    last_sent_roster = None;
+                    broadcast_roster(&peers, &own, &mut last_sent_roster);
                 }
                 if is_host && own.address != invite.host && !own.address.addrs.is_empty() {
                     let mut refreshed = invite.clone();
@@ -1144,17 +1145,18 @@ pub(super) async fn run_room_service(
                 let mut members = vec![own.clone()];
                 members.extend(peers.values().map(|(member, _, _)| member.clone()));
                 if coordinates_discovery(&own_id, &invite.host.id.to_string(), &peers) {
-                    broadcast_roster(&peers, &members);
+                    broadcast_roster(&peers, &own, &mut last_sent_roster);
                 } else if creator_roster_pending
                     && let Some((_, _, sender)) = peers.get(&invite.host.id.to_string())
                 {
                     // A guest may be the only participant still connected to a returning peer.
                     // Only advertise directly connected peers. Retry if the control queue is full.
-                    let routes = super::connections::discovery_roster(
-                        members.iter().filter(|member| {
+                    let routes = super::connections::connected_roster(&own, &peers)
+                        .into_iter()
+                        .filter(|member| {
                             member.address.id != own.address.id && member.address.id != invite.host.id
-                        }),
-                    );
+                        })
+                        .collect::<Vec<_>>();
                     creator_roster_pending = !routes.is_empty()
                         && sender.try_send(RoomMessage::Roster(routes)).is_err();
                 }
