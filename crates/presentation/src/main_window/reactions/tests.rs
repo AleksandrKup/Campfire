@@ -114,6 +114,88 @@ fn sample_message() -> RoomMessage {
 }
 
 #[test]
+fn reaction_author_names_survive_disconnects_and_use_friends_or_loaded_history() {
+    use campfire_application::contacts::{Event, Friend};
+
+    let author = "a".repeat(64);
+    let mut controls = Controls::default();
+    let mut contacts = contacts::Panel::default();
+    assert_eq!(
+        controls.author_name(&author, &[], &contacts),
+        crate::localization::tr!(member)
+    );
+
+    let mut message = sample_message();
+    message.author_id = author.clone();
+    message.author = "Name from history".into();
+    message.timestamp = 20;
+    controls.remember_message(&message);
+    message.author = "Older name".into();
+    message.timestamp = 10;
+    controls.remember_message(&message);
+    assert_eq!(
+        controls.author_name(&author, &[], &contacts),
+        "Name from history"
+    );
+
+    contacts.apply(Event::Friends(vec![Friend {
+        room_peer: author.clone(),
+        avatar: None,
+        id: [7; 32],
+        name: "Saved friend".into(),
+    }]));
+    assert_eq!(
+        controls.author_name(&author, &[], &contacts),
+        "Saved friend"
+    );
+
+    let mut members = vec![RoomParticipant {
+        advertises_avatar: false,
+        id: author.clone(),
+        name: "Current room name".into(),
+        presence: Default::default(),
+        avatar: None,
+        voice_channel: None,
+        voice_activity: campfire_application::voice::PeerActivity {
+            speaking: false,
+            muted: false,
+            deafened: false,
+            gain_percent: 100,
+        },
+        local: false,
+        ring_allowed: true,
+        contact: None,
+        can_add_friend: false,
+        sharing: false,
+    }];
+    controls.remember_members(&members);
+    assert_eq!(
+        controls.author_name(&author, &members, &contacts),
+        "Current room name"
+    );
+    // A disconnected non-friend retains the name observed in this room.
+    contacts.apply(Event::Friends(vec![]));
+    members.clear();
+    controls.remember_members(&members);
+    message.timestamp = 100;
+    message.author = "Historical profile name".into();
+    controls.remember_message(&message);
+    assert_eq!(
+        controls.author_name(&author, &members, &contacts),
+        "Current room name"
+    );
+
+    // Opening another room resets this room's name cache.
+    controls = Controls::default();
+    message.author = " ".into();
+    controls.remember_message(&message);
+    assert_eq!(
+        controls.author_name(&author, &[], &contacts),
+        crate::localization::tr!(member)
+    );
+}
+
+#[test]
 fn reaction_authors_tooltip_is_opaque_and_wrapped_in_every_theme() {
     use campfire_application::{
         chat::room_reactions::ReactionCount,
@@ -137,7 +219,9 @@ fn reaction_authors_tooltip_is_opaque_and_wrapped_in_every_theme() {
             ..Default::default()
         });
         let controls = Controls::default();
-        let mut element = controls.view(&message, true, &[]).unwrap();
+        let mut element = controls
+            .view(&message, true, &[], &contacts::Panel::default())
+            .unwrap();
         let mut renderer =
             iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(Font::DEFAULT, 16.into()));
         let mut tree = Tree::new(element.as_widget());
