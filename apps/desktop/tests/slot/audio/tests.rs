@@ -1,6 +1,11 @@
 use campfire_audio::test_support;
 
 #[test]
+fn initial_packet_loss_cannot_starve_screen_audio() {
+    test_support::initial_packet_loss_cannot_starve_screen_audio();
+}
+
+#[test]
 fn changing_voice_channels_clears_old_voice_but_keeps_screen_audio_notifications_and_volume() {
     test_support::changing_voice_channels_clears_old_voice_but_keeps_screen_audio_notifications_and_volume();
 }

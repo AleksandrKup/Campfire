@@ -1,7 +1,7 @@
 use crate::media::codec_workers::{CodecTask, CodecWorkers};
 use crate::media::stream_statistics::StreamStatistics;
 use bytes::Bytes;
-use campfire_application::playback::{DecoderFactory, FrameSource};
+use campfire_application::playback::{DecoderError, DecoderFactory, FrameSource, StreamCodec};
 use campfire_application::screen_share::VideoPacketSink;
 use std::{
     sync::{
@@ -44,7 +44,7 @@ pub struct Player {
     input: Option<Arc<PlayerInput>>,
     playout: Arc<Mutex<Playout<Arc<DecodedVideoFrame>>>>,
     pub(in crate::media) stats: Arc<StreamStatistics>,
-    pub(in crate::media) errors: mpsc::Receiver<String>,
+    pub(in crate::media) errors: mpsc::Receiver<DecoderError>,
     stopped: Arc<AtomicBool>,
     process: Control,
     task: Option<CodecTask<()>>,
@@ -105,7 +105,7 @@ impl Player {
         let output = playout.clone();
         let stats = Arc::new(StreamStatistics::default());
         let counters = stats.clone();
-        let (error_sender, errors) = mpsc::channel();
+        let (error_sender, errors) = mpsc::sync_channel(8);
         let stopped = Arc::new(AtomicBool::new(false));
         let stop_requested = stopped.clone();
         let process = Control::default();
@@ -116,6 +116,7 @@ impl Player {
             let mut decoder = None;
             let mut decoder_ready_at = None;
             let mut wait_for_keyframe = false;
+            let mut software_h264 = false;
             loop {
                 let timeout = decoder
                     .is_some()
@@ -157,6 +158,10 @@ impl Player {
                             presentation_devices.clone(),
                         )?);
                     }
+                    decoder
+                        .as_mut()
+                        .unwrap()
+                        .prefer_software_h264(software_h264);
                     Ok(Some(
                         decoder
                             .as_mut()
@@ -203,10 +208,9 @@ impl Player {
                         decoder.take();
                         receiver.set_decoder_needs_keyframe(true);
                         eprintln!("video decode: {error:#}");
-                        let _ = error_sender.send(
-                            "Не удалось прочитать видеопоток. Ожидаем следующий ключевой кадр"
-                                .into(),
-                        );
+                        let report = decoder_error(&bytes, &error);
+                        software_h264 |= needs_software_fallback(report.codec, &error);
+                        let _ = error_sender.try_send(report);
                     }
                 }
             }
@@ -237,6 +241,28 @@ impl Player {
     }
 }
 
+pub(in crate::media) fn needs_software_fallback(
+    codec: Option<StreamCodec>,
+    error: &anyhow::Error,
+) -> bool {
+    codec == Some(StreamCodec::H264)
+        && (error.is::<super::codec::DecoderBackendFailure>()
+            // A worker killed by the driver/watchdog closes its private pipe.
+            || error.chain().any(|cause| cause.downcast_ref::<std::io::Error>().is_some()))
+}
+
+fn decoder_error(packet: &Bytes, error: &anyhow::Error) -> DecoderError {
+    let packet = EncodedVideoPacket::parse(packet.clone()).ok();
+    DecoderError {
+        codec: packet.as_ref().map(|packet| match packet.codec {
+            campfire_networking::video_wire::VideoCodec::H264 => StreamCodec::H264,
+            campfire_networking::video_wire::VideoCodec::H265 => StreamCodec::H265,
+        }),
+        session: packet.map(|packet| packet.session),
+        detail: format!("Не удалось прочитать видеопоток: {error:#}"),
+    }
+}
+
 /// Shares only the bounded presentation queue and counters with the paint thread.
 /// The session retains ownership of the codec process and its input.
 #[derive(Clone)]
@@ -259,7 +285,7 @@ impl FramePlayout {
 
 impl FrameSource for Player {
     type Frame = Arc<DecodedVideoFrame>;
-    type Error = String;
+    type Error = DecoderError;
 
     fn take_due(&self, now: Instant) -> (Option<Self::Frame>, Option<Duration>) {
         self.frames().take_due(now)
@@ -315,6 +341,56 @@ pub(crate) mod tests {
         std::iter::from_fn(|| input.queue.recv(Some(Duration::ZERO)).ok())
             .map(|frame| EncodedVideoPacket::parse(frame.bytes).unwrap().sequence)
             .collect()
+    }
+
+    pub fn decoder_errors_keep_packet_identity_across_both_codec_switches() -> anyhow::Result<()> {
+        use campfire_networking::video_wire::VideoCodec;
+        for (old, next) in [
+            (VideoCodec::H264, VideoCodec::H265),
+            (VideoCodec::H265, VideoCodec::H264),
+        ] {
+            let player = Player::new();
+            let packet = |codec, session| {
+                EncodedVideoPacket {
+                    codec,
+                    session,
+                    sequence: 0,
+                    timestamp: 0,
+                    width: 640,
+                    height: 360,
+                    keyframe: true,
+                    // Valid framing but deliberately no SPS/PPS: rejects before native decode.
+                    payload: if codec == VideoCodec::H264 {
+                        Bytes::from_static(&[0, 0, 1, 0x65, 0x80])
+                    } else {
+                        Bytes::from_static(&[0, 0, 1, 0x26, 0x01, 0x80])
+                    },
+                }
+                .pack()
+                .unwrap()
+            };
+            player.submit(packet(old, 10));
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while player.stats.decode_errors.load(Ordering::Relaxed) == 0 {
+                anyhow::ensure!(
+                    Instant::now() < deadline,
+                    "Decoder did not reject malformed keyframe"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Arrival may race with delivery of the old error; it cannot change its identity.
+            player.submit(packet(next, 20));
+            let error = player.errors.recv_timeout(Duration::from_secs(5))?;
+            assert_eq!(error.session, Some(10));
+            assert_eq!(
+                error.codec,
+                Some(match old {
+                    VideoCodec::H264 => StreamCodec::H264,
+                    VideoCodec::H265 => StreamCodec::H265,
+                })
+            );
+        }
+        Ok(())
     }
 
     pub fn decoder_recovery_requests_a_keyframe_before_the_queue_overflows() {

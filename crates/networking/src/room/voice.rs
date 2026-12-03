@@ -4,10 +4,9 @@ use campfire_audio::voice_wire::{
 };
 use campfire_domain::voice_channels::{VoiceChannel, VoicePacketRoute, VoiceRoute};
 use iroh::{PublicKey, endpoint::Connection};
-#[cfg(feature = "test-support")]
 use std::time::{Duration, Instant};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     num::NonZeroU64,
     sync::{Arc, Mutex, mpsc as standard_channel},
 };
@@ -54,20 +53,105 @@ impl LocalVoiceRoute {
     }
 }
 
+const MAX_QUEUED_VOICE_AGE: Duration = Duration::from_millis(80);
+
 pub(super) struct QueuedVoice {
     pub(super) route: VoiceRoute,
     pub(super) packet: Bytes,
+    queued_at: Instant,
+}
+
+#[derive(Clone)]
+struct VoiceQueueSender {
+    pending: Arc<Mutex<VecDeque<QueuedVoice>>>,
+    wake: mpsc::Sender<()>,
+    capacity: usize,
+}
+
+impl VoiceQueueSender {
+    fn enqueue(
+        &self,
+        mut pending: std::sync::MutexGuard<'_, VecDeque<QueuedVoice>>,
+        packet: QueuedVoice,
+    ) -> bool {
+        if self.wake.is_closed() {
+            return false;
+        }
+        if pending.len() == self.capacity {
+            pending.pop_front();
+        }
+        pending.push_back(packet);
+        drop(pending);
+        // One wake-up covers the entire bounded queue. A full signal slot is
+        // expected; a closed receiver means the room has stopped.
+        !matches!(
+            self.wake.try_send(()),
+            Err(mpsc::error::TrySendError::Closed(_))
+        )
+    }
+
+    fn try_send(&self, packet: QueuedVoice) -> bool {
+        let Ok(pending) = self.pending.try_lock() else {
+            return false;
+        };
+        self.enqueue(pending, packet)
+    }
+}
+
+pub(super) struct VoiceQueueReceiver {
+    pending: Arc<Mutex<VecDeque<QueuedVoice>>>,
+    wake: mpsc::Receiver<()>,
+}
+
+impl VoiceQueueReceiver {
+    fn take_fresh(&self, now: Instant) -> Option<QueuedVoice> {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        while let Some(packet) = pending.pop_front() {
+            if now.saturating_duration_since(packet.queued_at) <= MAX_QUEUED_VOICE_AGE {
+                return Some(packet);
+            }
+        }
+        None
+    }
+
+    async fn recv(&mut self) -> Option<QueuedVoice> {
+        loop {
+            if let Some(packet) = self.take_fresh(Instant::now()) {
+                return Some(packet);
+            }
+            self.wake.recv().await?;
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    fn try_recv(&mut self) -> Result<QueuedVoice, mpsc::error::TryRecvError> {
+        self.take_fresh(Instant::now())
+            .ok_or(mpsc::error::TryRecvError::Empty)
+    }
 }
 
 #[derive(Clone)]
 pub struct VoiceSender {
-    queue: mpsc::Sender<QueuedVoice>,
+    queue: VoiceQueueSender,
     route: LocalVoiceRoute,
 }
 
 impl VoiceSender {
-    pub(super) fn channel(capacity: usize) -> (Self, mpsc::Receiver<QueuedVoice>) {
-        let (queue, receiver) = mpsc::channel(capacity);
+    pub(super) fn channel(capacity: usize) -> (Self, VoiceQueueReceiver) {
+        let (wake, receiver) = mpsc::channel(1);
+        let pending = Arc::new(Mutex::new(VecDeque::with_capacity(capacity)));
+        let queue = VoiceQueueSender {
+            pending: pending.clone(),
+            wake,
+            capacity: capacity.max(1),
+        };
+        let receiver = VoiceQueueReceiver {
+            pending,
+            wake: receiver,
+        };
         (
             Self {
                 queue,
@@ -99,16 +183,39 @@ impl VoiceSender {
         if route.channel().is_none() {
             return Err(mpsc::error::SendError(packet));
         }
-        self.queue
-            .blocking_send(QueuedVoice { route, packet })
-            .map_err(|error| mpsc::error::SendError(error.0.packet))
+        loop {
+            let pending = self
+                .queue
+                .pending
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if self.queue.wake.is_closed() {
+                return Err(mpsc::error::SendError(packet));
+            }
+            if pending.len() < self.queue.capacity {
+                let queued = QueuedVoice {
+                    route,
+                    packet: packet.clone(),
+                    queued_at: Instant::now(),
+                };
+                return self
+                    .queue
+                    .enqueue(pending, queued)
+                    .then_some(())
+                    .ok_or(mpsc::error::SendError(packet));
+            }
+            // Fixture generators measure queue wait and must not silently
+            // evict earlier frames. Only the live capture path replaces them.
+            drop(pending);
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
 /// A microphone callback never inherits a later channel from a mutable sender.
 #[derive(Clone)]
 pub struct CaptureVoiceSender {
-    queue: mpsc::Sender<QueuedVoice>,
+    queue: VoiceQueueSender,
     route: LocalVoiceRoute,
     captured: VoiceRoute,
 }
@@ -127,17 +234,18 @@ impl CaptureVoiceSender {
         let result = self.queue.try_send(QueuedVoice {
             route: self.captured,
             packet,
+            queued_at: Instant::now(),
         });
         #[cfg(feature = "test-support")]
         if let Some(header) = header {
-            let stage = match &result {
-                Ok(()) => "queued",
-                Err(mpsc::error::TrySendError::Full(_)) => "queue_full",
-                Err(mpsc::error::TrySendError::Closed(_)) => "queue_closed",
+            let stage = if result {
+                "queued"
+            } else {
+                "queue_unavailable"
             };
             crate::voice_timing_fixture::record(header, stage);
         }
-        result.is_ok()
+        result
     }
 }
 
@@ -219,7 +327,7 @@ impl VoiceEgress {
 
     pub(super) async fn run(
         self,
-        mut audio: mpsc::Receiver<QueuedVoice>,
+        mut audio: VoiceQueueReceiver,
         voice_route: LocalVoiceRoute,
         mut shutdown: watch::Receiver<bool>,
         admission: Arc<super::admission::Admission>,
@@ -250,7 +358,8 @@ impl VoiceEgress {
         if let Some(header) = header {
             crate::voice_timing_fixture::record(header, "dequeued");
         }
-        if packet.route != voice_route.current()
+        if packet.queued_at.elapsed() > MAX_QUEUED_VOICE_AGE
+            || packet.route != voice_route.current()
             || packet.route.channel().is_none()
             || admission.access.is_revoked(own_id)
         {
@@ -258,7 +367,9 @@ impl VoiceEgress {
         }
         let peers = self.0.lock().unwrap_or_else(|error| error.into_inner());
         for peer in peers.values() {
-            if packet.route != voice_route.current() {
+            if packet.queued_at.elapsed() > MAX_QUEUED_VOICE_AGE
+                || packet.route != voice_route.current()
+            {
                 break;
             }
             let state = peer

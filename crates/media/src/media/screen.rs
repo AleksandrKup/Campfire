@@ -17,6 +17,7 @@ use tokio::sync::{oneshot, watch};
 pub(crate) mod bitrate;
 pub mod catalog;
 mod process;
+pub(crate) mod progress;
 pub(crate) use process::CaptureServer;
 pub(crate) mod preview;
 pub(crate) mod quality;
@@ -82,6 +83,7 @@ pub struct Sharing {
     task: Option<CodecTask<VideoEncoder>>,
     pub(super) errors: mpsc::Receiver<CaptureError>,
     pub(in crate::media) stats: Arc<StreamStatistics>,
+    encoder_progress: Arc<progress::EncoderProgress>,
 }
 
 pub struct PendingSharing {
@@ -178,6 +180,8 @@ impl Sharing {
         let (error_sender, errors) = mpsc::channel();
         let stats = Arc::new(StreamStatistics::default());
         let counters = stats.clone();
+        let encoder_progress = Arc::new(progress::EncoderProgress::default());
+        let progress = encoder_progress.clone();
         let task = workers.start(move |idle| {
             let mut encoder: Option<VideoEncoder> = None;
             let result = (|| -> Result<()> {
@@ -224,6 +228,7 @@ impl Sharing {
                                 counters.record_capture_wait(capture_started.elapsed());
                                 counters.record_capture();
                                 let encoding_started = Instant::now();
+                                let _encoding = progress.begin();
                                 anyhow::ensure!(
                                     frame.size() == source_size,
                                     "Размер источника изменился"
@@ -307,6 +312,7 @@ impl Sharing {
                                 let Some(mut completed) = encoder.take() else {
                                     break;
                                 };
+                                let _encoding = progress.begin();
                                 let packets = completed.drain_packets().map_err(encoder_failure)?;
                                 if completed.is_reusable() {
                                     idle.store(completed);
@@ -358,6 +364,7 @@ impl Sharing {
         PendingSharing {
             sharing: Self {
                 process: None,
+                encoder_progress,
                 stop,
                 task: Some(task),
                 errors,

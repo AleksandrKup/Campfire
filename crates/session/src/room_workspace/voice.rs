@@ -108,6 +108,7 @@ pub(crate) struct WorkspaceVoice {
     state: VoiceState,
     last_spoke: Option<Instant>,
     screen_outputs: usize,
+    voice_peers: Option<Vec<String>>,
 }
 
 impl WorkspaceVoice {
@@ -125,6 +126,7 @@ impl WorkspaceVoice {
             audio: None,
             last_spoke: None,
             screen_outputs: 0,
+            voice_peers: None,
         }
     }
 
@@ -160,6 +162,9 @@ impl WorkspaceVoice {
         connection: &RoomConnection,
         settings: &Settings,
     ) -> anyhow::Result<()> {
+        if self.audio.is_none() {
+            self.voice_peers = None;
+        }
         voice::ensure_output(
             &mut self.audio,
             &settings.output_device,
@@ -347,6 +352,7 @@ impl WorkspaceVoice {
         }
 
         self.state.channel = Some(channel);
+        self.voice_peers = None;
         audio.allow_transmission(can_transmit(self.state, settings.push_to_talk));
         self.last_spoke = None;
         capture_error.map_or(Ok(()), |_| Err(VoiceError::InputDevice))
@@ -386,7 +392,14 @@ impl WorkspaceVoice {
         Ok(())
     }
 
-    pub(crate) fn poll(&mut self, settings: &Settings, focused_talk: bool) -> Option<String> {
+    pub(crate) fn poll(
+        &mut self,
+        connection: &RoomConnection,
+        members: &[campfire_networking::room::Member],
+        own_id: &str,
+        settings: &Settings,
+        focused_talk: bool,
+    ) -> Option<String> {
         let live = self.state.channel.is_some() && !self.state.muted && !self.state.deafened;
         let transmit = if live && settings.push_to_talk {
             let down = self.talk_input.pressed(settings.talk_shortcut) || focused_talk;
@@ -397,13 +410,33 @@ impl WorkspaceVoice {
             self.talk_input.release();
             live
         };
-        let audio = self.audio.as_ref()?;
+        let audio = self.audio.as_mut()?;
+        let mut peers: Vec<_> = members
+            .iter()
+            .filter(|member| {
+                self.state.channel.is_some()
+                    && member.presence.voice_route().channel() == self.state.channel
+            })
+            .map(|member| member.address.id.to_string())
+            .filter(|peer| peer != own_id)
+            .collect();
+        peers.sort_unstable();
+        peers.dedup();
+        if self.voice_peers.as_ref() != Some(&peers) {
+            audio.retain_voice_peers(&peers);
+            self.voice_peers = Some(peers);
+        }
         let feedback =
             voice::update_output(audio, transmit, self.state.deafened, processing(settings));
         self.level = self.meter.sample(audio.input_level(), feedback.clipped);
         if feedback.speaking {
             self.last_spoke = Some(Instant::now());
         }
+        audio.recover_devices(
+            connection.voice_sender().capture_sender(),
+            &settings.input_device,
+            self.state.channel.is_some() && !self.state.muted,
+        );
         feedback.error
     }
 
@@ -421,6 +454,7 @@ impl WorkspaceVoice {
     }
 
     pub(crate) fn stop(&mut self, connection: &RoomConnection) {
+        self.voice_peers = None;
         self.level = Default::default();
         self.meter = Default::default();
         self.talk_gate.reset();

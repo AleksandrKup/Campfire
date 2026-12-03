@@ -19,6 +19,7 @@ use std::{
 mod capture;
 mod capture_processing;
 pub mod desktop_capture;
+mod device_recovery;
 mod devices;
 mod echo;
 mod limiter;
@@ -47,6 +48,7 @@ pub mod test_support {
     pub use super::audio_tests::*;
     pub use super::capture::test_support::*;
     pub use super::capture_processing::test_support as capture_processing;
+    pub use super::device_recovery::test_support as device_recovery;
     pub use super::limiter::test_support as limiter;
     pub use super::voice_activation::test_support as voice_activation;
     pub use super::voice_buffer::test_support as voice_buffer;
@@ -86,6 +88,83 @@ pub mod test_support {
     pub fn is_input_muted(audio: &super::Audio) -> bool {
         audio.muted.load(super::Ordering::Relaxed)
     }
+
+    pub fn failed_output_reopens_same_device_preserving_mixer_and_screen_subscription()
+    -> anyhow::Result<()> {
+        use super::{Audio, AudioOutput, Ordering};
+        use std::{
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+        let mut audio = Audio::open("")?;
+        let mixer = audio.mixer.clone();
+        let control = audio.playback_control.clone();
+        let screen = audio.watch_screen_audio("friend", 0.75).upgrade().unwrap();
+        audio.voice_volume("friend", 175);
+        audio.set_deafened(true);
+        let old_health = audio.output.health.clone();
+        old_health.fail();
+        assert!(audio.take_error().is_some());
+        assert!(audio.take_error().is_none());
+        audio
+            .output_recovery
+            .due(true, Instant::now() - Duration::from_secs(1));
+        audio.recover_devices(|_| false, "", false);
+        assert!(!Arc::ptr_eq(&old_health, &audio.output.health));
+        assert!(!audio.output.health.failed());
+        assert!(audio.output.enabled.load(Ordering::Relaxed));
+        assert!(audio.output_device_id.is_empty());
+        assert!(Arc::ptr_eq(&mixer, &audio.mixer));
+        assert!(Arc::ptr_eq(&control, &audio.playback_control));
+        assert!(Arc::ptr_eq(
+            &screen,
+            &audio.screen_inputs.lock().unwrap()["friend"]
+        ));
+        assert_eq!(audio.voice_volumes.lock().unwrap()["friend"], 175);
+        assert!(audio.deafened.load(Ordering::Relaxed));
+        old_health.fail();
+        assert!(audio.take_error().is_none());
+        Ok(())
+    }
+
+    pub fn failed_microphone_reopens_without_changing_mute_or_capture_processing()
+    -> anyhow::Result<()> {
+        use super::{Audio, AudioOutput, Ordering};
+        use std::{
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+        anyhow::ensure!(
+            std::env::var("CAMPFIRE_TEST_MICROPHONE").as_deref() == Ok("1"),
+            "Set CAMPFIRE_TEST_MICROPHONE=1 to enable native capture in memory"
+        );
+        let mut audio = Audio::open("")?;
+        audio.microphone(|_| true, "", true)?;
+        audio.microphone_gain(150);
+        audio.allow_transmission(false);
+        let old_health = audio.input_health.clone();
+        old_health.fail();
+        assert!(audio.take_error().is_some());
+        audio
+            .input_recovery
+            .due(true, Instant::now() - Duration::from_secs(1));
+        audio.recover_devices(|_| true, "", true);
+        assert!(!Arc::ptr_eq(&old_health, &audio.input_health));
+        assert!(!audio.input_health.failed());
+        assert_eq!(audio.input_device_id(), Some(""));
+        assert!(audio.muted.load(Ordering::Relaxed));
+        assert_eq!(
+            f32::from_bits(audio.input_gain.load(Ordering::Relaxed)),
+            1.5
+        );
+        old_health.fail();
+        assert!(audio.take_error().is_none());
+        audio.microphone(|_| false, "", false)?;
+        assert!(audio.input.is_none());
+        audio.recover_devices(|_| true, "", false);
+        assert!(audio.input.is_none());
+        Ok(())
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -103,6 +182,9 @@ fn trace_voice(header: voice_wire::VoiceHeader, stage: &'static str) {
 pub struct Audio {
     voice_volumes: Arc<Mutex<HashMap<String, u16>>>,
     input: Option<Stream>,
+    input_health: Arc<device_recovery::DeviceHealth>,
+    input_recovery: device_recovery::Retry,
+    output_recovery: device_recovery::Retry,
     #[cfg(feature = "test-support")]
     input_device_id: Option<String>,
     output: PreparedOutput,
@@ -120,8 +202,6 @@ pub struct Audio {
     voice_activation: Arc<AtomicU32>,
     speech_activity: Arc<AtomicBool>,
     input_clipped: Arc<AtomicBool>,
-    errors: std::sync::mpsc::Receiver<String>,
-    error_sender: std::sync::mpsc::Sender<String>,
 }
 impl Audio {
     pub fn input_level(&self) -> f32 {
@@ -147,7 +227,6 @@ impl Audio {
         let deafened = Arc::new(AtomicBool::new(false));
         let level = Arc::new(AtomicU32::new(0));
         let echo_reference = Arc::new(echo::EchoReference::default());
-        let (error_sender, errors) = std::sync::mpsc::channel();
         let output = PreparedOutput::prepare(
             output_id,
             mixer.clone(),
@@ -155,12 +234,14 @@ impl Audio {
             voice_inbox.clone(),
             deafened.clone(),
             echo_reference.clone(),
-            &error_sender,
         )?;
         output.start()?;
         Ok(Self {
             voice_volumes: Arc::default(),
             input: None,
+            input_health: Arc::default(),
+            input_recovery: Default::default(),
+            output_recovery: Default::default(),
             #[cfg(feature = "test-support")]
             input_device_id: None,
             output,
@@ -178,8 +259,6 @@ impl Audio {
             voice_activation: Arc::new(AtomicU32::new(VoiceActivation::default().encode())),
             speech_activity: Arc::new(AtomicBool::new(false)),
             input_clipped: Arc::new(AtomicBool::new(false)),
-            errors,
-            error_sender,
         })
     }
     /// Prepare the room's playback callback without taking ownership of its subscription.
@@ -210,7 +289,7 @@ impl Audio {
         self.input_device_id.as_deref()
     }
     pub fn change_output(&mut self, output_id: &str) -> Result<()> {
-        if self.output_device_id == output_id {
+        if self.output_device_id == output_id && !self.output.health.failed() {
             return Ok(());
         }
         let replacement = PreparedOutput::prepare(
@@ -220,7 +299,6 @@ impl Audio {
             self.voice_inbox.clone(),
             self.deafened.clone(),
             self.echo_reference.clone(),
-            &self.error_sender,
         )?;
         self.output.pause();
         self.echo_reference.clear();
@@ -234,6 +312,7 @@ impl Audio {
         }
         self.output = replacement;
         self.output_device_id = output_id.to_owned();
+        self.output_recovery = Default::default();
         Ok(())
     }
     pub fn microphone(
@@ -244,6 +323,8 @@ impl Audio {
     ) -> Result<()> {
         if !enabled {
             self.input.take();
+            self.input_health = Arc::default();
+            self.input_recovery = Default::default();
             #[cfg(feature = "test-support")]
             {
                 self.input_device_id = None;
@@ -255,9 +336,12 @@ impl Audio {
         }
         let was_muted = self.muted.swap(true, Ordering::Relaxed);
         let result = (|| -> Result<()> {
-            let stream = self.prepare_microphone(sender, input_id)?;
+            let health = Arc::default();
+            let stream = self.prepare_microphone(sender, input_id, Arc::clone(&health))?;
             stream.play()?;
             self.input = Some(stream);
+            self.input_health = health;
+            self.input_recovery = Default::default();
             #[cfg(feature = "test-support")]
             {
                 self.input_device_id = Some(input_id.to_owned());
@@ -269,6 +353,33 @@ impl Audio {
         })();
         self.muted.store(was_muted, Ordering::Relaxed);
         result
+    }
+
+    /// Reopen failed devices on the session worker, preserving the existing
+    /// mixer, subscriptions and screen-audio inputs. A selected missing device
+    /// is retried with bounded backoff instead of silently choosing another.
+    pub fn recover_devices(
+        &mut self,
+        sender: impl AudioPacketSender,
+        input_id: &str,
+        capture_enabled: bool,
+    ) {
+        let now = std::time::Instant::now();
+        if self.output_recovery.due(self.output.health.failed(), now) {
+            let output_id = self.output_device_id.clone();
+            let recovered = self.change_output(&output_id).is_ok();
+            if recovered {
+                self.clear_voice_playback();
+            }
+            self.output_recovery.attempted(recovered, now);
+        }
+        if self
+            .input_recovery
+            .due(capture_enabled && self.input_health.failed(), now)
+        {
+            let recovered = self.microphone(sender, input_id, true).is_ok();
+            self.input_recovery.attempted(recovered, now);
+        }
     }
     fn microphone_gain(&self, percent: u16) {
         self.input_gain.store(
@@ -320,6 +431,12 @@ impl AudioOutput for Audio {
     }
 
     fn take_error(&self) -> Option<Self::StreamError> {
-        self.errors.try_recv().ok()
+        if self.output.health.take_notice() {
+            Some("Не удалось воспроизвести звук. Проверь устройство вывода".into())
+        } else if self.input_health.take_notice() {
+            Some("Микрофон недоступен. Проверь подключение устройства".into())
+        } else {
+            None
+        }
     }
 }

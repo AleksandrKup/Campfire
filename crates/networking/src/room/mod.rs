@@ -400,7 +400,7 @@ struct RoomChannels {
     shutdown: tokio::sync::watch::Receiver<bool>,
     contact_address: tokio::sync::watch::Receiver<Option<EndpointAddr>>,
     events: mpsc::Sender<Event>,
-    audio: mpsc::Receiver<voice::QueuedVoice>,
+    audio: voice::VoiceQueueReceiver,
     audio_events: voice::VoiceDelivery,
     voice_route: voice::LocalVoiceRoute,
     system_audio: mpsc::Receiver<Bytes>,

@@ -103,7 +103,7 @@ pub trait VideoCapture: CaptureStatus {
 pub trait StreamPlayer {
     fn sample(&self) -> PlaybackSample;
     fn input(&self) -> Weak<dyn VideoPacketSink>;
-    fn take_error(&self) -> Option<String>;
+    fn take_error(&self) -> Option<campfire_application::playback::DecoderError>;
     fn summary(&self) -> VideoSummary;
 }
 

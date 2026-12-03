@@ -57,6 +57,9 @@ impl Controller {
             session.flush_admissions();
             session.flush_avatars(&self.settings);
             if let Some(error) = session.voice.poll(
+                &session.connection,
+                &session.members,
+                &session.own_id,
                 &self.settings,
                 *self.focused_talk.borrow() == Some(self.settings.talk_shortcut),
             ) {

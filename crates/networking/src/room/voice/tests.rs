@@ -253,6 +253,7 @@ pub(crate) fn returning_to_a_channel_discards_its_old_listener_queue_without_blo
     let source = remote_route();
     let gate = PeerVoiceGate::new(source);
     let queued = QueuedVoice {
+        queued_at: Instant::now(),
         route: source,
         packet: packet(),
     };
@@ -290,6 +291,7 @@ pub(crate) fn replacing_or_stopping_a_connection_invalidates_already_received_fr
     let source = remote_route();
     let bytes = encode(
         &QueuedVoice {
+            queued_at: Instant::now(),
             route: source,
             packet: packet(),
         },
@@ -314,6 +316,7 @@ pub(crate) fn voice_envelopes_reject_legacy_frames_unknown_channels_and_wrong_ro
     let gate = PeerVoiceGate::new(source);
     let payload = packet();
     let queued = QueuedVoice {
+        queued_at: Instant::now(),
         route: source,
         packet: payload.clone(),
     };
@@ -354,6 +357,7 @@ pub(crate) fn voice_envelopes_reject_legacy_frames_unknown_channels_and_wrong_ro
 fn received_for_delivery(local: VoiceRoute, gate: &PeerVoiceGate) -> ReceivedVoice {
     let bytes = encode(
         &QueuedVoice {
+            queued_at: Instant::now(),
             route: remote_route(),
             packet: packet(),
         },
@@ -511,4 +515,156 @@ pub(crate) fn detaching_output_waits_until_its_last_in_progress_delivery_finishe
         .unwrap();
     producer.join().unwrap();
     detach.join().unwrap();
+}
+
+pub(crate) fn a_stalled_voice_sender_keeps_recent_speech_and_discards_expired_frames() {
+    for delay in [Duration::from_millis(500), Duration::from_secs(1)] {
+        let (sender, mut outgoing) = VoiceSender::channel(8);
+        sender.select_channel(Some(VoiceChannel::General));
+        let capture = sender.capture_sender();
+        let original_route = sender.local_route().current();
+        for _ in 0..8 {
+            assert!(capture.try_send_packet(packet()));
+        }
+        for queued in sender.queue.pending.lock().unwrap().iter_mut() {
+            queued.queued_at -= delay;
+        }
+        assert!(
+            outgoing.take_fresh(Instant::now()).is_none(),
+            "expired speech must not be replayed after a stall"
+        );
+        let mut most_recent = Bytes::new();
+        for sequence in 0..40_u64 {
+            let mut frame = packet().to_vec();
+            frame[12..20].copy_from_slice(&sequence.to_be_bytes());
+            most_recent = Bytes::from(frame);
+            assert!(capture.try_send_packet(most_recent.clone()));
+        }
+        assert_eq!(sender.queue.pending.lock().unwrap().len(), 8);
+        let now = Instant::now();
+        for queued in sender.queue.pending.lock().unwrap().iter_mut() {
+            queued.queued_at = now;
+        }
+        let mut received = Vec::new();
+        while let Ok(queued) = outgoing.try_recv() {
+            assert_eq!(queued.route, original_route);
+            received.push(VoiceHeader::parse(&queued.packet).unwrap().sequence);
+        }
+        assert_eq!(
+            received,
+            (32..40).collect::<Vec<_>>(),
+            "a full queue replaces its oldest frames"
+        );
+        assert!(capture.try_send_packet(most_recent.clone()));
+        let pending = outgoing.try_recv().unwrap();
+        sender.select_channel(Some(VoiceChannel::Games));
+        assert_ne!(pending.route, sender.local_route().current());
+        assert!(!capture.try_send_packet(most_recent.clone()));
+        assert!(sender.capture_sender().try_send_packet(most_recent));
+        assert_eq!(
+            outgoing.try_recv().unwrap().route,
+            sender.local_route().current()
+        );
+    }
+}
+
+pub(crate) fn an_empty_voice_queue_wakes_and_closes_without_losing_the_last_frame() {
+    blocking_fixture_send_preserves_queued_frames_and_starts_their_age_at_enqueue();
+    blocking_fixture_send_stops_when_the_receiver_closes();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (sender, mut receiver) = VoiceSender::channel(8);
+        sender.select_channel(Some(VoiceChannel::General));
+        let capture = sender.capture_sender();
+        let producer = tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            assert!(capture.try_send_packet(packet()));
+            drop(capture);
+            drop(sender);
+        });
+        let received = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received.packet, packet());
+        producer.await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    });
+}
+
+fn blocking_fixture_send_preserves_queued_frames_and_starts_their_age_at_enqueue() {
+    let (sender, receiver) = VoiceSender::channel(2);
+    sender.select_channel(Some(VoiceChannel::General));
+    let captured_route = sender.local_route().current();
+    sender.blocking_send(Bytes::from_static(b"first")).unwrap();
+    sender.blocking_send(Bytes::from_static(b"second")).unwrap();
+    let producer_sender = sender.clone();
+    let (started, waiting) = standard_channel::channel();
+    let (finished, completion) = standard_channel::channel();
+    let producer = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        finished
+            .send(producer_sender.blocking_send(Bytes::from_static(b"third")))
+            .unwrap();
+    });
+    waiting.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(matches!(
+        completion.recv_timeout(MAX_QUEUED_VOICE_AGE + Duration::from_millis(20)),
+        Err(standard_channel::RecvTimeoutError::Timeout)
+    ));
+    let released_at = {
+        let mut pending = receiver.pending.lock().unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending.front().unwrap().packet, b"first"[..]);
+        assert_eq!(pending.back().unwrap().packet, b"second"[..]);
+        let released_at = Instant::now();
+        pending.pop_front();
+        released_at
+    };
+    completion
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap()
+        .unwrap();
+    producer.join().unwrap();
+    let pending = receiver.pending.lock().unwrap();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending.front().unwrap().packet, b"second"[..]);
+    let third = pending.back().unwrap();
+    assert_eq!(third.packet, b"third"[..]);
+    assert_eq!(third.route, captured_route);
+    assert!(third.queued_at >= released_at);
+}
+
+fn blocking_fixture_send_stops_when_the_receiver_closes() {
+    let (sender, receiver) = VoiceSender::channel(1);
+    sender.select_channel(Some(VoiceChannel::General));
+    sender.blocking_send(Bytes::from_static(b"first")).unwrap();
+    let (started, waiting) = standard_channel::channel();
+    let (finished, completion) = standard_channel::channel();
+    let producer = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        finished
+            .send(sender.blocking_send(Bytes::from_static(b"waiting")))
+            .unwrap();
+    });
+    waiting.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(matches!(
+        completion.recv_timeout(Duration::from_millis(30)),
+        Err(standard_channel::RecvTimeoutError::Timeout)
+    ));
+    drop(receiver);
+    let returned = completion
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(returned.0, b"waiting"[..]);
+    producer.join().unwrap();
 }

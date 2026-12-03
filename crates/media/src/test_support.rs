@@ -114,3 +114,11 @@ pub use crate::media::video::encoder_options::tests::hardware_hevc_roundtrip;
 
 #[cfg(windows)]
 pub use crate::media::screen::source_end_fixture::automatic_capture_switches_hevc_h264_without_restarting_source;
+
+pub use crate::media::screen::progress::tests::encoding_stall_expires_despite_empty_replies_but_idle_sources_do_not;
+pub use crate::media::video::codec::stability_tests::{
+    changed_video_parameters_are_rejected_before_decode_on_key_and_delta_frames,
+    cropped_sps_cannot_hide_oversized_coded_surfaces,
+    h264_backend_failure_selects_working_software_without_misclassifying_data,
+};
+pub use crate::media::video::player::tests::decoder_errors_keep_packet_identity_across_both_codec_switches;

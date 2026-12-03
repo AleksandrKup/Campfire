@@ -49,3 +49,16 @@ fn peak_limiter_preserves_waveforms_and_recovers_after_silence() {
 fn low_rate_output_rejects_aliases_and_an_empty_history_is_silent() {
     voice_output::low_rate_output_rejects_aliases_and_an_empty_history_is_silent();
 }
+
+#[test]
+fn a_bursting_or_repeated_source_cannot_evict_other_speakers() {
+    voice_inbox::a_bursting_or_repeated_source_cannot_evict_other_speakers();
+}
+#[test]
+fn voice_cleanup_revokes_drained_packets_and_preserves_screen_audio() {
+    voice_inbox::voice_cleanup_revokes_drained_packets_and_preserves_screen_audio();
+}
+#[test]
+fn inbox_deduplicates_before_and_after_drain_without_rejecting_reordering() {
+    voice_inbox::inbox_deduplicates_before_and_after_drain_without_rejecting_reordering();
+}

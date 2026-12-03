@@ -2,15 +2,18 @@ use super::playback::{PlaybackChannel, VoicePlayback};
 use crate::voice_codec::{self, VoiceHeader};
 use bytes::Bytes;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Instant,
 };
 
-const MAX_PENDING_PACKETS: usize = 256;
+// A busy source may replace its own oldest 240 ms, never another speaker.
+const MAX_PENDING_PACKETS_PER_PEER: usize = 12;
+const SEQUENCE_WINDOW: u32 = u128::BITS;
+const RETIRED_SESSIONS: usize = 8;
 
 pub(super) struct ReceivedVoice {
     peer: String,
@@ -19,11 +22,78 @@ pub(super) struct ReceivedVoice {
     volume_percent: u16,
     arrived_at: Instant,
     generation: u64,
+    active: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct PeerInbox {
+    packets: VecDeque<ReceivedVoice>,
+    session: Option<u64>,
+    retired: VecDeque<u64>,
+    latest_sequence: Option<u64>,
+    seen: u128,
+    active: Arc<AtomicBool>,
+}
+
+impl PeerInbox {
+    fn new() -> Self {
+        Self {
+            active: Arc::new(AtomicBool::new(true)),
+            ..Default::default()
+        }
+    }
+
+    fn accepts(&mut self, header: VoiceHeader) -> bool {
+        if self.session != Some(header.session) {
+            if self.retired.contains(&header.session) {
+                return false;
+            }
+            if let Some(previous) = self.session.replace(header.session) {
+                if self.retired.len() == RETIRED_SESSIONS {
+                    self.retired.pop_front();
+                }
+                self.retired.push_back(previous);
+            }
+            // A new microphone session supersedes any queued old capture.
+            self.packets.clear();
+            self.latest_sequence = None;
+            self.seen = 0;
+        }
+        match self.latest_sequence {
+            None => {
+                self.latest_sequence = Some(header.sequence);
+                self.seen = 1;
+            }
+            Some(latest) if header.sequence > latest => {
+                let advance = header.sequence - latest;
+                self.seen = if advance >= u64::from(SEQUENCE_WINDOW) {
+                    1
+                } else {
+                    (self.seen << advance) | 1
+                };
+                self.latest_sequence = Some(header.sequence);
+            }
+            Some(latest) => {
+                let behind = latest - header.sequence;
+                if behind >= u64::from(SEQUENCE_WINDOW) || self.seen & (1_u128 << behind) != 0 {
+                    return false;
+                }
+                self.seen |= 1_u128 << behind;
+            }
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+struct PendingVoices {
+    peers: HashMap<String, PeerInbox>,
+    allowed: Option<HashSet<String>>,
 }
 
 #[derive(Clone, Default)]
 pub(super) struct VoiceInbox {
-    pending: Arc<Mutex<VecDeque<ReceivedVoice>>>,
+    pending: Arc<Mutex<PendingVoices>>,
     generation: Arc<AtomicU64>,
 }
 
@@ -33,25 +103,38 @@ impl VoiceInbox {
             return;
         };
         let arrived_at = Instant::now();
+        let generation = self.generation.load(Ordering::Acquire);
         #[cfg(feature = "test-support")]
         crate::trace_voice(header, "receive");
-        let received = ReceivedVoice {
-            peer,
-            header,
-            payload,
-            volume_percent,
-            arrived_at,
-            generation: self.generation.load(Ordering::Acquire),
-        };
-        // Every packet follows the same FIFO. A mixer fast path could overtake
-        // pending packets and reverse the order of Opus session changes.
         if let Ok(mut pending) = self.pending.lock() {
-            let evicted = if pending.len() == MAX_PENDING_PACKETS {
-                pending.pop_front()
+            if pending
+                .allowed
+                .as_ref()
+                .is_some_and(|allowed| !allowed.contains(&peer))
+            {
+                return;
+            }
+            let inbox = pending
+                .peers
+                .entry(peer.clone())
+                .or_insert_with(PeerInbox::new);
+            if !inbox.accepts(header) {
+                return;
+            }
+            let evicted = if inbox.packets.len() == MAX_PENDING_PACKETS_PER_PEER {
+                inbox.packets.pop_front()
             } else {
                 None
             };
-            pending.push_back(received);
+            inbox.packets.push_back(ReceivedVoice {
+                peer,
+                header,
+                payload,
+                volume_percent,
+                arrived_at,
+                generation,
+                active: inbox.active.clone(),
+            });
             drop(pending);
             #[cfg(feature = "test-support")]
             {
@@ -64,19 +147,33 @@ impl VoiceInbox {
         }
     }
 
+    fn take_pending(&self, batch: &mut VecDeque<ReceivedVoice>) {
+        // Never wait for a producer on the device callback. Each round takes
+        // at most one frame from each source; a burst cannot monopolize it.
+        let Ok(mut pending) = self.pending.try_lock() else {
+            return;
+        };
+        for _ in 0..MAX_PENDING_PACKETS_PER_PEER {
+            let mut found = false;
+            for inbox in pending.peers.values_mut() {
+                if let Some(packet) = inbox.packets.pop_front() {
+                    batch.push_back(packet);
+                    found = true;
+                }
+            }
+            if !found {
+                break;
+            }
+        }
+    }
+
     pub(super) fn drain(
         &self,
         channels: &mut HashMap<String, PlaybackChannel>,
         batch: &mut VecDeque<ReceivedVoice>,
         deafened: bool,
     ) {
-        // The output callback never waits for a producer. Swapping two bounded
-        // buffers releases the inbox before decoding or touching voice queues.
-        let Ok(mut pending) = self.pending.try_lock() else {
-            return;
-        };
-        std::mem::swap(&mut *pending, batch);
-        drop(pending);
+        self.take_pending(batch);
         for received in batch.drain(..) {
             if !deafened {
                 self.insert(channels, received);
@@ -85,7 +182,9 @@ impl VoiceInbox {
     }
 
     fn insert(&self, channels: &mut HashMap<String, PlaybackChannel>, received: ReceivedVoice) {
-        if received.generation != self.generation.load(Ordering::Acquire) {
+        if received.generation != self.generation.load(Ordering::Acquire)
+            || !received.active.load(Ordering::Acquire)
+        {
             return;
         }
         let voice = channels.entry(received.peer).or_default();
@@ -117,7 +216,10 @@ impl VoiceInbox {
     pub(super) fn reset(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut pending) = self.pending.lock() {
-            pending.clear();
+            for inbox in pending.peers.values() {
+                inbox.active.store(false, Ordering::Release);
+            }
+            pending.peers.clear();
         }
     }
 
@@ -128,10 +230,10 @@ impl VoiceInbox {
             .pending
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        pending.retain_mut(|received| {
-            if received.peer != peer {
-                return true;
-            }
+        let Some(inbox) = pending.peers.get_mut(peer) else {
+            return;
+        };
+        inbox.packets.retain_mut(|received| {
             if volume_percent == 0 || received.volume_percent == 0 {
                 return false;
             }
@@ -154,9 +256,29 @@ impl VoiceInbox {
             .set_gain(f32::from(volume_percent.min(200)) / 100.0);
     }
 
+    pub(super) fn retain_peers(&self, allowed: &HashSet<String>) {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        pending.peers.retain(|peer, inbox| {
+            let keep = allowed.contains(peer);
+            if !keep {
+                inbox.active.store(false, Ordering::Release);
+            }
+            keep
+        });
+        pending.allowed = Some(allowed.clone());
+    }
+
     pub(super) fn remove_peer(&self, peer: &str) {
         if let Ok(mut pending) = self.pending.lock() {
-            pending.retain(|packet| packet.peer != peer);
+            if let Some(inbox) = pending.peers.remove(peer) {
+                inbox.active.store(false, Ordering::Release);
+            }
+            if let Some(allowed) = &mut pending.allowed {
+                allowed.remove(peer);
+            }
         }
     }
 }

@@ -20,6 +20,7 @@ test-support = [
 anyhow = "1"
 base64 = { version = "0.22", optional = true }
 bytes.workspace = true
+h264-parser = "=0.4.2"
 campfire-application.workspace = true
 campfire-audio = { workspace = true, optional = true }
 campfire-infrastructure = { workspace = true, optional = true }

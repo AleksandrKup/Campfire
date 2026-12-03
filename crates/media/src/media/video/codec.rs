@@ -16,6 +16,19 @@ use super::is_keyframe;
 use super::{EncodedVideoPacket, validate_dimensions};
 use campfire_networking::video_wire::VideoCodec;
 
+mod parameters;
+use parameters::PacketParameters;
+
+/// An error after a native backend was selected, not a rejected network packet.
+#[derive(Debug)]
+pub(crate) struct DecoderBackendFailure(pub(crate) anyhow::Error);
+impl std::fmt::Display for DecoderBackendFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+impl std::error::Error for DecoderBackendFailure {}
+
 enum EncoderInput {
     SystemMemory,
     #[cfg(windows)]
@@ -350,6 +363,8 @@ pub struct VideoDecoder {
     skipped_packets: u64,
     id: u64,
     cpu_presentation: Arc<AtomicBool>,
+    parameters: PacketParameters,
+    software_h264: bool,
 }
 impl VideoDecoder {
     pub fn new() -> Self {
@@ -361,6 +376,21 @@ impl VideoDecoder {
             skipped_packets: 0,
             id: 0,
             cpu_presentation: Arc::new(AtomicBool::new(false)),
+            parameters: PacketParameters::default(),
+            software_h264: false,
+        }
+    }
+    pub(crate) fn prefer_software_h264(&mut self, software: bool) {
+        if software && !self.software_h264 {
+            self.software_h264 = true;
+            if self
+                .inner
+                .as_ref()
+                .is_some_and(|codec| codec.codec == VideoCodec::H264)
+            {
+                self.inner = None;
+                self.waiting_key = true;
+            }
         }
     }
     pub(crate) fn wait_for_keyframe(&mut self) {
@@ -426,6 +456,7 @@ impl VideoDecoder {
         idle: Option<&mut IdleCodec<ReusableDecoder>>,
         drain: bool,
     ) -> Result<Vec<Frame>> {
+        let parameters = PacketParameters::inspect(packet)?;
         if self
             .inner
             .as_ref()
@@ -437,11 +468,19 @@ impl VideoDecoder {
         {
             self.waiting_key = true;
         }
+        if !self.waiting_key && parameters.changes(&self.parameters) {
+            ensure!(
+                packet.keyframe,
+                "Параметры видеопотока изменились без ключевого кадра"
+            );
+            self.waiting_key = true;
+        }
         if self.waiting_key {
             if !packet.keyframe {
                 self.skipped_packets = self.skipped_packets.saturating_add(1);
                 return Ok(vec![]);
             }
+            parameters.require_complete()?;
             let catalog = match packet.codec {
                 VideoCodec::H264 => moq_mux::codec::h264::config(&packet.payload)?,
                 VideoCodec::H265 => moq_mux::codec::h265::config(&packet.payload)?,
@@ -458,6 +497,11 @@ impl VideoDecoder {
                 .inner
                 .take()
                 .or_else(|| idle.and_then(IdleCodec::take))
+                .filter(|codec| {
+                    !self.software_h264
+                        || packet.codec != VideoCodec::H264
+                        || codec.inner.name() == "openh264"
+                })
                 .and_then(|codec| codec.reuse_for(parameter_sets, packet.codec));
             self.inner = Some(match cached {
                 Some(codec) => codec,
@@ -466,16 +510,18 @@ impl VideoDecoder {
                     if packet.codec == VideoCodec::H265 {
                         config.coded_size = Some(moq_video::Size::new(width, height));
                     }
-                    #[cfg(windows)]
-                    {
-                        config.kind = decode::Kind::Hardware;
-                    }
+                    config.kind = if self.software_h264 && packet.codec == VideoCodec::H264 {
+                        decode::Kind::Software
+                    } else {
+                        decode::Kind::Auto
+                    };
                     #[cfg(target_os = "linux")]
                     {
                         config.output = moq_video::Output::Cpu;
                     }
                     ReusableDecoder {
-                        inner: decode::Decoder::new(&catalog, &config)?,
+                        inner: decode::Decoder::new(&catalog, &config)
+                            .map_err(|error| DecoderBackendFailure(error.into()))?,
                         parameter_sets,
                         codec: packet.codec,
                         drained: false,
@@ -484,6 +530,7 @@ impl VideoDecoder {
             });
             self.session = Some(packet.session);
             self.waiting_key = false;
+            self.parameters = parameters;
         } else if packet.keyframe
             && let Some(codec) = &mut self.inner
         {
@@ -491,11 +538,20 @@ impl VideoDecoder {
         }
         self.last = Some(packet.sequence);
         let decoder = &mut self.inner.as_mut().context("Декодер не запущен")?.inner;
-        let mut frames = decoder.decode(
-            &packet.payload,
-            moq_net::Timestamp::from_micros(packet.timestamp)?,
-            packet.keyframe,
-        )?;
+        let hardware = decoder.name() != "openh264";
+        let mut frames = decoder
+            .decode(
+                &packet.payload,
+                moq_net::Timestamp::from_micros(packet.timestamp)?,
+                packet.keyframe,
+            )
+            .map_err(|error| {
+                if hardware {
+                    anyhow::Error::new(DecoderBackendFailure(error.into()))
+                } else {
+                    error.into()
+                }
+            })?;
         if drain && frames.is_empty() {
             frames = decoder.flush()?;
         }
@@ -513,3 +569,6 @@ impl VideoDecoder {
 
 #[cfg(all(feature = "test-support", windows))]
 pub(crate) mod tests;
+
+#[cfg(feature = "test-support")]
+pub(crate) mod stability_tests;

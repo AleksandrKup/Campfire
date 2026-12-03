@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "campfire"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "bytes",
@@ -800,6 +800,7 @@ dependencies = [
  "campfire-audio",
  "campfire-infrastructure",
  "campfire-networking",
+ "h264-parser",
  "image",
  "iroh",
  "moq-mux",
