@@ -12,7 +12,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
 };
 
@@ -47,6 +47,7 @@ mod audio_tests;
 pub mod test_support {
     pub use super::audio_tests::*;
     pub use super::capture::test_support::*;
+    pub use super::capture_processing::strength_tests as noise_strength;
     pub use super::capture_processing::test_support as capture_processing;
     pub use super::device_recovery::test_support as device_recovery;
     pub use super::limiter::test_support as limiter;
@@ -55,6 +56,7 @@ pub mod test_support {
     pub use super::voice_inbox::test_support as voice_inbox;
     pub use super::voice_output::test_support as voice_output;
     pub use super::voice_resampler::test_support as voice_resampler;
+    pub use campfire_rnnoise::test_support as rnnoise;
 
     pub fn set_voice_trace(callback: super::VoiceTrace) {
         let _ = super::VOICE_TRACE.set(callback);
@@ -198,7 +200,9 @@ pub struct Audio {
     deafened: Arc<AtomicBool>,
     level: Arc<AtomicU32>,
     input_gain: Arc<AtomicU32>,
-    capture_effects: Arc<AtomicU8>,
+    capture_effects: Arc<AtomicU32>,
+    capture_error: Arc<Mutex<Option<String>>>,
+    capture_generation: Arc<AtomicU64>,
     voice_activation: Arc<AtomicU32>,
     speech_activity: Arc<AtomicBool>,
     input_clipped: Arc<AtomicBool>,
@@ -255,7 +259,9 @@ impl Audio {
             deafened,
             level,
             input_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
-            capture_effects: Arc::new(AtomicU8::new(CaptureEffects::default().encode())),
+            capture_effects: Arc::new(AtomicU32::new(CaptureEffects::default().encode())),
+            capture_error: Arc::default(),
+            capture_generation: Arc::default(),
             voice_activation: Arc::new(AtomicU32::new(VoiceActivation::default().encode())),
             speech_activity: Arc::new(AtomicBool::new(false)),
             input_clipped: Arc::new(AtomicBool::new(false)),
@@ -321,8 +327,13 @@ impl Audio {
         input_id: &str,
         enabled: bool,
     ) -> Result<()> {
+        self.capture_generation.fetch_add(1, Ordering::AcqRel);
         if !enabled {
             self.input.take();
+            self.capture_error
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
             self.input_health = Arc::default();
             self.input_recovery = Default::default();
             #[cfg(feature = "test-support")]
@@ -340,6 +351,12 @@ impl Audio {
             let stream = self.prepare_microphone(sender, input_id, Arc::clone(&health))?;
             stream.play()?;
             self.input = Some(stream);
+            // Both streams are muted during replacement. The old callback has
+            // now been dropped, so discard only its pending processing notice.
+            self.capture_error
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
             self.input_health = health;
             self.input_recovery = Default::default();
             #[cfg(feature = "test-support")]
@@ -409,11 +426,18 @@ impl AudioOutput for Audio {
     }
 
     fn allow_transmission(&self, allowed: bool) {
-        self.muted.store(!allowed, Ordering::Relaxed);
+        let muted = !allowed;
+        if self.muted.load(Ordering::Acquire) != muted {
+            self.capture_generation.fetch_add(1, Ordering::AcqRel);
+            self.muted.store(muted, Ordering::Release);
+        }
     }
 
     fn set_deafened(&self, deafened: bool) {
-        self.deafened.store(deafened, Ordering::Relaxed);
+        if self.deafened.load(Ordering::Acquire) != deafened {
+            self.capture_generation.fetch_add(1, Ordering::AcqRel);
+            self.deafened.store(deafened, Ordering::Release);
+        }
     }
 
     fn configure_capture(&self, processing: InputProcessing) {
@@ -431,7 +455,18 @@ impl AudioOutput for Audio {
     }
 
     fn take_error(&self) -> Option<Self::StreamError> {
-        if self.output.health.take_notice() {
+        if let Some(error) = self
+            .capture_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            self.input_health.fail();
+            // This specific processing error is the notice; retain the failure
+            // flag so device recovery also replaces the stopped capture worker.
+            self.input_health.take_notice();
+            Some(error)
+        } else if self.output.health.take_notice() {
             Some("Не удалось воспроизвести звук. Проверь устройство вывода".into())
         } else if self.input_health.take_notice() {
             Some("Микрофон недоступен. Проверь подключение устройства".into())

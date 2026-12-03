@@ -4,7 +4,7 @@ use campfire_application::{
     devices::{AudioDevice, AudioDevices},
     voice::settings::{
         MAX_MICROPHONE_GAIN_PERCENT, MicrophoneMonitor, MonitorState, NoiseSuppression,
-        Preferences, SaveError, VoiceActivation, Workspace,
+        NoiseSuppressionAlgorithm, Preferences, SaveError, VoiceActivation, Workspace,
     },
 };
 use iced::{
@@ -15,6 +15,10 @@ use iced::{
     },
 };
 use std::fmt;
+
+mod disabled;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy)]
 pub struct VoiceSettingsCopy {
@@ -29,7 +33,9 @@ pub struct VoiceSettingsCopy {
     pub gain: &'static str,
     pub echo: &'static str,
     pub noise: &'static str,
-    pub noise_levels: [&'static str; 4],
+    pub noise_algorithm: &'static str,
+    pub noise_strength: &'static str,
+    pub noise_hint: &'static str,
     pub automatic_gain: &'static str,
     pub activation: &'static str,
     pub threshold: &'static str,
@@ -63,7 +69,9 @@ pub(in crate::main_window) enum Message {
     SelectOutput(String),
     Gain(u16),
     Echo(bool),
-    Noise(NoiseSuppression),
+    NoiseEnabled(bool),
+    NoiseAlgorithm(NoiseSuppressionAlgorithm),
+    NoiseStrength(u8),
     AutomaticGain(bool),
     Activation(bool),
     Threshold(i16),
@@ -83,7 +91,7 @@ pub(super) struct Panel {
     draft: Preferences,
     inputs: Vec<DeviceChoice>,
     outputs: Vec<DeviceChoice>,
-    noise_levels: [NoiseChoice; 4],
+    noise_algorithms: [NoiseChoice; 3],
     talk_keys: Vec<TalkKey>,
     in_voice: bool,
     call_level: campfire_application::voice::settings::MicrophoneLevel,
@@ -111,7 +119,7 @@ impl Panel {
             draft: preferences,
             inputs: device_choices(copy.default_device, Vec::new()),
             outputs: device_choices(copy.default_device, Vec::new()),
-            noise_levels: noise_choices(copy.noise_levels),
+            noise_algorithms: noise_choices(),
             talk_keys: talk_keys(&copy),
             copy,
             in_voice: false,
@@ -126,7 +134,6 @@ impl Panel {
 
     pub(super) fn set_copy(&mut self, copy: VoiceSettingsCopy) {
         self.copy = copy;
-        self.noise_levels = noise_choices(copy.noise_levels);
         self.talk_keys = talk_keys(&copy);
         self.inputs[0].name = copy.default_device.into();
         self.outputs[0].name = copy.default_device.into();
@@ -250,7 +257,22 @@ impl Panel {
             Message::SelectOutput(id) => self.draft.output_device = id,
             Message::Gain(value) => processing.gain_percent = value,
             Message::Echo(enabled) => processing.echo_cancellation = enabled,
-            Message::Noise(value) => processing.effects.noise_suppression = value,
+            Message::NoiseEnabled(enabled) => {
+                processing.effects.noise_suppression.enabled = enabled;
+            }
+            Message::NoiseAlgorithm(algorithm) => {
+                if !processing.effects.noise_suppression.enabled {
+                    return;
+                }
+                processing.effects.noise_suppression.algorithm = algorithm;
+            }
+            Message::NoiseStrength(strength) => {
+                if !processing.effects.noise_suppression.enabled {
+                    return;
+                }
+                processing.effects.noise_suppression.strength_percent =
+                    strength.min(NoiseSuppression::MAX_STRENGTH_PERCENT);
+            }
             Message::AutomaticGain(enabled) => processing.effects.automatic_gain = enabled,
             Message::Activation(enabled) => processing.activation.enabled = enabled,
             Message::Threshold(value) => processing.activation.threshold_decibels = value,
@@ -288,10 +310,6 @@ impl Panel {
         } else {
             copy.unavailable_device
         };
-        let selected_noise = self
-            .noise_levels
-            .iter()
-            .find(|choice| choice.value == processing.effects.noise_suppression);
         let mut form = column![
             row![
                 text(copy.input).width(108),
@@ -401,21 +419,12 @@ impl Panel {
                 .label(copy.echo)
                 .on_toggle_maybe(editable.then_some(Message::Echo))
                 .into(),
-            text(copy.noise).into(),
-            pick_list(
-                self.noise_levels.as_slice(),
-                selected_noise,
-                |choice: NoiseChoice| Message::Noise(choice.value),
-            )
-            .style(appearance::fields::pick_list)
-            .menu_style(appearance::fields::pick_menu)
-            .width(Length::Fill)
-            .into(),
             checkbox(processing.effects.automatic_gain)
                 .style(appearance::fields::checkbox)
                 .label(copy.automatic_gain)
                 .on_toggle_maybe(editable.then_some(Message::AutomaticGain))
                 .into(),
+            self.noise_controls(editable),
         ]);
         form = form
             .push(rule::horizontal(1).style(appearance::rule_style))
@@ -544,6 +553,86 @@ impl Panel {
         .height(Length::Fill)
         .into()
     }
+
+    fn noise_controls(&self, editable: bool) -> Element<'_, Message> {
+        let copy = self.copy;
+        let noise = self.draft.processing.effects.noise_suppression;
+        let enabled = editable && noise.enabled;
+        let selected = self
+            .noise_algorithms
+            .iter()
+            .find(|choice| choice.value == noise.algorithm);
+        let foreground = if enabled {
+            appearance::MUTED
+        } else {
+            appearance::DISABLED
+        };
+        let algorithm = pick_list(
+            self.noise_algorithms.as_slice(),
+            selected,
+            |choice: NoiseChoice| Message::NoiseAlgorithm(choice.value),
+        )
+        .style(move |theme, status| {
+            let mut style = appearance::fields::pick_list(theme, status);
+            if !enabled {
+                style.text_color = appearance::DISABLED;
+                style.handle_color = appearance::DISABLED;
+            }
+            style
+        })
+        .menu_style(appearance::fields::pick_menu)
+        .width(Length::Fill);
+        let strength = slider(
+            0..=NoiseSuppression::MAX_STRENGTH_PERCENT,
+            noise.strength_percent,
+            Message::NoiseStrength,
+        )
+        .style(move |theme, status| {
+            let mut style = appearance::fields::slider(theme, status);
+            if !enabled {
+                style.rail.backgrounds.0 = appearance::DISABLED.into();
+                style.handle.background = appearance::DISABLED.into();
+            }
+            style
+        });
+        let controls = column![
+            row![
+                text(copy.noise_algorithm).color(foreground).width(108),
+                algorithm,
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+            row![
+                text(copy.noise_strength)
+                    .color(foreground)
+                    .width(Length::Fill),
+                text(format!("{}%", noise.strength_percent)).color(foreground),
+            ]
+            .align_y(Alignment::Center),
+            strength,
+        ]
+        .spacing(8);
+        container(
+            column![
+                checkbox(noise.enabled)
+                    .style(appearance::fields::checkbox)
+                    .label(copy.noise)
+                    .on_toggle_maybe(editable.then_some(Message::NoiseEnabled)),
+                disabled::when(!enabled, controls.into()),
+                text(copy.noise_hint).size(12).color(appearance::MUTED),
+            ]
+            .spacing(10),
+        )
+        .padding(12)
+        .style(|theme| container::Style {
+            border: iced::border::rounded(10)
+                .width(1)
+                .color(appearance::divider(theme)),
+            ..Default::default()
+        })
+        .width(Length::Fill)
+        .into()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -591,7 +680,7 @@ fn device_picker<'a>(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct NoiseChoice {
-    value: NoiseSuppression,
+    value: NoiseSuppressionAlgorithm,
     label: &'static str,
 }
 
@@ -601,24 +690,19 @@ impl fmt::Display for NoiseChoice {
     }
 }
 
-fn noise_choices(labels: [&'static str; 4]) -> [NoiseChoice; 4] {
-    let [off, low, moderate, high] = labels;
+fn noise_choices() -> [NoiseChoice; 3] {
     [
         NoiseChoice {
-            value: NoiseSuppression::Off,
-            label: off,
+            value: NoiseSuppressionAlgorithm::WebRtc,
+            label: "WebRTC",
         },
         NoiseChoice {
-            value: NoiseSuppression::Low,
-            label: low,
+            value: NoiseSuppressionAlgorithm::RnNoise,
+            label: "RNNoise",
         },
         NoiseChoice {
-            value: NoiseSuppression::Moderate,
-            label: moderate,
-        },
-        NoiseChoice {
-            value: NoiseSuppression::High,
-            label: high,
+            value: NoiseSuppressionAlgorithm::DeepFilterNet,
+            label: "DeepFilterNet",
         },
     ]
 }

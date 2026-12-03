@@ -1,0 +1,30 @@
+[package]
+name = "campfire-libdf-runtime"
+version = "0.5.7-pre"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Minimal vendored DeepFilterNet3 CPU runtime for Campfire"
+repository = "https://github.com/Rikorose/DeepFilterNet"
+
+[features]
+timings = []
+
+[dependencies]
+anyhow = "1"
+flate2 = "1"
+itertools = "0.12"
+log = "0.4"
+ndarray = "=0.15.6"
+num-complex = { version = "0.4", features = ["serde"] }
+realfft = "3"
+rustfft = "6"
+rust-ini = "0.21"
+tar = "0.4"
+tract-core = "=0.21.4"
+tract-hir = "=0.21.4"
+tract-onnx = "=0.21.4"
+tract-pulse = "=0.21.4"
+
+[dev-dependencies]
+rand = "0.8"

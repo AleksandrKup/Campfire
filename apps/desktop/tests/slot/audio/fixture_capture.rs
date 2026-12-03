@@ -1,3 +1,62 @@
+mod noise_strength {
+    use campfire_audio::test_support::{noise_strength, rnnoise};
+
+    #[test]
+    fn sonora_full_strength_matches_upstream() {
+        noise_strength::sonora_full_strength_matches_upstream_and_default_apm();
+    }
+
+    #[test]
+    fn sonora_intermediate_strength_keeps_history() {
+        noise_strength::sonora_intermediate_strength_is_monotonic_and_keeps_history();
+    }
+
+    #[test]
+    fn sonora_strength_survives_reinitialization() {
+        noise_strength::sonora_strength_survives_stream_reinitialization();
+    }
+
+    #[test]
+    fn off_bypasses_capture_exactly() {
+        noise_strength::noise_off_bypasses_capture_bit_exactly();
+    }
+
+    #[test]
+    fn neural_zero_strength_keeps_frame_alignment() {
+        noise_strength::neural_zero_strength_keeps_frame_alignment();
+    }
+
+    #[test]
+    fn neural_capture_strength_is_monotonic_and_switches_live() {
+        noise_strength::neural_capture_strength_is_monotonic_and_switches_live();
+    }
+
+    #[test]
+    fn neural_reactivation_and_history_clear_discard_buffered_audio() {
+        noise_strength::neural_reactivation_and_history_clear_discard_buffered_audio();
+    }
+
+    #[test]
+    fn rnnoise_full_strength_matches_upstream() {
+        rnnoise::full_strength_matches_upstream().unwrap();
+    }
+
+    #[test]
+    fn rnnoise_intermediate_strength_preserves_alignment() {
+        rnnoise::intermediate_strength_preserves_frame_alignment().unwrap();
+    }
+
+    #[test]
+    fn rnnoise_strength_ramps_without_reset() {
+        rnnoise::strength_ramps_and_preserves_model_state().unwrap();
+    }
+
+    #[test]
+    fn rnnoise_invalid_input_is_bounded() {
+        rnnoise::invalid_input_is_bounded_and_state_is_send().unwrap();
+    }
+}
+
 mod capture_processing {
     use campfire_audio::test_support::capture_processing;
 

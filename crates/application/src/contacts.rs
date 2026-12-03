@@ -229,7 +229,12 @@ mod tests {
 
         local.apply_activity(activity(joined.channel), joined);
         assert!(local.voice_activity.speaking);
-        let left = VoiceState::default();
+        // Confirm a muted local state explicitly; the default microphone
+        // preference is enabled and is independent of this stale-roster test.
+        let left = VoiceState {
+            muted: true,
+            ..VoiceState::default()
+        };
         local.sync_local_voice(left);
         local.apply_activity(activity(joined.channel), left);
         assert_eq!(local.voice_channel, None);

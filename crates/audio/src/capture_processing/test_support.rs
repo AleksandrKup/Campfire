@@ -7,15 +7,14 @@ pub fn noise_level_can_change_live_and_off_restores_unprocessed_capture() {
     let frames: Vec<[i16; FRAME_SAMPLES]> = (0..400)
         .map(|_| std::array::from_fn(|_| random.random_range(-2400..2400)))
         .collect();
-    let mut capture = CaptureProcessing::new(Default::default(), CaptureEffects::default());
-    let energies = [
-        NoiseSuppression::Off,
-        NoiseSuppression::Low,
-        NoiseSuppression::Moderate,
-        NoiseSuppression::High,
-        NoiseSuppression::Off,
-    ]
-    .map(|level| {
+    let mut capture =
+        CaptureProcessing::new(Default::default(), CaptureEffects::default()).unwrap();
+    let energies = [0, 33, 67, 100, 0].map(|strength_percent| {
+        let level = NoiseSuppression {
+            enabled: strength_percent > 0,
+            strength_percent,
+            ..Default::default()
+        };
         let effects = CaptureEffects {
             noise_suppression: level,
             ..Default::default()
@@ -23,8 +22,8 @@ pub fn noise_level_can_change_live_and_off_restores_unprocessed_capture() {
         let mut output_energy = 0.0;
         for (index, &input) in frames.iter().enumerate() {
             let mut output = input;
-            capture.process(&mut output, 0, effects);
-            if level == NoiseSuppression::Off {
+            capture.process(&mut output, 0, effects).unwrap();
+            if !level.is_active() {
                 assert_eq!(output, input);
             }
             if index >= 300 {
@@ -51,7 +50,7 @@ pub fn automatic_gain_raises_quiet_input_and_can_be_disabled_live() {
         automatic_gain: true,
         ..off
     };
-    let mut capture = CaptureProcessing::new(Default::default(), off);
+    let mut capture = CaptureProcessing::new(Default::default(), off).unwrap();
     let mut phase = 0.0;
     let mut input_energy = 0.0;
     let mut output_energy = 0.0;
@@ -66,7 +65,7 @@ pub fn automatic_gain_raises_quiet_input_and_can_be_disabled_live() {
             (0.018 * envelope * voiced * f32::from(i16::MAX)) as i16
         });
         let mut output = input;
-        capture.process(&mut output, 0, enabled);
+        capture.process(&mut output, 0, enabled).unwrap();
         if frame_index >= 300 {
             input_energy += input
                 .iter()
@@ -82,7 +81,7 @@ pub fn automatic_gain_raises_quiet_input_and_can_be_disabled_live() {
     let gain = (output_energy / input_energy).sqrt();
     assert!((1.2..=4.1).contains(&gain), "quiet-input gain: {gain:.3}");
     let mut bypassed = last_input;
-    capture.process(&mut bypassed, 0, off);
+    capture.process(&mut bypassed, 0, off).unwrap();
     assert_eq!(bypassed, last_input);
 }
 
@@ -92,7 +91,7 @@ pub fn preserves_independent_speech_like_signal_during_double_talk() {
     let reference = Arc::new(EchoReference::default());
     reference.set_enabled(true);
     let mut render = EchoRender::new(reference.clone(), SAMPLE_RATE);
-    let mut capture = CaptureProcessing::new(reference, CaptureEffects::default());
+    let mut capture = CaptureProcessing::new(reference, CaptureEffects::default()).unwrap();
     let mut random = StdRng::seed_from_u64(92);
     let mut previous_render = [0.0; FRAME_SAMPLES];
     let mut microphone_voice = Vec::new();
@@ -121,7 +120,9 @@ pub fn preserves_independent_speech_like_signal_during_double_talk() {
         let echo = previous_render.map(|sample| sample * 0.6);
         let mut microphone: [i16; FRAME_SAMPLES] =
             std::array::from_fn(|index| ((near_end[index] + echo[index]) * 32767.0) as i16);
-        capture.process(&mut microphone, 10, CaptureEffects::default());
+        capture
+            .process(&mut microphone, 10, CaptureEffects::default())
+            .unwrap();
         if (150..SPEECH_START).contains(&frame_index) {
             echo_input_energy += echo.iter().map(|sample| sample.powi(2)).sum::<f32>();
             echo_output_energy += microphone

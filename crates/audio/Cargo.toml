@@ -5,11 +5,14 @@ edition.workspace = true
 publish = false
 
 [features]
-test-support = []
+test-support = ["campfire-rnnoise/test-support", "sonora/test-support"]
 
 [dependencies]
 campfire-application.workspace = true
 campfire-domain.workspace = true
+campfire-rnnoise.workspace = true
+campfire-deepfilter.workspace = true
+crossbeam-channel = "0.5"
 anyhow = "1"
 bytes.workspace = true
 cpal = "0.18.2"

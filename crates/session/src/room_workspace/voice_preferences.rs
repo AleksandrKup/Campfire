@@ -264,7 +264,7 @@ impl Controller {
 #[cfg(feature = "test-support")]
 pub(in crate::room_workspace) mod tests {
     use super::*;
-    use campfire_application::voice::settings::NoiseSuppression;
+    use campfire_application::voice::settings::{NoiseSuppression, NoiseSuppressionAlgorithm};
     use serde_json::json;
 
     pub fn closing_a_queued_monitor_cancels_it_before_devices_open() {
@@ -314,12 +314,21 @@ pub(in crate::room_workspace) mod tests {
         assert_eq!(preferences.processing.gain_percent, 185);
         assert_eq!(
             preferences.processing.effects.noise_suppression,
-            NoiseSuppression::Moderate
+            NoiseSuppression {
+                enabled: true,
+                algorithm: NoiseSuppressionAlgorithm::WebRtc,
+                strength_percent: 67,
+            }
         );
         assert!(preferences.push_to_talk);
 
         preferences.input_device.clear();
         preferences.processing.gain_percent = u16::MAX;
+        preferences.processing.effects.noise_suppression = NoiseSuppression {
+            enabled: false,
+            algorithm: NoiseSuppressionAlgorithm::DeepFilterNet,
+            strength_percent: 74,
+        };
         preferences.processing.activation.threshold_decibels = 0;
         preferences.processing.activation.release_milliseconds = u16::MAX;
         preferences.push_to_talk = false;
@@ -331,6 +340,12 @@ pub(in crate::room_workspace) mod tests {
         assert_eq!(saved["input_device"], "");
         assert_eq!(saved["output_device"], "saved output");
         assert_eq!(saved["microphone_gain_percent"], 1000);
+        assert_eq!(
+            saved["noise_suppression"],
+            json!({
+                "enabled": false, "algorithm": "deep_filter_net", "strength_percent": 74,
+            })
+        );
         assert_eq!(saved["voice_activation"]["threshold_decibels"], -10);
         assert_eq!(saved["voice_activation"]["release_milliseconds"], 1000);
         assert_eq!(saved["push_to_talk"], false);

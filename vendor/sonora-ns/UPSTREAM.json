@@ -1,0 +1,72 @@
+{
+  "package": "sonora-ns",
+  "version": "0.3.0",
+  "commit": "1632d47c1e77d0857f9145bd175134b348541e11",
+  "upstream_path": "crates/sonora-ns",
+  "source_url": "https://static.crates.io/crates/sonora-ns/sonora-ns-0.3.0.crate",
+  "source_archive_sha256": "31c0a62e78419a174dbf9c9c01943c1ecd8c298a68d15c4fb4906cb19f0428b9",
+  "license": "BSD-3-Clause",
+  "hash_stage": "Original registry package, before local changes described in CAMPFIRE-PATCHES.md",
+  "files": [
+    {
+      "file": "src/config.rs",
+      "sha256": "c676ba925f543f7daf96b1f86e83396b41380c0ccbd8478642bef76aec6d63df"
+    },
+    {
+      "file": "src/fast_math.rs",
+      "sha256": "d3e3cef56ba976ab14dba080ed6c12963ac31e5b5f904ecee5e7fb1b5983798c"
+    },
+    {
+      "file": "src/histograms.rs",
+      "sha256": "398877a3de2d4470f9a5dc34bc082c049c12a2e8f238097635efdc9a487e32ae"
+    },
+    {
+      "file": "src/lib.rs",
+      "sha256": "4d5c660000df5d7ca9f71743d615aa2ec0c009197d9c004f4e62322f26e7031d"
+    },
+    {
+      "file": "src/noise_estimator.rs",
+      "sha256": "5bb06cbc5862cdb7ec74130353a1e03b6e30fbd2075e4d84159b9fc227af4a25"
+    },
+    {
+      "file": "src/noise_suppressor.rs",
+      "sha256": "0d52cc557347b0cd810cfa205828d5f5faabb4ffc4ae1717483ffcf97092fee3"
+    },
+    {
+      "file": "src/ns_fft.rs",
+      "sha256": "dff8c83f0dd17a3ae7dbbe5ac6c269bb466de7125ee3bfb18d75a31659ef7626"
+    },
+    {
+      "file": "src/prior_signal_model_estimator.rs",
+      "sha256": "2e309836ec687355759fef11764e93a4f04b5474aedfe3be595498995a65d661"
+    },
+    {
+      "file": "src/prior_signal_model.rs",
+      "sha256": "fec465dd5d97ceb3b8ac106cacb5fc7602e5b79bd4aa51491cea9d635d805e90"
+    },
+    {
+      "file": "src/quantile_noise_estimator.rs",
+      "sha256": "5822221355ea04e533820f6e5147777091c177efdd1caff0ce7df32b97757b04"
+    },
+    {
+      "file": "src/signal_model_estimator.rs",
+      "sha256": "0eaa8a059377e53c2a9055a92e77ea0bbf581a0bc3768d363bcefced72782ad2"
+    },
+    {
+      "file": "src/signal_model.rs",
+      "sha256": "786e43121288ee42c44a3a412eb6346bb5cb4ab71ffbfdcce1f37a1123ca15a8"
+    },
+    {
+      "file": "src/speech_probability_estimator.rs",
+      "sha256": "da612f9e0e918c588e7393bc4f945f7d57a63818b2bd64b399a6854b074ab8f7"
+    },
+    {
+      "file": "src/suppression_params.rs",
+      "sha256": "6578f872c26855b710123ff6cd576c14ac0a850ff91d07dd8403661f9d78eaea"
+    },
+    {
+      "file": "src/wiener_filter.rs",
+      "sha256": "975db0a60dbe6264f439d5aa91c741cee27d87cc40c7297bdcf4045c55e18947"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "upstream": "https://github.com/Rikorose/DeepFilterNet",
+  "revision": "7b14b895fe7fc42cab72b4a4c1e49c982bd6404b",
+  "upstream_version": "0.5.7-pre",
+  "inference_runtime": "tract 0.21.4 (CPU)",
+  "license": "MIT OR Apache-2.0",
+  "license_scope": "upstream code and model weights; pinned upstream README license section",
+  "source_files": [
+    {
+      "upstream_path": "libDF/src/lib.rs",
+      "local_path": "runtime/src/lib.rs",
+      "upstream_sha256": "716b6274c60344b25b7824a55d06d0fac0e58603faedbb86b3f3bd1ea6a256d3"
+    },
+    {
+      "upstream_path": "libDF/src/tract.rs",
+      "local_path": "runtime/src/tract.rs",
+      "upstream_sha256": "0f080a766955cf037a1642ebfe6de645b9161985379d5c7cc790a21a04f1e580"
+    }
+  ],
+  "model": {
+    "upstream_path": "models/DeepFilterNet3_onnx.tar.gz",
+    "local_path": "models/DeepFilterNet3_onnx.tar.gz",
+    "bytes": 7983136,
+    "sha256": "c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616",
+    "sample_rate": 48000,
+    "fft_size": 960,
+    "hop_size": 480,
+    "lookahead_frames": 2,
+    "alignment_delay_samples": 1440,
+    "post_filter": false
+  },
+  "local_changes": "See README.md: minimal runtime, aligned zero attenuation, quiet residual preservation, safe feature tensor mutation, mutable-pointer provenance, explicit lifetimes, validated streaming wrapper, immediate initial strength followed by smoothed live changes, explicit in-place delayed-audio history clearing without model reinitialization."
+}

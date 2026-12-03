@@ -1,0 +1,867 @@
+{
+  "schema": 1,
+  "sample_rate": 48000,
+  "format": "mono PCM16 WAV",
+  "sources_sha256": "b0373f82d630cfc454bd282b7c0c7cff565e8ec01ada1cffb220b3edb5f38d79",
+  "preparation": {
+    "numpy": "2.2.6",
+    "scipy": "1.15.3",
+    "soundfile": "0.13.1",
+    "speech_seconds": 10,
+    "noise_lead_seconds": 1.5,
+    "noise_tail_seconds": 0.5,
+    "speech_active_rms_dbfs": -24,
+    "activity": "20 ms blocks, >= max block power -30 dB",
+    "noise_resampler": "scipy resample_poly default Kaiser",
+    "noise_repeat_crossfade_ms": 50,
+    "speech_edge_fade_ms": 10,
+    "speaker_utterances": [
+      "003",
+      "005"
+    ],
+    "utterance_gap_ms": 150,
+    "speech_selection": "Concatenate 003 + gap + 005 and use first 10 seconds; fade both ends"
+  },
+  "cases": [
+    {
+      "id": "p226_clean",
+      "speaker": "p226",
+      "noise": "clean",
+      "snr_db": null,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.029277959755819,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p226_clean.wav",
+        "sha256": "4f9d2c35082598621ca4f4fdd0050d4b353d96406619b3edd0215a03e11d645e",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p226_clean.wav",
+        "sha256": "4f9d2c35082598621ca4f4fdd0050d4b353d96406619b3edd0215a03e11d645e",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p226_rain_snr0",
+      "speaker": "p226",
+      "noise": "rain",
+      "snr_db": 0,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.029277959755819,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p226_rain_snr0.wav",
+        "sha256": "100a416bad72567b418f09cb07b03c2fae333e4585862cc75bd7a230ea8e2d8e",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p226_rain_snr0.wav",
+        "sha256": "4f9d2c35082598621ca4f4fdd0050d4b353d96406619b3edd0215a03e11d645e",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p226_rain_snr10",
+      "speaker": "p226",
+      "noise": "rain",
+      "snr_db": 10,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.029277959755819,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p226_rain_snr10.wav",
+        "sha256": "517ba08e32840bc4e81c679fd5bcf70087f28635afdf4bd2c81c32b7616a01f1",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p226_rain_snr10.wav",
+        "sha256": "4f9d2c35082598621ca4f4fdd0050d4b353d96406619b3edd0215a03e11d645e",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p226_clock_tick_snr0",
+      "speaker": "p226",
+      "noise": "clock_tick",
+      "snr_db": 0,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.029277959755819,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p226_clock_tick_snr0.wav",
+        "sha256": "3a413739bdb0c58d811dedee92252ce469f36317dc7a3dcf0536fbb5314acb87",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p226_clock_tick_snr0.wav",
+        "sha256": "4f9d2c35082598621ca4f4fdd0050d4b353d96406619b3edd0215a03e11d645e",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p226_clock_tick_snr10",
+      "speaker": "p226",
+      "noise": "clock_tick",
+      "snr_db": 10,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.029277959755819,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p226_clock_tick_snr10.wav",
+        "sha256": "acaf1a095ad213374647e9441e001ccae46201b6257de2833c4520da4903c70d",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p226_clock_tick_snr10.wav",
+        "sha256": "4f9d2c35082598621ca4f4fdd0050d4b353d96406619b3edd0215a03e11d645e",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p226_helicopter_snr0",
+      "speaker": "p226",
+      "noise": "helicopter",
+      "snr_db": 0,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.029277959755819,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p226_helicopter_snr0.wav",
+        "sha256": "b4c764444c134885101299ed4714ec5c1f34f1ca92fdc6d1bc95f5fc705f3176",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p226_helicopter_snr0.wav",
+        "sha256": "4f9d2c35082598621ca4f4fdd0050d4b353d96406619b3edd0215a03e11d645e",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p226_helicopter_snr10",
+      "speaker": "p226",
+      "noise": "helicopter",
+      "snr_db": 10,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.029277959755819,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p226_helicopter_snr10.wav",
+        "sha256": "fb68094d985ea0d1827f2f3e02fc0a5422ca63a3266e1c01a57943e12a0959cc",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p226_helicopter_snr10.wav",
+        "sha256": "4f9d2c35082598621ca4f4fdd0050d4b353d96406619b3edd0215a03e11d645e",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p227_clean",
+      "speaker": "p227",
+      "noise": "clean",
+      "snr_db": null,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.258142656755078,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p227_clean.wav",
+        "sha256": "5b1fffa7a8740fbd284c2f89ba513eac19c3f38573ac100d21724b8c2278ae59",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p227_clean.wav",
+        "sha256": "5b1fffa7a8740fbd284c2f89ba513eac19c3f38573ac100d21724b8c2278ae59",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p227_rain_snr0",
+      "speaker": "p227",
+      "noise": "rain",
+      "snr_db": 0,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.258142656755078,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p227_rain_snr0.wav",
+        "sha256": "8150b650f17e0013772112dc441cf373be09957d24cd65216f9871c67da271ea",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p227_rain_snr0.wav",
+        "sha256": "5b1fffa7a8740fbd284c2f89ba513eac19c3f38573ac100d21724b8c2278ae59",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p227_rain_snr10",
+      "speaker": "p227",
+      "noise": "rain",
+      "snr_db": 10,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.258142656755078,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p227_rain_snr10.wav",
+        "sha256": "4b6bcf54c8c90ee31010c681b50772e1562c14b1b1fc851ebf927319132bf7af",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p227_rain_snr10.wav",
+        "sha256": "5b1fffa7a8740fbd284c2f89ba513eac19c3f38573ac100d21724b8c2278ae59",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p227_clock_tick_snr0",
+      "speaker": "p227",
+      "noise": "clock_tick",
+      "snr_db": 0,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.258142656755078,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p227_clock_tick_snr0.wav",
+        "sha256": "fe5f2ba71265f9dc419249cd55298928b706e14cee71632d02be56b0fb943746",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p227_clock_tick_snr0.wav",
+        "sha256": "5b1fffa7a8740fbd284c2f89ba513eac19c3f38573ac100d21724b8c2278ae59",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p227_clock_tick_snr10",
+      "speaker": "p227",
+      "noise": "clock_tick",
+      "snr_db": 10,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.258142656755078,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p227_clock_tick_snr10.wav",
+        "sha256": "44953e2a2edbababe6194f33fb8cd7a0c62ee68934fd017c771d24fd445f5e95",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p227_clock_tick_snr10.wav",
+        "sha256": "5b1fffa7a8740fbd284c2f89ba513eac19c3f38573ac100d21724b8c2278ae59",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p227_helicopter_snr0",
+      "speaker": "p227",
+      "noise": "helicopter",
+      "snr_db": 0,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.258142656755078,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p227_helicopter_snr0.wav",
+        "sha256": "a012a6427224ef26aa5370fcbc8b922e6c08135468c637a0832685f7584b3de9",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p227_helicopter_snr0.wav",
+        "sha256": "5b1fffa7a8740fbd284c2f89ba513eac19c3f38573ac100d21724b8c2278ae59",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p227_helicopter_snr10",
+      "speaker": "p227",
+      "noise": "helicopter",
+      "snr_db": 10,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.258142656755078,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p227_helicopter_snr10.wav",
+        "sha256": "f729e5d95c7567a6dc7d54d68382289febcc376b4d60c891237fad22f44ba8b0",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p227_helicopter_snr10.wav",
+        "sha256": "5b1fffa7a8740fbd284c2f89ba513eac19c3f38573ac100d21724b8c2278ae59",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p228_clean",
+      "speaker": "p228",
+      "noise": "clean",
+      "snr_db": null,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.0388150345249627,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p228_clean.wav",
+        "sha256": "7be8a8afcd54a03d9efed398f5fdfbf4f292b8f6497673da157318c02320fd0b",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p228_clean.wav",
+        "sha256": "7be8a8afcd54a03d9efed398f5fdfbf4f292b8f6497673da157318c02320fd0b",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p228_rain_snr0",
+      "speaker": "p228",
+      "noise": "rain",
+      "snr_db": 0,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.0388150345249627,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p228_rain_snr0.wav",
+        "sha256": "feacf53e4f4caa3788f4bf77ac3aca75beddce318376af2b00deab6ec17476fe",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p228_rain_snr0.wav",
+        "sha256": "7be8a8afcd54a03d9efed398f5fdfbf4f292b8f6497673da157318c02320fd0b",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p228_rain_snr10",
+      "speaker": "p228",
+      "noise": "rain",
+      "snr_db": 10,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.0388150345249627,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p228_rain_snr10.wav",
+        "sha256": "34332afdcedcc368ed76e4b9c2268db5361ca0ed6272f071a973c0e8f952c674",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p228_rain_snr10.wav",
+        "sha256": "7be8a8afcd54a03d9efed398f5fdfbf4f292b8f6497673da157318c02320fd0b",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p228_clock_tick_snr0",
+      "speaker": "p228",
+      "noise": "clock_tick",
+      "snr_db": 0,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.0388150345249627,
+      "common_peak_scale": 0.7368380056005798,
+      "input": {
+        "file": "inputs/p228_clock_tick_snr0.wav",
+        "sha256": "595d9d1ba7092b8997fde5c12fbbd73bbc5f6365b8c3e216d1834b7ea95ec75a",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p228_clock_tick_snr0.wav",
+        "sha256": "c963bd51a1b25cf41d3e51adb2b8d35f38ddc0cc00c47971b73267b83bb768b9",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p228_clock_tick_snr10",
+      "speaker": "p228",
+      "noise": "clock_tick",
+      "snr_db": 10,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.0388150345249627,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p228_clock_tick_snr10.wav",
+        "sha256": "7dbbdbff984c9088f187119838177f476868528617db1cf0979595ca8f582c61",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p228_clock_tick_snr10.wav",
+        "sha256": "7be8a8afcd54a03d9efed398f5fdfbf4f292b8f6497673da157318c02320fd0b",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p228_helicopter_snr0",
+      "speaker": "p228",
+      "noise": "helicopter",
+      "snr_db": 0,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.0388150345249627,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p228_helicopter_snr0.wav",
+        "sha256": "d65668ef9c01f9f94780d243317249db574b0d2920ee386c848cda3b9bdbc8e5",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p228_helicopter_snr0.wav",
+        "sha256": "7be8a8afcd54a03d9efed398f5fdfbf4f292b8f6497673da157318c02320fd0b",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p228_helicopter_snr10",
+      "speaker": "p228",
+      "noise": "helicopter",
+      "snr_db": 10,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.0388150345249627,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p228_helicopter_snr10.wav",
+        "sha256": "433d9207e1f7c213da44dee42aecd4df411506260325a830159562f7a8f8736d",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p228_helicopter_snr10.wav",
+        "sha256": "7be8a8afcd54a03d9efed398f5fdfbf4f292b8f6497673da157318c02320fd0b",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p230_clean",
+      "speaker": "p230",
+      "noise": "clean",
+      "snr_db": null,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.044349928725138,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p230_clean.wav",
+        "sha256": "41c0e0c668b20d06f13092a624e2177642f67076be28f736b3cc518848deb6a6",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p230_clean.wav",
+        "sha256": "41c0e0c668b20d06f13092a624e2177642f67076be28f736b3cc518848deb6a6",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p230_rain_snr0",
+      "speaker": "p230",
+      "noise": "rain",
+      "snr_db": 0,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.044349928725138,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p230_rain_snr0.wav",
+        "sha256": "a6a19a199623dcd3f0982fd1e2ff05b8a282834b0aff2451caf4ba6832b4ce53",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p230_rain_snr0.wav",
+        "sha256": "41c0e0c668b20d06f13092a624e2177642f67076be28f736b3cc518848deb6a6",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p230_rain_snr10",
+      "speaker": "p230",
+      "noise": "rain",
+      "snr_db": 10,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.044349928725138,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p230_rain_snr10.wav",
+        "sha256": "88da5b35e1b44a3bb2d86fc35c11bf1fd5a071ddc79124c1bd159c6f07f1d009",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p230_rain_snr10.wav",
+        "sha256": "41c0e0c668b20d06f13092a624e2177642f67076be28f736b3cc518848deb6a6",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p230_clock_tick_snr0",
+      "speaker": "p230",
+      "noise": "clock_tick",
+      "snr_db": 0,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.044349928725138,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p230_clock_tick_snr0.wav",
+        "sha256": "5259e7ed1ce39909e7a35f6a818c1e74cc7ee2c85eab44ecbcf6c8d13637fa4e",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p230_clock_tick_snr0.wav",
+        "sha256": "41c0e0c668b20d06f13092a624e2177642f67076be28f736b3cc518848deb6a6",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p230_clock_tick_snr10",
+      "speaker": "p230",
+      "noise": "clock_tick",
+      "snr_db": 10,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.044349928725138,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p230_clock_tick_snr10.wav",
+        "sha256": "3bfc231a161306309d80d97c983e6c5cb2cc1ac2592ac7c792dd7c7bc6a10e1a",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p230_clock_tick_snr10.wav",
+        "sha256": "41c0e0c668b20d06f13092a624e2177642f67076be28f736b3cc518848deb6a6",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p230_helicopter_snr0",
+      "speaker": "p230",
+      "noise": "helicopter",
+      "snr_db": 0,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.044349928725138,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p230_helicopter_snr0.wav",
+        "sha256": "2e39766056aaf8a2cd4e5db723bd3a223b466032347fe70058c46bccf89446e9",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p230_helicopter_snr0.wav",
+        "sha256": "41c0e0c668b20d06f13092a624e2177642f67076be28f736b3cc518848deb6a6",
+        "samples": 576000
+      }
+    },
+    {
+      "id": "p230_helicopter_snr10",
+      "speaker": "p230",
+      "noise": "helicopter",
+      "snr_db": 10,
+      "speech_start": 72000,
+      "speech_end": 552000,
+      "noise_only_regions": [
+        [
+          24000,
+          72000
+        ],
+        [
+          556800,
+          576000
+        ]
+      ],
+      "normalization_gain": 1.044349928725138,
+      "common_peak_scale": 1.0,
+      "input": {
+        "file": "inputs/p230_helicopter_snr10.wav",
+        "sha256": "ed8941b4fa3a25e6dd43e2840130b43eafdd03903f050dab1c3b4086aaeac015",
+        "samples": 576000
+      },
+      "reference": {
+        "file": "references/p230_helicopter_snr10.wav",
+        "sha256": "41c0e0c668b20d06f13092a624e2177642f67076be28f736b3cc518848deb6a6",
+        "samples": 576000
+      }
+    }
+  ]
+}

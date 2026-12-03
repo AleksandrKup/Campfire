@@ -1,13 +1,9 @@
-use super::{Audio, AudioPacketSender, CaptureEffects, capture_processing::CaptureProcessing};
-use crate::{
-    voice_activation::{ActivationGate, VoiceActivation},
-    voice_codec::{self, FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET},
-};
-use anyhow::{Context, Result};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
-};
+use super::{Audio, AudioPacketSender};
+use crate::voice_codec::FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET;
+use anyhow::{Result, ensure};
+use std::sync::atomic::Ordering;
+
+mod worker;
 
 #[cfg(feature = "test-support")]
 pub(super) mod test_support;
@@ -17,22 +13,12 @@ pub(super) struct MicrophonePacketizer {
     channels: usize,
     pending: Vec<i16>,
     sequence: u64,
-    session: u64,
-    encoder: voice_codec::VoiceEncoder,
-    sender: Box<dyn AudioPacketSender>,
-    muted: Arc<AtomicBool>,
-    deafened: Arc<AtomicBool>,
-    level: Arc<AtomicU32>,
-    input_gain: Arc<AtomicU32>,
-    voice_activation: Arc<AtomicU32>,
-    activation_gate: ActivationGate,
-    consecutive_active_frames: u8,
-    speech_activity: Arc<AtomicBool>,
-    input_clipped: Arc<AtomicBool>,
-    capture_effects: Arc<AtomicU8>,
-    processing: CaptureProcessing,
+    generation: u64,
+    controls: worker::CaptureControls,
+    worker: worker::CaptureWorker,
     limiter: super::limiter::PeakLimiter,
 }
+
 impl MicrophonePacketizer {
     pub(super) fn new(
         audio: &Audio,
@@ -40,51 +26,70 @@ impl MicrophonePacketizer {
         rate: u32,
         channels: usize,
     ) -> Result<Self> {
-        Ok(Self {
+        ensure!(channels > 0, "У микрофона нет входных каналов");
+        let controls = worker::CaptureControls {
+            muted: audio.muted.clone(),
+            deafened: audio.deafened.clone(),
+            generation: audio.capture_generation.clone(),
+            level: audio.level.clone(),
+            input_gain: audio.input_gain.clone(),
+            voice_activation: audio.voice_activation.clone(),
+            speech_activity: audio.speech_activity.clone(),
+            input_clipped: audio.input_clipped.clone(),
+            capture_effects: audio.capture_effects.clone(),
+            error: audio.capture_error.clone(),
+        };
+        let worker = worker::CaptureWorker::spawn(
+            Box::new(sender),
+            controls.clone(),
+            audio.echo_reference.clone(),
+            rand::random(),
+            worker::TestHooks::default(),
+        )?;
+        Ok(Self::with_worker(rate, channels, controls, worker))
+    }
+
+    fn with_worker(
+        rate: u32,
+        channels: usize,
+        controls: worker::CaptureControls,
+        worker: worker::CaptureWorker,
+    ) -> Self {
+        Self {
             resampler: super::voice_resampler::VoiceResampler::new(rate),
             channels,
             pending: Vec::with_capacity(VOICE_SAMPLES_PER_PACKET),
             sequence: 0,
-            session: rand::random(),
-            encoder: voice_codec::VoiceEncoder::new()
-                .context("Не удалось запустить кодировщик Opus")?,
-            sender: Box::new(sender),
-            muted: audio.muted.clone(),
-            deafened: audio.deafened.clone(),
-            level: audio.level.clone(),
-            input_gain: audio.input_gain.clone(),
-            voice_activation: audio.voice_activation.clone(),
-            activation_gate: ActivationGate::default(),
-            consecutive_active_frames: 0,
-            speech_activity: audio.speech_activity.clone(),
-            input_clipped: audio.input_clipped.clone(),
-            capture_effects: audio.capture_effects.clone(),
-            processing: CaptureProcessing::new(
-                audio.echo_reference.clone(),
-                CaptureEffects::decode(audio.capture_effects.load(Ordering::Relaxed)),
-            ),
+            generation: controls.generation.load(Ordering::Acquire),
+            controls,
+            worker,
             limiter: super::limiter::PeakLimiter::new(rate),
-        })
+        }
     }
+
     pub(super) fn packetize_input<T: Copy>(
         &mut self,
         data: &[T],
         capture_delay_ms: i32,
         convert: impl Fn(T) -> f32,
     ) {
-        if self.muted.load(Ordering::Relaxed) || self.deafened.load(Ordering::Relaxed) {
+        let generation = self.controls.generation.load(Ordering::Acquire);
+        if self.generation != generation || self.controls.silent() {
             self.pending.clear();
             self.resampler.reset();
             self.limiter.reset();
-            self.activation_gate.reset();
-            self.consecutive_active_frames = 0;
-            self.speech_activity.store(false, Ordering::Relaxed);
-            self.level.store(0, Ordering::Relaxed);
-            return;
+            self.controls
+                .speech_activity
+                .store(false, Ordering::Relaxed);
+            self.controls.level.store(0, Ordering::Relaxed);
+            self.generation = generation;
+            self.worker.discard_pending();
+            if self.controls.silent() {
+                return;
+            }
         }
         let mut peak = 0.0f32;
-        let gain = f32::from_bits(self.input_gain.load(Ordering::Relaxed));
-        let activation = VoiceActivation::decode(self.voice_activation.load(Ordering::Relaxed));
+        let gain = f32::from_bits(self.controls.input_gain.load(Ordering::Relaxed));
         for frame in data.chunks_exact(self.channels) {
             let mono = frame.iter().map(|&sample| convert(sample)).sum::<f32>()
                 / self.channels as f32
@@ -94,55 +99,30 @@ impl MicrophonePacketizer {
             for mono in self.resampler.push(mono) {
                 self.pending.push((mono.clamp(-1.0, 1.0) * 32767.0) as i16);
                 if self.pending.len() == VOICE_SAMPLES_PER_PACKET {
-                    self.processing.process(
-                        &mut self.pending,
-                        capture_delay_ms,
-                        CaptureEffects::decode(self.capture_effects.load(Ordering::Relaxed)),
-                    );
-                    let allowed = self
-                        .activation_gate
-                        .permits_packet(&self.pending, activation);
-                    if allowed && has_voice_level(&self.pending) {
-                        self.consecutive_active_frames =
-                            self.consecutive_active_frames.saturating_add(1);
-                        if self.consecutive_active_frames >= 2 {
-                            self.speech_activity.store(true, Ordering::Relaxed);
-                        }
-                    } else {
-                        self.consecutive_active_frames = 0;
-                    }
-                    if !allowed {
-                        self.pending.clear();
-                        continue;
-                    }
-                    let header = voice_codec::VoiceHeader {
-                        session: self.session,
-                        sequence: self.sequence,
-                    };
-                    #[cfg(feature = "test-support")]
-                    crate::trace_voice(header, "captured");
-                    let packet = self.encoder.encode(header, &self.pending);
+                    let mut samples = [0; VOICE_SAMPLES_PER_PACKET];
+                    samples.copy_from_slice(&self.pending);
                     self.pending.clear();
-                    self.sequence += 1;
-                    #[cfg(feature = "test-support")]
-                    if packet.is_err() {
-                        crate::trace_voice(header, "encode_error");
-                    }
-                    if let Ok(packet) = packet {
-                        let _ = self.sender.try_send_packet(packet);
-                    }
+                    let sequence = self.sequence;
+                    self.sequence = self.sequence.wrapping_add(1);
+                    self.worker.enqueue(worker::CapturedPacket {
+                        samples,
+                        capture_sequence: sequence,
+                        generation,
+                        capture_delay_ms,
+                        captured_at: std::time::Instant::now(),
+                    });
                 }
             }
         }
-        self.level.store(peak.to_bits(), Ordering::Relaxed);
+        self.controls.level.store(peak.to_bits(), Ordering::Relaxed);
         if peak >= 1.0 {
-            self.input_clipped.store(true, Ordering::Relaxed);
+            self.controls.input_clipped.store(true, Ordering::Relaxed);
         }
     }
 }
+
 fn has_voice_level(samples: &[i16]) -> bool {
-    // Measure the processed packet and remove DC bias. A raw microphone
-    // peak, such as a single keyboard click, should not indicate speech.
+    // Use processed AC energy rather than raw microphone peaks or DC bias.
     let (sum, squared_sum) = samples
         .iter()
         .fold((0.0, 0.0), |(sum, squared_sum), &sample| {

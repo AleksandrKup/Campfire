@@ -1,0 +1,43 @@
+RNNoise v0.2 pretrained model: 0b50c45 (default/full).
+
+The official rnnoise-0.2.tar.gz release archive contains both the generated
+src/rnnoise_data.c / src/rnnoise_data.h model sources and the top-level COPYING
+file. COPYING is BSD-3-Clause, permits redistribution and modification in source
+and binary forms subject to its conditions, and contains no model exception.
+It is preserved verbatim as LICENSE. Individual source files retain their own
+copyright/license notices, also collected in NOTICE for binary distributions.
+
+Campfire packages this official release under those accompanying terms,
+preserving the notices. The general release license is the distribution basis;
+this document does not impose an additional requirement to obtain permission.
+
+Scope of the evidence checked on 2026-12-03:
+- The model sources carry no separate license header or model-specific notice.
+- COPYING history shows the 2024 update changed copyright holders/years only;
+  its redistribution conditions are unchanged from the earlier project license.
+- Upstream issues #284 and #286 remain open. The former explicitly includes a
+  question about model 0b50c45. No maintainer clarification of model-specific
+  license scope is visible in those discussions.
+
+Thus a separate, explicit statement applying the general license to the weights
+has not been located. Absence of such a statement is not a redistribution ban,
+does not establish that the model is unlicensed, and does not itself introduce
+different terms. Conversely, this provenance record is not a legal guarantee.
+No CC0 or other model license is inferred from licenses of training datasets.
+
+Primary sources:
+https://github.com/xiph/rnnoise/blob/v0.2/COPYING
+https://github.com/xiph/rnnoise/commit/0b50c454032d2f06562bf0cf5eb9318501fbfcee
+https://github.com/xiph/rnnoise/issues/284
+https://github.com/xiph/rnnoise/issues/286
+
+Official archive:
+https://github.com/xiph/rnnoise/releases/download/v0.2/rnnoise-0.2.tar.gz
+
+Software commit: 904a876dce1f9ab8860c0a5000ed151f9f6eef58
+Archive SHA-256: 90fce4b00b9ff24c08dbfe31b82ffd43bae383d85c5535676d28b0a2b11c0d37
+rnnoise_data.c SHA-256: dece58eabca6a722a0bd9dbc8dfadba27abac1271760fad65e1071f54717dc78
+rnnoise_data.h SHA-256: 09ff880bddd0fc74a2ae0e5ec6c8d65714031b08d0c3f672493acd9e189c5855
+
+These are provenance facts and the documented distribution basis, not new
+license terms.

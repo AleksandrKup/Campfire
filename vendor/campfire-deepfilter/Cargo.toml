@@ -1,0 +1,15 @@
+[package]
+name = "campfire-deepfilter"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Embedded DeepFilterNet3 stream adapter for Campfire"
+
+[dependencies]
+anyhow = "1"
+campfire-libdf-runtime = { path = "runtime" }
+ndarray = "=0.15.6"
+
+[dev-dependencies]
+sha2 = "0.10"

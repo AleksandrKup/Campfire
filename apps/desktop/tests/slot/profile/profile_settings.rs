@@ -15,6 +15,35 @@ mod tests {
     use campfire_application::profile::{Language, Preferences, Store};
 
     #[test]
+    fn noise_choices_survive_profile_reload_and_protect_against_legacy_overwrite()
+    -> anyhow::Result<()> {
+        use campfire_application::voice::settings::{NoiseSuppression, NoiseSuppressionAlgorithm};
+        let directory = storage::test_fixture_root().join(campfire_infrastructure::random_id());
+        std::fs::create_dir_all(&directory)?;
+        std::fs::write(directory.join("settings.json"), br#"{"schema_version":7,"name":"Saved name","noise_suppression":"moderate","unrelated_future_option":42}"#)?;
+        let mut settings = load(&directory)?.value;
+        assert_eq!(settings.noise_suppression.strength_percent, 67);
+        assert!(settings.noise_suppression.enabled);
+        let desired = NoiseSuppression {
+            enabled: false,
+            algorithm: NoiseSuppressionAlgorithm::DeepFilterNet,
+            strength_percent: 74,
+        };
+        settings.noise_suppression = desired;
+        save(&directory, &settings)?;
+        let restored = load(&directory)?.value;
+        assert_eq!(restored.noise_suppression, desired);
+        assert_eq!(restored.name, "Saved name");
+        assert_eq!(restored.extra["unrelated_future_option"], 42);
+        let published: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(directory.join("settings.json"))?)?;
+        assert!(published["schema_version"].as_u64().unwrap() > 7);
+        assert_eq!(published["noise_suppression"]["enabled"], false);
+        std::fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
     fn screen_bitrate_floor_preserves_legacy_manual_caps() -> anyhow::Result<()> {
         let directory = storage::test_fixture_root().join(campfire_infrastructure::random_id());
         std::fs::create_dir_all(&directory)?;
