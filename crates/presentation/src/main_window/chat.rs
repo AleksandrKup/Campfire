@@ -8,7 +8,7 @@ use appearance::{Icon, avatar, icon, icon_button};
 use campfire_application::{
     chat::{MediaPreview, room_actions::PinScope},
     contacts::RoomParticipant,
-    profile::preferences::ChatDensity,
+    profile::preferences::{ChatDensity, ThemeChoice},
     room::{RoomInfo, RoomMessage, RoomWorkspace},
 };
 use iced::{
@@ -821,18 +821,28 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
             members = members.push(item);
         }
     }
+    let title = container(
+        text((copy.members)(state.members.len()))
+            .size(13)
+            .font(Font {
+                weight: font::Weight::Semibold,
+                ..Font::DEFAULT
+            }),
+    )
+    .padding([0, 16])
+    .center_y(navigation::HEADER_HEIGHT);
+    let mut header = row![title]
+        .width(Length::Fill)
+        .height(navigation::HEADER_HEIGHT);
+    if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
+        header = header.push(
+            container(appearance::new_year::corner(state.decoration_clock()))
+                .align_right(Length::Fill)
+                .clip(true),
+        );
+    }
     let content = column![
-        container(
-            text((copy.members)(state.members.len()))
-                .size(13)
-                .font(Font {
-                    weight: font::Weight::Semibold,
-                    ..Font::DEFAULT
-                })
-        )
-        .padding([0, 16])
-        .center_y(navigation::HEADER_HEIGHT)
-        .width(Length::Fill),
+        header,
         rule::horizontal(1).style(appearance::rule_style),
         container(
             scrollable(members)

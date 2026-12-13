@@ -39,6 +39,7 @@ fn crystal(frame: &mut Frame, point: Point, radius: f32, angle: f32, alpha: f32)
 pub(super) fn paint(frame: &mut Frame, place: Place, seconds: f32) {
     let size = frame.size();
     let count = match place {
+        Place::Corner => return,
         Place::Welcome => ((size.width * size.height / 3900.) as usize).clamp(32, 300),
         Place::Rail => ((size.height / 16.) as usize).min(60),
     };

@@ -89,8 +89,17 @@ pub(super) fn landscape(frame: &mut Frame) {
 
 fn moon(frame: &mut Frame, scale: f32) {
     let center = Point::new(frame.width() * 0.58, 112. * scale);
-    for (radius, opacity) in [(53., 0.018), (37., 0.035), (26., 0.06)] {
-        dot(frame, center, radius * scale, [239, 232, 181], opacity);
+    // Fine, low-contrast layers keep the diffuse light smooth on both
+    // linear GPU and sRGB software renderers. Only the still layer pays for it.
+    for ring in 0..28 {
+        let t = ring as f32 / 28.;
+        dot(
+            frame,
+            center,
+            (18. + t * 55.) * scale,
+            [158, 182, 193],
+            (1. - t).powi(2) * 0.024,
+        );
     }
     let at = |x, y| center + Vector::new(x * scale, y * scale);
     let crescent = Path::new(|path| {
@@ -169,7 +178,34 @@ fn cabin(frame: &mut Frame) {
         ],
         tint(SNOW, 0.96),
     );
-    for left in [-35., -17., 12., 26.] {
+    // A red door. Lintels and snow on the window sills read at a small size.
+    frame.fill_rectangle(
+        Point::new(-29., -20.),
+        Size::new(12., 20.),
+        tint([148, 50, 45], 1.),
+    );
+    frame.fill_rectangle(
+        Point::new(-28., -19.),
+        Size::new(10., 4.),
+        tint([248, 187, 94], 1.),
+    );
+    frame.fill_rectangle(
+        Point::new(-31., -2.),
+        Size::new(16., 3.),
+        tint([101, 114, 124], 1.),
+    );
+    dot(frame, Point::new(-20., -8.), 0.8, GOLD, 1.);
+    for left in [-41., -13., 9., 25.] {
+        frame.fill_rectangle(
+            Point::new(left - 1., -19.),
+            Size::new(10., 12.),
+            tint([27, 33, 43], 1.),
+        );
+        frame.fill_rectangle(
+            Point::new(left - 2., -7.),
+            Size::new(12., 1.5),
+            tint(SNOW, 0.83),
+        );
         for offset in [0., 4.5] {
             frame.fill_rectangle(
                 Point::new(left + offset, -18.),
@@ -177,6 +213,11 @@ fn cabin(frame: &mut Frame) {
                 tint(GOLD, 1.),
             );
         }
+        frame.fill_rectangle(
+            Point::new(left, -14.),
+            Size::new(8., 1.),
+            tint([83, 53, 43], 1.),
+        );
     }
     dot(frame, Point::new(-22., -32.), 3., GOLD, 1.);
     for index in 0..8 {
@@ -199,7 +240,7 @@ pub(super) fn lights(frame: &mut Frame, seconds: f32) {
     for (index, (fraction, top)) in [
         (0.27, 128.),
         (0.43, 74.),
-        (0.62, 102.),
+        (0.685, 76.),
         (0.74, 143.),
         (0.34, 163.),
     ]
@@ -218,26 +259,34 @@ pub(super) fn lights(frame: &mut Frame, seconds: f32) {
     if scale < 0.58 {
         return;
     }
-    let at = |x, y| {
+    let at = |x: f32, y: f32| {
         Point::new(
             size.width - (150. - x) * scale,
             size.height - (33. - y) * scale,
         )
     };
-    for left in [-31., -13., 16., 30.] {
-        let flicker = 0.19 + 0.03 * (seconds * 2.8 + left).sin();
-        dot(frame, at(left, -13.), 9. * scale, GOLD, flicker);
-        dot(frame, at(left, -13.), 16. * scale, GOLD, flicker * 0.33);
+    for left in [-37., -9., 13., 29.] {
+        let flicker = 0.084 + 0.019 * (seconds * 2.8 + left).sin();
+        for (size, weight) in [(7., 1.), (10., 0.55), (14., 0.25)] {
+            dot(frame, at(left, -13.), size * scale, GOLD, flicker * weight);
+        }
     }
-    for index in 0..7 {
-        let t = (seconds * 0.16 + index as f32 / 7.).fract();
-        let wind = 18. + t * (26. + 8. * (seconds * 0.69 + t * 5.).sin());
-        dot(
-            frame,
-            at(wind, -57. - t * 54.),
-            scale * (2.5 + t * 6.),
-            SNOW,
-            0.18 * (1. - t),
+    let breeze = (seconds * 0.84).sin() * 4.;
+    let smoke = Path::new(|path| {
+        path.move_to(at(16., -56.));
+        path.bezier_curve_to(
+            at(12. + breeze, -74.),
+            at(46., -70.),
+            at(28. + breeze, -99.),
         );
-    }
+        path.quadratic_curve_to(at(50. + breeze, -116.), at(56., -104.));
+        path.bezier_curve_to(at(64., -75.), at(22. + breeze, -70.), at(20., -56.));
+        path.close();
+    });
+    frame.fill(
+        &smoke,
+        gradient::Linear::new(at(18., -56.), at(18., -105.))
+            .add_stop(0., tint(SNOW, 0.18))
+            .add_stop(1., tint(SNOW, 0.)),
+    );
 }

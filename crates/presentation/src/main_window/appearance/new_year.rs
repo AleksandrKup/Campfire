@@ -3,7 +3,7 @@
 mod animation;
 mod winter;
 use animation::Scene;
-pub(in crate::main_window) use winter::{over_tree, sky};
+pub(in crate::main_window) use winter::{corner, over_tree, sky};
 
 use iced::{
     ContentFit, Element, Length,
@@ -463,6 +463,10 @@ mod tests {
         let rail = |clock, now| paint(over_tree(clock), now, Size::new(64, 288)).0;
         assert_ne!(rail(Some(start), start), rail(Some(start), later));
         assert_eq!(rail(None, start), rail(None, later));
+        for (width, animated) in [(48, false), (64, true)] {
+            let frame = |now| paint(corner(Some(start)), now, Size::new(width, 58)).0;
+            assert_eq!(frame(start) != frame(later), animated);
+        }
         for (width, height) in [(280, 230), (450, 339), (640, 432)] {
             let (pixels, _) = paint(sky(Some(start)), later, Size::new(width, height));
             assert_eq!(pixels.len(), (width * height * 4) as usize);

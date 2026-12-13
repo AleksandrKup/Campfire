@@ -9,6 +9,12 @@ const JADE: Rgb = [34, 181, 157];
 const HONEY: Rgb = [235, 153, 51];
 
 pub(super) fn branches(frame: &mut Frame, place: Place) {
+    if place == Place::Corner {
+        bough(frame, Point::new(67., -1.), Point::new(5., 9.), 10.);
+        bough(frame, Point::new(66., 0.), Point::new(52., 27.), 8.);
+        holly(frame, Point::new(46., 7.), 0.8);
+        return;
+    }
     if place == Place::Rail {
         if frame.height() > 125. {
             bough(frame, Point::new(-8., 7.), Point::new(54., 24.), 9.);
@@ -105,6 +111,18 @@ fn holly(frame: &mut Frame, anchor: Point, scale: f32) {
 }
 
 pub(super) fn hanging(frame: &mut Frame, place: Place, seconds: f32) {
+    if place == Place::Corner {
+        hang(
+            frame,
+            Point::new(17., 8.),
+            24.,
+            7.,
+            Some(JADE),
+            seconds + 0.9,
+        );
+        hang(frame, Point::new(39., 7.), 34., 9., Some(RUBY), seconds);
+        return;
+    }
     if place == Place::Rail {
         if frame.height() > 125. {
             hang(frame, Point::new(16., 15.), 49., 9., Some(RUBY), seconds);
@@ -153,7 +171,7 @@ fn hang(frame: &mut Frame, anchor: Point, length: f32, radius: f32, glass: Optio
     if let Some(color) = glass {
         bauble(frame, center, radius, color, time);
     } else {
-        dot(frame, center, radius * 1.45, GOLD, 0.07);
+        dot(frame, center, radius * 1.18, GOLD, 0.025);
         let point = |i: usize| {
             let angle = i as f32 * TAU / 10. - PI * 0.5 + angle;
             let size = if i.is_multiple_of(2) {

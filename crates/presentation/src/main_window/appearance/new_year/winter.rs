@@ -19,11 +19,26 @@ use std::time::Instant;
 enum Place {
     Welcome,
     Rail,
+    Corner,
 }
 
 struct Winter {
     place: Place,
     clock: Option<Instant>,
+}
+
+/// The title is laid out first. If it needs this space, the artwork
+/// shrinks away instead of wrapping or truncating the participant count.
+pub(in crate::main_window) fn corner<'a, Message: 'a>(
+    clock: Option<Instant>,
+) -> Element<'a, Message> {
+    canvas::Canvas::new(Winter {
+        place: Place::Corner,
+        clock,
+    })
+    .width(64)
+    .height(Length::Fill)
+    .into()
 }
 
 pub(in crate::main_window) fn sky<'a, Message: 'a>(clock: Option<Instant>) -> Element<'a, Message> {
@@ -87,6 +102,9 @@ impl<Message> canvas::Program<Message> for Winter {
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let size = bounds.size();
+        if self.place == Place::Corner && (size.width < 62. || size.height < 54.) {
+            return Vec::new();
+        }
         let time = super::animation::seconds(state.frame);
         let still = state.still.draw(renderer, size, |frame| {
             if self.place == Place::Welcome {

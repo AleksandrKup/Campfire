@@ -163,7 +163,7 @@ pub(super) fn dot(
 }
 
 pub(super) fn shine(frame: &mut Frame, center: Point, color: Rgb, radius: f32, intensity: f32) {
-    for (size, opacity) in [(1.55, 0.12), (0.95, 0.21), (0.54, 0.44)] {
+    for (size, opacity) in [(1.62, 0.026), (1.23, 0.055), (0.89, 0.12), (0.52, 0.28)] {
         dot(frame, center, radius * size, color, intensity * opacity);
     }
     let length = radius * (0.45 + intensity * 0.8);
