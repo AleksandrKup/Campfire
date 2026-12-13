@@ -487,7 +487,7 @@ fn interface_settings_copy() -> crate::InterfaceCopy {
     crate::InterfaceCopy {
         title: tr!(appearance),
         theme: tr!(dark_theme),
-        themes: [tr!(classic), tr!(black), tr!(slate)],
+        themes: [tr!(classic), tr!(black), tr!(slate), tr!(new_year)],
         accent: tr!(accent_color),
         accents: [tr!(campfire), tr!(blue), tr!(purple), tr!(mint), tr!(pink)],
         scale: tr!(scale),

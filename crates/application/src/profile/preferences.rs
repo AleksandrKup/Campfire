@@ -195,13 +195,14 @@ impl InterfaceScale {
 pub enum ThemeChoice {
     Black,
     Slate,
+    NewYear,
     #[default]
     #[serde(other)]
     Classic,
 }
 
 impl ThemeChoice {
-    pub const ALL: [Self; 3] = [Self::Classic, Self::Black, Self::Slate];
+    pub const ALL: [Self; 4] = [Self::Classic, Self::Black, Self::Slate, Self::NewYear];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

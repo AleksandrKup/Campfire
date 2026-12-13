@@ -3,7 +3,7 @@
 use super::{MainWindow, Message, appearance, channel_index, contacts, room_entry, settings};
 use appearance::{Icon, MUTED, ONLINE, TEXT};
 use campfire_application::{
-    profile::preferences::RoomFilter,
+    profile::preferences::{RoomFilter, ThemeChoice},
     room::{RoomWorkspace, TextChannel, VoiceChannel, VoiceRequest, library::Request},
 };
 use iced::{
@@ -236,10 +236,14 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
             .height(Length::Fill)
             .width(Length::Fill),
     );
+    let mut body = iced::widget::stack![container(main).padding(12).height(Length::Fill)];
+    if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
+        body = body.push(appearance::new_year::garland());
+    }
     let controls = column![
         header,
         rule::horizontal(1).style(appearance::rule_style),
-        container(main).padding(12).height(Length::Fill),
+        body,
         rule::horizontal(1).style(appearance::rule_style),
         account(state),
     ];

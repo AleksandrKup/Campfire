@@ -3,6 +3,7 @@
 mod avatar;
 pub(crate) mod fields;
 mod icons;
+pub(super) mod new_year;
 
 pub(super) use avatar::{DisplayAvatar, avatar};
 pub(super) use icons::{Icon, icon};
@@ -162,6 +163,15 @@ fn surfaces(theme: ThemeChoice) -> Surfaces {
             input: Color::from_rgb8(55, 63, 74),
             divider: Color::from_rgb8(90, 100, 112),
             hovered: Color::from_rgb8(64, 72, 84),
+        },
+        ThemeChoice::NewYear => Surfaces {
+            workspace: Color::from_rgb8(15, 34, 37),
+            rail: Color::from_rgb8(6, 19, 23),
+            sidebar: Color::from_rgb8(10, 27, 30),
+            raised: Color::from_rgb8(23, 45, 47),
+            input: Color::from_rgb8(32, 57, 59),
+            divider: Color::from_rgb8(61, 93, 93),
+            hovered: Color::from_rgb8(39, 68, 69),
         },
     }
 }
@@ -438,9 +448,52 @@ pub(super) fn brand<'a, Message: 'a>() -> Element<'a, Message> {
     image(LOGO.clone()).width(40).height(40).into()
 }
 
+/// Iced image handles expect straight alpha, while tiny-skia draws premultiplied RGBA.
+fn image_from_pixmap(pixmap: &tiny_skia::Pixmap) -> image::Handle {
+    let rgba: Vec<u8> = pixmap
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let color = pixel.demultiply();
+            [color.red(), color.green(), color.blue(), color.alpha()]
+        })
+        .collect();
+    image::Handle::from_rgba(pixmap.width(), pixmap.height(), rgba)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_remains_readable_for_every_theme_and_accent() {
+        for choice in ThemeChoice::ALL {
+            for accent in AccentChoice::ALL {
+                let theme = theme(Appearance {
+                    theme: choice,
+                    accent,
+                });
+                let palette = theme.extended_palette();
+                for background in [
+                    theme.palette().background,
+                    palette.background.weaker.color,
+                    palette.background.weakest.color,
+                    palette.background.weak.color,
+                    palette.background.neutral.color,
+                    palette.background.stronger.color,
+                    palette.primary.weak.color,
+                ] {
+                    for foreground in [TEXT, MUTED] {
+                        assert!(
+                            foreground.relative_contrast(background) >= 4.5,
+                            "{choice:?} {accent:?}: {foreground:?} on {background:?}"
+                        );
+                    }
+                }
+                assert!(ACCENT_INK.relative_contrast(theme.palette().primary) >= 4.5);
+            }
+        }
+    }
 
     #[test]
     fn classic_palette_matches_the_portable_theme() {

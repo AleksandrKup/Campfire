@@ -4,7 +4,7 @@ use super::{
     room_entry, room_management, sidebar_resize, stream_window, welcome_fire,
 };
 use crate::live_video::OverlayPlacement as VideoOverlayPlacement;
-use campfire_application::room::RoomWorkspace;
+use campfire_application::{profile::preferences::ThemeChoice, room::RoomWorkspace};
 use iced::{
     Element, Length, widget::button, widget::column, widget::container, widget::row, widget::text,
     window,
@@ -276,10 +276,14 @@ fn view<Workspace: RoomWorkspace, Exporter>(
             } else {
                 0.0
             };
+            let mut fire = welcome_fire::view(seconds);
+            if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
+                fire = appearance::new_year::clearing(fire);
+            }
             empty_workspace(
                 state,
                 column![
-                    welcome_fire::view(seconds),
+                    fire,
                     text(crate::localization::tr!(welcome_join_fire)).size(27),
                     text(copy.choose_room).size(14),
                     button(copy.room_entry.add_room).on_press_maybe(
