@@ -1,5 +1,7 @@
 use super::admission_tests::{approve, members, ready};
 pub(crate) mod background_failures;
+mod partition;
+pub(crate) use partition::*;
 #[cfg(windows)]
 pub(crate) mod process_restart;
 pub(crate) mod rebind_control;

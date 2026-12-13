@@ -344,7 +344,7 @@ enum InternalRoomEvent {
     DelegationsChanged(Vec<AdmissionDelegation>),
     AccessChanged(AccessDecision),
     OwnAccessRevoked,
-    InvitationUpdated(Invite),
+    InvitationUpdated,
     AdmissionRenewed,
     AdmissionRequested {
         id: String,

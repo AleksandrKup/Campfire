@@ -24,7 +24,13 @@ impl Fixture {
         }
     }
     fn directory(&self) -> PeerDirectory {
-        PeerDirectory::load(&self.root, self.room.clone(), self.own).unwrap()
+        PeerDirectory::load(
+            &self.root,
+            self.room.clone(),
+            self.own,
+            ReturningRoutes::default(),
+        )
+        .unwrap()
     }
 }
 impl Drop for Fixture {
@@ -143,6 +149,67 @@ pub(crate) fn a_network_change_retries_confirmed_routes_without_promoting_untrus
             .pending_at(DialRoutes::ConfirmedWithFreshHints, |_| true, 8, now)
             .is_empty()
     );
+}
+
+pub(crate) fn contact_routes_refresh_known_keys_without_enrolling_other_friends() {
+    let fixture = Fixture::new();
+    let approved = route();
+    let known = route();
+    let unrelated = route();
+    let returning = ReturningRoutes {
+        members: BTreeSet::from([approved.id]),
+        admitted_by_creator: false,
+    };
+    let mut directory =
+        PeerDirectory::load(&fixture.root, fixture.room.clone(), fixture.own, returning).unwrap();
+    directory.remember_authenticated(known.clone());
+    directory.flush().unwrap();
+    let original = std::fs::read(&directory.path).unwrap();
+    let fresh = "127.0.0.1:43211".parse().unwrap();
+    directory.observe_contacts(&BTreeMap::from([
+        (approved.id, Some(fresh)),
+        (known.id, Some(fresh)),
+        (unrelated.id, Some(fresh)),
+        (fixture.own, Some(fresh)),
+    ]));
+    let start = Instant::now();
+    let candidates = directory.pending_at(DialRoutes::ConfirmedWithFreshHints, |_| true, 8, start);
+    assert_eq!(candidates.len(), 2);
+    // A contact may be the only remaining route. Pruning must not discard
+    // either its backoff or the timer for the reverse direction.
+    assert!(
+        directory
+            .pending_at(DialRoutes::Known, |_| true, 8, start)
+            .is_empty()
+    );
+    directory.reverse_dial_waits.insert(approved.id, start);
+    directory.trim(super::super::timestamp());
+    assert_eq!(directory.reverse_dial_waits.get(&approved.id), Some(&start));
+    for peer in [&approved, &known] {
+        let address = candidates
+            .iter()
+            .find(|address| address.id == peer.id)
+            .unwrap();
+        assert!(address.ip_addrs().any(|socket| *socket == fresh));
+        assert!(
+            directory
+                .connection_route(peer)
+                .ip_addrs()
+                .any(|socket| *socket == fresh)
+        );
+    }
+    assert_eq!(directory.connection_route(&unrelated), unrelated);
+    directory.observe_contacts(&BTreeMap::new());
+    directory.trim(super::super::timestamp());
+    assert!(!directory.reverse_dial_waits.contains_key(&approved.id));
+    assert!(!directory.attempts.contains_key(&approved.id));
+    directory.retry_after_network_change();
+    assert_eq!(
+        directory.pending(DialRoutes::Known, |_| true, 8),
+        vec![known]
+    );
+    directory.flush().unwrap();
+    assert_eq!(std::fs::read(&directory.path).unwrap(), original);
 }
 
 pub(crate) fn only_authenticated_routes_are_persisted_and_cache_cannot_cross_rooms_or_future_versions()

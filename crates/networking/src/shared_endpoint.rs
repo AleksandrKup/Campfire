@@ -5,7 +5,7 @@ use campfire_application::network_settings::{
     binding::{BindingReason, ProfileBindingFailure, ServiceKind},
 };
 use iroh::{
-    Endpoint,
+    Endpoint, EndpointId, TransportAddr,
     endpoint::{Accepting, ConnectingError, Connection, Incoming},
 };
 use std::{
@@ -66,6 +66,22 @@ impl IncomingConnection {
 pub(super) struct Binding {
     pub(super) endpoint: Endpoint,
     pub(super) mapping: watch::Receiver<Option<room::PortMappingStatus>>,
+    pub(super) contact_paths: watch::Receiver<ContactPaths>,
+}
+
+// Shared contacts and rooms use the same QUIC identity and UDP socket.
+// Only paths from a completed, authenticated contact exchange belong here.
+pub(super) type ContactPaths = std::collections::BTreeMap<EndpointId, Option<SocketAddr>>;
+
+pub(super) fn selected_direct_path(connection: &Connection) -> Option<SocketAddr> {
+    connection
+        .paths()
+        .into_iter()
+        .find(|path| path.is_selected())
+        .and_then(|path| match path.remote_addr() {
+            TransportAddr::Ip(socket) => Some(*socket),
+            _ => None,
+        })
 }
 
 impl SharedEndpoint {

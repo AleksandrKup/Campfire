@@ -14,6 +14,8 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 
 pub(super) const REQUEST_LIFETIME: Duration = Duration::from_secs(120);
+// Preserve the signed time window for existing clients and delegated leases.
+// In a shared room the creator's signature also proves a prior admission.
 const PERMIT_LIFETIME: u64 = 7 * 24 * 60 * 60;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -48,7 +50,15 @@ impl Permit {
     }
 
     fn issue(invite: &Invite, host: &SecretKey, member: PublicKey) -> Self {
-        let issued = timestamp();
+        Self::issue_at(invite, host, member, timestamp())
+    }
+
+    pub(super) fn issue_at(
+        invite: &Invite,
+        host: &SecretKey,
+        member: PublicKey,
+        issued: u64,
+    ) -> Self {
         let mut permit = Self {
             version: 2,
             room: invite.room_id(),
@@ -96,6 +106,13 @@ impl Permit {
             .as_ref()
             .map(|certificate| certificate.member)
     }
+    fn is_creator_membership(&self, invite: &Invite) -> bool {
+        !invite.is_private_call()
+            && self.version == 2
+            && self.delegation.is_none()
+            && self.issued.checked_add(PERMIT_LIFETIME) == Some(self.expires)
+    }
+
     pub(super) fn verify(&self, invite: &Invite, member: PublicKey) -> Result<()> {
         invite.validate()?;
         invite.ensure_private_call_member(member)?;
@@ -105,8 +122,9 @@ impl Permit {
             AdmissionFailure::PermitInvalid
         );
         ensure!(
-            self.issued <= now.saturating_add(300)
-                && self.expires > now
+            self.issued > 0
+                && self.issued <= now.saturating_add(300)
+                && (self.expires > now || self.is_creator_membership(invite))
                 && self.expires > self.issued
                 && self.expires - self.issued <= PERMIT_LIFETIME,
             AdmissionFailure::PermitExpired
@@ -145,13 +163,37 @@ enum ApprovalAuthority {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
+struct RoomApprovals {
+    version: u8,
+    members: BTreeMap<PublicKey, ApprovalAuthority>,
+    // A witness can recognize a previous automatic admission locally. It
+    // has no authority to issue a certificate to this or any other key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    witnessed: Option<WitnessedMembers>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct WitnessedMembers {
+    room: String,
+    observer: PublicKey,
+    members: BTreeSet<PublicKey>,
+}
+
+impl RoomApprovals {
+    fn new(members: BTreeMap<PublicKey, ApprovalAuthority>) -> Self {
+        Self {
+            version: 1,
+            members,
+            witnessed: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum StoredApprovals {
-    Scoped {
-        version: u8,
-        members: BTreeMap<PublicKey, ApprovalAuthority>,
-    },
+    Scoped(RoomApprovals),
     Legacy(BTreeSet<PublicKey>),
 }
 
@@ -170,7 +212,7 @@ pub(super) struct Admission {
     current_invitation: Mutex<Invite>,
     identity: SecretKey,
     directory: PathBuf,
-    approved: Mutex<BTreeMap<PublicKey, ApprovalAuthority>>,
+    approved: Mutex<RoomApprovals>,
     own_permit: Mutex<Option<Permit>>,
     #[cfg(feature = "test-support")]
     pub(super) retry_once:
@@ -190,30 +232,41 @@ impl Admission {
         std::fs::create_dir_all(&directory).context(AdmissionFailure::LocalPolicyUnreadable)?;
         let approved_path = directory.join(format!("{}.approved.json", invite.room_id()));
         let approved = if let Some(members) = &invite.private_call_members {
-            members
-                .iter()
-                .map(|member| (*member, ApprovalAuthority::Creator))
-                .collect()
+            RoomApprovals::new(
+                members
+                    .iter()
+                    .map(|member| (*member, ApprovalAuthority::Creator))
+                    .collect(),
+            )
         } else {
             match std::fs::read(&approved_path) {
                 Ok(bytes) => match serde_json::from_slice::<StoredApprovals>(&bytes)
                     .context(AdmissionFailure::LocalPolicyInvalid)?
                 {
-                    StoredApprovals::Scoped { version, members } => {
-                        check_policy_version(version, 1)?;
-                        members
+                    StoredApprovals::Scoped(mut approvals) => {
+                        check_policy_version(approvals.version, 1)?;
+                        if approvals.witnessed.as_ref().is_some_and(|peers| {
+                            peers.observer != identity.public() || peers.room != invite.room_id()
+                        }) {
+                            approvals.witnessed = None;
+                        }
+                        approvals
                     }
                     // Legacy approvals were creator-only before delegated admission.
                     // An organizer cannot infer an epoch from a bare saved key.
                     StoredApprovals::Legacy(members) if identity.public() == invite.host.id => {
-                        members
-                            .into_iter()
-                            .map(|member| (member, ApprovalAuthority::Creator))
-                            .collect()
+                        RoomApprovals::new(
+                            members
+                                .into_iter()
+                                .map(|member| (member, ApprovalAuthority::Creator))
+                                .collect(),
+                        )
                     }
-                    StoredApprovals::Legacy(_) => BTreeMap::new(),
+                    StoredApprovals::Legacy(_) => RoomApprovals::new(BTreeMap::new()),
                 },
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    RoomApprovals::new(BTreeMap::new())
+                }
                 Err(error) => return Err(error).context(AdmissionFailure::LocalPolicyUnreadable),
             }
         };
@@ -333,9 +386,91 @@ impl Admission {
         self.own_permit.lock().unwrap().clone()
     }
 
+    // The transport has already authenticated this public key. An owner
+    // dialing a previously approved participant can return its signed proof
+    // in the first hello. The responding side cannot receive a second hello.
+    pub(super) fn grant_for_returning_peer(&self, peer: PublicKey) -> Option<Permit> {
+        (self.identity.public() == self.invite.host.id
+            && !self.invite.is_private_call()
+            && self.has_approved(&peer)
+            && !self.access.is_revoked(peer))
+        .then(|| Permit::issue(&self.invite, &self.identity, peer))
+    }
+
+    pub(super) fn returning_routes(&self) -> super::discovery::ReturningRoutes {
+        if self.invite.is_private_call() {
+            return Default::default();
+        }
+        let approvals = self.approved.lock().unwrap();
+        let mut keys = BTreeSet::from([self.invite.host.id]);
+        if self.identity.public() == self.invite.host.id {
+            keys.extend(approvals.members.iter().filter_map(|(member, authority)| {
+                (*authority == ApprovalAuthority::Creator).then_some(*member)
+            }));
+        } else if let Some(witnessed) = &approvals.witnessed {
+            keys.extend(&witnessed.members);
+        }
+        keys.retain(|member| !self.access.is_revoked(*member));
+        super::discovery::ReturningRoutes {
+            members: keys,
+            admitted_by_creator: self.own_permit().is_some_and(|permit| {
+                permit.is_creator_membership(&self.invite)
+                    && self.verify_permit(&permit, self.identity.public()).is_ok()
+            }),
+        }
+    }
+
     pub(super) fn has_approved(&self, member: &PublicKey) -> bool {
-        self.approval_authority()
-            .is_some_and(|authority| self.approved.lock().unwrap().get(member) == Some(&authority))
+        self.approval_authority().is_some_and(|authority| {
+            self.approved.lock().unwrap().members.get(member) == Some(&authority)
+        })
+    }
+
+    pub(super) fn witnessed_member(&self, member: &PublicKey) -> bool {
+        !self.invite.is_private_call()
+            && self.identity.public() != self.invite.host.id
+            && self
+                .approved
+                .lock()
+                .unwrap()
+                .witnessed
+                .as_ref()
+                .is_some_and(|peers| peers.members.contains(member))
+    }
+
+    fn save_approvals(&self, updated: &RoomApprovals) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(updated)?;
+        crate::storage::write_atomically(
+            &self
+                .directory
+                .join(format!("{}.approved.json", self.invite.room_id())),
+            &bytes,
+        )
+    }
+
+    pub(super) fn remember_witnessed_member(&self, member: PublicKey) -> Result<()> {
+        self.ensure_access(member)?;
+        let mut approved = self.approved.lock().unwrap();
+        if approved
+            .witnessed
+            .as_ref()
+            .is_some_and(|peers| peers.members.contains(&member))
+        {
+            return Ok(());
+        }
+        let mut updated = approved.clone();
+        updated
+            .witnessed
+            .get_or_insert_with(|| WitnessedMembers {
+                room: self.invite.room_id(),
+                observer: self.identity.public(),
+                members: BTreeSet::new(),
+            })
+            .members
+            .insert(member);
+        self.save_approvals(&updated)?;
+        *approved = updated;
+        Ok(())
     }
 
     fn approval_authority(&self) -> Option<ApprovalAuthority> {
@@ -355,6 +490,24 @@ impl Admission {
 
     pub(super) fn invitation(&self) -> Invite {
         self.current_invitation.lock().unwrap().clone()
+    }
+
+    pub(super) fn remember_signed_validity(&self, invitation: &Invite) -> Result<bool> {
+        invitation.ensure_unexpired_at(timestamp())?;
+        ensure!(
+            invitation.room_id() == self.invite.room_id(),
+            AdmissionFailure::InvitationWrongRoom
+        );
+        let mut current = self.current_invitation.lock().unwrap();
+        if invitation.validity.issued_at < current.validity.issued_at
+            || (invitation.validity.issued_at == current.validity.issued_at
+                && current.validity.automatic_admission
+                && invitation.validity.expires_at <= current.validity.expires_at)
+        {
+            return Ok(false);
+        }
+        current.validity.clone_from(&invitation.validity);
+        Ok(true)
     }
 
     pub(super) fn remember_invitation(&self, invitation: Invite) -> Result<bool> {
@@ -399,6 +552,13 @@ impl Admission {
     pub(super) fn remember_permit(&self, permit: Permit) -> Result<()> {
         self.ensure_access(self.identity.public())?;
         self.verify_permit(&permit, self.identity.public())?;
+        let mut current = self.own_permit.lock().unwrap();
+        if current.as_ref().is_some_and(|existing| {
+            existing.is_creator_membership(&self.invite)
+                && (!permit.is_creator_membership(&self.invite) || existing.issued >= permit.issued)
+        }) {
+            return Ok(());
+        }
         if self.invite.private_call_members.is_none() {
             crate::storage::save_json(
                 &self
@@ -407,7 +567,7 @@ impl Admission {
                 &permit,
             )?;
         }
-        *self.own_permit.lock().unwrap() = Some(permit);
+        *current = Some(permit);
         Ok(())
     }
 
@@ -455,6 +615,9 @@ impl Admission {
         if self.delegations.active(member.address.id).is_some() {
             return Ok(None);
         }
+        if self.witnessed_member(&member.address.id) {
+            return Ok(None);
+        }
         if !self.can_approve() {
             if invitation.validity.automatic_admission
                 && self.invite.private_call_members.is_none()
@@ -473,17 +636,25 @@ impl Admission {
         let authority = self
             .approval_authority()
             .context(AdmissionFailure::AuthorityUnavailable)?;
-        let locally_approved =
-            self.approved.lock().unwrap().get(&member.address.id) == Some(&authority);
-        let valid_existing =
-            permit.is_some_and(|permit| self.verify_permit(permit, member.address.id).is_ok());
-        if !locally_approved && valid_existing {
+        let locally_approved = self
+            .approved
+            .lock()
+            .unwrap()
+            .members
+            .get(&member.address.id)
+            == Some(&authority);
+        let verified =
+            permit.filter(|permit| self.verify_permit(permit, member.address.id).is_ok());
+        // A guest may still have the creator's signature after the creator
+        // restored their key from a profile backup without local approvals.
+        let restore_approval = authority == ApprovalAuthority::Creator
+            && verified.is_some_and(|permit| permit.is_creator_membership(&self.invite));
+        if !locally_approved && verified.is_some() && !restore_approval {
             // Preserve the original issuer. A connection must not silently turn a
             // delegated permit into an independent approval by another organizer.
             return Ok(None);
         }
-        let known = locally_approved;
-        if !known {
+        if !locally_approved && !restore_approval {
             invitation.ensure_unexpired_at(clock())?;
             if !invitation.validity.automatic_admission {
                 let id = random_id();
@@ -507,6 +678,8 @@ impl Admission {
                 }
                 invitation.ensure_unexpired_at(clock())?;
             }
+        }
+        if !locally_approved {
             ensure!(
                 self.approval_authority().as_ref() == Some(&authority),
                 AdmissionFailure::AuthorityChanged
@@ -514,17 +687,8 @@ impl Admission {
             self.ensure_access(member.address.id)?;
             let mut approved = self.approved.lock().unwrap();
             let mut updated = approved.clone();
-            updated.insert(member.address.id, authority.clone());
-            let bytes = serde_json::to_vec_pretty(&StoredApprovals::Scoped {
-                version: 1,
-                members: updated.clone(),
-            })?;
-            crate::storage::write_atomically(
-                &self
-                    .directory
-                    .join(format!("{}.approved.json", self.invite.room_id())),
-                &bytes,
-            )?;
+            updated.members.insert(member.address.id, authority.clone());
+            self.save_approvals(&updated)?;
             *approved = updated;
         }
         self.ensure_access(member.address.id)?;
@@ -613,6 +777,34 @@ pub(crate) mod tests {
         let invite = Invite::create(host.public().into(), "a".repeat(43), &host).unwrap();
         let permit = Permit::issue(&invite, &host, member);
         permit.verify(&invite, member).unwrap();
+        let past = timestamp() - 30 * 86_400;
+        let historical = Permit::issue_at(&invite, &host, member, past);
+        historical.verify(&invite, member).unwrap();
+        assert!(historical.verify(&invite, host.public()).is_err());
+        let separate = Invite::create(host.public().into(), "c".repeat(43), &host).unwrap();
+        assert!(historical.verify(&separate, member).is_err());
+        let mut tampered = historical.clone();
+        tampered.issued -= 1;
+        tampered.expires -= 1;
+        assert!(tampered.verify(&invite, member).is_err());
+        let mut short_lease = historical.clone();
+        short_lease.expires -= 1;
+        short_lease.signature =
+            URL_SAFE_NO_PAD.encode(host.sign(&short_lease.signed_bytes()).to_bytes());
+        assert!(short_lease.verify(&invite, member).is_err());
+        let private = Invite::create_private_call(
+            host.public().into(),
+            invite.secret.clone(),
+            &host,
+            BTreeSet::from([member]),
+        )
+        .unwrap();
+        assert!(
+            Permit::issue_at(&private, &host, member, past)
+                .verify(&private, member)
+                .is_err()
+        );
+        assert!(historical.verify(&private, member).is_err());
         assert!(
             Invite::parse(
                 &invite
@@ -647,6 +839,98 @@ pub(crate) mod tests {
         changed = permit;
         changed.signature = URL_SAFE_NO_PAD.encode([0; 64]);
         assert!(changed.verify(&invite, member).is_err());
+    }
+
+    pub(crate) async fn membership_survives_reissue_but_respects_revocation_and_observer_identity()
+    {
+        let host = SecretKey::generate();
+        let guest = SecretKey::generate().public();
+        let witness = SecretKey::generate();
+        let member = Member {
+            structured_calls: true,
+            name: "Guest".into(),
+            address: guest.into(),
+            presence: Default::default(),
+            contact: None,
+        };
+        let (internal, mut events) = mpsc::channel(8);
+        let root = crate::storage::test_fixture_root().join(format!("membership-{}", random_id()));
+        let mut original = Invite::create(host.public().into(), "c".repeat(43), &host).unwrap();
+        let past = timestamp() - 30 * 86_400;
+        original
+            .enable_automatic_admission(&host, super::super::InvitationLifetime::OneHour)
+            .unwrap();
+        original
+            .renew_at(&host, super::super::InvitationLifetime::OneHour, past)
+            .unwrap();
+        let historical = Permit::issue_at(&original, &host, guest, past);
+        let mut later = original.clone();
+        later
+            .renew_at(
+                &host,
+                super::super::InvitationLifetime::OneHour,
+                past + 86_400,
+            )
+            .unwrap();
+        let creator = root.join("creator");
+        let observer = root.join("observer");
+        let restored = Admission::load(&creator, later.clone(), host.clone()).unwrap();
+        assert!(restored.grant_for_returning_peer(guest).is_none());
+        restored
+            .authorize(&member, Some(&historical), &original, &internal)
+            .await
+            .unwrap();
+        let restored = Admission::load(&creator, later.clone(), host).unwrap();
+        assert!(restored.grant_for_returning_peer(guest).is_some());
+        restored
+            .authorize(&member, None, &original, &internal)
+            .await
+            .unwrap();
+        let policy = Admission::load(&observer, original.clone(), witness.clone()).unwrap();
+        policy.remember_witnessed_member(guest).unwrap();
+        let policy = Admission::load(&observer, later.clone(), witness).unwrap();
+        policy
+            .authorize(&member, None, &original, &internal)
+            .await
+            .unwrap();
+        let other_profile = Admission::load(&observer, later, SecretKey::generate()).unwrap();
+        assert!(!other_profile.witnessed_member(&guest));
+        assert!(
+            other_profile
+                .authorize(&member, None, &original, &internal)
+                .await
+                .is_err()
+        );
+
+        let denied = restored.set_access(guest, "Guest", true).unwrap();
+        policy.access.apply(denied).unwrap();
+        assert!(restored.grant_for_returning_peer(guest).is_none());
+        for endpoint in [&restored, &policy] {
+            for proof in [None, Some(&historical)] {
+                let error = endpoint
+                    .authorize(&member, proof, &original, &internal)
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<AdmissionFailure>(),
+                    Some(&AdmissionFailure::AccessRevoked)
+                );
+            }
+        }
+        let allowed = restored.set_access(guest, "Guest", false).unwrap();
+        policy.access.apply(allowed).unwrap();
+        restored
+            .authorize(&member, Some(&historical), &original, &internal)
+            .await
+            .unwrap();
+        policy
+            .authorize(&member, None, &original, &internal)
+            .await
+            .unwrap();
+        assert!(
+            events.try_recv().is_err(),
+            "a returning key must not ask for approval"
+        );
     }
 }
 

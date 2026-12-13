@@ -40,16 +40,7 @@ fn observed_member(member: &Member, connection: Option<&Connection>) -> Member {
     let mut route = EndpointAddr::new(member.address.id);
     if let Some(socket) = connection
         .filter(|connection| connection.remote_id() == member.address.id)
-        .and_then(|connection| {
-            connection
-                .paths()
-                .into_iter()
-                .find(|path| path.is_selected())
-                .and_then(|path| match path.remote_addr() {
-                    TransportAddr::Ip(socket) => Some(*socket),
-                    _ => None,
-                })
-        })
+        .and_then(crate::shared_endpoint::selected_direct_path)
         .filter(|socket| usable_socket(*socket))
     {
         route.addrs.insert(TransportAddr::Ip(socket));
@@ -110,6 +101,39 @@ pub(super) fn broadcast_roster(
         *last_sent = Some(addresses);
     }
 }
+
+// When two groups meet, the creator may not have approved every guest in
+// the other group yet. Pass the creator's direct route in the other direction
+// as well, so those guests can start their own authenticated handshake.
+pub(super) fn exchange_creator_routes(
+    peers: &BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)>,
+    creator_id: &str,
+) -> bool {
+    let Some((creator, connection, sender)) = peers.get(creator_id) else {
+        return false;
+    };
+    if peers.len() < 2 {
+        return false;
+    }
+    let creator = observed_member(creator, Some(connection));
+    let mut guests = Vec::with_capacity(peers.len() - 1);
+    let mut retry = false;
+    for (id, (member, connection, guest_sender)) in peers {
+        if id != creator_id {
+            guests.push(observed_member(member, Some(connection)));
+            retry |= matches!(
+                guest_sender.try_send(RoomMessage::Roster(vec![creator.clone()])),
+                Err(mpsc::error::TrySendError::Full(_))
+            );
+        }
+    }
+    retry |= matches!(
+        sender.try_send(RoomMessage::Roster(guests)),
+        Err(mpsc::error::TrySendError::Full(_))
+    );
+    retry
+}
+
 fn connect_to_member(
     endpoint: Endpoint,
     address: EndpointAddr,
@@ -271,7 +295,8 @@ async fn establish_handshake(
     if outgoing {
         #[cfg(feature = "test-support")]
         progress(SetupPhase::SendHello);
-        write_wire(&mut send_stream, &secure_hello(None, None)).await?;
+        let grant = admission.grant_for_returning_peer(connection.remote_id());
+        write_wire(&mut send_stream, &secure_hello(grant, None)).await?;
     }
     #[cfg(feature = "test-support")]
     progress(SetupPhase::ReceiveHello);
@@ -433,14 +458,6 @@ async fn establish_handshake(
                 return Err(error);
             }
         };
-        if !outgoing
-            && invitation.validity.automatic_admission
-            && own.address.id != invitation.host.id
-        {
-            // The incoming peer may have a newer owner-signed invitation.
-            // Use it in our response so it can also verify this side.
-            let _ = admission.remember_invitation((*invitation).clone());
-        }
         if let Some(grant) = grant {
             admission.remember_permit(grant)?;
             let _ = internal.send(InternalRoomEvent::AdmissionRenewed).await;
@@ -451,14 +468,17 @@ async fn establish_handshake(
         .validity
         .automatic_admission
         .then_some(invitation.validity.expires_at);
-    if member.address.id == invitation.host.id
-        && admission
-            .remember_invitation((*invitation).clone())
-            .is_ok_and(|changed| changed)
-    {
-        let _ = internal
-            .send(InternalRoomEvent::InvitationUpdated(*invitation))
-            .await;
+    let updated = if member.address.id == invitation.host.id {
+        admission.remember_invitation(*invitation)
+    } else if own.address.id != invitation.host.id && invitation.validity.automatic_admission {
+        // A guest may carry a newer signed validity window. Only the creator
+        // can replace the stored creator address and participant hints.
+        admission.remember_signed_validity(&invitation)
+    } else {
+        Ok(false)
+    };
+    if updated.is_ok_and(|changed| changed) {
+        let _ = internal.send(InternalRoomEvent::InvitationUpdated).await;
     }
     let existing = permit
         .as_ref()
@@ -555,6 +575,7 @@ fn retryable_admission_failure(error: &anyhow::Error) -> bool {
         error.downcast_ref::<AdmissionFailure>(),
         Some(
             AdmissionFailure::AwaitingApproval
+                | AdmissionFailure::InvitationWrongRoom
                 | AdmissionFailure::PermitExpired
                 | AdmissionFailure::AuthorityUnavailable
                 | AdmissionFailure::AuthorityChanged
