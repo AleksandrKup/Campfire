@@ -65,13 +65,19 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     }
 
     pub(super) fn animate_welcome(&self) -> bool {
-        self.focused
-            && self.room.is_none()
+        self.room.is_none() && self.decoration_clock().is_some()
+    }
+
+    pub(super) fn decoration_clock(&self) -> Option<std::time::Instant> {
+        (self.focused
             && self.transition.is_none()
             && !self.tray_visibility.is_hidden()
             && self.close_request.is_none()
+            && !self.contacts.is_open()
+            && !self.call_panel.grid.is_fullscreen()
             && self.room_input_available()
-            && !self.settings.interface_preferences().reduced_motion
+            && !self.settings.interface_preferences().reduced_motion)
+            .then_some(self.welcome_start)
     }
 }
 
@@ -278,7 +284,7 @@ fn view<Workspace: RoomWorkspace, Exporter>(
             };
             let mut fire = welcome_fire::view(seconds);
             if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
-                fire = appearance::new_year::clearing(fire);
+                fire = appearance::new_year::clearing(fire, state.decoration_clock());
             }
             empty_workspace(
                 state,
