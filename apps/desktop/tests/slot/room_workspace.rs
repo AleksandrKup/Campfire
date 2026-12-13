@@ -10,6 +10,13 @@ fn desktop_platform() -> Platform {
 }
 
 #[test]
+#[ignore = "Requires two isolated Windows and Ubuntu fixture slots and an out-of-band comparison"]
+fn paired_device_session() -> anyhow::Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    test_support::device_handoff_pair(&crate::storage::test_fixture_root(), desktop_platform())
+}
+
+#[test]
 fn device_handoff_round_trip_and_rejoin() -> anyhow::Result<()> {
     crate::validate_ui_fixture_directory()?;
     test_support::device_handoff_round_trip(

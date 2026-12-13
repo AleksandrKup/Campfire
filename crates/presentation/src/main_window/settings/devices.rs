@@ -79,31 +79,29 @@ impl Panel {
     }
 
     pub(super) fn poll(&mut self, workspace: &mut impl Workspace) -> bool {
-        match workspace.poll_handoff() {
-            Some(Event::Restart) => return true,
-            Some(event) if self.pending() => {
-                self.step = match event {
-                    Event::Offered(code) => Step::Invitation {
-                        code,
-                        copied: false,
-                    },
-                    Event::Compare {
-                        transaction,
-                        code,
-                        role,
-                    } => Step::Compare {
-                        transaction,
-                        code,
-                        role,
-                        microphone: false,
-                    },
-                    Event::Transferring => Step::Moving,
-                    Event::Failed(error) => Step::Failed(error),
-                    Event::Restart => return true,
-                }
-            }
-            _ => {}
-        }
+        let Some(event) = workspace.poll_handoff() else {
+            return false;
+        };
+        self.step = match event {
+            Event::Restart => return true,
+            _ if !self.pending() => return false,
+            Event::Offered(code) => Step::Invitation {
+                code,
+                copied: false,
+            },
+            Event::Compare {
+                transaction,
+                code,
+                role,
+            } => Step::Compare {
+                transaction,
+                code,
+                role,
+                microphone: false,
+            },
+            Event::Transferring => Step::Moving,
+            Event::Failed(error) => Step::Failed(error),
+        };
         false
     }
 

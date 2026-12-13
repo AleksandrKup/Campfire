@@ -518,7 +518,9 @@ pub mod test_support {
         friend_avatar_removal_and_new_delivery_win_over_pending_restore,
         friend_avatar_restores_legacy_png_and_survives_restart_and_replacement,
     };
-    pub use super::handoff::tests::{device_handoff_journal, device_handoff_round_trip};
+    pub use super::handoff::tests::{
+        device_handoff_journal, device_handoff_pair, device_handoff_round_trip,
+    };
     pub use super::profile_backup::tests::dismissing_settings_invalidates_a_late_file_selection;
     pub use super::retention::tests::a_slow_event_consumer_does_not_shorten_the_cleanup_retry_delay;
     pub use super::retention::tests::cleanup_retries_busy_rooms_and_releases_the_deferred_room_when_it_closes;

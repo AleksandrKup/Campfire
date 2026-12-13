@@ -17,7 +17,12 @@ pub struct Membership {
 }
 
 impl Membership {
-    pub fn collect(settings: &Path, invite: &Invite, owner: PublicKey) -> Result<Self> {
+    pub fn collect(
+        settings: &Path,
+        invite: &Invite,
+        owner: PublicKey,
+        connected: &[crate::room::Member],
+    ) -> Result<Self> {
         invite.validate()?;
         invite.ensure_private_call_member(owner)?;
         let room = invite.room_id();
@@ -30,7 +35,7 @@ impl Membership {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        let routes = RouteSnapshot::collect(settings, room.clone(), owner)?;
+        let routes = RouteSnapshot::collect(settings, room.clone(), owner, connected)?;
         Ok(Self {
             room,
             approvals,

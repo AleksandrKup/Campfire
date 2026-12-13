@@ -33,6 +33,9 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+mod paired;
+pub use paired::device_handoff_pair;
+
 type Client = DesktopRoomWorkspace;
 
 fn paths(root: &Path, name: &str) -> Result<DataPaths> {
@@ -48,6 +51,10 @@ fn paths(root: &Path, name: &str) -> Result<DataPaths> {
 }
 
 fn start(paths: &DataPaths, platform: &Platform) -> Result<Client> {
+    start_in_mode(paths, platform, EndpointMode::Loopback)
+}
+
+fn start_in_mode(paths: &DataPaths, platform: &Platform, mode: EndpointMode) -> Result<Client> {
     let settings = profile_settings::open_on_startup(&paths.settings)?.0.value;
     let history = campfire_networking::history::start(paths.chats.clone());
     let attachments = LocalAttachments::new(paths.files.clone());
@@ -65,7 +72,7 @@ fn start(paths: &DataPaths, platform: &Platform) -> Result<Client> {
             identity_store: Arc::new(PortableIdentityStore),
             platform: platform.clone(),
         },
-        EndpointMode::Loopback,
+        mode,
     )?;
     Ok(workspace)
 }
@@ -172,6 +179,13 @@ fn check_restored_session(
             author = Some(message.author_id.clone());
         }
         (participant.is_some() && author.is_some()).then_some(())
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "{error}; peer seen = {}, message received = {}",
+            participant.is_some(),
+            author.is_some()
+        )
     })?;
     ensure!(
         participant.as_deref() == Some(account) && author.as_deref() == Some(account),
@@ -448,7 +462,7 @@ pub fn device_handoff_journal(root: &Path) -> Result<()> {
     account.drafts.remember("unrelated", "local draft");
     account.extra.insert("only_at_source".into(), true.into());
     let local = profile_settings::load(&receiver.settings)?.value;
-    let snapshot = || handoff::export(&sender, &account, target, None);
+    let snapshot = || handoff::export(&sender, &account, target, None, &[]);
     ensure!(
         handoff::stage(
             &receiver.settings,

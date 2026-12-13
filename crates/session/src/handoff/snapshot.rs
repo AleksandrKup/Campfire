@@ -166,6 +166,7 @@ pub(crate) fn export(
     settings: &Settings,
     destination: PublicKey,
     active: Option<Continuation>,
+    connected: &[campfire_networking::room::Member],
 ) -> Result<Payload> {
     let directory = &paths.settings;
     available(directory)?;
@@ -175,7 +176,17 @@ pub(crate) fn export(
     ensure!(source != destination, "Same device");
     let memberships = invitations(settings, active.as_ref())?
         .iter()
-        .map(|invite| Membership::collect(directory, invite, owner))
+        .map(|invite| {
+            let members = if active
+                .as_ref()
+                .is_some_and(|room| room.room_id == invite.room_id())
+            {
+                connected
+            } else {
+                &[]
+            };
+            Membership::collect(directory, invite, owner, members)
+        })
         .collect::<Result<Vec<_>>>()?;
     let settings_json = account_json(settings)?;
     profile_backup::with_profile(paths, &settings_json, |profile| {

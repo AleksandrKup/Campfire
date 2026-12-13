@@ -113,9 +113,12 @@ impl Coordinator {
     fn publish(&self, event: Event) {
         self.state.send_replace(Some(event));
     }
-    fn restart(&self) {
+    fn restart(&self, output: &super::Output<RoomEvent>) {
         self.restart.store(true, Ordering::Release);
         self.publish(Event::Restart);
+        // The confirmation may arrive after the dialog closed and stopped
+        // requesting ticks. A committed transfer must still finish.
+        output.wake();
     }
 }
 
@@ -255,7 +258,7 @@ impl Controller {
             }
             Request::RecoverHere if self.handoff.away => {
                 handoff::recover(directory).map_err(|_| Failure::Storage)?;
-                self.handoff.restart();
+                self.handoff.restart(&self.output);
             }
             _ => return Err(Failure::Busy),
         }
@@ -306,7 +309,7 @@ impl Controller {
                 });
             }
             Signal::Failed(error) => return Err(error),
-            Signal::Complete if pending.released => self.handoff.restart(),
+            Signal::Complete if pending.released => self.handoff.restart(&self.output),
             _ if !pending.confirmed || pending.released => return Err(Failure::Interrupted),
             Signal::Prepare if pending.role == Role::Send => {
                 self.handoff.publish(Event::Transferring);
@@ -317,6 +320,9 @@ impl Controller {
                     &self.settings,
                     peer.device,
                     pending.snapshot.clone(),
+                    self.room
+                        .as_ref()
+                        .map_or(&[], |room| room.members.as_slice()),
                 )
                 .map_err(|_| Failure::InvalidProfile)?;
                 pending.transfer.send(Command::Profile(payload))?;
@@ -360,7 +366,7 @@ impl Controller {
         if self.handoff.released() {
             // The final confirmation may have been lost. The local journal,
             // not a timeout, decides which device can join after restart.
-            self.handoff.restart();
+            self.handoff.restart(&self.output);
         } else {
             self.finish_handoff();
             self.handoff.publish(Event::Failed(error));

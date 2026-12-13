@@ -32,8 +32,13 @@ struct ConfirmedRoute {
 pub(super) struct RouteSnapshot(Vec<ConfirmedRoute>);
 
 impl RouteSnapshot {
-    pub(super) fn collect(settings: &Path, room_id: String, owner: PublicKey) -> Result<Self> {
-        let directory = PeerDirectory::load(
+    pub(super) fn collect(
+        settings: &Path,
+        room_id: String,
+        owner: PublicKey,
+        connected: &[super::Member],
+    ) -> Result<Self> {
+        let mut directory = PeerDirectory::load(
             settings,
             room_id,
             owner,
@@ -42,6 +47,25 @@ impl RouteSnapshot {
                 ..Default::default()
             },
         )?;
+        // The room actor batches writes. A transfer can start before its first
+        // flush or right after a peer changed devices. Take current, authenticated
+        // peers as primary hints, then keep any observed return path that fits.
+        let now = super::timestamp();
+        for peer in connected {
+            let mut address = peer.address.clone();
+            if !valid_address(&address) || address.id == owner {
+                continue;
+            }
+            if let Some(previous) = directory.confirmed.get(&address.id) {
+                for hint in &previous.address.addrs {
+                    if address.addrs.len() >= MAX_ADDRESS_HINTS {
+                        break;
+                    }
+                    address.addrs.insert(hint.clone());
+                }
+            }
+            directory.remember_at(address, now);
+        }
         Ok(Self(directory.confirmed.into_values().collect()))
     }
 
@@ -73,7 +97,10 @@ impl RouteSnapshot {
             if directory
                 .confirmed
                 .get(&route.address.id)
-                .is_none_or(|old| old.confirmed_at < route.confirmed_at)
+                .is_none_or(|old| {
+                    old.confirmed_at < route.confirmed_at
+                        || (old.confirmed_at == route.confirmed_at && old.address != route.address)
+                })
             {
                 directory.confirmed.insert(route.address.id, route.clone());
                 directory.dirty = true;
