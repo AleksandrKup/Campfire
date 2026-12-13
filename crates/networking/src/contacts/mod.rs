@@ -39,7 +39,10 @@ use protocol::{
 const ALPN: &[u8] = b"campfire/contacts/8";
 const MAX_PENDING_CONTACT_CONNECTIONS: usize = 32;
 pub(super) const SHARED_ALPN: &[u8] = b"campfire/contacts/9";
-use super::shared_endpoint::{Binding, BindingPublisher, IncomingConnection, SharedEndpoint};
+use super::shared_endpoint::{
+    Binding, BindingPublisher, ContactPaths, IncomingConnection, SharedEndpoint,
+    selected_direct_path,
+};
 use iroh::{Endpoint, endpoint::Connection};
 use tokio::sync::watch;
 
@@ -47,7 +50,7 @@ use tokio::sync::watch;
 struct ContactEndpoint {
     endpoint: Endpoint,
     identity: EndpointId,
-    shared: bool,
+    shared_paths: Option<watch::Sender<ContactPaths>>,
 }
 
 impl ContactEndpoint {
@@ -56,7 +59,7 @@ impl ContactEndpoint {
         Self {
             identity: endpoint.id(),
             endpoint: endpoint.clone(),
-            shared: false,
+            shared_paths: None,
         }
     }
 
@@ -65,7 +68,7 @@ impl ContactEndpoint {
     }
 
     async fn connect(&self, friend: &Friend) -> Result<Connection> {
-        let (target, alpn) = if self.shared {
+        let (target, alpn) = if self.shared_paths.is_some() {
             let room_id = friend
                 .room_peer
                 .parse()
@@ -81,13 +84,58 @@ impl ContactEndpoint {
     }
 
     fn matches_peer(&self, friend: &Friend, authenticated: EndpointId) -> bool {
-        if self.shared {
+        if self.shared_paths.is_some() {
             friend
                 .room_peer
                 .parse::<EndpointId>()
                 .is_ok_and(|room_id| room_id == authenticated)
         } else {
             friend.address.id == authenticated
+        }
+    }
+
+    fn sync_contacts(&self, friends: &[Friend]) {
+        if let Some(paths) = &self.shared_paths {
+            paths.send_if_modified(|current| {
+                let updated: ContactPaths = friends
+                    .iter()
+                    .filter_map(|friend| friend.room_peer.parse::<EndpointId>().ok())
+                    .map(|peer| (peer, current.get(&peer).copied().flatten()))
+                    .collect();
+                if updated == *current {
+                    return false;
+                }
+                *current = updated;
+                true
+            });
+        }
+    }
+
+    fn observe_contact(&self, connection: &Connection) {
+        if let Some(paths) = &self.shared_paths
+            && let Some(socket) = selected_direct_path(connection)
+        {
+            paths.send_if_modified(|current| {
+                let Some(path) = current.get_mut(&connection.remote_id()) else {
+                    return false;
+                };
+                path.replace(socket) != Some(socket)
+            });
+        }
+    }
+
+    fn forget_paths(&self, peer: Option<EndpointId>) {
+        if let Some(paths) = &self.shared_paths {
+            paths.send_if_modified(|current| {
+                if let Some(peer) = peer {
+                    return current.get_mut(&peer).and_then(Option::take).is_some();
+                }
+                let mut changed = false;
+                for socket in current.values_mut() {
+                    changed |= socket.take().is_some();
+                }
+                changed
+            });
         }
     }
 }
@@ -324,6 +372,7 @@ async fn run_contact_service(
     let mut incoming_contacts = None;
     let mut router_mapping = None;
     let (mapping_updates, mapping) = watch::channel(None);
+    let (path_updates, contact_paths) = watch::channel(ContactPaths::new());
     let endpoint = if let Some((shared, publisher)) = shared {
         let room_key = load_key(identities.as_ref(), &directory, Identity::Room)?;
         let endpoint = super::binding::bind_with_protocols(
@@ -361,6 +410,7 @@ async fn run_contact_service(
         publisher.send_replace(Some(Ok(Binding {
             endpoint: endpoint.clone(),
             mapping,
+            contact_paths,
         })));
         // Keep the publication alive until the endpoint has released its lease.
         (endpoint, Some(publisher))
@@ -379,8 +429,9 @@ async fn run_contact_service(
     let endpoint = ContactEndpoint {
         endpoint,
         identity: key.public(),
-        shared: publisher.is_some(),
+        shared_paths: publisher.is_some().then_some(path_updates),
     };
+    endpoint.sync_contacts(&friends);
     let _ = events.send(Event::Ready(endpoint.address())).await;
     let friends = Arc::new(RwLock::new(friends));
     let profile = Arc::new(RwLock::new(profile.normalized()));
@@ -406,6 +457,7 @@ async fn run_contact_service(
             _ = shutdown.wait_for(|stopped| *stopped) => break,
             command=commands.recv() => match command {
                 Some(Command::Friends(list)) => {
+                    endpoint.sync_contacts(&list);
                     last_seen.retain(|identity, _| list.iter().any(|friend| friend.address.id.to_string() == *identity));
                     online.retain(|identity, _| list.iter().any(|friend| friend.address.id.to_string() == *identity));
                     presences.retain(|identity, _| list.iter().any(|friend| friend.address.id.to_string() == *identity));
@@ -500,6 +552,7 @@ async fn run_contact_service(
                     }
                 }
                 Some(Command::NetworkChanged) => {
+                    endpoint.forget_paths(None);
                     if let Some(mapping) = router_mapping.as_ref() {
                         mapping.network_changed();
                     }
@@ -599,6 +652,7 @@ async fn run_contact_service(
                         )
                         .await?;
                         send_stream.finish()?;
+                        endpoint.observe_contact(&connection);
                         match (call_event_slot, request.body) {
                             (Some(slot), ContactMessage::Call(invite)) => {
                                 slot.send(Event::Call {
@@ -667,6 +721,9 @@ async fn run_contact_service(
                     {
                         online.insert(id.clone(), false);
                         presences.remove(&id);
+                        if let Ok(peer) = friend.room_peer.parse() {
+                            endpoint.forget_paths(Some(peer));
+                        }
                         let _ = events.send(Event::Online {
                             id: id.clone(),
                             online: false,

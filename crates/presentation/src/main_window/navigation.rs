@@ -3,7 +3,7 @@
 use super::{MainWindow, Message, appearance, channel_index, contacts, room_entry, settings};
 use appearance::{Icon, MUTED, ONLINE, TEXT};
 use campfire_application::{
-    profile::preferences::RoomFilter,
+    profile::preferences::{RoomFilter, ThemeChoice},
     room::{RoomWorkspace, TextChannel, VoiceChannel, VoiceRequest, library::Request},
 };
 use iced::{
@@ -39,7 +39,9 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
 ) -> Element<'_, Message> {
     let available = state.can_change_room() && state.room_input_available();
     let mut rooms = column![].spacing(8).align_x(Alignment::Center);
-    for room in visible_rooms(&state.saved, &state.library, "") {
+    let visible = visible_rooms(&state.saved, &state.library, "");
+    let room_count = visible.len();
+    for room in visible {
         let selected = state
             .room
             .as_ref()
@@ -104,6 +106,24 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
         .padding([12, 8])
         .height(Length::Fill),
     ];
+    let controls = if state.settings.interface_preferences().appearance.theme
+        == ThemeChoice::NewYear
+        && appearance::new_year::fits_below_rooms(
+            state.window_height / state.settings.interface_preferences().scale.factor()
+                - HEADER_HEIGHT
+                - DIVIDER_WIDTH,
+            room_count,
+        ) {
+        iced::widget::stack![
+            controls,
+            container(appearance::new_year::spruce(state.decoration_clock()))
+                .align_bottom(Length::Fill)
+                .width(Length::Fill),
+        ]
+        .into()
+    } else {
+        Element::from(controls)
+    };
     container(controls)
         .width(RAIL_WIDTH)
         .height(Length::Fill)
@@ -236,10 +256,17 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
             .height(Length::Fill)
             .width(Length::Fill),
     );
+    let mut body = iced::widget::stack![container(main).padding(12).height(Length::Fill)];
+    if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
+        body = body.push(appearance::new_year::garland(
+            state.decoration_clock(),
+            state.room.is_some(),
+        ));
+    }
     let controls = column![
         header,
         rule::horizontal(1).style(appearance::rule_style),
-        container(main).padding(12).height(Length::Fill),
+        body,
         rule::horizontal(1).style(appearance::rule_style),
         account(state),
     ];

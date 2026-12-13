@@ -15,6 +15,30 @@ mod tests {
     use campfire_application::profile::{Language, Preferences, Store};
 
     #[test]
+    fn new_year_theme_round_trips_without_changing_the_accent() -> anyhow::Result<()> {
+        use campfire_application::profile::preferences::{AccentChoice, Appearance, ThemeChoice};
+        let directory = storage::test_fixture_root().join(campfire_infrastructure::random_id());
+        std::fs::create_dir_all(&directory)?;
+        let path = directory.join("settings.json");
+        std::fs::write(&path, br#"{"name":"Guest","appearance":{"accent":"blue"}}"#)?;
+        let mut settings = load(&directory)?.value;
+        assert_eq!(settings.appearance.theme, ThemeChoice::Classic);
+        settings.appearance.theme = ThemeChoice::NewYear;
+        save(&directory, &settings)?;
+        let encoded: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(encoded["appearance"]["theme"], "new_year");
+        assert_eq!(
+            load(&directory)?.value.appearance,
+            Appearance {
+                theme: ThemeChoice::NewYear,
+                accent: AccentChoice::Blue
+            }
+        );
+        std::fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
     fn noise_choices_survive_profile_reload_and_protect_against_legacy_overwrite()
     -> anyhow::Result<()> {
         use campfire_application::voice::settings::{NoiseSuppression, NoiseSuppressionAlgorithm};

@@ -297,6 +297,7 @@ mod room {
         mod tests {
             network_cases!(async (room::admission::tests);
                 an_invitation_expiring_while_approval_is_pending_does_not_save_access,
+                membership_survives_reissue_but_respects_revocation_and_observer_identity,
             );
             network_cases!((room::admission::tests);
                 permits_bind_host_room_member_version_signature_and_expiration,
@@ -367,6 +368,7 @@ mod room {
                 reverse_dial_waits_for_the_preferred_direction_without_resetting_on_new_rosters,
                 a_selected_direct_path_fits_even_when_the_advertised_list_is_full,
                 a_network_change_retries_confirmed_routes_without_promoting_untrusted_hints_or_writing_data,
+                contact_routes_refresh_known_keys_without_enrolling_other_friends,
                 only_authenticated_routes_are_persisted_and_cache_cannot_cross_rooms_or_future_versions,
                 retries_use_backoff_and_give_untried_candidates_a_turn_without_dialing_self,
                 fresh_roster_routes_shorten_backoff_without_retrying_an_unchanged_address,
@@ -387,6 +389,9 @@ mod room {
             three_clients_retry_after_expired_admission_without_restart,
             a_new_guest_uses_the_creator_address_learned_through_a_common_member,
             creator_recovers_a_returning_guest_through_their_common_member,
+            two_pairs_recover_after_a_wrong_room_handshake,
+            reverse_connection_restores_the_guest_permit,
+            former_members_rejoin_after_a_month_without_the_owner_or_a_fresh_link,
             surviving_mesh_recovers_one_dropped_edge_without_restarting_members,
             resume_notifications_keep_the_live_room_and_voice_route -> anyhow::Result<()>,
             a_resumed_creator_recovers_a_returning_member_without_changing_its_own_address,

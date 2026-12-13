@@ -58,22 +58,18 @@ impl DiscoveryConnector<'_> {
         rejected: &HashSet<String>,
         failed_peer: Option<&str>,
     ) {
-        let host = self.admission.invitation().host.id;
+        let invitation = self.admission.invitation();
+        let host = invitation.host.id;
         let host_id = host.to_string();
         let creator = self.endpoint.id() == host;
-        let routes = match creator {
-            true => DialRoutes::ConfirmedWithFreshHints,
-            false
-                if self.admission.own_permit().is_some()
-                    || self.admission.invitation().validity.automatic_admission =>
-            {
-                if peers.contains_key(&host_id) {
-                    DialRoutes::KnownWithReverseFallback
-                } else {
-                    DialRoutes::Known
-                }
-            }
-            _ => return,
+        let discover_guests = !creator
+            && (self.admission.own_permit().is_some() || invitation.validity.automatic_admission);
+        let routes = if !discover_guests {
+            DialRoutes::ConfirmedWithFreshHints
+        } else if peers.contains_key(&host_id) {
+            DialRoutes::KnownWithReverseFallback
+        } else {
+            DialRoutes::Known
         };
         let candidates = directory.pending(
             routes,
@@ -85,7 +81,9 @@ impl DiscoveryConnector<'_> {
                     && !connecting.contains(&id)
                     && !rejected.contains(&id)
                     && !self.admission.access.is_revoked(*key)
-                    && (!creator || self.admission.has_approved(key))
+                    && (discover_guests
+                        || (creator && self.admission.has_approved(key))
+                        || (!creator && self.admission.witnessed_member(key)))
             },
             8usize.saturating_sub(connecting.len()),
         );

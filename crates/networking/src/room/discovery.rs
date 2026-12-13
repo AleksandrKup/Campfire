@@ -3,7 +3,7 @@ use campfire_application::room::notice::Notice;
 use iroh::{EndpointAddr, PublicKey, TransportAddr, endpoint::Connection};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Read,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -37,6 +37,20 @@ struct Attempt {
     count: u8,
 }
 
+#[derive(Default)]
+pub(super) struct ReturningRoutes {
+    pub(super) members: BTreeSet<PublicKey>,
+    pub(super) admitted_by_creator: bool,
+}
+
+impl ReturningRoutes {
+    fn keep(&self, route: &ConfirmedRoute, now: u64) -> bool {
+        self.admitted_by_creator
+            || self.members.contains(&route.address.id)
+            || route.confirmed_at.saturating_add(CACHE_LIFETIME_SECONDS) > now
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum DialRoutes {
     ConfirmedWithFreshHints,
@@ -51,6 +65,8 @@ pub(super) struct PeerDirectory {
     room_id: String,
     own_id: PublicKey,
     confirmed: BTreeMap<PublicKey, ConfirmedRoute>,
+    returning: ReturningRoutes,
+    contact_paths: BTreeMap<PublicKey, std::net::SocketAddr>,
     advertised: BTreeMap<PublicKey, EndpointAddr>,
     attempts: BTreeMap<PublicKey, Attempt>,
     reverse_dial_waits: BTreeMap<PublicKey, Instant>,
@@ -59,7 +75,12 @@ pub(super) struct PeerDirectory {
 }
 
 impl PeerDirectory {
-    pub(super) fn load(settings: &Path, room_id: String, own_id: PublicKey) -> Result<Self> {
+    pub(super) fn load(
+        settings: &Path,
+        room_id: String,
+        own_id: PublicKey,
+        returning: ReturningRoutes,
+    ) -> Result<Self> {
         ensure!(
             room_id.len() == 64
                 && room_id
@@ -73,6 +94,8 @@ impl PeerDirectory {
             room_id,
             own_id,
             confirmed: BTreeMap::new(),
+            returning,
+            contact_paths: BTreeMap::new(),
             advertised: BTreeMap::new(),
             attempts: BTreeMap::new(),
             reverse_dial_waits: BTreeMap::new(),
@@ -86,7 +109,7 @@ impl PeerDirectory {
                     if route.address.id != own_id
                         && valid_address(&route.address)
                         && route.confirmed_at <= now.saturating_add(300)
-                        && route.confirmed_at.saturating_add(CACHE_LIFETIME_SECONDS) > now
+                        && directory.returning.keep(&route, now)
                     {
                         directory.confirmed.insert(route.address.id, route);
                     }
@@ -137,6 +160,10 @@ impl PeerDirectory {
         self.attempts.clear();
     }
 
+    pub(super) fn update_returning_routes(&mut self, returning: ReturningRoutes) {
+        self.returning = returning;
+    }
+
     fn remember_authenticated(&mut self, address: EndpointAddr) {
         self.remember_at(address, super::timestamp());
     }
@@ -149,15 +176,7 @@ impl PeerDirectory {
         if advertised.id != connection.remote_id() {
             return;
         }
-        let paths = connection.paths();
-        let direct_socket =
-            paths
-                .iter()
-                .find(|path| path.is_selected())
-                .and_then(|path| match path.remote_addr() {
-                    TransportAddr::Ip(socket) => Some(*socket),
-                    _ => None,
-                });
+        let direct_socket = crate::shared_endpoint::selected_direct_path(connection);
         let address = direct_socket.map_or_else(
             || advertised.clone(),
             |socket| with_observed_direct_path(advertised, socket),
@@ -185,6 +204,38 @@ impl PeerDirectory {
         );
         self.trim(now);
         self.dirty = true;
+    }
+
+    pub(super) fn observe_contacts(&mut self, paths: &crate::shared_endpoint::ContactPaths) {
+        // A friend is not a room member. Only refresh a route for an identity
+        // already admitted here or previously authenticated in this room.
+        let mut current = BTreeMap::new();
+        for (&key, &path) in paths {
+            if let Some(socket) = path
+                && key != self.own_id
+                && (self.returning.members.contains(&key) || self.confirmed.contains_key(&key))
+            {
+                if self.contact_paths.get(&key) != Some(&socket)
+                    && let Some(attempt) = self.attempts.get_mut(&key)
+                {
+                    attempt.count = 1;
+                }
+                current.insert(key, socket);
+            }
+        }
+        self.contact_paths = current;
+    }
+
+    pub(super) fn observe_invitation(&mut self, invite: &super::Invite) {
+        if invite.validity.automatic_admission {
+            self.observe_roster(
+                invite
+                    .admission_seed
+                    .iter()
+                    .chain(&invite.participant_routes)
+                    .cloned(),
+            );
+        }
     }
 
     pub(super) fn observe_roster(&mut self, addresses: impl IntoIterator<Item = EndpointAddr>) {
@@ -217,6 +268,9 @@ impl PeerDirectory {
         // These are only dial hints: the normal QUIC identity and room admission
         // checks still authenticate the endpoint before it can join the room.
         let mut address = EndpointAddr::new(fallback.id);
+        if let Some(socket) = self.contact_paths.get(&fallback.id) {
+            address.addrs.insert(TransportAddr::Ip(*socket));
+        }
         for candidate in self
             .advertised
             .get(&fallback.id)
@@ -257,7 +311,7 @@ impl PeerDirectory {
             .collect();
         let known_only = matches!(source, DialRoutes::ConfirmedWithFreshHints);
         for (key, address) in &self.advertised {
-            if known_only && !routes.contains_key(key) {
+            if known_only && !routes.contains_key(key) && !self.returning.members.contains(key) {
                 continue;
             }
             let mut combined = address.clone();
@@ -270,6 +324,12 @@ impl PeerDirectory {
                 }
             }
             routes.insert(*key, combined);
+        }
+        for (&key, &socket) in &self.contact_paths {
+            if self.returning.members.contains(&key) || self.confirmed.contains_key(&key) {
+                let route = routes.entry(key).or_insert_with(|| EndpointAddr::new(key));
+                *route = with_observed_direct_path(route, socket);
+            }
         }
         let prefer_higher_key = matches!(source, DialRoutes::KnownWithReverseFallback);
         let own_id = self.own_id;
@@ -292,7 +352,7 @@ impl PeerDirectory {
             .collect();
         candidates.sort_by_key(|(key, _)| {
             (
-                !self.advertised.contains_key(key),
+                !self.contact_paths.contains_key(key) && !self.advertised.contains_key(key),
                 self.attempts.get(key).map(|attempt| attempt.last),
             )
         });
@@ -316,7 +376,7 @@ impl PeerDirectory {
     fn trim(&mut self, now: u64) {
         let before = self.confirmed.len();
         self.confirmed
-            .retain(|_, route| route.confirmed_at.saturating_add(CACHE_LIFETIME_SECONDS) > now);
+            .retain(|_, route| self.returning.keep(route, now));
         while self.confirmed.len() > MAX_CACHED_ROUTES {
             let oldest = self
                 .confirmed
@@ -327,10 +387,13 @@ impl PeerDirectory {
             self.confirmed.remove(&oldest);
         }
         self.dirty |= before != self.confirmed.len();
-        self.attempts
-            .retain(|key, _| self.confirmed.contains_key(key) || self.advertised.contains_key(key));
-        self.reverse_dial_waits
-            .retain(|key, _| self.confirmed.contains_key(key) || self.advertised.contains_key(key));
+        let has_route = |key: &PublicKey| {
+            self.confirmed.contains_key(key)
+                || self.advertised.contains_key(key)
+                || self.contact_paths.contains_key(key)
+        };
+        self.attempts.retain(|key, _| has_route(key));
+        self.reverse_dial_waits.retain(|key, _| has_route(key));
     }
 
     pub(super) fn flush(&mut self) -> Result<()> {

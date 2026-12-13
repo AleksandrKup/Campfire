@@ -117,12 +117,14 @@ pub(super) async fn run_room_service(
     use crate::shared_endpoint::IncomingConnection;
     let mut incoming_room = None;
     let mut shared_mapping = None;
+    let mut contact_paths = None;
     let endpoint = if let Some(mut shared_endpoint) = shared_endpoint {
         let Some((binding, incoming)) = shared_endpoint.open_room(&mut shutdown).await? else {
             return Ok(());
         };
         incoming_room = Some(incoming);
         shared_mapping = Some(binding.mapping);
+        contact_paths = Some(binding.contact_paths);
         binding.endpoint
     } else {
         let secret_key = identity_store
@@ -189,9 +191,17 @@ pub(super) async fn run_room_service(
         String,
         (String, tokio::sync::oneshot::Sender<bool>),
     > = std::collections::HashMap::new();
-    let mut directory = PeerDirectory::load(&settings, invite.room_id(), endpoint.id())?;
+    let mut directory = PeerDirectory::load(
+        &settings,
+        invite.room_id(),
+        endpoint.id(),
+        admission.returning_routes(),
+    )?;
     if let Some(notice) = directory.notice() {
         let _ = events.send(Event::Status(notice)).await;
+    }
+    if let Some(paths) = &mut contact_paths {
+        directory.observe_contacts(&paths.borrow_and_update());
     }
     let (internal, mut incoming) = mpsc::channel(256);
     let incoming_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(
@@ -248,15 +258,9 @@ pub(super) async fn run_room_service(
             admission.clone(),
         );
     }
-    if invite.validity.automatic_admission {
-        directory.observe_roster(
-            invite
-                .admission_seed
-                .iter()
-                .chain(&invite.participant_routes)
-                .cloned(),
-        );
-    } else if let Some(seed) = &invite.admission_seed
+    directory.observe_invitation(&invite);
+    if !invite.validity.automatic_admission
+        && let Some(seed) = &invite.admission_seed
         && seed.id != endpoint.id()
         && seed.id != invite.host.id
     {
@@ -408,7 +412,9 @@ pub(super) async fn run_room_service(
                 }
                 if !admission.can_approve() {
                     for (id, (_, decision)) in std::mem::take(&mut pending_admissions) {
-                        let _ = decision.send(false);
+                        // Losing the organizer role is not a user rejection.
+                        // A cancelled decision allows another admission attempt.
+                        drop(decision);
                         let _ = events.send(Event::AdmissionFinished(id)).await;
                     }
                 }
@@ -442,6 +448,9 @@ pub(super) async fn run_room_service(
                     match result {
                         Ok(updated) => {
                             invite = updated;
+                            directory.observe_invitation(&invite);
+                            directory.retry_after_admission_change();
+                            refresh.reset_immediately();
                             for (_, _, sender) in peers.values() { let _ = sender.try_send(RoomMessage::InvitationUpdated(invite.clone())); }
                             let _ = events.send(Event::InvitationUpdated(invite.clone())).await;
                         }
@@ -779,21 +788,27 @@ pub(super) async fn run_room_service(
             Some(event) = incoming.recv() => match event {
                 event if !event_uses_active_connection(&event, &peers) => continue,
                 InternalRoomEvent::Received(ref id, _, _) if peers.get(id).is_some_and(|(member, _, _)| admission.access.is_revoked(member.address.id)) => continue,
-                InternalRoomEvent::InvitationUpdated(updated) => {
-                    invite = updated;
+                InternalRoomEvent::InvitationUpdated => {
+                    invite = admission.invitation();
+                    directory.observe_invitation(&invite);
                     directory.retry_after_admission_change();
+                    refresh.reset_immediately();
                     let _ = events.send(Event::InvitationUpdated(invite.clone())).await;
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::InvitationUpdated(updated))
                     if id == invite.host.id.to_string() && !is_host => {
                     if admission.remember_invitation(updated.clone()).is_ok_and(|changed| changed) {
                         invite = updated;
+                        directory.observe_invitation(&invite);
                         directory.retry_after_admission_change();
+                        refresh.reset_immediately();
                         let _ = events.send(Event::InvitationUpdated(invite.clone())).await;
                     }
                 }
                 InternalRoomEvent::AdmissionRenewed => {
+                    directory.update_returning_routes(admission.returning_routes());
                     directory.retry_after_admission_change();
+                    refresh.reset_immediately();
                 }
                 InternalRoomEvent::AdmissionRequested { id, member, decision } => {
                     let key = member.address.id.to_string();
@@ -874,8 +889,10 @@ pub(super) async fn run_room_service(
                         close_invalid_authority(&admission, &connection, member.address.id, permit);
                         continue;
                     }
-                    if authorization.is_none() && member.address.id != invite.host.id
+                    let first_automatic_entry = authorization.is_none() && member.address.id != invite.host.id
                         && admission.delegations.active(member.address.id).is_none()
+                        && !admission.witnessed_member(&member.address.id);
+                    if first_automatic_entry
                         && !automatic_admission_deadline.is_some_and(|deadline| deadline > timestamp()) {
                         connection.close(0u32.into(), b"organizer lease expired before admission");
                         continue;
@@ -891,6 +908,13 @@ pub(super) async fn run_room_service(
                     // Start reading control messages only for the connection kept in the roster.
                     if !acknowledge_candidate(&connection, peers.get(&id).map(|(_, current, _)| current), accepted) {
                         continue;
+                    }
+                    if first_automatic_entry
+                        && let Err(error) = admission.remember_witnessed_member(member.address.id) {
+                        let _ = events.send(Event::Status(policy_notice(&error))).await;
+                    }
+                    if first_automatic_entry || is_host {
+                        directory.update_returning_routes(admission.returning_routes());
                     }
                     #[cfg(feature = "test-support")]
                     crate::reconnect_fixture::record_room_link(endpoint.id(), &connection);
@@ -1131,6 +1155,10 @@ pub(super) async fn run_room_service(
                 }
             },
             _ = refresh.tick() => {
+                if let Some(paths) = &mut contact_paths
+                    && paths.has_changed().unwrap_or(false) {
+                    directory.observe_contacts(&paths.borrow_and_update());
+                }
                 // A handshake can be cancelled while its approval dialog is open.
                 let mut expired_admissions = Vec::new();
                 pending_admissions.retain(|id, (_, decision)| {
@@ -1176,19 +1204,10 @@ pub(super) async fn run_room_service(
                 }
                 if coordinates_discovery(&own_id, &invite.host.id.to_string(), &peers) {
                     broadcast_roster(&peers, &own, &mut last_sent_roster);
-                } else if creator_roster_pending
-                    && let Some((_, _, sender)) = peers.get(&invite.host.id.to_string())
-                {
-                    // A guest may be the only participant still connected to a returning peer.
-                    // Only advertise directly connected peers. Retry if the control queue is full.
-                    let routes = super::connections::connected_roster(&own, &peers)
-                        .into_iter()
-                        .filter(|member| {
-                            member.address.id != own.address.id && member.address.id != invite.host.id
-                        })
-                        .collect::<Vec<_>>();
-                    creator_roster_pending = !routes.is_empty()
-                        && sender.try_send(RoomMessage::Roster(routes)).is_err();
+                } else if creator_roster_pending {
+                    creator_roster_pending = super::connections::exchange_creator_routes(
+                        &peers, &invite.host.id.to_string(),
+                    );
                 }
                 for (member, connection, _) in peers.values() {
                     #[cfg(feature = "test-support")]

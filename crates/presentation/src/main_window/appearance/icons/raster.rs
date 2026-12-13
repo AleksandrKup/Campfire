@@ -27,16 +27,7 @@ pub(super) fn handle(drawing: IconDrawing) -> image::Handle {
                 color: drawing.color,
             };
             drawing.paint(&mut raster, Size::new(PIXELS as f32, PIXELS as f32));
-            let rgba: Vec<u8> = raster
-                .pixels
-                .pixels()
-                .iter()
-                .flat_map(|pixel| {
-                    let color = pixel.demultiply();
-                    [color.red(), color.green(), color.blue(), color.alpha()]
-                })
-                .collect();
-            image::Handle::from_rgba(PIXELS, PIXELS, rgba)
+            super::super::image_from_pixmap(&raster.pixels)
         })
         .clone()
 }

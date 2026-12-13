@@ -399,6 +399,10 @@ pub mod room {
             pub async fn an_invitation_expiring_while_approval_is_pending_does_not_save_access() {
                 crate::room::admission::tests::an_invitation_expiring_while_approval_is_pending_does_not_save_access().await
             }
+            pub async fn membership_survives_reissue_but_respects_revocation_and_observer_identity()
+            {
+                crate::room::admission::tests::membership_survives_reissue_but_respects_revocation_and_observer_identity().await
+            }
             pub fn permits_bind_host_room_member_version_signature_and_expiration() {
                 crate::room::admission::tests::permits_bind_host_room_member_version_signature_and_expiration()
             }
@@ -504,6 +508,9 @@ pub mod room {
             pub fn a_selected_direct_path_fits_even_when_the_advertised_list_is_full() {
                 crate::room::discovery::tests::a_selected_direct_path_fits_even_when_the_advertised_list_is_full()
             }
+            pub fn contact_routes_refresh_known_keys_without_enrolling_other_friends() {
+                crate::room::discovery::tests::contact_routes_refresh_known_keys_without_enrolling_other_friends()
+            }
             pub fn a_network_change_retries_confirmed_routes_without_promoting_untrusted_hints_or_writing_data()
              {
                 crate::room::discovery::tests::a_network_change_retries_confirmed_routes_without_promoting_untrusted_hints_or_writing_data()
@@ -557,6 +564,15 @@ pub mod room {
         }
         pub fn creator_recovers_a_returning_guest_through_their_common_member() {
             crate::room::discovery_tests::creator_recovers_a_returning_guest_through_their_common_member()
+        }
+        pub fn two_pairs_recover_after_a_wrong_room_handshake() {
+            crate::room::discovery_tests::two_pairs_recover_after_a_wrong_room_handshake()
+        }
+        pub fn reverse_connection_restores_the_guest_permit() {
+            crate::room::discovery_tests::reverse_connection_restores_the_guest_permit()
+        }
+        pub fn former_members_rejoin_after_a_month_without_the_owner_or_a_fresh_link() {
+            crate::room::discovery_tests::former_members_rejoin_after_a_month_without_the_owner_or_a_fresh_link()
         }
         pub fn surviving_mesh_recovers_one_dropped_edge_without_restarting_members() {
             crate::room::discovery_tests::surviving_mesh_recovers_one_dropped_edge_without_restarting_members()

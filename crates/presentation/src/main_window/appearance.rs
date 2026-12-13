@@ -3,6 +3,7 @@
 mod avatar;
 pub(crate) mod fields;
 mod icons;
+pub(super) mod new_year;
 
 pub(super) use avatar::{DisplayAvatar, avatar};
 pub(super) use icons::{Icon, icon};
@@ -72,7 +73,13 @@ pub(crate) fn theme(appearance: Appearance) -> Theme {
     let selection = if appearance == Appearance::default() {
         Color::from_rgb8(54, 47, 45)
     } else {
-        mix(colors.raised, primary, 0.125)
+        // Iced blends in linear RGB. Limit the tint so secondary labels
+        // and the selected tab's accent remain legible on lighter panels.
+        let panel = colors.raised.relative_luminance();
+        let accent = primary.relative_luminance();
+        let max_background = (MUTED.relative_luminance().min(accent) + 0.05) / 4.6 - 0.05;
+        let tint = ((max_background - panel) / (accent - panel)).clamp(0.0, 0.125);
+        mix(colors.raised, primary, tint)
     };
     Theme::custom_with_fn(
         "Campfire",
@@ -162,6 +169,15 @@ fn surfaces(theme: ThemeChoice) -> Surfaces {
             input: Color::from_rgb8(55, 63, 74),
             divider: Color::from_rgb8(90, 100, 112),
             hovered: Color::from_rgb8(64, 72, 84),
+        },
+        ThemeChoice::NewYear => Surfaces {
+            workspace: Color::from_rgb8(15, 34, 37),
+            rail: Color::from_rgb8(6, 19, 23),
+            sidebar: Color::from_rgb8(10, 27, 30),
+            raised: Color::from_rgb8(23, 45, 47),
+            input: Color::from_rgb8(32, 57, 59),
+            divider: Color::from_rgb8(61, 93, 93),
+            hovered: Color::from_rgb8(39, 68, 69),
         },
     }
 }
@@ -303,7 +319,15 @@ pub(crate) fn link(theme: &Theme, status: button::Status) -> button::Style {
 pub(crate) fn selected(theme: &Theme, status: button::Status) -> button::Style {
     let base = theme.extended_palette().primary.weak.color;
     // A chosen option can be disabled because pressing it again is a no-op.
-    button_face(theme, status_for_selection(status), base, TEXT)
+    let mut style = button_face(theme, status_for_selection(status), base, TEXT);
+    if status == button::Status::Hovered
+        && let Some(iced::Background::Color(hover)) = style.background
+        && (MUTED.relative_contrast(hover) < 4.5
+            || theme.palette().primary.relative_contrast(hover) < 4.5)
+    {
+        style.background = Some(mix(base, Color::BLACK, 0.15).into());
+    }
+    style
 }
 
 fn status_for_selection(status: button::Status) -> button::Status {
@@ -438,9 +462,67 @@ pub(super) fn brand<'a, Message: 'a>() -> Element<'a, Message> {
     image(LOGO.clone()).width(40).height(40).into()
 }
 
+/// Iced image handles expect straight alpha, while tiny-skia draws premultiplied RGBA.
+fn image_from_pixmap(pixmap: &tiny_skia::Pixmap) -> image::Handle {
+    let rgba: Vec<u8> = pixmap
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let color = pixel.demultiply();
+            [color.red(), color.green(), color.blue(), color.alpha()]
+        })
+        .collect();
+    image::Handle::from_rgba(pixmap.width(), pixmap.height(), rgba)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_remains_readable_for_every_theme_and_accent() {
+        for choice in ThemeChoice::ALL {
+            for accent in AccentChoice::ALL {
+                let theme = theme(Appearance {
+                    theme: choice,
+                    accent,
+                });
+                let palette = theme.extended_palette();
+                for background in [
+                    theme.palette().background,
+                    palette.background.weaker.color,
+                    palette.background.weakest.color,
+                    palette.background.weak.color,
+                    palette.background.neutral.color,
+                    palette.background.stronger.color,
+                    palette.primary.weak.color,
+                ] {
+                    for foreground in [TEXT, MUTED] {
+                        assert!(
+                            foreground.relative_contrast(background) >= 4.5,
+                            "{choice:?} {accent:?}: {foreground:?} on {background:?}"
+                        );
+                    }
+                }
+                assert!(ACCENT_INK.relative_contrast(theme.palette().primary) >= 4.5);
+                for status in [
+                    button::Status::Active,
+                    button::Status::Hovered,
+                    button::Status::Pressed,
+                ] {
+                    let tab = selected_tab(&theme, status);
+                    let Some(iced::Background::Color(fill)) = tab.background else {
+                        panic!("missing selected tab fill")
+                    };
+                    assert!(
+                        tab.text_color.relative_contrast(fill) >= 4.5,
+                        "{choice:?} {accent:?} {status:?}"
+                    );
+                    assert!(MUTED.relative_contrast(fill) >= 4.5);
+                }
+            }
+        }
+    }
 
     #[test]
     fn classic_palette_matches_the_portable_theme() {

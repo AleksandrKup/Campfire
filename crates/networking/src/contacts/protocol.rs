@@ -76,6 +76,9 @@ pub(super) async fn exchange_contact_message_with_profile(
     tokio::time::timeout(deadline, async {
         let connection = endpoint.connect(friend).await?;
         let result = exchange_on_connection(&connection, friend, body, signal, presence).await;
+        if result.is_ok() {
+            endpoint.observe_contact(&connection);
+        }
         connection.close(0u32.into(), b"done");
         result
     })

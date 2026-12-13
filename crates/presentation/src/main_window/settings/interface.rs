@@ -16,7 +16,7 @@ use iced::{
 pub struct InterfaceCopy {
     pub title: &'static str,
     pub theme: &'static str,
-    pub themes: [&'static str; 3],
+    pub themes: [&'static str; ThemeChoice::ALL.len()],
     pub accent: &'static str,
     pub accents: [&'static str; 5],
     pub scale: &'static str,

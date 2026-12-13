@@ -75,6 +75,10 @@ pub(crate) fn shared_udp_port_keeps_contacts_available_before_during_and_after_a
         &host,
         |event| matches!(event, Event::Online { id, online: true, .. } if id == &guest_contact_key.to_string()),
     );
+    matching_event(
+        &guest,
+        |event| matches!(event, Event::Online { id, online: true, .. } if id == &host_contact_key.to_string()),
+    );
 
     let host_handle = room::start_shared(
         host_directory.clone(),
@@ -100,13 +104,17 @@ pub(crate) fn shared_udp_port_keeps_contacts_available_before_during_and_after_a
             }
         }
     };
-    let RoomEvent::Ready { invite, .. } = room_event(&host_handle, &|event| {
+    let RoomEvent::Ready { mut invite, .. } = room_event(&host_handle, &|event| {
         matches!(event, RoomEvent::Ready { .. })
     }) else {
         unreachable!()
     };
     assert_eq!(invite.host.id, host_room_key);
     assert_eq!(invite.host.addrs, host_address.addrs);
+    // The matching contact is on the shared authenticated endpoint, but
+    // the old invitation points at a port where no room is listening.
+    let stale = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    invite.host = iroh::EndpointAddr::new(host_room_key).with_ip_addr(stale.local_addr()?);
     let guest_handle = room::start_shared(
         guest_directory.clone(),
         "Guest".into(),
