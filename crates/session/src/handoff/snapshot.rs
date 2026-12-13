@@ -213,7 +213,7 @@ impl<'a> Envelope<'a> {
             "Incomplete membership records"
         );
         for (membership, invite) in self.memberships.iter().zip(&invites) {
-            membership.validate(invite, owner)?;
+            membership.validate(directory, invite, owner)?;
         }
         let policies = ProfilePolicies::prepare(
             directory,

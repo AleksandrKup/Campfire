@@ -355,3 +355,89 @@ fn failure(error: Failure) -> &'static str {
         Failure::Interrupted => tr!(device_interrupted),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use campfire_application::{profile::backup, session::QueueUnavailable};
+    #[derive(Default)]
+    struct Fake {
+        events: Option<Event>,
+        requests: Vec<Request>,
+    }
+    impl Workspace for Fake {
+        fn request_handoff(&mut self, request: Request) -> Result<(), QueueUnavailable> {
+            self.requests.push(request);
+            Ok(())
+        }
+        fn poll_handoff(&mut self) -> Option<Event> {
+            self.events.take()
+        }
+        fn request_backup(&mut self, _request: backup::Request) -> Result<(), QueueUnavailable> {
+            unreachable!()
+        }
+        fn poll_backup(&mut self) -> Option<Result<backup::Event, backup::Error>> {
+            None
+        }
+        fn clear_backup_preview(&mut self) {}
+    }
+
+    #[test]
+    fn device_handoff_requires_a_fresh_code_and_explicit_microphone_choice() {
+        let mut panel = Panel::default();
+        let mut fake = Fake::default();
+        let _ = panel.update(&mut fake, Message::Receive);
+        let _ = panel.update(
+            &mut fake,
+            Message::Edit(Invitation::from_input("private fixture".into())),
+        );
+        let _ = panel.update(&mut fake, Message::Connect);
+        assert!(matches!(fake.requests.pop(), Some(Request::Connect(_))));
+        for (ticket, mic) in [(7, false), (8, true)] {
+            fake.events = Some(Event::Compare {
+                transaction: ticket,
+                code: "123 456".into(),
+                role: Role::Receive,
+            });
+            assert!(!panel.poll(&mut fake));
+            let _ = panel.update(&mut fake, Message::Confirm(ticket - 1));
+            assert!(fake.requests.is_empty());
+            if mic {
+                let _ = panel.update(&mut fake, Message::Microphone(true));
+            }
+            let _ = panel.update(&mut fake, Message::Confirm(ticket));
+            assert!(
+                matches!(fake.requests.pop(),Some(Request::Confirm{transaction,allow_microphone})
+                if transaction==ticket && allow_microphone==mic)
+            );
+        }
+        fake.events = Some(Event::Transferring);
+        assert!(!panel.poll(&mut fake));
+        panel.close(&mut fake);
+        assert!(panel.moving() && fake.requests.is_empty());
+        fake.events = Some(Event::Restart);
+        assert!(panel.poll(&mut fake));
+    }
+
+    #[test]
+    fn device_handoff_closing_the_panel_cancels_the_invitation_and_recovery_needs_confirmation() {
+        let mut panel = Panel::default();
+        let mut fake = Fake::default();
+        let _ = panel.update(&mut fake, Message::Offer);
+        assert!(matches!(fake.requests.pop(), Some(Request::Offer)));
+        fake.events = Some(Event::Offered(Invitation::from_input(
+            "private fixture".into(),
+        )));
+        assert!(!panel.poll(&mut fake));
+        panel.close(&mut fake);
+        assert!(matches!(fake.requests.pop(), Some(Request::Cancel)));
+        panel.away = true;
+        let _ = panel.update(&mut fake, Message::Offer);
+        let _ = panel.update(&mut fake, Message::Recover);
+        assert!(fake.requests.is_empty());
+        let _ = panel.update(&mut fake, Message::Recovery);
+        assert!(fake.requests.is_empty());
+        let _ = panel.update(&mut fake, Message::Recover);
+        assert!(matches!(fake.requests.pop(), Some(Request::RecoverHere)));
+    }
+}

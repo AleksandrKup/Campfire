@@ -1,6 +1,6 @@
 //! Only typed room records cross the connection. Paths are constructed
 //! exclusively from the ID recomputed from the signed invitation.
-use super::{Invite, Permit, RoomApprovals, check_policy_version};
+use super::{AdmissionFailure, Invite, Permit, RoomApprovals, check_policy_version};
 use crate::room::discovery::RouteSnapshot;
 use anyhow::{Result, ensure};
 use iroh::PublicKey;
@@ -39,7 +39,25 @@ impl Membership {
         })
     }
 
-    pub fn validate(&self, invite: &Invite, owner: PublicKey) -> Result<()> {
+    // A delegated lease can expire between confirmation and the next boot.
+    // An expired cache entry is never installed or used to grant access.
+    fn current_permit(&self, invite: &Invite, owner: PublicKey) -> Result<Option<&Permit>> {
+        let Some(permit) = self.permit.as_ref() else {
+            return Ok(None);
+        };
+        match permit.verify(invite, owner) {
+            Ok(()) => Ok(Some(permit)),
+            Err(error)
+                if error.downcast_ref::<AdmissionFailure>()
+                    == Some(&AdmissionFailure::PermitExpired) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn validate(&self, settings: &Path, invite: &Invite, owner: PublicKey) -> Result<()> {
         invite.validate()?;
         invite.ensure_private_call_member(owner)?;
         ensure!(self.room == invite.room_id(), "Wrong membership");
@@ -50,24 +68,23 @@ impl Membership {
                 "Wrong witness"
             );
         }
-        if let Some(permit) = &self.permit {
-            permit.verify(invite, owner)?;
-        }
+        self.current_permit(invite, owner)?;
+        // Check the destination before the old client releases the profile.
+        // A newer local policy must never be downgraded by an older device.
+        RoomApprovals::read(&settings.join("RoomAdmission"), invite, owner)?;
         self.routes.validate(owner)
     }
 
     pub fn apply(&self, settings: &Path, invite: &Invite, owner: PublicKey) -> Result<()> {
-        self.validate(invite, owner)?;
+        self.validate(settings, invite, owner)?;
         let room = invite.room_id();
         let directory = settings.join("RoomAdmission");
         std::fs::create_dir_all(&directory)?;
-        // A newer local policy must never be downgraded by an older device.
-        RoomApprovals::read(&directory, invite, owner)?;
         crate::storage::write_atomically(
             &directory.join(format!("{room}.approved.json")),
             &serde_json::to_vec(&self.approvals)?,
         )?;
-        if let Some(permit) = &self.permit {
+        if let Some(permit) = self.current_permit(invite, owner)? {
             crate::storage::write_atomically(
                 &directory.join(format!("{room}.permit.json")),
                 &serde_json::to_vec(permit)?,

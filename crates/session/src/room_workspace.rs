@@ -313,6 +313,9 @@ impl Controller {
                 Duration::from_millis(100)
             };
             match requests.recv_timeout(timeout) {
+                // After durable release the old profile must not re-open a
+                // room or process a queued mutation while waiting for the ACK.
+                Ok(_) if self.handoff.released() => {}
                 Ok(Intent::Handoff(request)) => self.handoff_request(request),
                 Ok(Intent::Update(request)) => self.update_request(request),
                 Ok(Intent::Diagnostics(command)) => {

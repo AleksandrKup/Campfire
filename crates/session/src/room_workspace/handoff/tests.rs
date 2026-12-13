@@ -10,7 +10,9 @@ use campfire_application::{
         backup::Workspace as _,
         handoff::{Event, Failure, Invitation, Request, Role},
     },
-    room::{RoomEvent, RoomInfo, RoomRequest, RoomWorkspace, VoiceChannel, VoiceRequest},
+    room::{
+        RoomEvent, RoomInfo, RoomRequest, RoomWorkspace, TextChannel, VoiceChannel, VoiceRequest,
+    },
     session::{Identity, IdentityStore},
 };
 use campfire_infrastructure::{
@@ -108,16 +110,60 @@ fn opened(client: &mut Client) -> Result<RoomInfo> {
     })
 }
 
-fn member(client: &mut Client, voice: bool) -> Result<String> {
-    room(client, "single remote participant", |event| match event {
+fn member(client: &mut Client, voice: bool, label: &str) -> Result<String> {
+    room(client, label, |event| match event {
         RoomEvent::Members(members) if members.len() == 2 => members
             .iter()
             .find(|member| {
                 !member.local && (!voice || member.voice_channel == Some(VoiceChannel::Games))
             })
             .map(|member| member.id.clone()),
+        // Joining voice normally updates just the remote participant,
+        // without rebuilding the entire roster.
+        RoomEvent::MemberActivity { peer, activity }
+            if voice && activity.channel == Some(VoiceChannel::Games) =>
+        {
+            Some(peer.clone())
+        }
         _ => None,
     })
+}
+
+fn check_muted(client: &mut Client, label: &str) -> Result<()> {
+    let muted = room(client, label, |event| match event {
+        RoomEvent::VoiceChanged(state) if state.channel == Some(VoiceChannel::Games) => {
+            Some(state.muted)
+        }
+        _ => None,
+    })?;
+    ensure!(muted, "{label}: microphone was enabled");
+    Ok(())
+}
+
+fn chat_round_trip(client: &mut Client, witness: &mut Client, account: &str) -> Result<()> {
+    let proof = campfire_infrastructure::random_id();
+    client.send(TextChannel::General, proof.clone(), None, None)?;
+    let author = room(
+        witness,
+        "message from transferred profile",
+        |event| match event {
+            RoomEvent::Message(message) if !message.own && message.text == proof => {
+                Some(message.author_id.clone())
+            }
+            _ => None,
+        },
+    )?;
+    ensure!(author == account, "Unexpected author after handoff");
+    let reply = campfire_infrastructure::random_id();
+    witness.send(TextChannel::General, reply.clone(), None, None)?;
+    room(
+        client,
+        "reply to transferred profile",
+        |event| match event {
+            RoomEvent::Message(message) if !message.own && message.text == reply => Some(()),
+            _ => None,
+        },
+    )
 }
 
 fn transfer_event(client: &mut Client, label: &str) -> Result<Event> {
@@ -171,9 +217,37 @@ fn restart(client: &mut Client) -> Result<()> {
     }
 }
 
+fn reject_unusable_invitations(receiver: &mut Client, valid: &Invitation) -> Result<()> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let mut encoded =
+        URL_SAFE_NO_PAD.decode(valid.expose().strip_prefix("campfire-device:").unwrap())?;
+    let mut description: serde_json::Value = serde_json::from_slice(&encoded[32..])?;
+    description["expires_at"] = 1.into();
+    encoded.truncate(32);
+    serde_json::to_writer(&mut encoded, &description)?;
+    let expired = Invitation::from_input(format!(
+        "campfire-device:{}",
+        URL_SAFE_NO_PAD.encode(&encoded)
+    ));
+    for (ticket, expected) in [
+        (expired, Failure::Expired),
+        (
+            Invitation::from_input("campfire:fixture".into()),
+            Failure::InvalidInvitation,
+        ),
+    ] {
+        receiver.request_handoff(Request::Connect(ticket))?;
+        ensure!(
+            matches!(transfer_event(receiver,"invalid link")?,Event::Failed(error) if error==expected)
+        );
+    }
+    Ok(())
+}
+
 fn move_session(mut sender: Client, mut receiver: Client, cancel_first: bool) -> Result<()> {
     if cancel_first {
         let ticket = offer(&mut sender)?;
+        reject_unusable_invitations(&mut receiver, &ticket)?;
         receiver.request_handoff(Request::Connect(ticket))?;
         let (old, _) = compare(&mut sender, Role::Send)?;
         let _ = compare(&mut receiver, Role::Receive)?;
@@ -252,12 +326,13 @@ pub fn device_handoff_round_trip(root: &Path, platform: Platform, voice: bool) -
     };
     guest.open(RoomRequest::Join(invite))?;
     ensure!(opened(&mut guest)?.id == info.id);
-    let account = member(&mut host, false)?;
-    let _ = member(&mut guest, false)?;
+    let account = member(&mut host, false, "guest on initial connection")?;
+    let _ = member(&mut guest, false, "initial host")?;
     if voice {
         guest.voice(VoiceRequest::SetMuted(true))?;
         guest.voice(VoiceRequest::Join(VoiceChannel::Games))?;
-        ensure!(member(&mut host, true)? == account);
+        check_muted(&mut guest, "before handoff")?;
+        ensure!(member(&mut host, true, "initial voice join")? == account);
     }
     let contacts = profile_keys::read_key(&original.settings, Identity::Contacts)?.unwrap();
     let local_device = handoff::device_key(&original.settings)?.public();
@@ -269,9 +344,12 @@ pub fn device_handoff_round_trip(root: &Path, platform: Platform, voice: bool) -
     ensure!(parked.session_away());
     let mut next = start(&laptop, &platform)?;
     ensure!(opened(&mut next)?.id == info.id);
-    let _ = member(&mut next, false)?;
-    let continued = member(&mut host, voice)?;
+    if voice {
+        check_muted(&mut next, "resume on laptop")?;
+    }
+    let continued = member(&mut host, voice, "first handoff")?;
     ensure!(continued == account);
+    chat_round_trip(&mut next, &mut host, &account)?;
     ensure!(handoff::account(&laptop.settings)?.unwrap().to_string() == account);
     ensure!(
         profile_keys::read_key(&laptop.settings, Identity::Contacts)?.as_deref()
@@ -285,8 +363,11 @@ pub fn device_handoff_round_trip(root: &Path, platform: Platform, voice: bool) -
     let mut returned = start(&original, &platform)?;
     ensure!(!returned.session_away() && handoff::is_away(&laptop.settings)?);
     ensure!(opened(&mut returned)?.id == info.id);
-    let _ = member(&mut returned, false)?;
-    ensure!(member(&mut host, voice)? == account);
+    if voice {
+        check_muted(&mut returned, "return to original")?;
+    }
+    ensure!(member(&mut host, voice, "reverse handoff")? == account);
+    chat_round_trip(&mut returned, &mut host, &account)?;
     ensure!(
         profile_settings::load(&original.settings)?
             .value
@@ -316,6 +397,12 @@ pub fn device_handoff_journal(root: &Path) -> Result<()> {
     let prior = handoff::account(&receiver.settings)?;
     let source = handoff::device_key(&sender.settings)?.public();
     let target = handoff::device_key(&receiver.settings)?.public();
+    #[cfg(windows)]
+    {
+        profile_keys::set_enabled(&receiver.settings, true)?;
+        ensure!(profile_keys::enabled(&receiver.settings)?);
+        ensure!(handoff::device_key(&receiver.settings)?.public() == target);
+    }
     let mut account = profile_settings::load(&sender.settings)?.value;
     let friend = SecretKey::generate().public();
     let friend_id = friend.to_string();
@@ -399,6 +486,8 @@ pub fn device_handoff_journal(root: &Path) -> Result<()> {
         !loaded.extra.contains_key("only_at_source") && loaded.input_device == "target-microphone"
     );
     ensure!(handoff::account(&receiver.settings)? == Some(owner));
+    #[cfg(windows)]
+    ensure!(profile_keys::enabled(&receiver.settings)?);
     ensure!(handoff::device_key(&receiver.settings)?.public() == target);
     ensure!(
         profile_keys::read_key(&receiver.settings, Identity::Room)?
