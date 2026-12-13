@@ -52,7 +52,7 @@ fn send_own_presence(own: &Member, peers: &ConnectedPeers) -> bool {
     let mut retry = false;
     for (_, _, sender) in peers.values() {
         retry |= matches!(
-            sender.try_send(RoomMessage::Presence(own.presence.clone())),
+            sender.try_send(RoomMessage::Presence(own.presence.update_without_visit())),
             Err(mpsc::error::TrySendError::Full(_))
         );
     }
@@ -93,6 +93,7 @@ pub(super) async fn run_room_service(
     attachment_files: impl OutgoingAttachments + DownloadStorage + LocalCopies + Clone + 'static,
 ) -> Result<()> {
     let RoomChannels {
+        resume,
         shared_endpoint,
         identity_store,
         history,
@@ -153,6 +154,13 @@ pub(super) async fn run_room_service(
         presence: Presence::default(),
         contact: None,
     };
+    own.presence.visit = Some(
+        resume
+            .as_ref()
+            .map_or_else(super::continuity::Visit::fresh, |state| {
+                state.previous.next()
+            }),
+    );
     own.presence.set_voice_route(voice_route.current());
     let own_id = endpoint.id().to_string();
     let is_host = initial
@@ -229,6 +237,15 @@ pub(super) async fn run_room_service(
     let mut fixture_last_incoming = None;
     let mut rejected = HashSet::new();
     let mut recent_messages = super::recent_messages::RecentMessages::default();
+    if let Some(state) = resume {
+        recent_messages.resume(
+            state
+                .participants
+                .into_iter()
+                .filter(|id| *id != endpoint.id() && !admission.access.is_revoked(*id))
+                .map(|id| id.to_string()),
+        );
+    }
     let mut viewers = BTreeMap::new();
     let mut pending_watch_updates = BTreeMap::<String, bool>::new();
     let mut presence_needs_retry = false;
@@ -460,12 +477,6 @@ pub(super) async fn run_room_service(
                 Some(Command::AdmissionDecision { id, allow }) => {
                     if let Some((_, decision)) = pending_admissions.remove(&id) { let _ = decision.send(allow); }
                 }
-                Some(Command::ResumeRecipients(previous)) => {
-                    recent_messages.resume(previous.into_iter()
-                        .filter(|id| *id != endpoint.id() && !admission.access.is_revoked(*id))
-                        .map(|id| id.to_string())
-                        .filter(|id| !peers.contains_key(id)));
-                }
                 Some(Command::Text { channel, mut text, media, reply_to }) => {
                     if text.len() > MAX_CHAT_MESSAGE_BYTES {
                         let _ = events.send(Event::Status(Notice::MessageTooLong)).await;
@@ -544,6 +555,7 @@ pub(super) async fn run_room_service(
                 Some(Command::Presence(mut presence)) => {
                     presence.set_voice_route(voice_route.current());
                     presence.profile = presence.profile.in_shared_room();
+                    presence.visit = own.presence.visit;
                     presence.avatar_digest = own.presence.avatar_digest;
                     presence.display_name = presence.display_name.as_deref().and_then(super::normalized_display_name);
                     if let Some(name) = &presence.display_name {
@@ -882,8 +894,15 @@ pub(super) async fn run_room_service(
                         let _ = super::access::close_revoked(&connection, &decision);
                         continue;
                     }
-                    if let Some((_, current, _)) = peers.get(&id)
-                        && !prefer_replacement(&own_id, &id, current.side(), connection.side()) {
+                    if let Some((previous, current, _)) = peers.get(&id)
+                        && current.close_reason().is_none()
+                        && !prefer_replacement(
+                            &own_id,
+                            &id,
+                            (current.side(), previous.presence.visit),
+                            (connection.side(), member.presence.visit),
+                        )
+                    {
                         connection.close(0u32.into(), b"duplicate");
                         continue;
                     }
@@ -981,7 +1000,7 @@ pub(super) async fn run_room_service(
                             }
                         }
                     });
-                    let _ = sender.try_send(RoomMessage::Presence(own.presence.clone()));
+                    let _ = sender.try_send(RoomMessage::Presence(own.presence.update_without_visit()));
                     if let Some(address) = &own.contact {
                         if contact_needs_retry(&sender, address) {
                             pending_contacts.insert(id.clone());
@@ -1063,6 +1082,7 @@ pub(super) async fn run_room_service(
                         if let Some(name) = &presence.display_name {
                             member.name.clone_from(name);
                         }
+                        presence.visit = member.presence.visit;
                         member.presence = presence;
                     }
                     let _ = events.send(Event::Members(room_members(&own, &peers))).await;
@@ -1070,6 +1090,9 @@ pub(super) async fn run_room_service(
                 InternalRoomEvent::Received(id, _, RoomMessage::Roster(members))
                     if peers.contains_key(&id) =>
                 {
+                    // A roster comes only after the remote actor has accepted
+                    // this exact connection. A local hello alone is too early.
+                    recent_messages.confirmed(&id);
                     if let Some((peer, _, _)) = peers.get_mut(&id)
                         && let Some(advertised) = members.iter().find(|member| member.address.id == peer.address.id)
                         && super::discovery::valid_address(&advertised.address)

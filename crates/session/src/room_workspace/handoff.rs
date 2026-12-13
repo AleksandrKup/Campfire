@@ -6,7 +6,7 @@ use campfire_application::profile::handoff::{Event, Failure, Request, Role};
 use campfire_networking::{
     handoff::{Command, Event as Signal, Transfer},
     identity::PublicKey,
-    room::Invite,
+    room::{Invite, RoomContinuation},
 };
 use std::sync::{
     Arc,
@@ -145,13 +145,9 @@ impl Controller {
             .as_ref()
             .filter(|_| session.room.is_some())
             .ok_or(Failure::NotReady)?;
-        let participants = session
-            .members
-            .iter()
-            .map(|member| member.address.id)
-            .filter(|id| id.to_string() != session.own_id)
-            .collect();
-        Continuation::new(invite, session.voice.state(), participants)
+        let network = RoomContinuation::capture(&session.members, &session.own_id)
+            .ok_or(Failure::NotReady)?;
+        Continuation::new(invite, session.voice.state(), network)
             .map(Some)
             .map_err(|_| Failure::InvalidProfile)
     }
@@ -169,7 +165,7 @@ impl Controller {
         if let Some(code) = active.private_invitation {
             match Invite::parse(&code) {
                 Ok(invite) if invite.is_private_call() && invite.room_id() == active.room_id => {
-                    self.open_session(Some(invite), None, None);
+                    self.open_session(Some(invite), None, None, Some(active.network));
                 }
                 _ => {
                     self.output.send(RoomEvent::OpenFailed(
@@ -178,23 +174,14 @@ impl Controller {
                     return true;
                 }
             }
-        } else if let Err(error) = self.open(RoomRequest::Saved(active.room_id)) {
+        } else if let Err(error) =
+            self.open_with_continuation(RoomRequest::Saved(active.room_id), Some(active.network))
+        {
             self.output.send(RoomEvent::OpenFailed(error));
             return true;
         }
         if let Some(session) = self.room.as_mut() {
             session.resume_voice = active.channel;
-            // This precedes even a send issued immediately after Opened.
-            if !active.participants.is_empty()
-                && let Err(error) = session.connection.commands().try_send(
-                    campfire_networking::room::Command::ResumeRecipients(active.participants),
-                )
-            {
-                self.room.take();
-                self.output.send(RoomEvent::OpenFailed(
-                    campfire_application::room::RoomError::Queue(error),
-                ));
-            }
         }
         true
     }

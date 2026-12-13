@@ -172,14 +172,45 @@ pub(crate) async fn cancelled_candidate_preserves_live_link_and_old_events_are_r
 }
 
 pub(crate) fn crossed_dials_choose_the_same_connection_at_both_ends() {
+    use super::super::continuity::Visit;
+    let first = Visit::fresh();
+    let moved = first.next();
+    let returned = moved.next();
+    assert_eq!(Visit::prefers(Some(moved), Some(first)), Some(true));
+    assert_eq!(Visit::prefers(Some(first), Some(returned)), Some(false));
+    assert_eq!(Visit::prefers(Some(moved), Some(returned)), Some(false));
+    assert_eq!(Visit::prefers(Some(moved), Some(moved)), None);
+    assert_eq!(Visit::prefers(None, Some(moved)), None);
+    assert_eq!(Visit::prefers(Some(returned), Some(Visit::fresh())), None);
+
     let opposite = |side| match side {
         Side::Client => Side::Server,
         Side::Server => Side::Client,
     };
     for current in [Side::Client, Side::Server] {
         for candidate in [Side::Client, Side::Server] {
-            let higher = prefer_replacement("b", "a", current, candidate);
-            let lower = prefer_replacement("a", "b", opposite(current), opposite(candidate));
+            // The new device takes over even on the same dial side. A
+            // delayed hello from its predecessor cannot win the tie-break.
+            assert!(prefer_replacement(
+                "b",
+                "a",
+                (current, Some(first)),
+                (candidate, Some(moved))
+            ));
+            assert!(!prefer_replacement(
+                "b",
+                "a",
+                (current, Some(returned)),
+                (candidate, Some(moved))
+            ));
+            let higher =
+                prefer_replacement("b", "a", (current, Some(first)), (candidate, Some(first)));
+            let lower = prefer_replacement(
+                "a",
+                "b",
+                (opposite(current), None),
+                (opposite(candidate), None),
+            );
             assert_eq!(higher, lower);
             assert_eq!(higher, current == Side::Server && candidate == Side::Client);
         }

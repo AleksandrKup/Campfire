@@ -9,10 +9,18 @@ use campfire_application::{
     room::RoomError, room::RoomEvent, room::RoomRequest, room::notice::Notice,
     session::QueueUnavailable,
 };
-use campfire_networking::{room::Invite, room::RoomStorage};
+use campfire_networking::room::{Invite, RoomContinuation, RoomStorage};
 
 impl Controller {
     pub(super) fn open(&mut self, request: RoomRequest) -> Result<(), RoomError> {
+        self.open_with_continuation(request, None)
+    }
+
+    pub(super) fn open_with_continuation(
+        &mut self,
+        request: RoomRequest,
+        resume: Option<RoomContinuation>,
+    ) -> Result<(), RoomError> {
         if self.updates.installing() {
             return Err(RoomError::Queue(QueueUnavailable::Closed));
         }
@@ -28,7 +36,7 @@ impl Controller {
             self.clear_pending_admission();
         }
         self.cancel_calls();
-        self.open_session(entry.invitation, entry.name, None);
+        self.open_session(entry.invitation, entry.name, None, resume);
         Ok(())
     }
 
@@ -37,6 +45,7 @@ impl Controller {
         invite: Option<Invite>,
         name: Option<String>,
         members: Option<std::collections::BTreeSet<campfire_networking::identity::EndpointId>>,
+        resume: Option<RoomContinuation>,
     ) {
         self.prepare_retention_room_transition();
         self.cancel_share_preview();
@@ -51,6 +60,7 @@ impl Controller {
             self.endpoint_mode,
             members,
             RoomStorage {
+                resume,
                 history: Some(self.history.clone()),
                 attachments: self.attachment_files.clone(),
                 identity_store: self.identity_store.clone(),

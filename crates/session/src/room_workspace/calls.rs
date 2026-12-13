@@ -298,7 +298,7 @@ impl Controller {
             targets.push((key, friend.name.clone()));
         }
         self.cancel_calls();
-        self.open_session(None, None, Some(allowed));
+        self.open_session(None, None, Some(allowed), None);
         self.calls.joining = Some(Joining {
             channel: VoiceChannel::General,
             recipients: targets,
@@ -472,7 +472,7 @@ impl Controller {
         if let Some(invite) = call.room_invite.as_ref()
             && current.is_none_or(|room| room.id != invite.room_id())
         {
-            self.open_session(call.room_invite, None, None);
+            self.open_session(call.room_invite, None, None, None);
             self.calls.joining = Some(Joining {
                 channel,
                 recipients: Vec::new(),

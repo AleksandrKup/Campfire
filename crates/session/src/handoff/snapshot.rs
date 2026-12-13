@@ -14,7 +14,7 @@ use campfire_infrastructure::profile_backup::MAX_PROFILE_PLAINTEXT_BYTES;
 use campfire_networking::{
     handoff::Payload,
     identity::{PublicKey, peer_id},
-    room::{Invite, Membership, ProfilePolicies},
+    room::{Invite, Membership, ProfilePolicies, RoomContinuation},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -49,9 +49,7 @@ const ACCOUNT_FIELDS: &[&str] = &[
 pub(crate) struct Continuation {
     pub room_id: String,
     pub private_invitation: Option<String>,
-    /// Identities on authenticated connections, never the invitation's
-    /// address book or all friends. Used only during the initial reconnection.
-    pub participants: BTreeSet<PublicKey>,
+    pub network: RoomContinuation,
     pub channel: Option<VoiceChannel>,
     pub muted: bool,
     pub deafened: bool,
@@ -61,10 +59,10 @@ impl Continuation {
     pub(crate) fn new(
         invite: &Invite,
         voice: VoiceState,
-        participants: BTreeSet<PublicKey>,
+        network: RoomContinuation,
     ) -> Result<Self> {
         Ok(Self {
-            participants,
+            network,
             room_id: invite.room_id(),
             private_invitation: invite
                 .is_private_call()

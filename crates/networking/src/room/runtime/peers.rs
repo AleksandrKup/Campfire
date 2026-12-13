@@ -1,4 +1,4 @@
-use super::super::{InternalRoomEvent, Invite, Member};
+use super::super::{InternalRoomEvent, Invite, Member, continuity::Visit};
 use super::super::{
     connections::PendingConnections,
     discovery::{DialRoutes, PeerDirectory},
@@ -116,9 +116,12 @@ pub(super) fn attach_participant_routes(
 pub(super) fn prefer_replacement(
     own_id: &str,
     remote_id: &str,
-    current: Side,
-    candidate: Side,
+    (current, previous_visit): (Side, Option<Visit>),
+    (candidate, next_visit): (Side, Option<Visit>),
 ) -> bool {
+    if let Some(newer) = Visit::prefers(next_visit, previous_visit) {
+        return newer;
+    }
     let preferred = if own_id > remote_id {
         Side::Client
     } else {

@@ -189,6 +189,9 @@ impl From<campfire_application::media_statistics::VideoDropCounts> for ViewerStr
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Presence {
+    /// Sent in SecureHello only. A later presence update cannot change it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) visit: Option<super::continuity::Visit>,
     pub profile: crate::profile_presence::ProfilePresence,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) avatar_digest: Option<AvatarDigest>,
@@ -229,6 +232,13 @@ pub struct Presence {
 }
 
 impl Presence {
+    pub(super) fn update_without_visit(&self) -> Self {
+        Self {
+            visit: None,
+            ..self.clone()
+        }
+    }
+
     pub fn profile_update(
         profile: crate::profile_presence::ProfilePresence,
         display_name: Option<String>,

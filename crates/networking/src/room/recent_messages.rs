@@ -86,14 +86,17 @@ impl RecentMessages {
         self.bytes += bytes;
         self.trim(Instant::now());
     }
-    pub(super) fn replay(&mut self, recipient: &str, sender: &mpsc::Sender<RoomMessage>) {
-        self.trim(Instant::now());
+    pub(super) fn confirmed(&mut self, recipient: &str) {
         if let Some((_, missing)) = &mut self.restoring {
             missing.remove(recipient);
             if missing.is_empty() {
                 self.restoring = None;
             }
         }
+    }
+
+    pub(super) fn replay(&mut self, recipient: &str, sender: &mpsc::Sender<RoomMessage>) {
+        self.trim(Instant::now());
         for entry in &self.messages {
             if entry.recipients.contains(recipient) {
                 let _ = sender.try_send(RoomMessage::Text(entry.message.clone()));
@@ -125,6 +128,9 @@ pub(crate) mod tests {
         // A send just after a device move must reach the previous peer on
         // reauthentication. Nobody else may receive it, even after editing.
         recent.resume(recipients.iter().cloned());
+        let (provisional, _) = mpsc::channel(1);
+        recent.replay("original-peer", &provisional);
+        assert!(recent.restoring.is_some());
         recent.remember(&message, std::iter::empty());
         let edit = crate::chat::revisions::new_message_change(
             &message,
@@ -140,6 +146,7 @@ pub(crate) mod tests {
         recent.replay("new-peer", &sender);
         assert!(receiver.try_recv().is_err());
         recent.replay("original-peer", &sender);
+        recent.confirmed("original-peer");
         assert!(recent.restoring.is_none());
         let RoomMessage::Text(replayed) = receiver.try_recv().unwrap() else {
             panic!("Expected replay snapshot");
