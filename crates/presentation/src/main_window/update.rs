@@ -850,6 +850,10 @@ fn update_inner<
         }
         Message::DismissStatus if state.room_input_available() => state.status = None,
         Message::Tick | Message::EventsReady => {
+            if state.settings.poll_handoff(&mut state.workspace) {
+                state.chat_web.close();
+                return iced::exit();
+            }
             let drain_events = matches!(message, Message::EventsReady);
             state.screen_share.poll(&mut state.workspace);
             if let Some(request) = state.files.poll() {

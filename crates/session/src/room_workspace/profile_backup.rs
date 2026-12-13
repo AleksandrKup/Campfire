@@ -67,6 +67,24 @@ struct Job {
 }
 
 impl Workspace for DesktopRoomWorkspace {
+    fn request_handoff(
+        &mut self,
+        request: campfire_application::profile::handoff::Request,
+    ) -> Result<(), QueueUnavailable> {
+        if self.profile_backup.restore_scheduled || self.profile_backup.job.is_some() {
+            return Err(QueueUnavailable::Full);
+        }
+        self.queue(Intent::Handoff(request))
+    }
+
+    fn poll_handoff(&mut self) -> Option<campfire_application::profile::handoff::Event> {
+        self.handoff.poll()
+    }
+
+    fn session_away(&self) -> bool {
+        self.handoff.away
+    }
+
     fn request_backup(&mut self, request: Request) -> Result<(), QueueUnavailable> {
         if self.profile_backup.restore_scheduled {
             return Err(QueueUnavailable::Closed);

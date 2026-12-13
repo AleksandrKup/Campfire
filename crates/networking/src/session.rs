@@ -36,6 +36,10 @@ impl<Command> CommandSink<Command> for Queue<'_, Command> {
 pub struct ContactsConnection(contacts::Service);
 
 impl ContactsConnection {
+    pub(crate) fn shared(&self) -> Option<&crate::shared_endpoint::SharedEndpoint> {
+        self.0.shared_endpoint.as_ref()
+    }
+
     pub fn resume_pending(
         &self,
         monitor: &campfire_infrastructure::network_resume::Monitor,

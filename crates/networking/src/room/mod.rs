@@ -28,6 +28,7 @@ use tokio::sync::mpsc;
 pub(crate) mod access;
 pub use access::{AccessDecision, export_profile_access, validate_profile_access};
 pub(crate) mod admission;
+pub use admission::handoff::Membership;
 #[cfg(feature = "test-support")]
 pub(crate) mod admission_tests;
 #[cfg(feature = "test-support")]

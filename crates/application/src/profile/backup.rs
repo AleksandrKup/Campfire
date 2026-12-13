@@ -88,6 +88,18 @@ pub enum Error {
 
 /// Runs expensive work away from the UI and retains the authenticated payload in the adapter.
 pub trait Workspace {
+    fn request_handoff(
+        &mut self,
+        _request: super::handoff::Request,
+    ) -> Result<(), QueueUnavailable> {
+        Err(QueueUnavailable::Closed)
+    }
+    fn poll_handoff(&mut self) -> Option<super::handoff::Event> {
+        None
+    }
+    fn session_away(&self) -> bool {
+        false
+    }
     fn request_backup(&mut self, request: Request) -> Result<(), QueueUnavailable>;
     fn poll_backup(&mut self) -> Option<Result<Event, Error>>;
     fn clear_backup_preview(&mut self);

@@ -219,6 +219,7 @@ pub fn run_main_window<
                 .take()
                 .expect("Iced initializes the desktop window once");
             let copy = (setup.copy_for_language)(setup.settings.identity.language);
+            let away = workspace.session_away();
             #[cfg(feature = "ui-fixture")]
             let crowded_room_fixture = setup.crowded_room_fixture;
             #[cfg(feature = "ui-fixture")]
@@ -315,7 +316,8 @@ pub fn run_main_window<
                 notification_publisher: setup.notification_publisher,
                 window: Some(window),
                 close_request: None,
-                settings: settings::Panels::new(setup.settings, report_exporter, copy.settings),
+                settings: settings::Panels::new(setup.settings, report_exporter, copy.settings)
+                    .with_session_away(away),
             };
             #[cfg(feature = "ui-fixture")]
             let state = if crowded_room_fixture || stream_menu_fixture {

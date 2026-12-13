@@ -38,6 +38,8 @@ impl DesktopRoomWorkspace {
         let (publish_level, input_level) = tokio::sync::watch::channel(Default::default());
         let (focused_talk, held_talk) = tokio::sync::watch::channel(None);
         let (window_geometry, latest_geometry) = tokio::sync::watch::channel(None);
+        let away = crate::handoff::is_away(&paths.settings).map_err(std::io::Error::other)?;
+        let (handoff, coordinator) = super::handoff::channel(away);
         let worker_media = platform.media.clone();
         let ui = platform.ui;
         let copy = platform.copy;
@@ -53,11 +55,23 @@ impl DesktopRoomWorkspace {
             }
             let contacts = ContactsConnection::start(
                 paths.settings.clone(),
-                settings.contact_profile(),
-                settings.friends.clone(),
+                if away {
+                    "Campfire".into()
+                } else {
+                    settings.contact_profile()
+                },
+                if away {
+                    Vec::new()
+                } else {
+                    settings.friends.clone()
+                },
                 mode,
                 Arc::new(JsonHistory::new(paths.settings.join("DirectMessages"))),
-                identity_store.clone(),
+                if away {
+                    Arc::new(crate::handoff::StandbyIdentities)
+                } else {
+                    identity_store.clone()
+                },
             );
             let resume_monitor = campfire_infrastructure::network_resume::Monitor::new(|_| {})
                 .inspect_err(|error| eprintln!("network resume monitor: {error:#}"))
@@ -67,6 +81,7 @@ impl DesktopRoomWorkspace {
                 settings.friends.iter().map(|friend| friend.address.id),
             );
             Controller {
+                handoff: coordinator,
                 idle_voice: VoiceState::default(),
                 input_level: publish_level,
                 focused_talk: held_talk,
@@ -110,6 +125,7 @@ impl DesktopRoomWorkspace {
             .run(requests);
         })?;
         Ok(Self {
+            handoff,
             input_level,
             focused_talk,
             window_geometry,

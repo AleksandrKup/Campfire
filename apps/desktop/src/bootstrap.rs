@@ -142,7 +142,17 @@ fn launch() -> anyhow::Result<()> {
         .and_then(std::ffi::OsStr::to_str)
     {
         Some("--iced-profile") => run_iced_profile(paths),
-        _ => run_iced_main(paths),
+        _ => {
+            if run_iced_main(paths)? {
+                drop(_session_instance);
+                // Relaunch only this binary, after both the profile lock and
+                // the OS instance guard are gone. No ticket in the arguments.
+                std::process::Command::new(std::env::current_exe()?)
+                    .spawn()
+                    .context(StartupFailure::MainWindow)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -195,7 +205,7 @@ fn run_iced_profile(paths: storage::DataPaths) -> anyhow::Result<()> {
     .context(StartupFailure::ProfileWindow)
 }
 
-fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
+fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<bool> {
     use campfire_presentation::{MainWindowSetup, SavedRoom, SettingsSetup};
     use campfire_session::room_workspace::{self, DesktopRoomWorkspace};
 
@@ -329,6 +339,7 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
             copy: Arc::new(localization::DesktopCopy),
         },
     })?;
+    let restart = workspace.session_restart();
     campfire_presentation::run_main_window(
         workspace,
         report_exporter,
@@ -340,7 +351,8 @@ fn run_iced_main(paths: storage::DataPaths) -> anyhow::Result<()> {
             "/../../assets/Campfire.rgba"
         )),
     )
-    .context(StartupFailure::MainWindow)
+    .context(StartupFailure::MainWindow)?;
+    Ok(restart.load(std::sync::atomic::Ordering::Acquire))
 }
 
 fn iced_activation(

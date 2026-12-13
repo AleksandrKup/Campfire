@@ -26,6 +26,63 @@ struct ConfirmedRoute {
     address: EndpointAddr,
     confirmed_at: u64,
 }
+/// Authenticated direct addresses are hints only. Reuse the local cache's
+/// validation, limits and newest-route choice when moving a session.
+#[derive(Serialize, Deserialize)]
+pub(super) struct RouteSnapshot(Vec<ConfirmedRoute>);
+
+impl RouteSnapshot {
+    pub(super) fn collect(settings: &Path, room_id: String, owner: PublicKey) -> Result<Self> {
+        let directory = PeerDirectory::load(
+            settings,
+            room_id,
+            owner,
+            ReturningRoutes {
+                admitted_by_creator: true,
+                ..Default::default()
+            },
+        )?;
+        Ok(Self(directory.confirmed.into_values().collect()))
+    }
+
+    pub(super) fn validate(&self, owner: PublicKey) -> Result<()> {
+        ensure!(
+            self.0.len() <= MAX_CACHED_ROUTES
+                && self.0.iter().all(|route| {
+                    route.address.id != owner
+                        && valid_address(&route.address)
+                        && route.confirmed_at <= super::timestamp().saturating_add(300)
+                }),
+            "Invalid direct route snapshot"
+        );
+        Ok(())
+    }
+
+    pub(super) fn merge(&self, settings: &Path, room_id: String, owner: PublicKey) -> Result<()> {
+        self.validate(owner)?;
+        let mut directory = PeerDirectory::load(
+            settings,
+            room_id,
+            owner,
+            ReturningRoutes {
+                admitted_by_creator: true,
+                ..Default::default()
+            },
+        )?;
+        for route in &self.0 {
+            if directory
+                .confirmed
+                .get(&route.address.id)
+                .is_none_or(|old| old.confirmed_at < route.confirmed_at)
+            {
+                directory.confirmed.insert(route.address.id, route.clone());
+                directory.dirty = true;
+            }
+        }
+        directory.trim(super::timestamp());
+        directory.flush()
+    }
+}
 #[derive(Serialize, Deserialize)]
 struct SavedDirectory {
     schema_version: u32,

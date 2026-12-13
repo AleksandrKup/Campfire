@@ -10,6 +10,34 @@ fn desktop_platform() -> Platform {
 }
 
 #[test]
+fn device_handoff_round_trip_and_rejoin() -> anyhow::Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    test_support::device_handoff_round_trip(
+        &crate::storage::test_fixture_root(),
+        desktop_platform(),
+        false,
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "Requires synthetic ALSA playback. Never opens a microphone"]
+fn device_handoff_continues_muted_voice() -> anyhow::Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    test_support::device_handoff_round_trip(
+        &crate::storage::test_fixture_root(),
+        desktop_platform(),
+        true,
+    )
+}
+
+#[test]
+fn device_handoff_validates_staging_and_keeps_profiles_separate() -> anyhow::Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    test_support::device_handoff_journal(&crate::storage::test_fixture_root())
+}
+
+#[test]
 fn room_entry_receives_the_invitation_error_and_the_final_shared_socket_failure()
 -> anyhow::Result<()> {
     crate::validate_ui_fixture_directory()?;

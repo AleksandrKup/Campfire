@@ -57,6 +57,7 @@ impl Controller {
             },
         );
         self.room = Some(Session {
+            resume_voice: None,
             connection,
             name,
             private_call,

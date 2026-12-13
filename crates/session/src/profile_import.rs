@@ -9,7 +9,7 @@ use crate::profile_keys::{self, Identity};
 pub use campfire_infrastructure::profile_keys::{PENDING_PROFILE, SCHEDULED_PROFILE};
 use campfire_networking::room::{AccessDecision, AdmissionDelegation};
 
-type Payload<'a> = DecodedProfile<'a, AccessDecision, AdmissionDelegation>;
+pub(crate) type Payload<'a> = DecodedProfile<'a, AccessDecision, AdmissionDelegation>;
 
 pub struct PreparedProfile {
     payload: Zeroizing<String>,
@@ -35,7 +35,7 @@ impl PreparedProfile {
     }
 }
 
-fn decode(payload: &str) -> Result<Payload<'_>> {
+pub(crate) fn decode(payload: &str) -> Result<Payload<'_>> {
     let decoded: Payload<'_> = backup::decode(payload)?;
     campfire_networking::room::validate_profile_access(&decoded.access_decisions)?;
     campfire_networking::room::validate_profile_delegations(&decoded.admission_delegations)?;
@@ -62,6 +62,13 @@ pub fn schedule(directory: &Path, prepared: &PreparedProfile) -> Result<std::pat
         !scheduled.try_exists()? && !directory.join(PENDING_PROFILE).try_exists()?,
         "Восстановление уже запланировано. Перезапустите Campfire"
     );
+    let recovery = preserve_current(directory)?;
+    profile_keys::write_secret_file(directory, &scheduled, prepared.payload.as_bytes())
+        .context("Не удалось запланировать восстановление")?;
+    Ok(recovery)
+}
+
+pub(crate) fn preserve_current(directory: &Path) -> Result<std::path::PathBuf> {
     let recovery = directory.join("Recovery").join(format!(
         "profile-before-import-{}",
         campfire_infrastructure::random_id()
@@ -86,8 +93,6 @@ pub fn schedule(directory: &Path, prepared: &PreparedProfile) -> Result<std::pat
             )?;
         }
     }
-    profile_keys::write_secret_file(directory, &scheduled, prepared.payload.as_bytes())
-        .context("Не удалось запланировать восстановление")?;
     Ok(recovery)
 }
 
@@ -140,6 +145,12 @@ pub fn apply_pending(directory: &Path) -> Result<ImportOutcome> {
         fs::rename(&scheduled, &journal).context("Не удалось начать восстановление профиля")?;
     }
     policies.write()?;
+    install(directory, &payload, &settings)?;
+    fs::remove_file(&journal).context("Не удалось завершить восстановление профиля")?;
+    Ok(ImportOutcome::Restored)
+}
+
+pub(crate) fn install(directory: &Path, payload: &Payload<'_>, settings: &[u8]) -> Result<()> {
     for (identity, key) in [
         (Identity::Room, &payload.room_key),
         (Identity::Contacts, &payload.contacts_key),
@@ -148,9 +159,8 @@ pub fn apply_pending(directory: &Path) -> Result<ImportOutcome> {
             .context("Восстановление ключей не завершено. Проверьте доступ к DataCampfire и перезапустите Campfire")?;
     }
     for filename in ["settings.json", "settings.backup.json"] {
-        crate::storage::write_atomically(&directory.join(filename), &settings)
+        crate::storage::write_atomically(&directory.join(filename), settings)
             .context("Восстановление не завершено. Освободите место и проверьте доступ к DataCampfire, затем запустите Campfire снова")?;
     }
-    fs::remove_file(&journal).context("Не удалось завершить восстановление профиля")?;
-    Ok(ImportOutcome::Restored)
+    Ok(())
 }

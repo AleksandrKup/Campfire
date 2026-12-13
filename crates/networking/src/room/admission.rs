@@ -13,6 +13,8 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot};
 
+pub(super) mod handoff;
+
 pub(super) const REQUEST_LIFETIME: Duration = Duration::from_secs(120);
 // Preserve the signed time window for existing clients and delegated leases.
 // In a shared room the creator's signature also proves a prior admission.
@@ -181,6 +183,50 @@ struct WitnessedMembers {
 }
 
 impl RoomApprovals {
+    fn read(directory: &std::path::Path, invite: &Invite, owner: PublicKey) -> Result<Self> {
+        let approved_path = directory.join(format!("{}.approved.json", invite.room_id()));
+        let approved = if let Some(members) = &invite.private_call_members {
+            RoomApprovals::new(
+                members
+                    .iter()
+                    .map(|member| (*member, ApprovalAuthority::Creator))
+                    .collect(),
+            )
+        } else {
+            match std::fs::read(&approved_path) {
+                Ok(bytes) => match serde_json::from_slice::<StoredApprovals>(&bytes)
+                    .context(AdmissionFailure::LocalPolicyInvalid)?
+                {
+                    StoredApprovals::Scoped(mut approvals) => {
+                        check_policy_version(approvals.version, 1)?;
+                        if approvals.witnessed.as_ref().is_some_and(|peers| {
+                            peers.observer != owner || peers.room != invite.room_id()
+                        }) {
+                            approvals.witnessed = None;
+                        }
+                        approvals
+                    }
+                    // Legacy approvals were creator-only before delegated admission.
+                    // An organizer cannot infer an epoch from a bare saved key.
+                    StoredApprovals::Legacy(members) if owner == invite.host.id => {
+                        RoomApprovals::new(
+                            members
+                                .into_iter()
+                                .map(|member| (member, ApprovalAuthority::Creator))
+                                .collect(),
+                        )
+                    }
+                    StoredApprovals::Legacy(_) => RoomApprovals::new(BTreeMap::new()),
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    RoomApprovals::new(BTreeMap::new())
+                }
+                Err(error) => return Err(error).context(AdmissionFailure::LocalPolicyUnreadable),
+            }
+        };
+        Ok(approved)
+    }
+
     fn new(members: BTreeMap<PublicKey, ApprovalAuthority>) -> Self {
         Self {
             version: 1,
@@ -230,46 +276,7 @@ impl Admission {
         let delegations = super::delegations::Delegations::load(settings, &invite)?;
         let directory = settings.join("RoomAdmission");
         std::fs::create_dir_all(&directory).context(AdmissionFailure::LocalPolicyUnreadable)?;
-        let approved_path = directory.join(format!("{}.approved.json", invite.room_id()));
-        let approved = if let Some(members) = &invite.private_call_members {
-            RoomApprovals::new(
-                members
-                    .iter()
-                    .map(|member| (*member, ApprovalAuthority::Creator))
-                    .collect(),
-            )
-        } else {
-            match std::fs::read(&approved_path) {
-                Ok(bytes) => match serde_json::from_slice::<StoredApprovals>(&bytes)
-                    .context(AdmissionFailure::LocalPolicyInvalid)?
-                {
-                    StoredApprovals::Scoped(mut approvals) => {
-                        check_policy_version(approvals.version, 1)?;
-                        if approvals.witnessed.as_ref().is_some_and(|peers| {
-                            peers.observer != identity.public() || peers.room != invite.room_id()
-                        }) {
-                            approvals.witnessed = None;
-                        }
-                        approvals
-                    }
-                    // Legacy approvals were creator-only before delegated admission.
-                    // An organizer cannot infer an epoch from a bare saved key.
-                    StoredApprovals::Legacy(members) if identity.public() == invite.host.id => {
-                        RoomApprovals::new(
-                            members
-                                .into_iter()
-                                .map(|member| (member, ApprovalAuthority::Creator))
-                                .collect(),
-                        )
-                    }
-                    StoredApprovals::Legacy(_) => RoomApprovals::new(BTreeMap::new()),
-                },
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    RoomApprovals::new(BTreeMap::new())
-                }
-                Err(error) => return Err(error).context(AdmissionFailure::LocalPolicyUnreadable),
-            }
-        };
+        let approved = RoomApprovals::read(&directory, &invite, identity.public())?;
         let permit_path = directory.join(format!("{}.permit.json", invite.room_id()));
         let own_permit = std::fs::read(permit_path)
             .ok()
