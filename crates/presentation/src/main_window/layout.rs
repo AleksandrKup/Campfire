@@ -421,7 +421,7 @@ fn contacts_library<Workspace: RoomWorkspace, Exporter>(
     }
 }
 
-fn empty_workspace<'a, Workspace, Exporter>(
+fn empty_workspace<'a, Workspace: RoomWorkspace, Exporter>(
     state: &'a MainWindow<Workspace, Exporter>,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
@@ -432,7 +432,19 @@ fn empty_workspace<'a, Workspace, Exporter>(
     if let Some(status) = &state.status {
         body = body.push(chat::notice(status.text(), state.copy.dismiss_notice));
     }
-    container(body.push(container(content).center(Length::Fill).padding(24)))
+    let controls = container(content).center(Length::Fill).padding(24);
+    let center: Element<'a, Message> = if state.transition.is_none()
+        && state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear
+    {
+        iced::widget::stack![
+            appearance::new_year::sky(state.decoration_clock()),
+            controls
+        ]
+        .into()
+    } else {
+        controls.into()
+    };
+    container(body.push(center))
         .style(appearance::workspace)
         .into()
 }

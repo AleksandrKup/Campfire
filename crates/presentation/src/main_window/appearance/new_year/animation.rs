@@ -14,6 +14,14 @@ use std::time::{Duration, Instant};
 
 const STEP_MS: u64 = 50;
 
+pub(super) fn frame_number(start: Instant, now: Instant) -> u64 {
+    now.saturating_duration_since(start).as_millis() as u64 / STEP_MS
+}
+
+pub(super) fn seconds(frame: u64) -> f32 {
+    (frame * STEP_MS) as f32 / 1000.
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Scene {
     Lights { in_room: bool },
@@ -114,7 +122,7 @@ impl<Message> canvas::Program<Message> for Animation {
         let Event::Window(window::Event::RedrawRequested(now)) = event else {
             return None;
         };
-        let frame = now.saturating_duration_since(self.start).as_millis() as u64 / STEP_MS;
+        let frame = frame_number(self.start, *now);
         if state.frame != frame {
             state.frame = frame;
             state.geometry.clear();
@@ -134,21 +142,27 @@ impl<Message> canvas::Program<Message> for Animation {
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let seconds = (state.frame * STEP_MS) as f32 / 1000.;
+        let seconds = seconds(state.frame);
         vec![state.geometry.draw(renderer, bounds.size(), |frame| {
             self.scene.paint(frame, seconds)
         })]
     }
 }
 
-fn dot(frame: &mut Frame, center: Point, radius: f32, [red, green, blue]: Rgb, opacity: f32) {
+pub(super) fn dot(
+    frame: &mut Frame,
+    center: Point,
+    radius: f32,
+    [red, green, blue]: Rgb,
+    opacity: f32,
+) {
     frame.fill(
         &Path::circle(center, radius),
         Color::from_rgba8(red, green, blue, opacity),
     );
 }
 
-fn shine(frame: &mut Frame, center: Point, color: Rgb, radius: f32, intensity: f32) {
+pub(super) fn shine(frame: &mut Frame, center: Point, color: Rgb, radius: f32, intensity: f32) {
     for (size, opacity) in [(1.55, 0.12), (0.95, 0.21), (0.54, 0.44)] {
         dot(frame, center, radius * size, color, intensity * opacity);
     }
