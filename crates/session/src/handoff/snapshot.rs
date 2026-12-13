@@ -49,14 +49,22 @@ const ACCOUNT_FIELDS: &[&str] = &[
 pub(crate) struct Continuation {
     pub room_id: String,
     pub private_invitation: Option<String>,
+    /// Identities on authenticated connections, never the invitation's
+    /// address book or all friends. Used only during the initial reconnection.
+    pub participants: BTreeSet<PublicKey>,
     pub channel: Option<VoiceChannel>,
     pub muted: bool,
     pub deafened: bool,
 }
 
 impl Continuation {
-    pub(crate) fn new(invite: &Invite, voice: VoiceState) -> Result<Self> {
+    pub(crate) fn new(
+        invite: &Invite,
+        voice: VoiceState,
+        participants: BTreeSet<PublicKey>,
+    ) -> Result<Self> {
         Ok(Self {
+            participants,
             room_id: invite.room_id(),
             private_invitation: invite
                 .is_private_call()

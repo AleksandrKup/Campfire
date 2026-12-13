@@ -84,7 +84,7 @@ fn wait<T>(label: &str, mut poll: impl FnMut() -> Result<Option<T>>) -> Result<T
 fn room<T>(
     client: &mut Client,
     label: &str,
-    inspect: impl Fn(&RoomEvent) -> Option<T>,
+    mut inspect: impl FnMut(&RoomEvent) -> Option<T>,
 ) -> Result<T> {
     wait(label, || {
         while client.poll_contact_event().is_some() {}
@@ -92,6 +92,7 @@ fn room<T>(
             match event {
                 RoomEvent::OpenFailed(error)
                 | RoomEvent::Closed(error)
+                | RoomEvent::SendFailed(error)
                 | RoomEvent::VoiceFailed { error, .. } => bail!("{label}: {error}"),
                 _ => {}
             }
@@ -111,7 +112,11 @@ fn opened(client: &mut Client) -> Result<RoomInfo> {
 }
 
 fn member(client: &mut Client, voice: bool, label: &str) -> Result<String> {
-    room(client, label, |event| match event {
+    room(client, label, |event| remote_participant(event, voice))
+}
+
+fn remote_participant(event: &RoomEvent, voice: bool) -> Option<String> {
+    match event {
         RoomEvent::Members(members) if members.len() == 2 => members
             .iter()
             .find(|member| {
@@ -126,7 +131,7 @@ fn member(client: &mut Client, voice: bool, label: &str) -> Result<String> {
             Some(peer.clone())
         }
         _ => None,
-    })
+    }
 }
 
 fn check_muted(client: &mut Client, label: &str) -> Result<()> {
@@ -140,20 +145,38 @@ fn check_muted(client: &mut Client, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn chat_round_trip(client: &mut Client, witness: &mut Client, account: &str) -> Result<()> {
+fn check_restored_session(
+    client: &mut Client,
+    witness: &mut Client,
+    account: &str,
+    voice: bool,
+    label: &str,
+) -> Result<()> {
+    // Intentionally submit at Opened, before waiting for a peer or a voice
+    // update. Both sides of the P2P handshake need not finish at once.
     let proof = campfire_infrastructure::random_id();
     client.send(TextChannel::General, proof.clone(), None, None)?;
-    let author = room(
-        witness,
-        "message from transferred profile",
-        |event| match event {
-            RoomEvent::Message(message) if !message.own && message.text == proof => {
-                Some(message.author_id.clone())
-            }
-            _ => None,
-        },
-    )?;
-    ensure!(author == account, "Unexpected author after handoff");
+    if voice {
+        check_muted(client, label)?;
+    }
+    let mut participant = None;
+    let mut author = None;
+    room(witness, label, |event| {
+        if let Some(id) = remote_participant(event, voice) {
+            participant = Some(id);
+        }
+        if let RoomEvent::Message(message) = event
+            && !message.own
+            && message.text == proof
+        {
+            author = Some(message.author_id.clone());
+        }
+        (participant.is_some() && author.is_some()).then_some(())
+    })?;
+    ensure!(
+        participant.as_deref() == Some(account) && author.as_deref() == Some(account),
+        "Unexpected identity after handoff"
+    );
     let reply = campfire_infrastructure::random_id();
     witness.send(TextChannel::General, reply.clone(), None, None)?;
     room(
@@ -327,7 +350,7 @@ pub fn device_handoff_round_trip(root: &Path, platform: Platform, voice: bool) -
     guest.open(RoomRequest::Join(invite))?;
     ensure!(opened(&mut guest)?.id == info.id);
     let account = member(&mut host, false, "guest on initial connection")?;
-    let _ = member(&mut guest, false, "initial host")?;
+    let owner = member(&mut guest, false, "initial host")?;
     if voice {
         guest.voice(VoiceRequest::SetMuted(true))?;
         guest.voice(VoiceRequest::Join(VoiceChannel::Games))?;
@@ -344,12 +367,7 @@ pub fn device_handoff_round_trip(root: &Path, platform: Platform, voice: bool) -
     ensure!(parked.session_away());
     let mut next = start(&laptop, &platform)?;
     ensure!(opened(&mut next)?.id == info.id);
-    if voice {
-        check_muted(&mut next, "resume on laptop")?;
-    }
-    let continued = member(&mut host, voice, "first handoff")?;
-    ensure!(continued == account);
-    chat_round_trip(&mut next, &mut host, &account)?;
+    check_restored_session(&mut next, &mut host, &account, voice, "first handoff")?;
     ensure!(handoff::account(&laptop.settings)?.unwrap().to_string() == account);
     ensure!(
         profile_keys::read_key(&laptop.settings, Identity::Contacts)?.as_deref()
@@ -363,11 +381,7 @@ pub fn device_handoff_round_trip(root: &Path, platform: Platform, voice: bool) -
     let mut returned = start(&original, &platform)?;
     ensure!(!returned.session_away() && handoff::is_away(&laptop.settings)?);
     ensure!(opened(&mut returned)?.id == info.id);
-    if voice {
-        check_muted(&mut returned, "return to original")?;
-    }
-    ensure!(member(&mut host, voice, "reverse handoff")? == account);
-    chat_round_trip(&mut returned, &mut host, &account)?;
+    check_restored_session(&mut returned, &mut host, &account, voice, "reverse handoff")?;
     ensure!(
         profile_settings::load(&original.settings)?
             .value
@@ -379,6 +393,21 @@ pub fn device_handoff_round_trip(root: &Path, platform: Platform, voice: bool) -
         !original.settings.join("Recovery").exists(),
         "Duplicate recovery on return"
     );
+    if !voice {
+        // Moving the creator must not fork a new room or lose their rights.
+        let destination = paths(&root, "second-host")?;
+        move_session(host, start(&destination, &platform)?, false)?;
+        let mut moved_host = start(&destination, &platform)?;
+        let restored = opened(&mut moved_host)?;
+        ensure!(restored.id == info.id && restored.can_manage_shared_pins);
+        check_restored_session(
+            &mut moved_host,
+            &mut returned,
+            &owner,
+            false,
+            "creator handoff",
+        )?;
+    }
     Ok(())
 }
 

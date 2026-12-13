@@ -460,6 +460,12 @@ pub(super) async fn run_room_service(
                 Some(Command::AdmissionDecision { id, allow }) => {
                     if let Some((_, decision)) = pending_admissions.remove(&id) { let _ = decision.send(allow); }
                 }
+                Some(Command::ResumeRecipients(previous)) => {
+                    recent_messages.resume(previous.into_iter()
+                        .filter(|id| *id != endpoint.id() && !admission.access.is_revoked(*id))
+                        .map(|id| id.to_string())
+                        .filter(|id| !peers.contains_key(id)));
+                }
                 Some(Command::Text { channel, mut text, media, reply_to }) => {
                     if text.len() > MAX_CHAT_MESSAGE_BYTES {
                         let _ = events.send(Event::Status(Notice::MessageTooLong)).await;

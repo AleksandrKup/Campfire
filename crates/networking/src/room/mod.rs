@@ -87,6 +87,8 @@ pub fn loopback_endpoint_builder() -> Result<iroh::endpoint::Builder> {
 
 pub enum Command {
     NetworkChanged,
+    /// Local-only. Never accept a list of message recipients from room traffic.
+    ResumeRecipients(std::collections::BTreeSet<iroh::PublicKey>),
     #[cfg(feature = "test-support")]
     InspectFixtureConnections(std::sync::mpsc::Sender<fixture_activity::FixtureSnapshot>),
     #[cfg(feature = "test-support")]

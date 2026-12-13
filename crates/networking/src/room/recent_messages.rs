@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 const MAX_MESSAGES: usize = 64;
 const MAX_BYTES: usize = 1024 * 1024;
 const REPLAY_LIFETIME: Duration = Duration::from_secs(60);
+const HANDOFF_GRACE: Duration = Duration::from_secs(12);
 
 struct RecentMessage {
     message: ChatMessage,
@@ -23,8 +24,16 @@ struct RecentMessage {
 pub(super) struct RecentMessages {
     messages: VecDeque<RecentMessage>,
     bytes: usize,
+    restoring: Option<(Instant, HashSet<String>)>,
 }
 impl RecentMessages {
+    /// Only cover the interval between a restored room becoming locally
+    /// ready and its previous direct connections being re-established.
+    pub(super) fn resume(&mut self, previous: impl Iterator<Item = String>) {
+        let missing: HashSet<_> = previous.collect();
+        self.restoring = (!missing.is_empty()).then(|| (Instant::now() + HANDOFF_GRACE, missing));
+    }
+
     pub(super) fn apply_change(
         &mut self,
         author: &str,
@@ -50,7 +59,15 @@ impl RecentMessages {
         message: &ChatMessage,
         recipients: impl Iterator<Item = &'a String>,
     ) {
-        let recipients: HashSet<_> = recipients.cloned().collect();
+        let mut recipients: HashSet<_> = recipients.cloned().collect();
+        let now = Instant::now();
+        if let Some((deadline, missing)) = &self.restoring {
+            if now < *deadline {
+                recipients.extend(missing.iter().cloned());
+            } else {
+                self.restoring = None;
+            }
+        }
         if recipients.is_empty() {
             return;
         }
@@ -63,7 +80,7 @@ impl RecentMessages {
         self.messages.push_back(RecentMessage {
             message: message.clone(),
             recipients,
-            sent_at: Instant::now(),
+            sent_at: now,
             bytes,
         });
         self.bytes += bytes;
@@ -71,6 +88,12 @@ impl RecentMessages {
     }
     pub(super) fn replay(&mut self, recipient: &str, sender: &mpsc::Sender<RoomMessage>) {
         self.trim(Instant::now());
+        if let Some((_, missing)) = &mut self.restoring {
+            missing.remove(recipient);
+            if missing.is_empty() {
+                self.restoring = None;
+            }
+        }
         for entry in &self.messages {
             if entry.recipients.contains(recipient) {
                 let _ = sender.try_send(RoomMessage::Text(entry.message.clone()));
@@ -99,7 +122,10 @@ pub(crate) mod tests {
         let mut message: ChatMessage = serde_json::from_value(serde_json::json!({"id":"message","author":"author","name":"Друг","text":"Исходный","timestamp":0})).unwrap();
         let mut recent = RecentMessages::default();
         let recipients = ["original-peer".to_owned()];
-        recent.remember(&message, recipients.iter());
+        // A send just after a device move must reach the previous peer on
+        // reauthentication. Nobody else may receive it, even after editing.
+        recent.resume(recipients.iter().cloned());
+        recent.remember(&message, std::iter::empty());
         let edit = crate::chat::revisions::new_message_change(
             &message,
             &message.author,
@@ -114,6 +140,7 @@ pub(crate) mod tests {
         recent.replay("new-peer", &sender);
         assert!(receiver.try_recv().is_err());
         recent.replay("original-peer", &sender);
+        assert!(recent.restoring.is_none());
         let RoomMessage::Text(replayed) = receiver.try_recv().unwrap() else {
             panic!("Expected replay snapshot");
         };
@@ -156,5 +183,11 @@ pub(crate) mod tests {
         recent.trim(Instant::now() + REPLAY_LIFETIME);
         assert!(recent.messages.is_empty());
         assert_eq!(recent.bytes, 0);
+        // After the grace period, a disconnected peer is no longer an
+        // intended recipient of new messages.
+        recent.restoring = Some((Instant::now(), recipients.into_iter().collect()));
+        let message = serde_json::from_value(serde_json::json!({"id":"late","author":"own-key","name":"Own","text":"late","timestamp":0})).unwrap();
+        recent.remember(&message, std::iter::empty());
+        assert!(recent.messages.is_empty() && recent.restoring.is_none());
     }
 }

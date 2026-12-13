@@ -142,7 +142,13 @@ impl Controller {
             .as_ref()
             .filter(|_| session.room.is_some())
             .ok_or(Failure::NotReady)?;
-        Continuation::new(invite, session.voice.state())
+        let participants = session
+            .members
+            .iter()
+            .map(|member| member.address.id)
+            .filter(|id| id.to_string() != session.own_id)
+            .collect();
+        Continuation::new(invite, session.voice.state(), participants)
             .map(Some)
             .map_err(|_| Failure::InvalidProfile)
     }
@@ -175,6 +181,17 @@ impl Controller {
         }
         if let Some(session) = self.room.as_mut() {
             session.resume_voice = active.channel;
+            // This precedes even a send issued immediately after Opened.
+            if !active.participants.is_empty()
+                && let Err(error) = session.connection.commands().try_send(
+                    campfire_networking::room::Command::ResumeRecipients(active.participants),
+                )
+            {
+                self.room.take();
+                self.output.send(RoomEvent::OpenFailed(
+                    campfire_application::room::RoomError::Queue(error),
+                ));
+            }
         }
         true
     }
