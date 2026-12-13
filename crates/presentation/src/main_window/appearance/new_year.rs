@@ -240,6 +240,8 @@ mod tests {
             unreachable!()
         };
         let pixels = renderer.screenshot(Size::new(260, 124), 1.0, theme.palette().background);
+        let (rgba, _) = pixels.as_chunks::<4>();
+        let (lines, _) = rgba.as_chunks::<260>();
         for (left, right, top, bottom) in [
             (0, 260, 0, 12),
             (0, 79, 12, 124),
@@ -247,13 +249,9 @@ mod tests {
             (181, 260, 12, 124),
         ] {
             assert!(
-                pixels
-                    .chunks_exact(260 * 4)
-                    .take(bottom)
-                    .skip(top)
-                    .any(|line| line[left * 4..right * 4]
-                        .chunks_exact(4)
-                        .any(|pixel| pixel[0] > 200 && pixel[1] > 125)),
+                lines[top..bottom].iter().any(|line| line[left..right]
+                    .iter()
+                    .any(|pixel| pixel[0] > 200 && pixel[1] > 125)),
                 "missing lights or fire in columns {left}..{right}"
             );
         }
