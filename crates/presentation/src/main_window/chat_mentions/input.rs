@@ -129,6 +129,16 @@ mod tests {
             }
         }
 
+        fn rebuild(&mut self, mut element: Element<'a, Message>) {
+            self.tree.diff(element.as_widget());
+            self.node = element.as_widget_mut().layout(
+                &mut self.tree,
+                &self.renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(450.0, 1000.0)),
+            );
+            self.element = element;
+        }
+
         fn focus(&mut self, id: &'static str) {
             self.element.as_widget_mut().operate(
                 &mut self.tree,
@@ -236,6 +246,48 @@ mod tests {
         let content = text_editor::Content::with_text(&"Строка\n".repeat(30));
         let editor = Harness::new(view(&content, String::new(), true, true));
         assert!(editor.node.size().height > 40.0 && editor.node.size().height <= 160.0);
+    }
+
+    #[test]
+    fn focused_composer_keeps_typing_when_unread_banner_and_errors_change() {
+        use crate::main_window::chat::chat_stack;
+        use iced::widget::{column, text};
+
+        let content = text_editor::Content::new();
+        let chat = |unread: bool, error: bool| {
+            chat_stack(
+                if unread {
+                    column![text("Room"), text("Unread")]
+                } else {
+                    column![text("Room")]
+                },
+                text("History").into(),
+                if error {
+                    column![text("Unavailable")]
+                } else {
+                    column![]
+                },
+                view(&content, String::new(), true, false),
+            )
+            .into()
+        };
+        let mut editor = Harness::new(chat(true, false));
+        editor.focus(COMPOSER_ID);
+        for (unread, error) in [(false, false), (false, true), (true, false)] {
+            editor.rebuild(chat(unread, error));
+            let mut key = press(Key::Character("x".into()), Code::KeyX, Modifiers::empty());
+            key.text = Some("x".into());
+            let (messages, captured) = editor.dispatch(key);
+            assert!(
+                captured
+                    && matches!(
+                        messages.as_slice(),
+                        [Message::DraftAction(text_editor::Action::Edit(
+                            text_editor::Edit::Insert('x')
+                        ))]
+                    )
+            );
+        }
     }
 
     #[test]

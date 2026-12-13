@@ -378,7 +378,11 @@ async fn run_contact_service(
         let endpoint = super::binding::bind_with_protocols(
             &directory,
             room_key,
-            vec![super::room::ALPN.to_vec(), SHARED_ALPN.to_vec()],
+            vec![
+                super::room::ALPN.to_vec(),
+                SHARED_ALPN.to_vec(),
+                super::handoff::ALPN.to_vec(),
+            ],
             mode,
             super::binding::ServiceKind::Room,
         )
@@ -408,6 +412,8 @@ async fn run_contact_service(
             }
         }
         publisher.send_replace(Some(Ok(Binding {
+            runtime: tokio::runtime::Handle::current(),
+            loopback: mode.is_loopback(),
             endpoint: endpoint.clone(),
             mapping,
             contact_paths,

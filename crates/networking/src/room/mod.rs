@@ -28,6 +28,9 @@ use tokio::sync::mpsc;
 pub(crate) mod access;
 pub use access::{AccessDecision, export_profile_access, validate_profile_access};
 pub(crate) mod admission;
+pub use admission::handoff::Membership;
+mod continuity;
+pub use continuity::RoomContinuation;
 #[cfg(feature = "test-support")]
 pub(crate) mod admission_tests;
 #[cfg(feature = "test-support")]
@@ -391,6 +394,7 @@ pub(super) fn uses_router_mapping(mode: crate::mode::EndpointMode) -> bool {
 }
 
 struct RoomChannels {
+    resume: Option<RoomContinuation>,
     shared_endpoint: Option<super::shared_endpoint::SharedEndpoint>,
     identity_store: Arc<dyn IdentityStore>,
     history: Option<crate::history::HistoryService>,
@@ -413,6 +417,7 @@ struct RoomChannels {
 }
 /// Profile services used by a room session and its background worker.
 pub struct RoomStorage {
+    pub resume: Option<RoomContinuation>,
     pub history: Option<crate::history::HistoryService>,
     pub attachments: LocalAttachments,
     pub identity_store: Arc<dyn IdentityStore>,
@@ -426,6 +431,7 @@ impl RoomStorage {
     ) -> Self {
         Self {
             history,
+            resume: None,
             attachments: LocalAttachments::new(settings.with_file_name("Files")),
             identity_store: crate::test_support::identity_store(),
         }
@@ -508,6 +514,7 @@ fn start_with_private_members(
     let (shutdown, shutdown_requested) = tokio::sync::watch::channel(false);
     let (contact_address, contact_updates) = tokio::sync::watch::channel(None);
     let RoomStorage {
+        resume,
         history,
         attachments,
         identity_store,
@@ -553,6 +560,7 @@ fn start_with_private_members(
                 invite,
                 mode,
                 RoomChannels {
+                    resume,
                     shared_endpoint,
                     identity_store,
                     history,

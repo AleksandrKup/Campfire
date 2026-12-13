@@ -28,6 +28,10 @@ static PROFILE_FILE_LOCK: Mutex<()> = Mutex::new(());
 const IDENTITIES: [Identity; 2] = [Identity::Room, Identity::Contacts];
 pub const SCHEDULED_PROFILE: &str = "profile-import.scheduled.json";
 pub const PENDING_PROFILE: &str = "profile-import.pending.json";
+pub const DEVICE_KEY: &str = "device.key";
+pub const STAGED_HANDOFF: &str = "device-session.staged";
+pub const COMMITTED_HANDOFF: &str = "device-session.committed";
+pub const SESSION_RESUME: &str = "device-session.resume";
 
 pub fn filename(identity: Identity) -> &'static str {
     match identity {
@@ -133,8 +137,12 @@ fn infer_existing_protection(directory: &Path) -> Result<Option<bool>> {
     for filename in [
         filename(Identity::Room),
         filename(Identity::Contacts),
+        DEVICE_KEY,
         PENDING_PROFILE,
         SCHEDULED_PROFILE,
+        STAGED_HANDOFF,
+        COMMITTED_HANDOFF,
+        SESSION_RESUME,
     ] {
         let mut file = match open_secret(&directory.join(filename)) {
             Ok(file) => file,
@@ -281,7 +289,14 @@ fn prepare_rewrites(directory: &Path, enabled: bool) -> Result<Vec<(PathBuf, Zer
     for identity in IDENTITIES {
         files.push((directory.join(filename(identity)), KEY_BYTES));
     }
-    for journal in [PENDING_PROFILE, SCHEDULED_PROFILE] {
+    files.push((directory.join(DEVICE_KEY), KEY_BYTES));
+    for journal in [
+        PENDING_PROFILE,
+        SCHEDULED_PROFILE,
+        STAGED_HANDOFF,
+        COMMITTED_HANDOFF,
+        SESSION_RESUME,
+    ] {
         files.push((
             directory.join(journal),
             crate::profile_backup::MAX_PROFILE_PLAINTEXT_BYTES as usize,

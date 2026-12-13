@@ -107,11 +107,16 @@ impl<Event> Output<Event> {
         self.stopping.load(Ordering::Relaxed)
     }
 
+    /// Notify the window about a state change carried by a watch channel.
+    pub(crate) fn wake(&self) {
+        self.event_signal.event_queued();
+    }
+
     pub fn send(&self, mut event: Event) {
         while !self.stopping() {
             match self.sender.try_send(event) {
                 Ok(()) => {
-                    self.event_signal.event_queued();
+                    self.wake();
                     return;
                 }
                 Err(TrySendError::Disconnected(_)) => return,

@@ -21,6 +21,7 @@ const INCOMING_CAPACITY: usize = 64;
 pub(crate) struct SharedEndpoint {
     binding: watch::Receiver<Option<Result<Binding, ProfileBindingFailure>>>,
     room: RoomIncoming,
+    handoff: RoomIncoming,
 }
 
 pub(super) type BindingPublisher = watch::Sender<Option<Result<Binding, ProfileBindingFailure>>>;
@@ -64,6 +65,8 @@ impl IncomingConnection {
 
 #[derive(Clone)]
 pub(super) struct Binding {
+    pub(super) runtime: tokio::runtime::Handle,
+    pub(super) loopback: bool,
     pub(super) endpoint: Endpoint,
     pub(super) mapping: watch::Receiver<Option<room::PortMappingStatus>>,
     pub(super) contact_paths: watch::Receiver<ContactPaths>,
@@ -103,6 +106,7 @@ impl SharedEndpoint {
             Self {
                 binding,
                 room: Default::default(),
+                handoff: Default::default(),
             },
             publisher,
         )
@@ -134,8 +138,26 @@ impl SharedEndpoint {
         Ok(Some((binding, receiver)))
     }
 
+    pub(super) fn handoff_binding(&self) -> Option<Binding> {
+        self.binding.borrow().as_ref()?.as_ref().ok().cloned()
+    }
+
+    pub(super) fn accept_handoff(&self) -> Option<mpsc::Receiver<Accepting>> {
+        let mut active = self
+            .handoff
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if active.as_ref().is_some_and(|sender| !sender.is_closed()) {
+            return None;
+        }
+        let (sender, receiver) = mpsc::channel(2);
+        *active = Some(sender);
+        Some(receiver)
+    }
+
     pub(super) fn route_incoming(&self, endpoint: Endpoint) -> mpsc::Receiver<Accepting> {
         let room = self.room.clone();
+        let handoff = self.handoff.clone();
         let (contacts, receiver) = mpsc::channel(INCOMING_CAPACITY);
         tokio::spawn(async move {
             let available = Arc::new(Semaphore::new(INCOMING_CAPACITY));
@@ -150,6 +172,10 @@ impl SharedEndpoint {
                     .unwrap_or_else(|error| error.into_inner())
                     .clone();
                 let contacts = contacts.clone();
+                let handoff = handoff
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone();
                 tokio::spawn(async move {
                     let _permit = permit;
                     let Ok(mut accepting) = incoming.accept() else {
@@ -163,6 +189,7 @@ impl SharedEndpoint {
                     let target = match protocol.as_slice() {
                         contacts::SHARED_ALPN => Some(contacts),
                         room::ALPN => room,
+                        super::handoff::ALPN => handoff,
                         _ => None,
                     };
                     if let Some(target) = target {

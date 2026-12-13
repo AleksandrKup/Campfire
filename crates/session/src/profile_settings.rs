@@ -311,6 +311,7 @@ pub fn open_on_startup(
     crate::profile_import::ImportOutcome,
 )> {
     crate::profile_keys::resume(directory)?;
+    crate::handoff::activate(directory)?;
     let restore = crate::profile_import::apply_pending(directory)?;
     Ok((load(directory)?, restore))
 }

@@ -8,7 +8,7 @@ use appearance::{Icon, avatar, icon, icon_button};
 use campfire_application::{
     chat::{MediaPreview, room_actions::PinScope},
     contacts::RoomParticipant,
-    profile::preferences::ChatDensity,
+    profile::preferences::{ChatDensity, ThemeChoice},
     room::{RoomInfo, RoomMessage, RoomWorkspace},
 };
 use iced::{
@@ -106,12 +106,14 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
         header(state, room, room_ready),
         rule::horizontal(1).style(appearance::rule_style)
     ];
+    let mut notices = column![];
     if let Some(banner) = state.settings.update_banner() {
-        center = center.push(banner.map(Message::Settings));
+        notices = notices.push(banner.map(Message::Settings));
     }
     if let Some(notice_text) = state.notice_text() {
-        center = center.push(notice(notice_text, copy.dismiss_notice));
+        notices = notices.push(notice(notice_text, copy.dismiss_notice));
     }
+    center = center.push(notices);
     if state.call_stage_active() {
         let height = state.call_chat_visible().then(|| state.call_grid_height());
         center = center.push(super::call_panel::inline(state, height, modal_visible));
@@ -154,34 +156,38 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
                 .align_x(iced::Alignment::Center),
             );
         }
-        center = center.push(
-            iced::widget::keyed_column([(
-                (room.session_id, state.drafts.channel()),
-                timeline(state, room_ready),
-            )])
-            .width(Length::Fill)
-            .height(Length::Fill),
-        );
+        let history = iced::widget::keyed_column([(
+            (room.session_id, state.drafts.channel()),
+            timeline(state, room_ready),
+        )])
+        .width(Length::Fill)
+        .height(Length::Fill);
+        let mut feedback = column![];
         if state.timeline.browsing_archive() {
-            center = center.push(
+            feedback = feedback.push(
                 button(crate::localization::tr!(timeline_latest))
                     .style(appearance::quiet)
                     .on_press(Message::TimelineLatest),
             );
         }
         if state.timeline.failed {
-            center = center.push(error_notice(crate::localization::tr!(timeline_unavailable)));
+            feedback = feedback.push(error_notice(crate::localization::tr!(timeline_unavailable)));
         }
         if let Some(error) = state.chat_actions.error() {
-            center = center.push(error_notice((copy.chat_actions.error)(error)));
+            feedback = feedback.push(error_notice((copy.chat_actions.error)(error)));
         }
         if let Some(error) = state.reactions.error() {
-            center = center.push(error_notice((copy.reactions.error)(error)));
+            feedback = feedback.push(error_notice((copy.reactions.error)(error)));
         }
         if let Some(error) = state.files.error() {
-            center = center.push(error_notice((copy.files.error)(error)));
+            feedback = feedback.push(error_notice((copy.files.error)(error)));
         }
-        center = center.push(composer(state, room_ready));
+        center = chat_stack(
+            center,
+            history.into(),
+            feedback,
+            composer(state, room_ready),
+        );
     }
     let center = container(center)
         .width(Length::Fill)
@@ -201,6 +207,18 @@ pub(super) fn view<'a, Workspace: RoomWorkspace, Exporter>(
             .push(Panel::Members.wrap(participants(state, room, room_ready)));
     }
     workspace.into()
+}
+
+// Iced reconciles unkeyed siblings by position. Keep the timeline and
+// editor in fixed slots when a window regains focus and clears unread
+// messages, or a status line appears during typing.
+pub(super) fn chat_stack<'a>(
+    heading: iced::widget::Column<'a, Message>,
+    history: Element<'a, Message>,
+    feedback: iced::widget::Column<'a, Message>,
+    composer: Element<'a, Message>,
+) -> iced::widget::Column<'a, Message> {
+    column![heading, history, feedback, composer]
 }
 
 pub(super) fn notice<'a>(status: &'a str, close: &'static str) -> Element<'a, Message> {
@@ -668,32 +686,44 @@ fn composer<Workspace: RoomWorkspace, Exporter>(
     ]
     .spacing(7)
     .align_y(Alignment::Center);
-    let mut content = column![].spacing(8);
-    if let Some(reply) = state
-        .chat_actions
-        .reply_banner(copy.chat_actions, room_ready && !state.sending)
-    {
-        content = content.push(reply.map(Message::ChatActions));
-    }
-    if let Some(selected) = state.chat_media.selection(editable) {
-        content = content.push(selected.map(Message::ChatMedia));
-    }
-    if let Some(picker) = state.chat_media.picker(editable) {
-        content = content.push(container(picker.map(Message::ChatMedia)).align_right(Length::Fill));
-    }
-    if editable && let Some(picker) = state.chat_mentions.view(&state.members) {
-        content =
-            content.push(container(picker.map(Message::ChatMentions)).align_right(Length::Fill));
-    }
+    let accessories = [
+        state
+            .chat_actions
+            .reply_banner(copy.chat_actions, room_ready && !state.sending)
+            .map(|reply| reply.map(Message::ChatActions)),
+        state
+            .chat_media
+            .selection(editable)
+            .map(|media| media.map(Message::ChatMedia)),
+        state.chat_media.picker(editable).map(|picker| {
+            container(picker.map(Message::ChatMedia))
+                .align_right(Length::Fill)
+                .into()
+        }),
+        editable
+            .then(|| state.chat_mentions.view(&state.members))
+            .flatten()
+            .map(|picker| {
+                container(picker.map(Message::ChatMentions))
+                    .align_right(Length::Fill)
+                    .into()
+            }),
+    ];
+    let gap = if accessories.iter().any(Option::is_some) {
+        8
+    } else {
+        0
+    };
     conversation(
-        content
-            .push(
-                container(input)
-                    .width(Length::Fill)
-                    .padding([6, 8])
-                    .style(appearance::composer_well),
-            )
-            .padding(Padding::from([0, CONVERSATION_GUTTER]).top(4).bottom(20)),
+        column![
+            iced::widget::column(accessories.into_iter().flatten()).spacing(8),
+            container(input)
+                .width(Length::Fill)
+                .padding([6, 8])
+                .style(appearance::composer_well),
+        ]
+        .spacing(gap)
+        .padding(Padding::from([0, CONVERSATION_GUTTER]).top(4).bottom(20)),
     )
 }
 
@@ -821,18 +851,28 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
             members = members.push(item);
         }
     }
+    let title = container(
+        text((copy.members)(state.members.len()))
+            .size(13)
+            .font(Font {
+                weight: font::Weight::Semibold,
+                ..Font::DEFAULT
+            }),
+    )
+    .padding([0, 16])
+    .center_y(navigation::HEADER_HEIGHT);
+    let mut header = row![title]
+        .width(Length::Fill)
+        .height(navigation::HEADER_HEIGHT);
+    if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
+        header = header.push(
+            container(appearance::new_year::corner(state.decoration_clock()))
+                .align_right(Length::Fill)
+                .clip(true),
+        );
+    }
     let content = column![
-        container(
-            text((copy.members)(state.members.len()))
-                .size(13)
-                .font(Font {
-                    weight: font::Weight::Semibold,
-                    ..Font::DEFAULT
-                })
-        )
-        .padding([0, 16])
-        .center_y(navigation::HEADER_HEIGHT)
-        .width(Length::Fill),
+        header,
         rule::horizontal(1).style(appearance::rule_style),
         container(
             scrollable(members)

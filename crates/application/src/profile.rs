@@ -5,6 +5,7 @@ pub mod avatar_settings;
 pub mod backup;
 pub mod fingerprints;
 pub mod game_activity;
+pub mod handoff;
 pub mod preferences;
 pub mod status;
 

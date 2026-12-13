@@ -116,6 +116,19 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
         ) {
         iced::widget::stack![
             controls,
+            // The rail above the tree is free of interactive controls here.
+            container(appearance::new_year::over_tree(state.decoration_clock()))
+                .height(Length::Fill)
+                .width(Length::Fill)
+                .padding(
+                    iced::Padding::new(0.)
+                        .top(
+                            HEADER_HEIGHT
+                                + DIVIDER_WIDTH
+                                + appearance::new_year::rooms_height(room_count)
+                        )
+                        .bottom(appearance::new_year::TREE_HEIGHT)
+                ),
             container(appearance::new_year::spruce(state.decoration_clock()))
                 .align_bottom(Length::Fill)
                 .width(Length::Fill),

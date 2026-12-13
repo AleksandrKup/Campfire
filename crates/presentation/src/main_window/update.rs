@@ -851,6 +851,13 @@ fn update_inner<
         Message::DismissStatus if state.room_input_available() => state.status = None,
         Message::Tick | Message::EventsReady => {
             let drain_events = matches!(message, Message::EventsReady);
+            if drain_events {
+                state.event_signal.0.begin_drain();
+            }
+            if state.settings.poll_handoff(&mut state.workspace) {
+                state.chat_web.close();
+                return iced::exit();
+            }
             state.screen_share.poll(&mut state.workspace);
             if let Some(request) = state.files.poll() {
                 let ticket = request.ticket;
@@ -866,9 +873,6 @@ fn update_inner<
                     .map(|room| room.session_id),
                 &mut state.workspace,
             );
-            if drain_events {
-                state.event_signal.0.begin_drain();
-            }
             let mut delivery = None;
             if let Some(avatar) = state.settings.poll_avatar(&mut state.workspace) {
                 state.account_avatar = avatar.map(appearance::DisplayAvatar::from);

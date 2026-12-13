@@ -2,6 +2,7 @@
 
 mod avatar;
 mod backup;
+mod devices;
 mod diagnostics;
 mod game_activity;
 pub use game_activity::Copy as GameActivityCopy;
@@ -94,6 +95,7 @@ pub(super) enum Screen {
     Notifications,
     Updates,
     Backup,
+    Devices,
     Storage,
     BuildInformation,
     Diagnostics,
@@ -104,7 +106,7 @@ impl Screen {
     const GROUPS: [&[Self]; 4] = [
         &[Self::Profile, Self::Voice, Self::Notifications],
         &[Self::Interface, Self::Network, Self::Updates],
-        &[Self::Storage, Self::Backup],
+        &[Self::Devices, Self::Storage, Self::Backup],
         &[Self::Diagnostics, Self::BuildInformation, Self::Licenses],
     ];
 
@@ -116,6 +118,7 @@ impl Screen {
             Self::Notifications => crate::localization::tr!(settings_tab_notifications),
             Self::Updates => crate::localization::tr!(updates),
             Self::Backup => crate::localization::tr!(settings_tab_backup),
+            Self::Devices => crate::localization::tr!(devices_title),
             Self::Voice => copy.voice.title,
             Self::Storage => copy.storage_title,
             Self::BuildInformation => copy.build.title,
@@ -141,6 +144,7 @@ pub(super) enum Message {
     Overlay(super::game_overlay::Action),
     Avatar(avatar::Message),
     Backup(backup::Message),
+    Devices(devices::Message),
     Network(network::Message),
     Notifications(notifications::Message),
     Updates(campfire_application::updates::Request),
@@ -168,6 +172,7 @@ pub(super) struct Panels<Exporter> {
     interface: interface::Editor,
     avatar: avatar::Panel,
     backup: backup::Panel,
+    devices: devices::Panel,
     network: network::Panel,
     notifications: notifications::Panel,
     updates: updates::Panel,
@@ -194,6 +199,7 @@ impl<Exporter> Panels<Exporter> {
             interface: interface::Editor::new(setup.interface),
             avatar: avatar::Panel::default(),
             backup: backup::Panel::new(copy.backup),
+            devices: devices::Panel::default(),
             network: network::Panel::new(setup.network),
             notifications: notifications::Panel::new(setup.notifications),
             updates: Default::default(),
@@ -218,7 +224,31 @@ impl<Exporter> Panels<Exporter> {
     }
 
     pub(super) fn is_open(&self) -> bool {
-        self.screen.is_some()
+        self.screen.is_some() || self.devices.away
+    }
+
+    pub(super) fn with_session_away(mut self, away: bool) -> Self {
+        self.devices.away = away;
+        self
+    }
+
+    pub(super) fn standby(&self) -> Option<Element<'_, Message>> {
+        self.devices.away.then(|| {
+            let card = container(self.devices.view().map(Message::Devices))
+                .padding(26)
+                .style(appearance::dialog)
+                .max_width(622);
+            container(
+                settings_scroll(container(card).center_x(Length::Fill)).height(Length::Shrink),
+            )
+            .center(Length::Fill)
+            .padding(24)
+            .into()
+        })
+    }
+
+    pub(super) fn poll_handoff(&mut self, workspace: &mut impl BackupWorkspace) -> bool {
+        self.devices.poll(workspace)
     }
 
     pub(super) fn is_writing(&self) -> bool {
@@ -226,6 +256,7 @@ impl<Exporter> Panels<Exporter> {
             || self.voice.is_saving()
             || self.avatar.is_busy()
             || self.backup.is_writing()
+            || self.devices.moving()
             || self.network.is_saving()
             || self.notifications.is_saving()
             || self.retention.is_saving()
@@ -254,6 +285,7 @@ impl<Exporter> Panels<Exporter> {
             || self.voice.needs_poll(self.screen == Some(Screen::Voice))
             || self.avatar.is_busy()
             || self.backup.is_pending()
+            || self.devices.pending()
             || self.backup.is_scheduled()
             || self.storage.is_busy()
     }
@@ -510,6 +542,10 @@ impl<Exporter> Panels<Exporter> {
                 settings_scroll(container(self.backup.view().map(Message::Backup)).padding(20))
                     .into()
             }
+            Screen::Devices => {
+                settings_scroll(container(self.devices.view().map(Message::Devices)).padding(20))
+                    .into()
+            }
             Screen::Network => self.network.view(copy.network).map(Message::Network),
             Screen::Notifications => self
                 .notifications
@@ -592,6 +628,15 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
         message: Message,
         loaded_messages_count: usize,
     ) -> Task<Message> {
+        if let Message::Devices(action) = message {
+            if self.devices.away || self.screen == Some(Screen::Devices) {
+                return self.devices.update(workspace, action).map(Message::Devices);
+            }
+            return Task::none();
+        }
+        if self.devices.away || self.devices.moving() {
+            return Task::none();
+        }
         if let Message::Diagnostics(message) = message {
             if message.is_completion()
                 || (self.screen == Some(Screen::Diagnostics) && !self.backup.is_restoring())
@@ -727,6 +772,7 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
     }
 
     fn close(&mut self, workspace: &mut impl BackupWorkspace) {
+        self.devices.close(workspace);
         self.steam_name.cancel();
         self.backup.close(workspace);
         self.network.reset();
@@ -752,6 +798,9 @@ impl<Exporter: ReportExporter> Panels<Exporter> {
         }
         if self.screen == Some(Screen::Backup) {
             self.backup.close(workspace);
+        }
+        if self.screen == Some(Screen::Devices) && screen != Screen::Devices {
+            self.devices.close(workspace);
         }
         self.retention.dismiss_confirmation();
         self.storage.dismiss_confirmation();

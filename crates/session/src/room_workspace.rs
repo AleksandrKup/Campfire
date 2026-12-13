@@ -41,6 +41,7 @@ mod friend_avatars;
 mod friend_online;
 mod friends;
 mod handle;
+mod handoff;
 mod library;
 mod management;
 pub use library::preferences as read_library_preferences;
@@ -113,6 +114,7 @@ pub struct Setup {
 }
 
 pub struct DesktopRoomWorkspace {
+    handoff: handoff::Requests,
     worker: Worker<Intent>,
     input_level:
         tokio::sync::watch::Receiver<campfire_application::voice::settings::MicrophoneLevel>,
@@ -131,6 +133,7 @@ pub struct DesktopRoomWorkspace {
 }
 
 enum Intent {
+    Handoff(campfire_application::profile::handoff::Request),
     Update(campfire_application::updates::Request),
     Diagnostics(diagnostics::Command),
     Avatar {
@@ -203,6 +206,7 @@ enum Intent {
 }
 
 struct Controller {
+    handoff: handoff::Coordinator,
     game_activity: campfire_infrastructure::game_activity::Activity,
     window_geometry: window_geometry::Writer,
     idle_voice: VoiceState,
@@ -247,6 +251,7 @@ struct Controller {
 }
 
 struct Session {
+    resume_voice: Option<VoiceChannel>,
     policy: management::Policy,
     timeline: timeline::Reads,
     quality: quality::Report,
@@ -283,11 +288,17 @@ impl Drop for Session {
 
 impl Controller {
     fn run(mut self, requests: Receiver<Intent>) {
+        if self.handoff.away {
+            self.run_standby(requests);
+            return;
+        }
         self.send_contacts_snapshot();
         self.send_management_snapshot();
         self.publish_retention();
         self.publish_updates();
-        self.resume_pending_admission();
+        if !self.resume_handoff() {
+            self.resume_pending_admission();
+        }
         let mut monitor: Option<voice_preferences::LocalMonitor> = None;
         while !self.output.stopping() {
             let timeout = if self
@@ -302,6 +313,10 @@ impl Controller {
                 Duration::from_millis(100)
             };
             match requests.recv_timeout(timeout) {
+                // After durable release the old profile must not re-open a
+                // room or process a queued mutation while waiting for the ACK.
+                Ok(_) if self.handoff.released() => {}
+                Ok(Intent::Handoff(request)) => self.handoff_request(request),
                 Ok(Intent::Update(request)) => self.update_request(request),
                 Ok(Intent::Diagnostics(command)) => {
                     self.request_diagnostics(command, monitor.is_some())
@@ -309,7 +324,11 @@ impl Controller {
                 Ok(Intent::Avatar { request, complete }) => {
                     self.apply_avatar_request(request, complete)
                 }
-                Ok(Intent::ProfileBackup(command)) => self.apply_profile_backup(command),
+                Ok(Intent::ProfileBackup(command)) => {
+                    if !self.handoff.busy() {
+                        self.apply_profile_backup(command)
+                    }
+                }
                 Ok(Intent::Retention(request)) => self.apply_retention(request),
                 Ok(Intent::NetworkSettings(request)) => self.apply_network_settings(request),
                 Ok(Intent::Notifications(request)) => self.apply_notifications(request),
@@ -391,6 +410,13 @@ impl Controller {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
+            self.poll_handoff();
+            if self.handoff.restart_pending() {
+                break;
+            }
+            if self.handoff.released() {
+                continue;
+            }
             if self.game_activity.poll(
                 &self.settings.game_activity,
                 self.settings.profile_presence.mode
@@ -427,7 +453,9 @@ impl Controller {
             });
             self.poll_calls();
             self.poll_friend_notifications();
-            self.poll_updates();
+            if !self.handoff.busy() {
+                self.poll_updates();
+            }
             self.diagnostics.poll();
             self.poll_file_jobs();
             self.poll_avatar_picker();
@@ -443,6 +471,7 @@ impl Controller {
             self.poll_retention();
             self.window_geometry.poll(&self.paths.settings, false);
         }
+        self.finish_handoff();
         // Native close may follow immediately after accepting a persistent change.
         for request in requests.try_iter() {
             match request {
@@ -488,6 +517,9 @@ pub mod test_support {
     pub use super::friend_avatars::tests::{
         friend_avatar_removal_and_new_delivery_win_over_pending_restore,
         friend_avatar_restores_legacy_png_and_survives_restart_and_replacement,
+    };
+    pub use super::handoff::tests::{
+        device_handoff_journal, device_handoff_pair, device_handoff_round_trip,
     };
     pub use super::profile_backup::tests::dismissing_settings_invalidates_a_late_file_selection;
     pub use super::retention::tests::a_slow_event_consumer_does_not_shorten_the_cleanup_retry_delay;

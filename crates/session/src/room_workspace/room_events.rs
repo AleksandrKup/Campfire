@@ -50,6 +50,14 @@ impl Controller {
                 }
                 event => self.apply_event(event),
             }
+            if let Some(channel) = self
+                .room
+                .as_mut()
+                .filter(|session| session.room.is_some())
+                .and_then(|session| session.resume_voice.take())
+            {
+                self.apply_voice(campfire_application::room::VoiceRequest::Join(channel));
+            }
         }
         self.poll_friend_requests();
         let activity = self.public_game();

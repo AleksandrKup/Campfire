@@ -1,6 +1,7 @@
 //! Persistence and orchestration for the signed-in desktop workspace.
 
 mod event_signal;
+mod handoff;
 mod pins;
 pub mod profile_backup;
 mod profile_edit;

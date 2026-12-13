@@ -1,7 +1,9 @@
 //! Static artwork is rasterized once. Only the light and snow layers move.
 
 mod animation;
+mod winter;
 use animation::Scene;
+pub(in crate::main_window) use winter::{corner, over_tree, sky};
 
 use iced::{
     ContentFit, Element, Length,
@@ -51,10 +53,15 @@ pub(in crate::main_window) fn garland<'a, Message: 'a>(
 }
 
 const SPRUCE_HEIGHT: u32 = 144;
+pub(in crate::main_window) const TREE_HEIGHT: f32 = SPRUCE_HEIGHT as f32;
+
+pub(in crate::main_window) fn rooms_height(room_count: usize) -> f32 {
+    room_count as f32 * 48.0 + 40.0 + 24.0
+}
 
 pub(in crate::main_window) fn fits_below_rooms(height: f32, room_count: usize) -> bool {
     // Each 40 px room has 8 px spacing. Leave space for the add button and both margins.
-    height >= room_count as f32 * 48.0 + 40.0 + 24.0 + SPRUCE_HEIGHT as f32
+    height >= rooms_height(room_count) + TREE_HEIGHT
 }
 
 pub(in crate::main_window) fn spruce<'a, Message: 'a>(
@@ -313,29 +320,52 @@ mod tests {
     };
 
     fn render(clock: Option<Instant>, now: Instant) -> (Vec<u8>, window::RedrawRequest) {
-        let theme = appearance::theme(Appearance {
-            theme: ThemeChoice::NewYear,
-            ..Default::default()
-        });
-        let mut content: Element<'_, _> = column![
+        let content: Element<'_, _> = column![
             garland(clock, true),
             clearing(welcome_fire::view(0.0), clock),
             spruce(clock),
         ]
         .width(260)
         .into();
-        let mut renderer =
-            iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(Font::DEFAULT, 16.into()));
+
+        render_with(content, now, Size::new(260, 268), software(), |layout| {
+            assert_eq!(layout.children()[0].size(), Size::new(260., 12.));
+            assert_eq!(layout.children()[1].size(), Size::new(260., 112.));
+            assert_eq!(layout.children()[2].size(), Size::new(64., 144.));
+        })
+    }
+
+    fn software() -> iced::Renderer {
+        iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(Font::DEFAULT, 16.into()))
+    }
+
+    fn paint(
+        content: Element<'_, crate::main_window::Message>,
+        now: Instant,
+        size: Size<u32>,
+    ) -> (Vec<u8>, window::RedrawRequest) {
+        render_with(content, now, size, software(), |_| {})
+    }
+
+    fn render_with(
+        mut content: Element<'_, crate::main_window::Message>,
+        now: Instant,
+        size: Size<u32>,
+        mut renderer: iced::Renderer,
+        check: impl FnOnce(&layout::Node),
+    ) -> (Vec<u8>, window::RedrawRequest) {
+        let theme = appearance::theme(Appearance {
+            theme: ThemeChoice::NewYear,
+            ..Default::default()
+        });
         let mut tree = Tree::new(content.as_widget());
-        let viewport = Rectangle::with_size(Size::new(260., 268.));
+        let viewport = Rectangle::with_size(Size::new(size.width as f32, size.height as f32));
         let layout = content.as_widget_mut().layout(
             &mut tree,
             &renderer,
             &layout::Limits::new(Size::ZERO, viewport.size()),
         );
-        assert_eq!(layout.children()[0].size(), Size::new(260., 12.));
-        assert_eq!(layout.children()[1].size(), Size::new(260., 112.));
-        assert_eq!(layout.children()[2].size(), Size::new(64., 144.));
+        check(&layout);
         let mut messages = Vec::new();
         let mut shell = Shell::new(&mut messages);
         content.as_widget_mut().update(
@@ -361,13 +391,86 @@ mod tests {
             mouse::Cursor::Unavailable,
             &viewport,
         );
-        let iced::Renderer::Secondary(renderer) = &mut renderer else {
-            unreachable!()
-        };
         (
-            renderer.screenshot(Size::new(260, 268), 1.0, theme.palette().background),
+            renderer.screenshot(size, 1.0, theme.palette().background),
             redraw,
         )
+    }
+
+    #[test]
+    #[ignore = "Opt-in offscreen rendering on the native WGPU backend"]
+    fn new_year_scenery_renders_on_the_gpu() {
+        let renderer = pollster::block_on(<iced::Renderer as Headless>::new(
+            Font::DEFAULT,
+            16.into(),
+            Some("wgpu"),
+        ))
+        .expect("GPU required");
+        assert!(matches!(renderer, iced::Renderer::Primary(_)));
+        let now = Instant::now();
+        let size = Size::new(900, 680);
+        let (image, redraw) = render_with(sky(Some(now)), now, size, renderer, |_| {});
+        assert_eq!(redraw, window::RedrawRequest::Wait);
+        let (pixels, _) = image.as_chunks::<4>();
+        assert!(
+            pixels
+                .iter()
+                .filter(|pixel| pixel[0] > 165 && pixel[1] < 123)
+                .count()
+                > 240,
+            "red ornaments not visible"
+        );
+        assert!(
+            pixels
+                .iter()
+                .filter(|pixel| pixel[0] > 206 && pixel[1] > 151)
+                .count()
+                > 300,
+            "missing moon and lights"
+        );
+    }
+
+    #[test]
+    fn welcome_snow_and_rail_ornaments_are_still_without_motion_and_leave_the_text_clear() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let later = start + Duration::from_millis(940);
+        let size = Size::new(768, 610);
+        let background = |clock, now| {
+            let (pixels, redraw) = paint(sky(clock), now, size);
+            assert_eq!(redraw, window::RedrawRequest::Wait);
+            pixels
+        };
+        let still = background(None, start);
+        let moving = background(Some(start), later);
+        assert_eq!(still, background(None, later));
+        let stride = size.width as usize * 4;
+        let changed = |rows: std::ops::Range<usize>, columns: std::ops::Range<usize>| {
+            rows.map(|row| {
+                let range = row * stride + columns.start * 4..row * stride + columns.end * 4;
+                still[range.clone()]
+                    .iter()
+                    .zip(&moving[range])
+                    .filter(|(a, b)| a != b)
+                    .count()
+            })
+            .sum::<usize>()
+        };
+        assert_eq!(changed(190..420, 178..590), 0);
+        assert!(changed(10..150, 10..210) > 150);
+        assert!(changed(10..150, 560..760) > 150);
+        assert!(changed(436..596, 545..717) > 30);
+        let rail = |clock, now| paint(over_tree(clock), now, Size::new(64, 288)).0;
+        assert_ne!(rail(Some(start), start), rail(Some(start), later));
+        assert_eq!(rail(None, start), rail(None, later));
+        for (width, animated) in [(48, false), (64, true)] {
+            let frame = |now| paint(corner(Some(start)), now, Size::new(width, 58)).0;
+            assert_eq!(frame(start) != frame(later), animated);
+        }
+        for (width, height) in [(280, 230), (450, 339), (640, 432)] {
+            let (pixels, _) = paint(sky(Some(start)), later, Size::new(width, height));
+            assert_eq!(pixels.len(), (width * height * 4) as usize);
+        }
     }
 
     #[test]

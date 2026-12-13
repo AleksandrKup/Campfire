@@ -10,6 +10,7 @@ pub mod errors;
 pub(crate) mod event_queue;
 pub mod files;
 pub(crate) mod framing;
+pub mod handoff;
 pub mod history;
 pub mod identity;
 pub mod mode;
