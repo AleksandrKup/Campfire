@@ -332,6 +332,7 @@
     "iced_license_packaged": "Published package",
     "iced_license_reference": "SPDX reference",
     "iced_license_search": "Package or license",
+    "iced_license_source_code": "Source code",
     "iced_license_upstream": "Upstream repository",
     "iced_admission_access_creator_only": "Only the room owner can change a member’s access.",
     "iced_admission_authority_changed": "The organizer’s permissions changed before entry was confirmed. Request entry again.",

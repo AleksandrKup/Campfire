@@ -289,9 +289,8 @@ VoiceBank: Cassia Valentini-Botinhao, University of Edinburgh CSTR, 2017,
 
 [Sonora](https://github.com/dignifiedquire/sonora) — BSD-3-Clause.
 Исходники [RNNoise v0.2](https://github.com/xiph/rnnoise/releases/tag/v0.2)
-содержат BSD-3-Clause COPYING и отдельные файловые notices. Отдельная явная
-лицензия pretrained weights остаётся предметом
-[upstream issue №284](https://github.com/xiph/rnnoise/issues/284); этот локальный
-эксперимент не утверждает подтверждённое право публикации весов в выпуске.
+содержат текст BSD-3-Clause и уведомления об авторстве. Для весов модели
+Campfire использует ту же лицензию согласно
+[разъяснению разработчиков RNNoise](https://github.com/xiph/rnnoise/issues/284#issuecomment-7873150126).
 [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet/tree/7b14b895fe7fc42cab72b4a4c1e49c982bd6404b)
 указывает MIT OR Apache-2.0 для кода и моделей; тексты находятся в pinned source.

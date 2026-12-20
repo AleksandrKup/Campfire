@@ -332,6 +332,7 @@
     "iced_license_packaged": "Опубликованный пакет",
     "iced_license_reference": "Справочный текст SPDX",
     "iced_license_search": "Пакет или лицензия",
+    "iced_license_source_code": "Исходный код",
     "iced_license_upstream": "Репозиторий автора",
     "iced_admission_access_creator_only": "Изменять доступ участников может только создатель комнаты.",
     "iced_admission_authority_changed": "Пока ожидалось подтверждение входа, полномочия организатора изменились. Запросите вход снова.",

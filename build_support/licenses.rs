@@ -58,7 +58,13 @@ pub fn validate(workspace: &Path) -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut packages = HashSet::new();
     for package in array("packages")? {
-        if !packages.insert((package["name"].as_str(), package["version"].as_str())) {
+        let name = package["name"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("Notice package name missing"))?;
+        let version = package["version"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("Notice package version missing"))?;
+        if !packages.insert((name, version)) {
             return Err(io::Error::other("Duplicate notice package").into());
         }
         let notices = package["notices"]
@@ -69,6 +75,14 @@ pub fn validate(workspace: &Path) -> Result<(), Box<dyn std::error::Error>> {
             .ok_or_else(|| io::Error::other("Reference IDs missing"))?;
         if notices.is_empty() && declared_references.is_empty() {
             return Err(io::Error::other("Package has no license text").into());
+        }
+        if notices.is_empty() || package["license_expression"] == "MPL-2.0" {
+            let archive = format!("https://static.crates.io/crates/{name}/{name}-{version}.crate");
+            if package["source_url"] != archive {
+                return Err(
+                    io::Error::other(format!("Missing or stale source link for {name}")).into(),
+                );
+            }
         }
         for notice in notices {
             if !notice["sha256"]

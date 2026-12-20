@@ -11,12 +11,13 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
     $workspacePackages = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($member in $metadata.workspace_members) { [void]$workspacePackages.Add($member) }
     $texts = @{}
+    $upstreamTexts = @{}
     $upstream = if (Test-Path -LiteralPath assets/licenses/upstream.json) { Get-Content -LiteralPath assets/licenses/upstream.json -Raw | ConvertFrom-Json } else { $null }
     if ($upstream) {
         foreach ($document in $upstream.texts) {
             $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($document.text))).ToLowerInvariant()
             if ($digest -ne $document.sha256) { throw 'Supplemental notice checksum mismatch' }
-            $texts[$digest] = $document.text
+            $upstreamTexts[$digest] = $document.text
         }
     }
     $references = if (Test-Path -LiteralPath assets/licenses/reference.json) { Get-Content -LiteralPath assets/licenses/reference.json -Raw | ConvertFrom-Json } else { $null }
@@ -76,7 +77,12 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
                 $sourceRevisionInfo = Get-Content -LiteralPath (Join-Path $root '.cargo_vcs_info.json') -Raw | ConvertFrom-Json
                 if ($extra.Count -ne 1 -or $extra[0].revision -ne $sourceRevisionInfo.git.sha1) { throw 'Supplemental notice revision mismatch' }
                 foreach ($file in $extra[0].files) {
-                    if (-not $texts.ContainsKey($file.sha256) -or $file.origin_url -notmatch '^https://raw\.githubusercontent\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[0-9a-f]{40}/') { throw 'Invalid upstream notice reference' }
+                    $revision = $sourceRevisionInfo.git.sha1
+                    if (-not $upstreamTexts.ContainsKey($file.sha256) -or $revision -cnotmatch '^[0-9a-f]{40}$' -or
+                        $file.origin_url -cnotmatch "^https://raw\.githubusercontent\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/$revision/") {
+                        throw "Invalid upstream notice reference for $($package.name)"
+                    }
+                    $texts[$file.sha256] = $upstreamTexts[$file.sha256]
                     $notices += [ordered]@{ path=$file.path;sha256=$file.sha256;kind='upstream';origin_url=$file.origin_url }
                 }
             }
@@ -90,6 +96,12 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
                 declared_authors = @($package.authors)
                 notices = @($notices)
                 reference_license_ids = $referenceIds
+            }
+            if (-not $notices.Count -or $package.license -ceq 'MPL-2.0') {
+                if ($package.source -cne 'registry+https://github.com/rust-lang/crates.io-index') {
+                    throw "Review the source archive for $($package.name) outside crates.io"
+                }
+                $entry['source_url'] = "https://static.crates.io/crates/$($package.name)/$($package.name)-$($package.version).crate"
             }
             if ($package.name -ceq 'moq-vaapi') {
                 # The combined package has separate notices for the codec and libva.

@@ -1,7 +1,7 @@
 RNNoise v0.2 source notices, preserved from the official release archive.
 The official release includes the model sources and top-level COPYING together.
-No separate model-specific terms were identified; see MODEL-LICENSE-STATUS.txt
-for the documented distribution basis and scope of the available evidence.
+Campfire distributes the library and the pretrained weights under BSD-3-Clause.
+See MODEL-LICENSE-STATUS.txt for the upstream clarification and source hashes.
 
 Files: include/rnnoise.h
 /* Copyright (c) 2018 Gregor Richards

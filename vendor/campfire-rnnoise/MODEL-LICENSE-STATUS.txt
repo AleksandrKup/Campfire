@@ -7,31 +7,16 @@ and binary forms subject to its conditions, and contains no model exception.
 It is preserved verbatim as LICENSE. Individual source files retain their own
 copyright/license notices, also collected in NOTICE for binary distributions.
 
-Campfire packages this official release under those accompanying terms,
-preserving the notices. The general release license is the distribution basis;
-this document does not impose an additional requirement to obtain permission.
+On 2026-12-19, RNNoise collaborator tdaede confirmed after consulting
+jmvalin that the model data may be distributed under BSD-3-Clause or CC0.
+Campfire uses BSD-3-Clause for the complete library, including the weights.
 
-Scope of the evidence checked on 2026-12-03:
-- The model sources carry no separate license header or model-specific notice.
-- COPYING history shows the 2024 update changed copyright holders/years only;
-  its redistribution conditions are unchanged from the earlier project license.
-- Upstream issues #284 and #286 remain open. The former explicitly includes a
-  question about model 0b50c45. No maintainer clarification of model-specific
-  license scope is visible in those discussions.
-
-Thus a separate, explicit statement applying the general license to the weights
-has not been located. Absence of such a statement is not a redistribution ban,
-does not establish that the model is unlicensed, and does not itself introduce
-different terms. Conversely, this provenance record is not a legal guarantee.
-No CC0 or other model license is inferred from licenses of training datasets.
-
-Primary sources:
+Primary sources
 https://github.com/xiph/rnnoise/blob/v0.2/COPYING
 https://github.com/xiph/rnnoise/commit/0b50c454032d2f06562bf0cf5eb9318501fbfcee
-https://github.com/xiph/rnnoise/issues/284
-https://github.com/xiph/rnnoise/issues/286
+https://github.com/xiph/rnnoise/issues/284#issuecomment-7873150126
 
-Official archive:
+Official archive
 https://github.com/xiph/rnnoise/releases/download/v0.2/rnnoise-0.2.tar.gz
 
 Software commit: 904a876dce1f9ab8860c0a5000ed151f9f6eef58
