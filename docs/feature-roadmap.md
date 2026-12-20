@@ -5,14 +5,9 @@
 удобство; **P2** — расширение после стабилизации. Номера позволяют выбирать задачи
 по отдельности. Порядок внутри группы не является порядком реализации.
 
-Ориентиры интерфейса и поведения: официальные руководства Discord по
-[голосу, видео и трансляциям](https://support.discord.com/hc/en-us/articles/33030151293079-Discord-Voice-Video-Streaming-Guide),
-[проверке звука](https://support.discord.com/hc/en-us/articles/360045138471-Discord-Voice-and-Video-Troubleshooting-Guide),
-[поиску](https://support.discord.com/hc/en-us/articles/115000468588-How-to-Use-Search-on-Discord),
-[статусам активности](https://support.discord.com/hc/en-us/articles/7931156448919-Activity-Sharing-on-Discord-FAQ)
-и [ролям и разрешениям](https://support.discord.com/hc/en-us/articles/214836687-Discord-Roles-and-Permissions).
-Сетевые, переносимые и инженерные пункты ниже — предложения именно для Campfire;
-это не утверждение о внутреннем устройстве Discord.
+Часть идей уже реализована. Текущие возможности описаны в
+[руководстве пользователя](user-guide.md), а результаты проверок собраны
+в [плане реализации](implementation-plan.md).
 
 Ограничения проекта сохраняются: один EXE, собственные данные в DataCampfire,
 отсутствие жёсткого лимита участников, исходное разрешение трансляции до 4K.

@@ -1,0 +1,26 @@
+name: Предложение
+description: Описать сценарий, который хочется улучшить
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Используйте вымышленные имена в примерах. Не публикуйте приглашения, ключи, адреса и личную переписку.
+  - type: textarea
+    id: scenario
+    attributes:
+      label: Что вы хотите сделать
+      description: Опишите задачу и что мешает решить её в текущей версии.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Как должен выглядеть результат
+      description: По чему можно будет понять, что стало удобнее?
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Для какой системы это важно
+      placeholder: Windows, Ubuntu или обе

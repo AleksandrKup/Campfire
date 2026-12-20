@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Сообщить об уязвимости
+    url: https://github.com/AleksandrKup/Campfire/security/policy
+    about: Как связаться с разработчиками приватно, не публикуя детали
+  - name: Руководство пользователя
+    url: https://github.com/AleksandrKup/Campfire/blob/main/docs/user-guide.md
+    about: Подключение, звонки, демонстрация экрана и перенос сеанса
