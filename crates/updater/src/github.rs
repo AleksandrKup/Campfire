@@ -12,8 +12,8 @@ use std::{
     time::Duration,
 };
 
-const RELEASES: &str = "https://github.com/AleksandrKup/Campfire-Releases/releases";
-pub(super) const BUILTIN_SEQUENCE: u64 = 57;
+const RELEASES: &str = "https://github.com/AleksandrKup/Campfire/releases";
+pub(super) const BUILTIN_SEQUENCE: u64 = 58;
 
 pub(super) fn publisher() -> anyhow::Result<iroh_base::PublicKey> {
     include_str!("publisher.pub")
