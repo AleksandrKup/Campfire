@@ -1,0 +1,46 @@
+name: Ошибка
+description: Сообщить о воспроизводимой проблеме с Campfire
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Для уязвимостей используйте [приватный порядок](https://github.com/AleksandrKup/Campfire/security/policy).
+        Уберите со скриншотов адреса, имена и сообщения. Не прикладывайте приглашения, ключи и DataCampfire.
+  - type: input
+    id: version
+    attributes:
+      label: Версия Campfire
+      description: Укажите версию из раздела «О сборке» или коммит локальной сборки.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Система
+      options:
+        - Windows x64
+        - Ubuntu 24.04 amd64
+        - Другая
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как воспроизвести
+      description: Начните с запуска приложения. Укажите, как часто возникает проблема.
+      placeholder: |
+        1. Открываю комнату
+        2. Выбираю голосовой канал
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Что произошло и чего вы ожидали
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Дополнительные условия
+      description: Для связи укажите число участников и тип сети без адресов. Для демонстрации — видеокарту, кодек и разрешение.

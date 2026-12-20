@@ -41,6 +41,23 @@ mod tests {
                 .any(|notice| catalog.text(notice).is_some())
         );
         assert!(catalog.reference("MIT").is_some());
+        if cfg!(target_os = "linux") {
+            let video = catalog
+                .packages
+                .iter()
+                .find(|package| package.name == "moq-vaapi")
+                .unwrap();
+            let authors = format!(
+                "https://docs.rs/crate/moq-vaapi/{}/source/Cargo.toml.orig",
+                video.version
+            );
+            assert_eq!(video.authors_url.as_deref(), Some(authors.as_str()));
+            for path in ["LICENSE", "LICENSE.cros-codecs", "LICENSE.libva"] {
+                assert!(video.notices.iter().any(|notice| {
+                    notice.path == path && catalog.text(notice).is_some_and(|text| !text.is_empty())
+                }));
+            }
+        }
         let opus = catalog
             .packages
             .iter()

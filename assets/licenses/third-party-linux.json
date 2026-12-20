@@ -8144,11 +8144,7 @@
       "name": "moq-vaapi",
       "version": "0.1.1",
       "license_expression": "BSD-3-Clause",
-      "declared_authors": [
-        "The ChromiumOS Authors",
-        "Discord",
-        "Luke Curley <kixelated@gmail.com>"
-      ],
+      "declared_authors": [],
       "notices": [
         {
           "path": "LICENSE",
@@ -8166,7 +8162,8 @@
           "kind": "packaged"
         }
       ],
-      "reference_license_ids": []
+      "reference_license_ids": [],
+      "authors_url": "https://docs.rs/crate/moq-vaapi/0.1.1/source/Cargo.toml.orig"
     },
     {
       "name": "moq-video",

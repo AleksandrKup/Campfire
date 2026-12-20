@@ -30,6 +30,7 @@ pub struct Package {
     pub version: String,
     pub license_expression: Option<String>,
     pub declared_authors: Vec<String>,
+    pub authors_url: Option<String>,
     pub notices: Vec<Notice>,
     pub reference_license_ids: Vec<String>,
 }

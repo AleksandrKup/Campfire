@@ -81,9 +81,8 @@ Python/PyTorch/ONNX Runtime для обработки кадров не нужн
 
 Расположение `deepfilter/` обязательно: path dependency в Cargo.toml ссылается
 на `../../../noise-comparison/deepfilter`. Путь к C RNNoise задаётся отдельно
-через `RNNOISE_SOURCE`. В текущем Windows workspace `<parent>` — общий `target`,
-а в Ubuntu VM — `/home/ubuntu`. Это не причина удалять весь `target`: там также
-находятся рабочие копии и VM.
+через `RNNOISE_SOURCE`. Под `<parent>` подразумевается родитель каталога
+рабочей копии. При использовании общего кэша не удаляйте весь `target`.
 
 В `provenance/` сохранены небольшие снимки manifest и source lock, а
 `artifacts.json` содержит контрольные суммы внешних файлов. Они фиксируют набор
@@ -155,16 +154,16 @@ foreach ($noiseMode in @('quality', 'timing')) {
 
 ## Запуск Ubuntu
 
-Ниже — пути сохранённой тестовой VM. В другой среде заменить пути на её
-подготовленный checkout, внешний каталог и **существующий** Cargo cache.
+Выполняйте команды из рабочей копии Campfire. Для общего кэша предварительно
+задайте абсолютный путь в `CARGO_TARGET_DIR`.
 Нужны доступный логический CPU 2 (индексация с нуля), C/C++ toolchain и Rust.
 
 ```bash
 set -euo pipefail
-noise_checkout=/home/ubuntu/Campfire-release-current
-noise_experiment=/home/ubuntu/noise-comparison
-export PATH=/home/ubuntu/.cargo/bin:$PATH
-export CARGO_TARGET_DIR=/home/ubuntu/Campfire-pr-245/target
+noise_checkout=$(git rev-parse --show-toplevel)
+noise_experiment="$(dirname "$noise_checkout")/noise-comparison"
+export PATH="$HOME/.cargo/bin:$PATH"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$noise_checkout/target}"
 export CARGO_BUILD_JOBS=2
 export RAYON_NUM_THREADS=1
 export RNNOISE_SOURCE="$noise_experiment/rnnoise/rnnoise-0.2"

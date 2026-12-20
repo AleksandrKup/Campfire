@@ -1,8 +1,8 @@
 //! Intel/AMD VAAPI hardware H.264 decode via the opt-in `moq-vaapi` crate on Linux.
 //!
 //! The decode half of [`encode::backend::vaapi`](crate::encode). `moq-vaapi` is a
-//! focused VA-API H.264 codec vendored and trimmed from cros-libva +
-//! discord/cros-codecs. Its decoder takes one Annex-B access unit with the
+//! focused VA-API H.264 codec derived from cros-libva and cros-codecs.
+//! Its decoder takes one Annex-B access unit with the
 //! parameter sets inline and hands back tightly-packed NV12, which this
 //! deinterleaves to the CPU I420 the rest of the crate speaks.
 //!
