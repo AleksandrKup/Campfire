@@ -59,7 +59,7 @@ pub fn generate(workspace: &Path) -> Result<(), Box<dyn std::error::Error>> {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }
-    for path in ["Cargo.lock", "Cargo.toml"]
+    for path in ["Cargo.lock", "Cargo.toml", "LICENSE", "NOTICE"]
         .into_iter()
         .chain(recursive_watch_roots)
     {

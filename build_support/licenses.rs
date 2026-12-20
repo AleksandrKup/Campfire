@@ -57,6 +57,7 @@ pub fn validate(workspace: &Path) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let mut packages = HashSet::new();
+    let mut application_found = false;
     for package in array("packages")? {
         let name = package["name"]
             .as_str()
@@ -76,7 +77,29 @@ pub fn validate(workspace: &Path) -> Result<(), Box<dyn std::error::Error>> {
         if notices.is_empty() && declared_references.is_empty() {
             return Err(io::Error::other("Package has no license text").into());
         }
-        if notices.is_empty() || package["license_expression"] == "MPL-2.0" {
+        if name == "campfire" {
+            if application_found
+                || version != env!("CARGO_PKG_VERSION")
+                || package["license_expression"] != "Apache-2.0"
+            {
+                return Err(io::Error::other("Campfire license metadata is stale").into());
+            }
+            for path in ["LICENSE", "NOTICE"] {
+                let contents = fs::read_to_string(workspace.join(path))?.replace("\r\n", "\n");
+                let digest = format!("{:x}", Sha256::digest(contents.as_bytes()));
+                if !notices
+                    .iter()
+                    .any(|entry| entry["path"] == path && entry["sha256"] == digest)
+                {
+                    return Err(io::Error::other(format!("Regenerate notices for {path}")).into());
+                }
+            }
+            application_found = true;
+        }
+        if notices.is_empty()
+            || package["license_expression"] == "MPL-2.0"
+            || package.get("source_url").is_some()
+        {
             let archive = format!("https://static.crates.io/crates/{name}/{name}-{version}.crate");
             if package["source_url"] != archive {
                 return Err(
@@ -97,6 +120,9 @@ pub fn validate(workspace: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 return Err(io::Error::other("Reference document absent").into());
             }
         }
+    }
+    if !application_found {
+        return Err(io::Error::other("Campfire notices missing").into());
     }
     Ok(())
 }

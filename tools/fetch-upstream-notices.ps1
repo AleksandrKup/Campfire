@@ -1,6 +1,7 @@
 param([switch]$UseGitHubCredentials)
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'notice-source.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $repository
 $client = [Net.Http.HttpClient]::new()
@@ -60,14 +61,12 @@ try {
     $failures = @()
     $packages = @(
         foreach ($package in ($sources.Values | Sort-Object name,version)) {
-            $revisionInfoPath = Join-Path (Split-Path -Parent $package.manifest_path) '.cargo_vcs_info.json'
-            if (-not (Test-Path -LiteralPath $revisionInfoPath)) { $failures += "$($package.name): no packaged VCS revision"; continue }
-            $sourceRevisionInfo = Get-Content -LiteralPath $revisionInfoPath -Raw | ConvertFrom-Json
-            if ($sourceRevisionInfo.git.sha1 -notmatch '^[0-9a-f]{40}$' -or $package.repository -notmatch '^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)') {
+            $source = Get-CampfireNoticeSource $package
+            if ($source.Revision -cnotmatch '^[0-9a-f]{40}$' -or $package.repository -notmatch '^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)') {
                 $failures += "$($package.name): unsupported upstream identity"; continue
             }
             $upstream = "$($Matches[1])/$($Matches[2] -replace '\.git$','')"
-            $revision = $sourceRevisionInfo.git.sha1
+            $revision = $source.Revision
             $previousPackage = @($previous.packages | Where-Object { $_.name -eq $package.name -and $_.version -eq $package.version -and $_.revision -eq $revision })
             $key = "$upstream/$revision"
             if (-not $trees.ContainsKey($key)) {
@@ -101,7 +100,7 @@ try {
             }
             $ancestors = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
             [void]$ancestors.Add('')
-            $directory = [string]$sourceRevisionInfo.path_in_vcs
+            $directory = $source.Directory
             while ($directory) {
                 [void]$ancestors.Add($directory)
                 $separator = $directory.LastIndexOf('/')

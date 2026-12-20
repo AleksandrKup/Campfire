@@ -34,7 +34,9 @@ lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
 archives = {(item["name"], item["version"]): item["checksum"]
             for item in lock["package"] if "checksum" in item}
 texts = {document["sha256"]: document["text"] for document in catalog["texts"]}
-print("Campfire | Third-party software")
+for document in ("NOTICE", "LICENSE"):
+    print((root / document).read_text(encoding="utf-8"))
+print("Third-party software")
 print("All bundled notices are available offline in Settings under Licenses.")
 for entry in catalog["packages"]:
     if entry["license_expression"] != "MPL-2.0":
@@ -46,6 +48,7 @@ for entry in catalog["packages"]:
     for notice in entry["notices"]:
         print(texts[notice["sha256"]])
 PYTHON
+chmod 0644 "$package/usr/share/doc/campfire/copyright"
 
 maintainer='Campfire maintainers <AleksandrKup@users.noreply.github.com>'
 cat > "$stage/debian/control" <<EOF

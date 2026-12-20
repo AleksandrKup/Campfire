@@ -57,6 +57,7 @@ mod tests {
                 );
             }
         };
+        check_notices("campfire", &["LICENSE", "NOTICE"]);
         for name in [
             "gpu-alloc",
             "gpu-alloc-types",
@@ -73,6 +74,13 @@ mod tests {
             "lyon_tessellation",
         ] {
             check_notices(name, &["LICENSE-APACHE", "LICENSE-MIT"]);
+        }
+        for name in [
+            "ebml-iterable-specification",
+            "ebml-iterable-specification-derive",
+            "iced_tiny_skia",
+        ] {
+            check_notices(name, &["LICENSE"]);
         }
         if cfg!(windows) {
             for name in ["webview2-com", "webview2-com-macros", "webview2-com-sys"] {
@@ -119,11 +127,7 @@ mod tests {
                 .iter()
                 .any(|notice| notice.path == "opus/COPYING")
         );
-        let reference_package = if cfg!(windows) {
-            "mslnk"
-        } else {
-            "ebml-iterable-specification"
-        };
+        let reference_package = if cfg!(windows) { "mslnk" } else { "enum-assoc" };
         let shortcut = catalog
             .packages
             .iter()
