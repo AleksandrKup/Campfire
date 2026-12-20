@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AleksandrKup/Campfire-Releases/releases/latest/download/Campfire.exe"><strong>Скачать для Windows x64</strong></a>
-  · <a href="https://github.com/AleksandrKup/Campfire-Releases/releases/latest"><strong>Ubuntu 24.04 amd64 · DEB</strong></a>
+  <a href="https://github.com/AleksandrKup/Campfire/releases/latest/download/Campfire.exe"><strong>Скачать для Windows x64</strong></a>
+  · <a href="https://github.com/AleksandrKup/Campfire/releases/latest"><strong>Ubuntu 24.04 amd64 · DEB</strong></a>
 </p>
 
 ## Первый звонок

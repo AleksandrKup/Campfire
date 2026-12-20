@@ -1,7 +1,7 @@
 # Локальный выпуск Windows и Ubuntu
 
-Оба артефакта собираются из одного тега исходников. Публичный канал обновлений находится
-в [Campfire-Releases](https://github.com/AleksandrKup/Campfire-Releases/releases).
+Обе сборки публикуются в [выпусках основного репозитория](https://github.com/AleksandrKup/Campfire/releases).
+Тег версии `v<версия>` и тег обновления `windows-<номер>` должны указывать на один коммит.
 Открытый ключ встроен в приложение. Закрытый ключ хранится только у издателя.
 
 ## Подготовка
@@ -30,17 +30,23 @@
 
 ```bash
 export CAMPFIRE_RELEASE_PLATFORM=ubuntu-24.04
-bash tools/linux-release/package.sh "$(git describe --exact-match --tags)" "$(git rev-parse HEAD)" "$PWD/dist"
+bash tools/linux-release/package.sh "$(git describe --exact-match --tags --match 'v[0-9]*')" "$(git rev-parse HEAD)" "$PWD/dist"
 ```
 
 Проверьте метаданные пакета, обновление предыдущей версии в тестовом профиле и запуск из меню.
 
 ## Публикация
 
-Создайте черновик выпуска с тегом `windows-<номер>` в канале обновлений. Клиент Windows ожидает
-именно этот формат тега. Приложите EXE, DEB, `Campfire.update.json`, `publisher.pub` и `SHA256SUMS`.
+В `AleksandrKup/Campfire` создайте черновик выпуска с тегом `windows-<номер>` на коммите сборки.
+Клиент читает подписанный манифест из `releases/latest/download/Campfire.update.json`,
+а EXE запрашивает по номеру из манифеста в `releases/download/windows-<номер>/Campfire.exe`.
+Приложите EXE, DEB, `Campfire.update.json`, `publisher.pub` и `SHA256SUMS`.
 Сверьте размеры и контрольные суммы с локальными файлами, опубликуйте стабильный выпуск и проверьте
 скачивание без авторизации. Для исправленного EXE используйте следующий номер.
+
+Выпуск №58 (0.2.21) также доступен в прежнем канале для перехода установленных клиентов.
+Оставьте его последним в том канале и сохраните прежние ссылки на манифест и EXE.
+Последующие выпуски публикуйте только в основном репозитории.
 
 Проверьте обновление в отдельном тестовом профиле Windows.
 
