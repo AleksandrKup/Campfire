@@ -20,6 +20,7 @@ pub struct LicenseNoticesCopy {
     pub empty: &'static str,
     pub choose_package: &'static str,
     pub authors: &'static str,
+    pub source_code: &'static str,
     pub packaged: &'static str,
     pub upstream: &'static str,
     pub reference: &'static str,
@@ -34,6 +35,7 @@ pub struct LicenseNoticesCopy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Document {
     Authors,
+    Source,
     Notice(usize),
     Reference(usize),
 }
@@ -163,6 +165,7 @@ impl Page {
         let package = catalog.packages.get(self.package?)?;
         match self.document? {
             Document::Authors => Some((None, package.authors_url.as_deref()?)),
+            Document::Source => Some((None, package.source_url.as_deref()?)),
             Document::Notice(index) => {
                 let notice = package.notices.get(index)?;
                 Some((notice.origin_url.as_deref(), catalog.text(notice)?))
@@ -289,6 +292,9 @@ impl Page {
         let mut documents = row![].spacing(6);
         if package.authors_url.is_some() {
             documents = documents.push(document_tab(copy.authors.to_owned(), Document::Authors));
+        }
+        if package.source_url.is_some() {
+            documents = documents.push(document_tab(copy.source_code.to_owned(), Document::Source));
         }
         for (index, notice) in package.notices.iter().enumerate() {
             let label = match notice.kind {

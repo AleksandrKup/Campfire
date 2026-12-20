@@ -191,6 +191,7 @@ pub fn main_window_copy(language: Language) -> crate::MainWindowCopy {
                 empty: tr!(no_results_found),
                 choose_package: tr!(iced_license_choose_package),
                 authors: tr!(iced_license_authors),
+                source_code: tr!(iced_license_source_code),
                 packaged: tr!(iced_license_packaged),
                 upstream: tr!(iced_license_upstream),
                 reference: tr!(iced_license_reference),

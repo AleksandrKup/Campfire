@@ -25,4 +25,7 @@
 
 Профиль, ключи и переписка хранятся в `DataCampfire`. Не передавайте эту папку другим людям.
 
-[Руководство](docs/user-guide.md) · [Сборка и разработка](CONTRIBUTING.md) · [Документация](docs/README.md) · [Безопасность](SECURITY.md) · [Лицензии](docs/third-party-notices.md)
+Код и документация Campfire доступны по [Apache-2.0](LICENSE). Для значка, эмодзи, стикеров
+и сторонних компонентов действуют [отдельные условия](docs/third-party-notices.md).
+
+[Руководство](docs/user-guide.md) · [Сборка и разработка](CONTRIBUTING.md) · [Документация](docs/README.md) · [Безопасность](SECURITY.md)

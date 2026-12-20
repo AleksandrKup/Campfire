@@ -20,6 +20,36 @@ install -m 0644 "$source_root/tools/linux-release/ubuntu/campfire.desktop" "$pac
 install -m 0644 "$source_root/assets/Campfire.png" "$package/usr/share/icons/hicolor/256x256/apps/campfire.png"
 desktop-file-validate "$package/usr/share/applications/campfire.desktop"
 
+# Keep the source offer accessible even when the desktop application is not running.
+install -d "$package/usr/share/doc/campfire"
+python3 - "$source_root" > "$package/usr/share/doc/campfire/copyright" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+import tomllib
+
+root = Path(sys.argv[1])
+catalog = json.loads((root / "assets/licenses/third-party-linux.json").read_text(encoding="utf-8-sig"))
+lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
+archives = {(item["name"], item["version"]): item["checksum"]
+            for item in lock["package"] if "checksum" in item}
+texts = {document["sha256"]: document["text"] for document in catalog["texts"]}
+for document in ("NOTICE", "LICENSE"):
+    print((root / document).read_text(encoding="utf-8"))
+print("Third-party software")
+print("All bundled notices are available offline in Settings under Licenses.")
+for entry in catalog["packages"]:
+    if entry["license_expression"] != "MPL-2.0":
+        continue
+    identity = entry["name"], entry["version"]
+    print("\n" + " ".join(identity) + " (MPL-2.0)")
+    print("Unmodified source archive:", entry["source_url"])
+    print("SHA-256:", archives[identity])
+    for notice in entry["notices"]:
+        print(texts[notice["sha256"]])
+PYTHON
+chmod 0644 "$package/usr/share/doc/campfire/copyright"
+
 maintainer='Campfire maintainers <AleksandrKup@users.noreply.github.com>'
 cat > "$stage/debian/control" <<EOF
 Source: campfire

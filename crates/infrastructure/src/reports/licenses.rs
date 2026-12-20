@@ -41,7 +41,67 @@ mod tests {
                 .any(|notice| catalog.text(notice).is_some())
         );
         assert!(catalog.reference("MIT").is_some());
+        let check_notices = |name: &str, paths: &[&str]| {
+            let package = catalog
+                .packages
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap_or_else(|| panic!("Missing package {name}"));
+            for path in paths {
+                assert!(
+                    package.notices.iter().any(|notice| notice.path == *path
+                        && catalog
+                            .text(notice)
+                            .is_some_and(|text| !text.trim().is_empty())),
+                    "Missing {path} for {name}"
+                );
+            }
+        };
+        check_notices("campfire", &["LICENSE", "NOTICE"]);
+        for name in [
+            "gpu-alloc",
+            "gpu-alloc-types",
+            "gpu-descriptor",
+            "gpu-descriptor-types",
+        ] {
+            check_notices(name, &["COPYING", "license/APACHE", "license/MIT"]);
+        }
+        for name in [
+            "lyon",
+            "lyon_algorithms",
+            "lyon_geom",
+            "lyon_path",
+            "lyon_tessellation",
+        ] {
+            check_notices(name, &["LICENSE-APACHE", "LICENSE-MIT"]);
+        }
+        for name in [
+            "ebml-iterable-specification",
+            "ebml-iterable-specification-derive",
+            "iced_tiny_skia",
+        ] {
+            check_notices(name, &["LICENSE"]);
+        }
+        if cfg!(windows) {
+            for name in ["webview2-com", "webview2-com-macros", "webview2-com-sys"] {
+                check_notices(name, &["LICENSE"]);
+            }
+        }
+        check_notices(
+            "campfire-rnnoise",
+            &["LICENSE", "MODEL-LICENSE-STATUS.txt", "NOTICE"],
+        );
+        for package in &catalog.packages {
+            if package.notices.is_empty() || package.name == "option-ext" {
+                let expected = format!(
+                    "https://static.crates.io/crates/{0}/{0}-{1}.crate",
+                    package.name, package.version
+                );
+                assert_eq!(package.source_url.as_deref(), Some(expected.as_str()));
+            }
+        }
         if cfg!(target_os = "linux") {
+            check_notices("option-ext", &["LICENSE.txt"]);
             let video = catalog
                 .packages
                 .iter()
@@ -52,11 +112,10 @@ mod tests {
                 video.version
             );
             assert_eq!(video.authors_url.as_deref(), Some(authors.as_str()));
-            for path in ["LICENSE", "LICENSE.cros-codecs", "LICENSE.libva"] {
-                assert!(video.notices.iter().any(|notice| {
-                    notice.path == path && catalog.text(notice).is_some_and(|text| !text.is_empty())
-                }));
-            }
+            check_notices(
+                "moq-vaapi",
+                &["LICENSE", "LICENSE.cros-codecs", "LICENSE.libva"],
+            );
         }
         let opus = catalog
             .packages
@@ -68,11 +127,7 @@ mod tests {
                 .iter()
                 .any(|notice| notice.path == "opus/COPYING")
         );
-        let reference_package = if cfg!(windows) {
-            "mslnk"
-        } else {
-            "ebml-iterable-specification"
-        };
+        let reference_package = if cfg!(windows) { "mslnk" } else { "enum-assoc" };
         let shortcut = catalog
             .packages
             .iter()

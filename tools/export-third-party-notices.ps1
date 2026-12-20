@@ -1,6 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'notice-source.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
 function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [string]$CatalogName) {
     $metadataText = (cargo metadata --locked --offline --format-version 1 --filter-platform $Target) -join "`n"
@@ -11,12 +12,13 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
     $workspacePackages = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($member in $metadata.workspace_members) { [void]$workspacePackages.Add($member) }
     $texts = @{}
+    $upstreamTexts = @{}
     $upstream = if (Test-Path -LiteralPath assets/licenses/upstream.json) { Get-Content -LiteralPath assets/licenses/upstream.json -Raw | ConvertFrom-Json } else { $null }
     if ($upstream) {
         foreach ($document in $upstream.texts) {
             $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($document.text))).ToLowerInvariant()
             if ($digest -ne $document.sha256) { throw 'Supplemental notice checksum mismatch' }
-            $texts[$digest] = $document.text
+            $upstreamTexts[$digest] = $document.text
         }
     }
     $references = if (Test-Path -LiteralPath assets/licenses/reference.json) { Get-Content -LiteralPath assets/licenses/reference.json -Raw | ConvertFrom-Json } else { $null }
@@ -40,12 +42,18 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
             $policy = $localPackages[$package.name]
             $isLocalPatch = $policy -and -not $package.source -and $policy.version -ceq $package.version -and
                 $root.Equals([IO.Path]::GetFullPath((Join-Path $repository $policy.path)), [StringComparison]::OrdinalIgnoreCase)
-            if ($workspacePackages.Contains($package.id) -and -not $isLocalPatch) { continue }
-            if (-not $isLocalPatch -and (-not $package.source -or -not $package.source.StartsWith('registry+'))) {
+            $isApplication = $workspacePackages.Contains($package.id) -and $package.name -ceq 'campfire'
+            if ($workspacePackages.Contains($package.id) -and -not $isLocalPatch -and -not $isApplication) { continue }
+            if ($isApplication) {
+                if ($package.license -cne 'Apache-2.0') { throw 'Review the Campfire license before exporting notices' }
+                $root = $repository
+            } elseif (-not $isLocalPatch -and (-not $package.source -or -not $package.source.StartsWith('registry+'))) {
                 throw "Non-registry dependency requires an explicit notices policy: $($package.name)"
             }
             $prefix = $root + [IO.Path]::DirectorySeparatorChar
-            $files = @(
+            $files = if ($isApplication) {
+                Get-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'NOTICE')
+            } else {
                 Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object {
                     $_.Name -match '(?i)(^|[._-])(licen[cs]e|copying|notice|copyright|unlicense|ofl|ufl)([._-]|$)' -and
                     $_.Extension -notin @('.rs','.c','.h','.cpp','.cc','.py','.sh','.js','.ts','.ttf','.woff','.png','.json','.toml') -and
@@ -55,9 +63,9 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
                     $declaredPath = if ([IO.Path]::IsPathRooted($package.license_file)) { $package.license_file } else { Join-Path $root $package.license_file }
                     Get-Item -LiteralPath $declaredPath
                 }
-            ) | Sort-Object FullName -Unique
+            }
             $notices = @(
-                foreach ($file in $files) {
+                foreach ($file in ($files | Sort-Object FullName -Unique)) {
                     $fullPath = [IO.Path]::GetFullPath($file.FullName)
                     if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse-point license file: $($package.name)" }
                     if (-not $fullPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
@@ -72,11 +80,17 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
                 }
             )
             $extra = @($upstream.packages | Where-Object { $_.name -eq $package.name -and $_.version -eq $package.version })
+            $source = $null
             if ($extra.Count) {
-                $sourceRevisionInfo = Get-Content -LiteralPath (Join-Path $root '.cargo_vcs_info.json') -Raw | ConvertFrom-Json
-                if ($extra.Count -ne 1 -or $extra[0].revision -ne $sourceRevisionInfo.git.sha1) { throw 'Supplemental notice revision mismatch' }
+                $source = Get-CampfireNoticeSource $package
+                if ($extra.Count -ne 1 -or $extra[0].revision -cne $source.Revision) { throw 'Supplemental notice revision mismatch' }
                 foreach ($file in $extra[0].files) {
-                    if (-not $texts.ContainsKey($file.sha256) -or $file.origin_url -notmatch '^https://raw\.githubusercontent\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[0-9a-f]{40}/') { throw 'Invalid upstream notice reference' }
+                    $revision = $source.Revision
+                    if (-not $upstreamTexts.ContainsKey($file.sha256) -or $revision -cnotmatch '^[0-9a-f]{40}$' -or
+                        $file.origin_url -cnotmatch "^https://raw\.githubusercontent\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/$revision/") {
+                        throw "Invalid upstream notice reference for $($package.name)"
+                    }
+                    $texts[$file.sha256] = $upstreamTexts[$file.sha256]
                     $notices += [ordered]@{ path=$file.path;sha256=$file.sha256;kind='upstream';origin_url=$file.origin_url }
                 }
             }
@@ -90,6 +104,12 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
                 declared_authors = @($package.authors)
                 notices = @($notices)
                 reference_license_ids = $referenceIds
+            }
+            if (-not $notices.Count -or $source.Matched -or $package.license -ceq 'MPL-2.0') {
+                if ($package.source -cne 'registry+https://github.com/rust-lang/crates.io-index') {
+                    throw "Review the source archive for $($package.name) outside crates.io"
+                }
+                $entry['source_url'] = "https://static.crates.io/crates/$($package.name)/$($package.name)-$($package.version).crate"
             }
             if ($package.name -ceq 'moq-vaapi') {
                 # The combined package has separate notices for the codec and libva.
@@ -107,7 +127,7 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
         schema_version = 1
         target = $Target
         cargo_lock_sha256 = (Get-FileHash -LiteralPath Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
-        scope = "Resolved $PlatformName default-feature dependencies including build and dev tools; packaged notices for registry packages and explicitly pinned local vendors, including embedded model notices"
+        scope = "Campfire and resolved $PlatformName default-feature dependencies including build and dev tools, registry packages, pinned local vendors and embedded models"
         packages = $packages
         texts = @($texts.Keys | Sort-Object | ForEach-Object { [ordered]@{sha256=$_;text=$texts[$_]} })
         reference_licenses = @($references.documents)
