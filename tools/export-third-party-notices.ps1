@@ -83,7 +83,7 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
             if ($notices.Count -eq 0) { $missing += "$($package.name) $($package.version): $($package.license)" }
             $referenceIds = @($references.documents | Where-Object { $_.identifier -in @([regex]::Matches([string]$package.license,'[A-Za-z0-9][A-Za-z0-9.+-]*') | ForEach-Object Value) } | ForEach-Object identifier)
             if (-not $notices.Count -and -not $referenceIds.Count) { throw "No notice or reference license text for $($package.name)" }
-            [ordered]@{
+            $entry = [ordered]@{
                 name = $package.name
                 version = $package.version
                 license_expression = $package.license
@@ -91,6 +91,16 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
                 notices = @($notices)
                 reference_license_ids = $referenceIds
             }
+            if ($package.name -ceq 'moq-vaapi') {
+                # The combined package has separate notices for the codec and libva.
+                # Reference the complete authors list from this exact published manifest.
+                foreach ($required in 'LICENSE','LICENSE.cros-codecs','LICENSE.libva') {
+                    if ($required -cnotin $notices.path) { throw "Missing moq-vaapi notice: $required" }
+                }
+                $entry.declared_authors = @()
+                $entry['authors_url'] = "https://docs.rs/crate/moq-vaapi/$($package.version)/source/Cargo.toml.orig"
+            }
+            $entry
         }
     )
     $catalog = [ordered]@{

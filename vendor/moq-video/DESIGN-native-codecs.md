@@ -43,7 +43,7 @@ capture still pulls in `libav*`. This proposal replaces encode **and** capture.
 |---|---|---|---|
 | VideoToolbox (macOS) | [`objc2-video-toolbox`](https://docs.rs/objc2-video-toolbox/) + `objc2-core-media` / `objc2-core-video` | Raw FFI. We hand-write the `VTCompressionSession` glue. | System frameworks, always present. Zero external runtime deps. |
 | NVENC (NVIDIA) | `moq-nvenc` (in-tree `rs/moq-nvenc`; fork of [`nvidia-video-codec-sdk`](https://crates.io/crates/nvidia-video-codec-sdk) 0.4 trimmed to dlopen-only) | Safe `Encoder` wrapper. | NVENC API lives in the driver (`libnvidia-encode.so`), `dlopen`'d at runtime. No build-time SDK linking. |
-| VAAPI (Intel/AMD) | [`moq-vaapi`](https://crates.io/crates/moq-vaapi) `0.0.2` (published; vendored+trimmed from cros-libva + discord/cros-codecs) | VAAPI H.264 encoder (Google/ChromeOS, ships in crosvm). | As of 0.0.2 *links* `libva` (`NEEDED libva.so.2`), build needs libva-dev; `dlopen` (no NEEDED, no build dep) is intended but not yet realized, see #1837. |
+| VAAPI (Intel/AMD) | [`moq-vaapi`](https://crates.io/crates/moq-vaapi) (derived from cros-libva and cros-codecs) | VA-API H.264 encoder and decoder. | Loads `libva` at runtime. See the VA-API notes below. |
 | Software fallback | [`openh264`](https://crates.io/crates/openh264) | Pure fallback when no GPU. | Vendored build -> static, zero runtime deps. |
 
 Decisions and rationale:
@@ -384,7 +384,7 @@ Where the implementation differs from the plan above:
   unpadded NV12 so the I420 deinterleave is correct; (3) the on-demand
   open/`source.Shutdown()` cycle releases the camera (LED off) and reopens cleanly.
 
-### VAAPI reintroduced via discord/cros-codecs + NV12 surface upload
+### VAAPI via moq-vaapi and NV12 surface upload
 
 VAAPI was dropped in #1704 because `cros-codecs 0.0.6` (still the latest release)
 caret-pins `cros-libva 0.0.12`, which does not compile against libva >= 2.23: the
@@ -393,15 +393,11 @@ newer headers add `seg_id_block_size` / `va_reserved8` to
 them. `cros-libva 0.0.13` fixes it, but `cros-codecs 0.0.6`'s `^0.0.12` pin won't
 accept it, and upstream cros-codecs is unmaintained (no release since June 2025).
 
-The unblock is [discord/cros-codecs](https://github.com/discord/cros-codecs), an
-actively-maintained fork (Discord ships it for Go Live) that bumps to cros-libva
-0.0.13 *and* hardens the H.264 VAAPI encoder (packed SPS/PPS + slice headers,
-`frame_num`, rate control). We consume it as a git dependency, no fork of our own:
-
-- `cros-codecs = { git = discord/cros-codecs, branch = "discord-0.0.5", features = ["vaapi_dlopen"] }`.
-- `vaapi_dlopen` pulls the cros-libva `dlopen` feature, which lives on
-  discord/cros-libva's `discord-0.0.13` branch, so the root `[patch.crates-io]`
-  points `cros-libva` there. Both git URLs are in `deny.toml`'s `allow-git`.
+Campfire uses the published [`moq-vaapi`](https://crates.io/crates/moq-vaapi)
+package pinned in the workspace lockfile. It bundles the relevant parts of
+cros-libva and cros-codecs, including the H.264 header and rate-control fixes.
+See the package's `LICENSE`, `LICENSE.cros-codecs` and `LICENSE.libva` for the
+individual notices.
 
 **dlopen, like NVENC.** `dlopen` makes cros-libva load libva at runtime (no
 `cargo:rustc-link-lib`, no `DT_NEEDED libva.so.2`), so a `--features vaapi` binary

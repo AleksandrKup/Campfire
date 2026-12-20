@@ -1,7 +1,7 @@
 //! Intel/AMD VAAPI hardware backend via the `moq-vaapi` crate on Linux.
 //!
-//! `moq-vaapi` is a focused VA-API H.264 encoder vendored and trimmed from
-//! cros-libva + discord/cros-codecs. It emits an Annex-B elementary stream with
+//! `moq-vaapi` is a VA-API H.264 encoder derived from cros-libva and
+//! cros-codecs. It emits an Annex-B elementary stream with
 //! in-band SPS/PPS, matching avc3 mode, and labels the color space in the VUI.
 //!
 //! As of moq-vaapi 0.0.3 libva is `dlopen`'d at runtime, so a VAAPI-enabled build

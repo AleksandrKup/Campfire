@@ -31,7 +31,7 @@ print_duration() {
 package=${CAMPFIRE_TEST_PACKAGE:-campfire}
 case "$package" in
     campfire) target_kind=test; target_name=slot; target_args=(--test slot) ;;
-    campfire-presentation|campfire-platform|campfire-application|campfire-rnnoise|campfire-deepfilter|campfire-noise-comparison)
+    campfire-presentation|campfire-platform|campfire-application|campfire-infrastructure|campfire-rnnoise|campfire-deepfilter|campfire-noise-comparison)
         target_kind=lib; target_name=${package//-/_}; target_args=(--lib) ;;
     *) echo "Unsupported local test package: $package" >&2; exit 2 ;;
 esac

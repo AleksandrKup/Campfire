@@ -33,6 +33,7 @@ pub struct LicenseNoticesCopy {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Document {
+    Authors,
     Notice(usize),
     Reference(usize),
 }
@@ -161,6 +162,7 @@ impl Page {
     fn document<'a>(&self, catalog: &'a Catalog) -> Option<(Option<&'a str>, &'a str)> {
         let package = catalog.packages.get(self.package?)?;
         match self.document? {
+            Document::Authors => Some((None, package.authors_url.as_deref()?)),
             Document::Notice(index) => {
                 let notice = package.notices.get(index)?;
                 Some((notice.origin_url.as_deref(), catalog.text(notice)?))
@@ -275,34 +277,34 @@ impl Page {
                 .push(text(copy.authors))
                 .push(text(package.declared_authors.join(", ")));
         }
+        let document_tab = |label: String, document| {
+            button(text(label))
+                .style(if self.document == Some(document) {
+                    appearance::selected_tab
+                } else {
+                    appearance::quiet
+                })
+                .on_press(Message::Document(document))
+        };
         let mut documents = row![].spacing(6);
+        if package.authors_url.is_some() {
+            documents = documents.push(document_tab(copy.authors.to_owned(), Document::Authors));
+        }
         for (index, notice) in package.notices.iter().enumerate() {
             let label = match notice.kind {
                 Origin::Packaged => copy.packaged,
                 Origin::Upstream => copy.upstream,
             };
-            let document = Document::Notice(index);
-            documents = documents.push(
-                button(text(format!("{label} · {}", notice.path)))
-                    .style(if self.document == Some(document) {
-                        appearance::selected_tab
-                    } else {
-                        appearance::quiet
-                    })
-                    .on_press(Message::Document(document)),
-            );
+            documents = documents.push(document_tab(
+                format!("{label} · {}", notice.path),
+                Document::Notice(index),
+            ));
         }
         for (index, identifier) in package.reference_license_ids.iter().enumerate() {
-            let document = Document::Reference(index);
-            documents = documents.push(
-                button(text(format!("{} · {identifier}", copy.reference)))
-                    .style(if self.document == Some(document) {
-                        appearance::selected_tab
-                    } else {
-                        appearance::quiet
-                    })
-                    .on_press(Message::Document(document)),
-            );
+            documents = documents.push(document_tab(
+                format!("{} · {identifier}", copy.reference),
+                Document::Reference(index),
+            ));
         }
         details = details.push(documents.wrap());
         if let Some((origin, body)) = self.document(catalog) {
@@ -315,7 +317,12 @@ impl Page {
                         .style(appearance::quiet)
                         .on_press(Message::Copy),
                 )
-                .push(text(body).font(Font::MONOSPACE).size(14));
+                .push(
+                    text(body)
+                        .font(Font::MONOSPACE)
+                        .size(14)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                );
         }
         scrollable(details)
             .style(fields::scrollable)
