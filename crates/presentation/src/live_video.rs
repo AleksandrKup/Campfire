@@ -24,6 +24,19 @@ pub(crate) use occlusion::OverlayPlacement;
 #[cfg(any(windows, test))]
 mod popup;
 
+/// Keep the video widget mounted while the pointer moves. On Windows only
+/// controls actually drawn register cutouts in the native video plane.
+pub(crate) fn controls_on_hover<'a, Message: 'a>(
+    controls: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    iced::widget::hover(
+        iced::widget::space()
+            .width(Length::Fill)
+            .height(Length::Fill),
+        controls,
+    )
+}
+
 /// Owned by the Iced daemon. Native layers are owned by their tile widget state.
 pub(crate) struct LiveVideo {
     source: Arc<dyn VideoSource>,

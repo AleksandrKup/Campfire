@@ -15,10 +15,7 @@ use campfire_infrastructure::{
     attachments::LocalAttachments,
     profile_avatar::{AvatarDigest, ProfileAvatar},
 };
-use iroh::{
-    Endpoint, EndpointAddr,
-    endpoint::{Connection, presets},
-};
+use iroh::{Endpoint, EndpointAddr, endpoint::presets};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -355,14 +352,9 @@ enum InternalRoomEvent {
         decision: tokio::sync::oneshot::Sender<bool>,
     },
     AdmissionFinished(String),
-    Connected {
-        attempt: Option<connections::AttemptId>,
-        authorization: Option<admission::Permit>,
-        automatic_admission_deadline: Option<u64>,
-        member: Member,
-        connection: Connection,
-        sender: mpsc::Sender<RoomMessage>,
-        accepted: tokio::sync::oneshot::Sender<()>,
+    Candidate {
+        link: Box<connections::Candidate>,
+        step: connections::LinkStep,
     },
     Received(String, usize, RoomMessage),
     VideoKeyframeRequested(String, usize),

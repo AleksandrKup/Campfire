@@ -1,4 +1,5 @@
 use super::super::{InternalRoomEvent, Invite, Member, continuity::Visit};
+use super::super::{admission::Admission, connections::Candidate, timestamp};
 use super::super::{
     connections::PendingConnections,
     discovery::{DialRoutes, PeerDirectory},
@@ -12,6 +13,70 @@ use std::collections::{BTreeMap, HashSet};
 use tokio::sync::mpsc;
 
 pub(super) type ConnectedPeers = BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)>;
+
+pub(super) struct CheckedEntry {
+    pub(super) first_automatic_entry: bool,
+}
+
+impl Candidate {
+    // Recheck on confirmation. Revocation, expiry, a handoff or a competing
+    // connection may have occurred while the peer was reading our roster.
+    pub(super) fn check_entry(
+        &self,
+        own: &Member,
+        peer_id: &str,
+        peers: &ConnectedPeers,
+        admission: &Admission,
+        creator: iroh::PublicKey,
+    ) -> Option<CheckedEntry> {
+        let connection = &self.connection;
+        if connection.close_reason().is_some() {
+            return None;
+        }
+        let peer = self.member.address.id;
+        for key in [peer, own.address.id] {
+            if let Some(decision) = admission.access.decision(key)
+                && decision.revoked
+            {
+                let _ = super::super::access::close_revoked(connection, &decision);
+                return None;
+            }
+        }
+        if let Some((previous, current, _)) = peers.get(peer_id)
+            && current.close_reason().is_none()
+            && !prefer_replacement(
+                &own.address.id.to_string(),
+                peer_id,
+                (current.side(), previous.presence.visit),
+                (connection.side(), self.member.presence.visit),
+            )
+        {
+            connection.close(0u32.into(), b"duplicate");
+            return None;
+        }
+        if let Some(permit) = &self.authorization
+            && admission.verify_permit(permit, peer).is_err()
+        {
+            super::access::close_invalid_authority(admission, connection, peer, permit);
+            return None;
+        }
+        let first_automatic_entry = self.authorization.is_none()
+            && peer != creator
+            && admission.delegations.active(peer).is_none()
+            && !admission.witnessed_member(&peer);
+        if first_automatic_entry
+            && self
+                .automatic_admission_deadline
+                .is_none_or(|deadline| deadline <= timestamp())
+        {
+            connection.close(0u32.into(), b"organizer lease expired before admission");
+            return None;
+        }
+        Some(CheckedEntry {
+            first_automatic_entry,
+        })
+    }
+}
 
 pub(super) fn event_uses_active_connection(
     event: &InternalRoomEvent,
@@ -33,7 +98,7 @@ pub(super) fn acknowledge_candidate(
     current: Option<&Connection>,
     accepted: tokio::sync::oneshot::Sender<()>,
 ) -> bool {
-    if accepted.send(()).is_err() {
+    if candidate.close_reason().is_some() || accepted.send(()).is_err() {
         candidate.close(0u32.into(), b"setup cancelled");
         return false;
     }

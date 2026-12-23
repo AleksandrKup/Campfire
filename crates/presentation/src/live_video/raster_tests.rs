@@ -199,6 +199,68 @@ fn fully_clipped_tile_releases_its_native_visual() {
 }
 
 #[test]
+fn hover_shows_only_the_current_streams_controls_and_keeps_drawing_video() {
+    use iced::{
+        Point,
+        widget::{container, space, stack},
+    };
+    let mut renderer = Renderer::Secondary(iced_tiny_skia::Renderer::new(Font::DEFAULT, 16.into()));
+    let source = Arc::new(Source {
+        frame: Mutex::new(None),
+        drawn: Mutex::new(Vec::new()),
+    });
+    let video = LiveVideo::new(source.clone());
+    let controls: Element<'_, ()> = container(space().width(16).height(12))
+        .style(|_| container::Style::default().background(Color::WHITE))
+        .into();
+    #[cfg(windows)]
+    let chrome = Chrome::default();
+    #[cfg(windows)]
+    let controls = chrome.cover(controls);
+    let mut tile: Element<'_, ()> = stack![video.tile("peer"), controls_on_hover(controls)].into();
+    let mut tree = Tree::new(tile.as_widget());
+    let size = Size::new(64., 36.);
+    let viewport = Rectangle::with_size(size);
+    let node =
+        tile.as_widget_mut()
+            .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, size));
+    for (frame, cursor, visible) in [
+        (1, mouse::Cursor::Unavailable, false),
+        (2, mouse::Cursor::Available(Point::new(62., 32.)), true),
+        (3, mouse::Cursor::Available(Point::new(65., 12.)), false),
+        (4, mouse::Cursor::Available(Point::new(4., 4.)), true),
+        (5, mouse::Cursor::Unavailable, false),
+    ] {
+        let color = [20 * frame as u8, 80, 135, 255];
+        *source.frame.lock().unwrap() = Some(RasterFrame {
+            id: frame,
+            width: 64,
+            height: 36,
+            pixels: color.repeat(64 * 36).into(),
+        });
+        iced::advanced::Renderer::reset(&mut renderer, viewport);
+        tile.as_widget().draw(
+            &tree,
+            &mut renderer,
+            &Theme::Dark,
+            &renderer::Style {
+                text_color: Color::WHITE,
+            },
+            Layout::new(&node),
+            cursor,
+            &viewport,
+        );
+        let screenshot = renderer.screenshot(Size::new(64, 36), 1.0, Color::BLACK);
+        let pixels = screenshot.as_chunks::<4>().0;
+        assert_eq!(pixels[4 * 64 + 4], if visible { [255; 4] } else { color });
+        assert_eq!(pixels[18 * 64 + 32], color);
+        #[cfg(windows)]
+        chrome.with_bounds(|bounds| assert_eq!(bounds.len(), usize::from(visible)));
+    }
+    assert_eq!(*source.drawn.lock().unwrap(), [1, 2, 3, 4, 5]);
+}
+
+#[test]
 fn software_tile_draws_ready_pixels_and_releases_a_stopped_stream() {
     exercise_renderer(
         Renderer::Secondary(iced_tiny_skia::Renderer::new(Font::DEFAULT, 16.into())),

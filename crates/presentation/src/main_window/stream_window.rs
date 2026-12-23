@@ -239,12 +239,12 @@ pub(super) fn view<Rooms, Exporter>(
         } else {
             controls
         };
-        layers = layers.push(
+        layers = layers.push(crate::live_video::controls_on_hover(
             container(controls)
                 .align_right(Length::Fill)
                 .align_bottom(Length::Fill)
                 .padding(8),
-        );
+        ));
     }
     #[cfg(windows)]
     if let Some(chrome) = chrome {

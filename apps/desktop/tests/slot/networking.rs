@@ -381,6 +381,9 @@ mod room {
     }
     mod discovery_tests {
         network_cases!((room::discovery_tests);
+            rejected_renewals_do_not_announce_a_guest_or_interrupt_other_voice_links -> anyhow::Result<()>,
+            returning_guest_keeps_valid_membership_when_the_creator_clock_is_ahead -> anyhow::Result<()>,
+            first_join_waits_for_a_valid_grant_then_retries_without_restart -> anyhow::Result<()>,
             a_creator_with_a_new_port_recovers_an_admitted_member_on_their_saved_route,
             admitted_peers_recover_after_individual_and_simultaneous_restarts_without_the_creator,
             orphaned_room_connects_guests_discovered_through_a_common_member,

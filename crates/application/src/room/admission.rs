@@ -24,6 +24,7 @@ pub enum AdmissionFailure {
     PrivateCallNotInvited,
     PermitInvalid,
     PermitExpired,
+    PermitFromFuture,
     AuthorityUnavailable,
     AuthorityChanged,
     AuthorityExpired,

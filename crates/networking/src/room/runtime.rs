@@ -1,4 +1,4 @@
-use super::connections::{PendingConnections, broadcast_roster};
+use super::connections::{Candidate, LinkStep, PendingConnections, broadcast_roster};
 use super::discovery::PeerDirectory;
 use super::protocol::RoomMessage;
 use super::voice;
@@ -31,12 +31,11 @@ mod incoming;
 mod peer_messages;
 mod peers;
 use access::{
-    broadcast_access, close_invalid_authority, enforce_access, enforce_delegations, policy_notice,
-    queue_access_updates,
+    broadcast_access, enforce_access, enforce_delegations, policy_notice, queue_access_updates,
 };
 use peers::{
     ConnectedPeers, DiscoveryConnector, acknowledge_candidate, attach_participant_routes,
-    coordinates_discovery, event_uses_active_connection, prefer_replacement,
+    coordinates_discovery, event_uses_active_connection,
 };
 
 const MAX_PENDING_INCOMING_ROOM_CONNECTIONS: usize = 64;
@@ -236,6 +235,7 @@ pub(super) async fn run_room_service(
     #[cfg(feature = "test-support")]
     let mut fixture_last_incoming = None;
     let mut rejected = HashSet::new();
+    let mut clock_warning_shown = false;
     let mut recent_messages = super::recent_messages::RecentMessages::default();
     if let Some(state) = resume {
         recent_messages.resume(
@@ -826,7 +826,9 @@ pub(super) async fn run_room_service(
                 InternalRoomEvent::AdmissionRenewed => {
                     directory.update_returning_routes(admission.returning_routes());
                     directory.retry_after_admission_change();
-                    refresh.reset_immediately();
+                    // This event can precede activation of an incoming link.
+                    // Activation already starts missing dials. An immediate
+                    // refresh here would start a second dial to the creator.
                 }
                 InternalRoomEvent::AdmissionRequested { id, member, decision } => {
                     let key = member.address.id.to_string();
@@ -873,63 +875,37 @@ pub(super) async fn run_room_service(
                     pending_admissions.remove(&id);
                     let _ = events.send(Event::AdmissionFinished(id)).await;
                 }
-                InternalRoomEvent::Connected {
-                    attempt,
-                    authorization,
-                    automatic_admission_deadline,
-                    mut member,
-                    connection,
-                    sender,
-                    accepted,
-                } => {
-                    let id = member.address.id.to_string();
+                InternalRoomEvent::Candidate { link, step } => {
+                    let id = link.member.address.id.to_string();
+                    if let Some(attempt) = &link.attempt
+                        && !connecting.is_current(&id, attempt) {
+                        link.connection.close(0u32.into(), b"obsolete room setup");
+                        continue;
+                    }
+                    let entry = link.check_entry(&own, &id, &peers, &admission, invite.host.id);
+                    if let Some(attempt) = &link.attempt
+                        && (entry.is_none() || matches!(step, LinkStep::Confirmed { .. })) {
+                        connecting.complete(&id, attempt);
+                    }
+                    let Some(peers::CheckedEntry { first_automatic_entry }) = entry else {
+                        continue;
+                    };
+                    let (sender, accepted) = match step {
+                        LinkStep::Bootstrap(reply) => {
+                            let mut roster = super::connections::connected_roster(&own, &peers);
+                            roster.retain(|entry| entry.address.id != link.member.address.id);
+                            roster.extend(super::connections::discovery_roster(std::iter::once(&link.member)));
+                            if let Err((cancelled, _)) = reply.send((link, roster))
+                                && let Some(attempt) = &cancelled.attempt {
+                                connecting.complete(&id, attempt);
+                            }
+                            continue;
+                        }
+                        LinkStep::Confirmed { sender, accepted } => (sender, accepted),
+                    };
+                    let Candidate { authorization, mut member, connection, .. } = *link;
                     member.presence.set_voice_route(member.presence.voice_route());
                     member.presence.normalize_stream_viewers(member.address.id);
-                    if let Some(attempt) = attempt
-                        && !connecting.complete(&id, &attempt) {
-                        connection.close(0u32.into(), b"obsolete room setup");
-                        continue;
-                    }
-                    if let Some(decision) = admission.access.decision(member.address.id) && decision.revoked {
-                        let _ = super::access::close_revoked(&connection, &decision);
-                        continue;
-                    }
-                    if let Some((previous, current, _)) = peers.get(&id)
-                        && current.close_reason().is_none()
-                        && !prefer_replacement(
-                            &own_id,
-                            &id,
-                            (current.side(), previous.presence.visit),
-                            (connection.side(), member.presence.visit),
-                        )
-                    {
-                        connection.close(0u32.into(), b"duplicate");
-                        continue;
-                    }
-                    if let Some(decision) = admission.access.decision(own.address.id) && decision.revoked {
-                        let _ = super::access::close_revoked(&connection, &decision);
-                        continue;
-                    }
-                    if let Some(permit) = &authorization && admission.verify_permit(permit, member.address.id).is_err() {
-                        close_invalid_authority(&admission, &connection, member.address.id, permit);
-                        continue;
-                    }
-                    let first_automatic_entry = authorization.is_none() && member.address.id != invite.host.id
-                        && admission.delegations.active(member.address.id).is_none()
-                        && !admission.witnessed_member(&member.address.id);
-                    if first_automatic_entry
-                        && !automatic_admission_deadline.is_some_and(|deadline| deadline > timestamp()) {
-                        connection.close(0u32.into(), b"organizer lease expired before admission");
-                        continue;
-                    }
-                    // Queue bootstrap routes before snapshots can fill this new control queue.
-                    let mut initial_roster = super::connections::connected_roster(&own, &peers);
-                    initial_roster.retain(|entry| entry.address.id != member.address.id);
-                    initial_roster.extend(super::connections::discovery_roster(std::iter::once(&member)));
-                    if sender.try_send(RoomMessage::Roster(initial_roster)).is_err() {
-                        connection.close(0u32.into(), b"bootstrap cancelled");
-                        continue;
-                    }
                     // Start reading control messages only for the connection kept in the roster.
                     if !acknowledge_candidate(&connection, peers.get(&id).map(|(_, current, _)| current), accepted) {
                         continue;
@@ -1021,12 +997,15 @@ pub(super) async fn run_room_service(
                         voice_trace_routes.insert(connection.stable_id(), (route, sampler));
                     }
                     rejected.remove(&id);
+                    if member.address.id == invite.host.id {
+                        clock_warning_shown = false;
+                    }
                     peers.insert(id, (member, connection, sender));
                     last_sent_roster = None;
                     creator_roster_pending = !is_host;
                     DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission }
                         .connect_missing(&mut directory, &peers, &mut connecting, &rejected, None);
-                    if !is_host {
+                    if !is_host && !clock_warning_shown {
                         let _ = events.send(Event::Status(Notice::Clear)).await;
                     }
                     let mut members = vec![own.clone()];
@@ -1169,6 +1148,15 @@ pub(super) async fn run_room_service(
                         }
                         _ => unreachable!(),
                     };
+                    if let Notice::Connection(_, ConnectionCause::Admission(
+                        reason @ (AdmissionFailure::PermitFromFuture | AdmissionFailure::InvitationFromFuture)
+                    )) = &notice {
+                        if !clock_warning_shown {
+                            clock_warning_shown = true;
+                            let _ = events.send(Event::Status(Notice::Admission(*reason))).await;
+                        }
+                        continue;
+                    }
                     // An optional cached mesh route must not report a room
                     // failure while another authenticated link is working.
                     let is_creator = id.as_deref() == Some(invite.host.id.to_string().as_str());

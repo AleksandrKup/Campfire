@@ -21,6 +21,7 @@ pub(in crate::room) enum SetupPhase {
     ReceiveHello,
     Admission,
     ActorQueue,
+    ConfirmRoster,
     ActorAcceptance,
 }
 
@@ -86,12 +87,14 @@ impl PendingConnections {
         self.active.insert(peer, Pending { identity, worker });
     }
 
-    pub(in crate::room) fn complete(&mut self, peer: &str, identity: &AttemptId) -> bool {
-        if !self
-            .active
+    pub(in crate::room) fn is_current(&self, peer: &str, identity: &AttemptId) -> bool {
+        self.active
             .get(peer)
             .is_some_and(|pending| Arc::ptr_eq(&pending.identity.0, &identity.0))
-        {
+    }
+
+    pub(in crate::room) fn complete(&mut self, peer: &str, identity: &AttemptId) -> bool {
+        if !self.is_current(peer, identity) {
             return false;
         }
         // Accepted setup must finish spawning its reader/writer. Dropping this

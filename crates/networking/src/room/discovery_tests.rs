@@ -1,5 +1,7 @@
 use super::admission_tests::{approve, members, ready};
 pub(crate) mod background_failures;
+mod confirmation;
+pub(crate) use confirmation::*;
 mod partition;
 pub(crate) use partition::*;
 #[cfg(windows)]
@@ -754,7 +756,7 @@ pub(crate) fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale
             contact: None,
         }),
     };
-    let (connection, send, mut receive) = runtime.block_on(async {
+    let (connection, mut send, mut receive) = runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(5), async {
             let connection = guest.connect(invitation.host.clone(), super::ALPN).await?;
             let (mut send, receive) = connection.open_bi().await?;
@@ -776,6 +778,14 @@ pub(crate) fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale
     else {
         anyhow::bail!("Expected creator's admission grant");
     };
+    let confirmation = RoomMessage::Roster(vec![Member {
+        name: "Guest".into(),
+        structured_calls: true,
+        address: advertised.clone(),
+        presence: Default::default(),
+        contact: None,
+    }]);
+    runtime.block_on(write_wire(&mut send, &confirmation))?;
     members(&host, 2);
     stop(host);
     drop((send, receive, connection));
@@ -799,6 +809,7 @@ pub(crate) fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale
                 RoomMessage::SecureHello { .. }
             ));
             write_wire(&mut send, &hello(Some(*permit))).await?;
+            write_wire(&mut send, &confirmation).await?;
             Ok::<_, anyhow::Error>((connection, send, receive))
         })
         .await

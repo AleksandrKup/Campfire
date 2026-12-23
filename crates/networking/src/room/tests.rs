@@ -1242,7 +1242,11 @@ pub(crate) async fn discarded_link_does_not_emit_room_events() {
         read_wire(&mut receive_stream).await.unwrap(),
         RoomMessage::SecureHello { .. }
     ));
-    let Some(InternalRoomEvent::Connected { accepted, .. }) = incoming.recv().await else {
+    let Some(InternalRoomEvent::Candidate {
+        step: connections::LinkStep::Bootstrap(accepted),
+        ..
+    }) = incoming.recv().await
+    else {
         panic!("Expected a pending connection");
     };
     write_wire(
