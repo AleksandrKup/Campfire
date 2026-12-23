@@ -10,10 +10,6 @@ use iced::{
     window,
 };
 
-fn animate_scene(theme: ThemeChoice, focused: bool, input_available: bool) -> bool {
-    theme == ThemeChoice::NewYear || (focused && input_available)
-}
-
 impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     pub(super) fn preferred_layout(&self) -> campfire_application::room::library::Layout {
         self.layout_preview.unwrap_or(self.library.layout)
@@ -73,21 +69,14 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     }
 
     pub(super) fn decoration_clock(&self) -> Option<std::time::Instant> {
-        let preferences = self.settings.interface_preferences();
-        // A visible winter scene keeps its original clock behind menus and
-        // when another window has focus. Leave the regular welcome fire alone.
-        let active = animate_scene(
-            preferences.appearance.theme,
-            self.focused,
-            self.room_input_available(),
-        );
-        (active
+        (self.focused
             && self.transition.is_none()
             && !self.tray_visibility.is_hidden()
             && self.close_request.is_none()
             && !self.contacts.is_open()
             && !self.call_panel.grid.is_fullscreen()
-            && !preferences.reduced_motion)
+            && self.room_input_available()
+            && !self.settings.interface_preferences().reduced_motion)
             .then_some(self.welcome_start)
     }
 }
@@ -458,16 +447,4 @@ fn empty_workspace<'a, Workspace: RoomWorkspace, Exporter>(
     container(body.push(center))
         .style(appearance::workspace)
         .into()
-}
-
-#[test]
-fn winter_survives_focus_changes_and_dialogs_until_the_theme_changes() {
-    for focused in [true, false] {
-        for input in [true, false] {
-            assert!(animate_scene(ThemeChoice::NewYear, focused, input));
-            for theme in [ThemeChoice::Black, ThemeChoice::Classic, ThemeChoice::Slate] {
-                assert_eq!(animate_scene(theme, focused, input), focused && input);
-            }
-        }
-    }
 }
