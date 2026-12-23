@@ -540,6 +540,18 @@ pub mod room {
         }
     }
     pub mod discovery_tests {
+        pub fn rejected_renewals_do_not_announce_a_guest_or_interrupt_other_voice_links()
+        -> anyhow::Result<()> {
+            crate::room::discovery_tests::rejected_renewals_do_not_announce_a_guest_or_interrupt_other_voice_links()
+        }
+        pub fn returning_guest_keeps_valid_membership_when_the_creator_clock_is_ahead()
+        -> anyhow::Result<()> {
+            crate::room::discovery_tests::returning_guest_keeps_valid_membership_when_the_creator_clock_is_ahead()
+        }
+        pub fn first_join_waits_for_a_valid_grant_then_retries_without_restart()
+        -> anyhow::Result<()> {
+            crate::room::discovery_tests::first_join_waits_for_a_valid_grant_then_retries_without_restart()
+        }
         pub fn a_creator_with_a_new_port_recovers_an_admitted_member_on_their_saved_route() {
             crate::room::discovery_tests::a_creator_with_a_new_port_recovers_an_admitted_member_on_their_saved_route()
         }

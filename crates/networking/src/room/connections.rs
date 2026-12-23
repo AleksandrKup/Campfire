@@ -21,6 +21,22 @@ pub(super) struct Handshake {
     pub(super) member: Member,
 }
 
+pub(super) struct Candidate {
+    pub(super) attempt: Option<AttemptId>,
+    pub(super) authorization: Option<super::admission::Permit>,
+    pub(super) automatic_admission_deadline: Option<u64>,
+    pub(super) member: Member,
+    pub(super) connection: Connection,
+}
+
+pub(super) enum LinkStep {
+    Bootstrap(tokio::sync::oneshot::Sender<(Box<Candidate>, Vec<Member>)>),
+    Confirmed {
+        sender: mpsc::Sender<RoomMessage>,
+        accepted: tokio::sync::oneshot::Sender<()>,
+    },
+}
+
 pub(super) fn discovery_roster<'a>(members: impl IntoIterator<Item = &'a Member>) -> Vec<Member> {
     members
         .into_iter()
@@ -458,8 +474,9 @@ async fn establish_handshake(
                 return Err(error);
             }
         };
-        if let Some(grant) = grant {
-            admission.remember_permit(grant)?;
+        if let Some(grant) = grant
+            && admission.remember_permit(grant)?
+        {
             let _ = internal.send(InternalRoomEvent::AdmissionRenewed).await;
         }
         granted
@@ -493,29 +510,58 @@ async fn establish_handshake(
         write_wire(&mut send_stream, &secure_hello(granted, permit.as_ref())).await?;
     }
     let id = connection.remote_id().to_string();
-    let (sender, mut receiver) = mpsc::channel(128);
-    let (accepted, admission) = tokio::sync::oneshot::channel();
+    let (reply, proposal) = tokio::sync::oneshot::channel();
     #[cfg(feature = "test-support")]
     progress(SetupPhase::ActorQueue);
     internal
-        .send(InternalRoomEvent::Connected {
-            attempt,
-            authorization,
-            automatic_admission_deadline,
-            member,
-            connection: connection.clone(),
-            sender,
-            accepted,
+        .send(InternalRoomEvent::Candidate {
+            link: Box::new(Candidate {
+                attempt,
+                authorization,
+                automatic_admission_deadline,
+                member,
+                connection: connection.clone(),
+            }),
+            step: LinkStep::Bootstrap(reply),
+        })
+        .await?;
+    let Ok((link, bootstrap)) = proposal.await else {
+        return Ok(false);
+    };
+    // Both sides already send a roster first, including 0.2.21. Exchange
+    // those frames in the setup task. A hello alone does not mean the other
+    // side accepted our grant or chose this connection over a duplicate.
+    #[cfg(feature = "test-support")]
+    progress(SetupPhase::ConfirmRoster);
+    let roster = tokio::time::timeout(FIRST_ROOM_FRAME_TIMEOUT, async {
+        write_wire(&mut send_stream, &RoomMessage::Roster(bootstrap)).await?;
+        let frame = read_wire(&mut receive_stream).await?;
+        ensure!(
+            matches!(&frame, RoomMessage::Roster(_)),
+            AdmissionFailure::ProtocolMismatch
+        );
+        Ok::<_, anyhow::Error>(frame)
+    })
+    .await??;
+    let (sender, mut receiver) = mpsc::channel(128);
+    let (accepted, activated) = tokio::sync::oneshot::channel();
+    internal
+        .send(InternalRoomEvent::Candidate {
+            link,
+            step: LinkStep::Confirmed { sender, accepted },
         })
         .await?;
     #[cfg(feature = "test-support")]
     progress(SetupPhase::ActorAcceptance);
-    if admission.await.is_err() {
+    if activated.await.is_err() {
         return Ok(false);
     }
     tokio::spawn(async move {
         let reader = async {
-            while let Ok(message) = read_wire(&mut receive_stream).await {
+            // Deliver the consumed roster in order, through the same active
+            // connection and revocation checks as all subsequent updates.
+            let mut next = Ok(roster);
+            while let Ok(message) = next {
                 if internal
                     .send(InternalRoomEvent::Received(
                         id.clone(),
@@ -527,6 +573,7 @@ async fn establish_handshake(
                 {
                     break;
                 }
+                next = read_wire(&mut receive_stream).await;
             }
         };
         let writer = async {
@@ -577,6 +624,7 @@ fn retryable_admission_failure(error: &anyhow::Error) -> bool {
             AdmissionFailure::AwaitingApproval
                 | AdmissionFailure::InvitationWrongRoom
                 | AdmissionFailure::PermitExpired
+                | AdmissionFailure::PermitFromFuture
                 | AdmissionFailure::AuthorityUnavailable
                 | AdmissionFailure::AuthorityChanged
                 | AdmissionFailure::AuthorityExpired

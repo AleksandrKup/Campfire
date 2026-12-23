@@ -83,6 +83,7 @@ pub(super) fn admission(failure: AdmissionFailure) -> &'static str {
         AdmissionFailure::PrivateCallNotInvited => tr!(iced_admission_private_call_not_invited),
         AdmissionFailure::PermitInvalid => tr!(iced_admission_permit_invalid),
         AdmissionFailure::PermitExpired => tr!(iced_admission_permit_expired),
+        AdmissionFailure::PermitFromFuture => tr!(iced_admission_permit_from_future),
         AdmissionFailure::AuthorityUnavailable => tr!(iced_admission_authority_unavailable),
         AdmissionFailure::AuthorityChanged => tr!(iced_admission_authority_changed),
         AdmissionFailure::AuthorityExpired => tr!(iced_admission_authority_expired),

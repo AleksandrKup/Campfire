@@ -3,7 +3,7 @@ use super::super::{
 };
 use super::{
     ConnectedPeers, acknowledge_candidate, contact_needs_retry, event_uses_active_connection,
-    own_address_needs_retry, prefer_replacement,
+    own_address_needs_retry, peers::prefer_replacement,
 };
 use anyhow::Result;
 use iroh::endpoint::Side;

@@ -125,7 +125,6 @@ impl Permit {
         );
         ensure!(
             self.issued > 0
-                && self.issued <= now.saturating_add(300)
                 && (self.expires > now || self.is_creator_membership(invite))
                 && self.expires > self.issued
                 && self.expires - self.issued <= PERMIT_LIFETIME,
@@ -151,6 +150,12 @@ impl Permit {
         issuer
             .verify(&self.signed_bytes(), &signature)
             .context(AdmissionFailure::PermitInvalid)?;
+        // Distinguish skew only for an authentic, correctly scoped permit.
+        // A forged timestamp must never qualify for the renewal fallback.
+        ensure!(
+            self.issued <= now.saturating_add(300),
+            AdmissionFailure::PermitFromFuture
+        );
         Ok(())
     }
 }
@@ -556,15 +561,29 @@ impl Admission {
         Ok(invitation)
     }
 
-    pub(super) fn remember_permit(&self, permit: Permit) -> Result<()> {
-        self.ensure_access(self.identity.public())?;
-        self.verify_permit(&permit, self.identity.public())?;
+    pub(super) fn remember_permit(&self, permit: Permit) -> Result<bool> {
+        let own = self.identity.public();
+        let verification = self.verify_permit(&permit, own);
         let mut current = self.own_permit.lock().unwrap();
-        if current.as_ref().is_some_and(|existing| {
+        let membership = current.as_ref().filter(|existing| {
             existing.is_creator_membership(&self.invite)
-                && (!permit.is_creator_membership(&self.invite) || existing.issued >= permit.issued)
+                && self.verify_permit(existing, own).is_ok()
+        });
+        if let Err(error) = verification {
+            // Older creators also send a new grant on every reconnect. If their
+            // clock is ahead, keep using our independently verified receipt.
+            if error.downcast_ref::<AdmissionFailure>() == Some(&AdmissionFailure::PermitFromFuture)
+                && permit.is_creator_membership(&self.invite)
+                && membership.is_some()
+            {
+                return Ok(false);
+            }
+            return Err(error);
+        }
+        if membership.is_some_and(|existing| {
+            !permit.is_creator_membership(&self.invite) || existing.issued >= permit.issued
         }) {
-            return Ok(());
+            return Ok(false);
         }
         if self.invite.private_call_members.is_none() {
             crate::storage::save_json(
@@ -575,7 +594,7 @@ impl Admission {
             )?;
         }
         *current = Some(permit);
-        Ok(())
+        Ok(true)
     }
 
     pub(super) async fn authorize(
@@ -703,6 +722,11 @@ impl Admission {
             self.approval_authority().as_ref() == Some(&authority),
             AdmissionFailure::AuthorityChanged
         );
+        // The guest already presented a valid, durable creator signature.
+        // Reissuing it with today's timestamp can disconnect a slow clock.
+        if restore_approval {
+            return Ok(None);
+        }
         let permit = if self.identity.public() == self.invite.host.id {
             Permit::issue(&self.invite, &self.identity, member.address.id)
         } else {
@@ -784,6 +808,16 @@ pub(crate) mod tests {
         let invite = Invite::create(host.public().into(), "a".repeat(43), &host).unwrap();
         let permit = Permit::issue(&invite, &host, member);
         permit.verify(&invite, member).unwrap();
+        let mut future = Permit::issue_at(&invite, &host, member, timestamp() + 600);
+        assert_eq!(
+            future.verify(&invite, member).unwrap_err().downcast_ref(),
+            Some(&AdmissionFailure::PermitFromFuture)
+        );
+        future.signature = URL_SAFE_NO_PAD.encode([0; 64]);
+        assert_eq!(
+            future.verify(&invite, member).unwrap_err().downcast_ref(),
+            Some(&AdmissionFailure::PermitInvalid)
+        );
         let past = timestamp() - 30 * 86_400;
         let historical = Permit::issue_at(&invite, &host, member, past);
         historical.verify(&invite, member).unwrap();
@@ -883,10 +917,13 @@ pub(crate) mod tests {
         let observer = root.join("observer");
         let restored = Admission::load(&creator, later.clone(), host.clone()).unwrap();
         assert!(restored.grant_for_returning_peer(guest).is_none());
-        restored
-            .authorize(&member, Some(&historical), &original, &internal)
-            .await
-            .unwrap();
+        assert!(
+            restored
+                .authorize(&member, Some(&historical), &original, &internal)
+                .await
+                .unwrap()
+                .is_none()
+        );
         let restored = Admission::load(&creator, later.clone(), host).unwrap();
         assert!(restored.grant_for_returning_peer(guest).is_some());
         restored
