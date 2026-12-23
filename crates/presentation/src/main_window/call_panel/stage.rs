@@ -615,20 +615,6 @@ fn tile_view<'a, Workspace, Exporter>(
         #[cfg(not(windows))]
         let video = state.live_video.tile(&member.id);
         stack![avatar, video].into()
-    } else if show_watch {
-        column![
-            avatar,
-            container(
-                button(text(tr!(watch_stream)).size(14))
-                    .style(appearance::quiet)
-                    .on_press(Message::ScreenShare(
-                        super::super::screen_share::Message::Monitor(member.id.clone(), true)
-                    ))
-            )
-            .center_x(Length::Fill)
-            .padding(Padding::ZERO.bottom(34)),
-        ]
-        .into()
     } else {
         avatar.into()
     };
@@ -742,11 +728,29 @@ fn tile_view<'a, Workspace, Exporter>(
             }),
         ]
         .align_y(Alignment::Center);
-        let mut labels = column![header, space().height(Length::Fill)].spacing(4);
+        let middle: Element<'_, Message> = if show_watch {
+            container(
+                button(text(tr!(watch_stream)).size(14))
+                    .style(appearance::accent)
+                    .on_press(Message::ScreenShare(
+                        super::super::screen_share::Message::Monitor(member.id.clone(), true),
+                    )),
+            )
+            .center(Length::Fill)
+            .into()
+        } else {
+            space().height(Length::Fill).into()
+        };
+        let mut labels = column![header, middle].spacing(4);
         if pinned && size.width >= 120.0 && size.height >= 90.0 {
             labels = labels.push(cover(badge(text(state.copy.call.pinned).size(11))));
         }
-        layers = layers.push(container(labels.push(footer)).padding(4));
+        let controls = container(labels.push(footer)).padding(4);
+        layers = if stream {
+            layers.push(crate::live_video::controls_on_hover(controls))
+        } else {
+            layers.push(controls)
+        };
     }
     #[cfg(windows)]
     if let Some(chrome) = chrome {
