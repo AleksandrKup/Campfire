@@ -35,6 +35,10 @@ pub(super) fn update<
     state: &mut MainWindow<Workspace, Exporter>,
     message: Message,
 ) -> Task<Message> {
+    // Iced will paint the new picture. No workspace poll, focus change or menu dismissal.
+    if matches!(message, Message::VideoReady) {
+        return Task::none();
+    }
     refresh_contact_visibility(state);
     if matches!(
         &message,
@@ -68,6 +72,10 @@ pub(super) fn update<
         }
     }
     let task = update_inner(state, message);
+    #[cfg(windows)]
+    state
+        .live_video
+        .set_visible(!state.tray_visibility.is_hidden());
     refresh_contact_visibility(state);
     task
 }
