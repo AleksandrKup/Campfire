@@ -78,6 +78,7 @@ pub use crate::media::video::player::playout::tests::a_forward_timestamp_jump_ca
 pub use crate::media::video::player::playout::tests::a_paint_just_before_the_deadline_does_not_cause_two_frames_to_collide;
 pub use crate::media::video::player::playout::tests::bounded_bursts_keep_order_and_a_stalled_ui_catches_up;
 pub use crate::media::video::player::playout::tests::discontinuities_and_repeated_timestamps_cannot_hold_a_frame_indefinitely;
+pub use crate::media::video::player::tests::cold_decoder_keeps_one_bounded_group_then_resumes_live_limits;
 pub use crate::media::video::player::tests::decoder_recovery_requests_a_keyframe_before_the_queue_overflows;
 pub use crate::media::video::player::tests::lost_dependencies_require_a_valid_keyframe_even_if_queue_has_space_again;
 pub use crate::media::video::player::tests::overflow_keeps_the_latest_valid_keyframe_and_following_frames;

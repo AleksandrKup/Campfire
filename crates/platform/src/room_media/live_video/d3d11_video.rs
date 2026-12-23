@@ -149,9 +149,9 @@ impl VideoProcessor {
         }
     }
 
-    pub(super) fn completed(&self) -> Result<bool> {
-        // A zero timeout only checks the signal. It never waits on the GPU.
-        match unsafe { WaitForSingleObject(HANDLE(self.completion.as_raw_handle()), 0) } {
+    /// Only the presentation worker waits here, never the window thread.
+    pub(super) fn wait_for_completion(&self) -> Result<bool> {
+        match unsafe { WaitForSingleObject(HANDLE(self.completion.as_raw_handle()), 16) } {
             WAIT_OBJECT_0 => {
                 unsafe { self.device.GetDeviceRemovedReason()? };
                 Ok(true)

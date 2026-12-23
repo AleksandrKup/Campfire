@@ -83,6 +83,10 @@ impl<T> Uploads<T> {
     pub(super) fn current(&self) -> Option<&(u64, T)> {
         self.current.as_ref()
     }
+
+    pub(super) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
 }
 
 #[cfg(test)]

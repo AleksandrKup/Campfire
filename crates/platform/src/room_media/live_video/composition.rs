@@ -1,21 +1,20 @@
 //! Present decoder textures inside Iced windows without a CPU readback.
-use super::LiveFrames;
-use super::d3d11_video::{VideoProcessor, VideoTarget};
-use anyhow::{Result, ensure};
+use super::{LiveFrames, StreamSlot, presenter::Presenter};
+use anyhow::Result;
 use campfire_application::live_video::{NativeLayer, NativeScene, TileBounds, TileOcclusion};
 use campfire_media::NativePicture;
 use campfire_media::video::DecodedVideoFrame;
 use std::{
-    cell::Cell,
     rc::Rc,
-    sync::Arc,
-    time::{Duration, Instant},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use windows::{
     Win32::{
         Foundation::HWND,
         Graphics::{
-            Direct3D11::{ID3D11Texture2D, ID3D11VideoProcessorInputView},
             DirectComposition::*,
             Dxgi::{Common::*, *},
         },
@@ -29,12 +28,12 @@ struct WindowScene {
     device: IDCompositionDevice,
     target: IDCompositionTarget,
     root: IDCompositionVisual,
+    visible: Arc<AtomicBool>,
 }
 
 pub(super) struct Scene {
     frames: LiveFrames,
     window: Rc<WindowScene>,
-    visible: Cell<bool>,
 }
 
 impl Scene {
@@ -52,19 +51,19 @@ impl Scene {
                 device,
                 target,
                 root,
+                visible: Arc::new(AtomicBool::new(true)),
             }
         };
         Ok(Self {
             frames,
             window: Rc::new(scene),
-            visible: Cell::new(true),
         })
     }
 }
 
 impl NativeScene for Scene {
     fn set_visible(&self, visible: bool) {
-        if self.visible.get() == visible {
+        if self.window.visible.load(Ordering::Acquire) == visible {
             return;
         }
         let root = visible.then_some(&self.window.root);
@@ -76,7 +75,8 @@ impl NativeScene for Scene {
         }
         .is_ok()
         {
-            self.visible.set(visible);
+            self.window.visible.store(visible, Ordering::Release);
+            self.frames.wake_presenters();
         }
     }
 
@@ -96,6 +96,12 @@ struct Layer {
 }
 
 impl NativeLayer for Layer {
+    fn drives_playback(&self, peer: &str) -> bool {
+        self.player
+            .as_ref()
+            .is_some_and(|player| player.peer == peer && player.presenter.running())
+    }
+
     fn paint(&mut self, peer: &str, bounds: TileBounds, occlusions: &[TileOcclusion], zoom: f32) {
         let Some(frame) = self.frames.native(peer) else {
             self.player = None;
@@ -122,17 +128,24 @@ impl Layer {
         let Some(source) = frame.surface().native() else {
             return Ok(());
         };
-        if self
-            .player
-            .as_ref()
-            .is_none_or(|player| player.peer != peer || !player.converter.matches(source))
-        {
+        let Some(slot) = self.frames.slot(peer) else {
             self.player = None;
-            self.player = Some(Player::new(self.window.clone(), peer, source)?);
+            return Ok(());
+        };
+        if self.player.as_ref().is_none_or(|player| {
+            player.peer != peer || !player.presenter.matches(&slot, source, frame.frame_id())
+        }) {
+            self.player = None;
+            self.player = Some(Player::new(
+                self.window.clone(),
+                peer,
+                source,
+                &self.frames,
+                &slot,
+            )?);
         }
         if let Some(player) = &mut self.player {
             player.position(bounds, occlusions, zoom, source)?;
-            player.draw(frame, source, &self.frames)?;
         }
         Ok(())
     }
@@ -145,10 +158,7 @@ struct Player {
     regions: Vec<VisualRegion>,
     transform: IDCompositionScaleTransform,
     chain: IDXGISwapChain1,
-    converter: VideoProcessor,
-    target: VideoTarget,
-    pending: Option<Submission>,
-    submitted: Option<u64>,
+    presenter: Presenter,
     placement: Option<Placement>,
 }
 
@@ -260,16 +270,14 @@ impl Edges {
     }
 }
 
-struct Submission {
-    frame: Arc<DecodedVideoFrame>,
-    _input: ID3D11VideoProcessorInputView,
-    started: Instant,
-    ready: bool,
-}
-
 impl Player {
-    fn new(window: Rc<WindowScene>, peer: &str, source: &dyn NativePicture) -> Result<Self> {
-        let converter = VideoProcessor::new(source)?;
+    fn new(
+        window: Rc<WindowScene>,
+        peer: &str,
+        source: &dyn NativePicture,
+        frames: &LiveFrames,
+        slot: &StreamSlot,
+    ) -> Result<Self> {
         let device: IDXGIDevice = source.device().cast()?;
         // Swapchain buffers and NV12 textures belong to the same decoder device.
         unsafe {
@@ -291,8 +299,14 @@ impl Player {
             };
             let chain =
                 factory.CreateSwapChainForComposition(source.device(), &descriptor, None)?;
-            let surface: ID3D11Texture2D = chain.GetBuffer(0)?;
-            let target = converter.output(surface)?;
+            let presenter = Presenter::start(
+                window.window,
+                window.visible.clone(),
+                frames,
+                slot,
+                source,
+                chain.clone(),
+            )?;
             let visual = window.device.CreateVisual()?;
             let transform = window.device.CreateScaleTransform()?;
             window.root.AddVisual(&visual, true, None)?;
@@ -303,10 +317,7 @@ impl Player {
                 regions: Vec::new(),
                 transform,
                 chain,
-                converter,
-                target,
-                pending: None,
-                submitted: None,
+                presenter,
                 placement: None,
             })
         }
@@ -426,53 +437,6 @@ impl Player {
         }
         Ok(())
     }
-
-    fn draw(
-        &mut self,
-        frame: &Arc<DecodedVideoFrame>,
-        source: &dyn NativePicture,
-        frames: &LiveFrames,
-    ) -> Result<()> {
-        if let Some(pending) = &mut self.pending {
-            if !pending.ready {
-                pending.ready = self.converter.completed()?;
-            }
-            if !pending.ready {
-                ensure!(
-                    pending.started.elapsed() < Duration::from_secs(1),
-                    "D3D11 video conversion timed out"
-                );
-                return Ok(());
-            }
-            // Both the decoder texture lease and the input view live until the GPU completes.
-            let result = unsafe { self.chain.Present(0, DXGI_PRESENT_DO_NOT_WAIT) };
-            if result == DXGI_ERROR_WAS_STILL_DRAWING {
-                return Ok(());
-            }
-            result.ok()?;
-            campfire_application::live_video::VideoSource::record_draw(
-                frames,
-                &self.peer,
-                pending.frame.frame_id(),
-            );
-            self.pending = None;
-        }
-        if self.submitted != Some(frame.frame_id()) {
-            let color = frame
-                .surface()
-                .color()
-                .unwrap_or_else(|| moq_video::Color::infer(frame.size()));
-            let view = self.converter.submit(source, color, &self.target)?;
-            self.pending = Some(Submission {
-                frame: frame.clone(),
-                _input: view,
-                started: Instant::now(),
-                ready: false,
-            });
-            self.submitted = Some(frame.frame_id());
-        }
-        Ok(())
-    }
 }
 
 impl Drop for Player {
@@ -488,9 +452,10 @@ impl Drop for Player {
 #[cfg(feature = "test-support")]
 pub(in crate::room_media) mod fixture_cases {
     use super::*;
-    use anyhow::Context;
+    use anyhow::{Context, ensure};
     use campfire_media::test_support::{Control, PresentationDevices, RemoteDecoder, VideoEncoder};
     use moq_video::{Frame, I420, Size, Surface};
+    use std::time::{Duration, Instant};
     use windows::{
         Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
@@ -504,6 +469,21 @@ pub(in crate::room_media) mod fixture_cases {
             // This fixture owns the window and destroys it on its creating thread.
             let _ = unsafe { DestroyWindow(self.0) };
         }
+    }
+
+    fn encode_frames(size: Size, count: u64) -> Result<Vec<bytes::Bytes>> {
+        let mut input = Frame::new(
+            Surface::I420(I420::new(size, vec![96; I420::len(size)?])?),
+            moq_net::Timestamp::ZERO,
+        );
+        let mut encoder = VideoEncoder::new(size.width, size.height, 60, 40_000_000)?;
+        let mut packets = Vec::new();
+        for index in 0..count {
+            input.timestamp = moq_net::Timestamp::from_micros(index * 1_000_000 / 60)?;
+            packets.extend(encoder.encode(&input)?);
+        }
+        packets.extend(encoder.flush()?);
+        Ok(packets)
     }
 
     pub fn native_call_tile_presents_a_4k_decoder_texture() -> Result<()> {
@@ -525,23 +505,14 @@ pub(in crate::room_media) mod fixture_cases {
             )?
         });
         let size = Size::new(3840, 2160);
-        let mut input = Frame::new(
-            Surface::I420(I420::new(size, vec![128; I420::len(size)?])?),
-            moq_net::Timestamp::ZERO,
-        );
-        let mut encoder = VideoEncoder::new(size.width, size.height, 60, 40_000_000)?;
-        let mut packets = Vec::new();
-        for n in 0..8 {
-            input.timestamp = moq_net::Timestamp::from_micros(n * 16_667)?;
-            packets.extend(encoder.encode(&input)?);
-        }
-        packets.extend(encoder.flush()?);
+        let packets = encode_frames(size, 8)?;
         let mut decoder = RemoteDecoder::start(
             &Control::default(),
             Arc::new(PresentationDevices::default()),
         )?;
         let mut frame = None;
-        for packet in packets {
+        let mut packets = packets.into_iter();
+        for packet in &mut packets {
             if let Some(decoded) = decoder.decode(&packet, false)?.frame {
                 frame = Some(decoded);
                 break;
@@ -554,12 +525,12 @@ pub(in crate::room_media) mod fixture_cases {
         let scene = Scene::open(frames.clone(), window.0.0 as isize)?;
         scene.set_visible(false);
         ensure!(
-            !scene.visible.get(),
+            !scene.window.visible.load(Ordering::Acquire),
             "Could not hide the native video scene"
         );
         scene.set_visible(true);
         ensure!(
-            scene.visible.get(),
+            scene.window.visible.load(Ordering::Acquire),
             "Could not restore the native video scene"
         );
         let mut layer = Layer {
@@ -590,12 +561,34 @@ pub(in crate::room_media) mod fixture_cases {
                 player.regions.len() == 4,
                 "Video must surround the tile controls"
             );
-            if player.pending.is_none() && unsafe { player.chain.GetLastPresentCount()? } > 0 {
+            if unsafe { player.chain.GetLastPresentCount()? } > 0 {
                 break;
             }
             ensure!(Instant::now() < deadline, "GPU frame was not presented");
             std::thread::sleep(Duration::from_millis(2));
         }
+        // No more Iced paints. The decoder must still advance this exact swapchain.
+        let chain = layer.player.as_ref().unwrap().chain.clone();
+        let first = unsafe { chain.GetLastPresentCount()? };
+        let mut advanced = 0;
+        for packet in packets {
+            if let Some(decoded) = decoder.decode(&packet, false)?.frame {
+                layer.frames.publish("fixture", decoded);
+                advanced += 1;
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while unsafe { chain.GetLastPresentCount()? } < first + advanced {
+                    ensure!(
+                        Instant::now() < deadline,
+                        "4K playback depends on repainting Iced"
+                    );
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+        ensure!(
+            advanced >= 2,
+            "Too few decoded frames to check independent playback"
+        );
         let rounded = TileOcclusion {
             corner_radius: 9.0,
             ..occlusion
@@ -647,10 +640,10 @@ pub(in crate::room_media) mod fixture_cases {
         let raster_id = raster_frame.frame_id();
         layer.frames.publish("fixture", raster_frame);
         let deadline = Instant::now() + Duration::from_secs(3);
-        while layer.frames.raster("fixture").is_none() {
+        while layer.frames.raster("fixture").is_none() || layer.drives_playback("fixture") {
             ensure!(
                 Instant::now() < deadline,
-                "Raster fallback was not converted"
+                "A final raster frame did not wake the native presenter for handoff"
             );
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -679,6 +672,117 @@ pub(in crate::room_media) mod fixture_cases {
         );
         layer.frames.remove("fixture");
         ensure!(layer.frames.raster("fixture").is_none());
+        timed_playback_without_window_paints(&scene, &mut layer, bounds)?;
+        Ok(())
+    }
+
+    fn timed_playback_without_window_paints(
+        scene: &Scene,
+        layer: &mut Layer,
+        bounds: TileBounds,
+    ) -> Result<()> {
+        use campfire_application::live_video::VideoSource;
+        use campfire_media::video::PlayerWorkers;
+        let size = Size::new(3840, 2160);
+        // Encode first, then drive the actual decoder and its bounded playout
+        // queue at 60 Hz. Encoder throughput is not a property of presentation.
+        let packets = encode_frames(size, 144)?;
+        ensure!(packets.len() >= 140);
+        let mut packets = packets.into_iter();
+        let workers = PlayerWorkers::default();
+        let peer = "scheduled";
+        let player = layer.frames.start_player(peer, &workers);
+        for packet in packets.by_ref().take(6) {
+            player.submit(packet);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !layer.drives_playback(peer) {
+            layer.frames.prepare(peer, Instant::now());
+            layer.paint(peer, bounds, &[], 1.0);
+            ensure!(Instant::now() < deadline, "Native playout did not start");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let chain = layer.player.as_ref().unwrap().chain.clone();
+        std::thread::sleep(Duration::from_millis(200));
+        let before = unsafe { chain.GetLastPresentCount()? };
+        let start = Instant::now();
+        for (index, packet) in packets.by_ref().take(120).enumerate() {
+            let due = start + Duration::from_micros(index as u64 * 1_000_000 / 60);
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            player.submit(packet);
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        let after = unsafe { chain.GetLastPresentCount()? };
+        let presented = after - before;
+        let sample = player.statistics().playback_sample();
+        eprintln!("4K60 without Iced redraws: {presented}/120 presents, {sample:?}");
+        ensure!(
+            presented >= 108,
+            "4K60 playout stalled without a UI repaint"
+        );
+        ensure!(sample.dropped.decode_errors == 0 && sample.presented_fps > 0);
+
+        scene.set_visible(false);
+        for packet in packets {
+            player.submit(packet);
+            std::thread::sleep(Duration::from_millis(17));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        ensure!(
+            unsafe { chain.GetLastPresentCount()? } == after,
+            "Hidden scene still drawing"
+        );
+        scene.set_visible(true);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { chain.GetLastPresentCount()? } == after {
+            ensure!(
+                Instant::now() < deadline,
+                "Last hidden frame lost on restore"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // A resolution change needs a single Iced rebind. Without a packet
+        // after that paint the new presenter must still show the last picture.
+        let small = Size::new(1280, 720);
+        for packet in encode_frames(small, 10)? {
+            player.submit(packet);
+            std::thread::sleep(Duration::from_millis(17));
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while layer.drives_playback(peer) {
+            ensure!(
+                Instant::now() < deadline,
+                "Native resize did not request a rebind"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        ensure!(
+            layer
+                .frames
+                .native(peer)
+                .is_some_and(|frame| frame.size() == small)
+        );
+        layer.frames.prepare(peer, Instant::now());
+        layer.paint(peer, bounds, &[], 1.0);
+        let resized = &layer
+            .player
+            .as_ref()
+            .context("Resized layer missing")?
+            .chain;
+        ensure!(*resized != chain && layer.drives_playback(peer));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { resized.GetLastPresentCount()? } == 0 {
+            ensure!(Instant::now() < deadline, "Resized stream stayed blank");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        layer.frames.remove(peer);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while layer.drives_playback(peer) {
+            ensure!(Instant::now() < deadline, "Presenter outlived its stream");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        layer.paint(peer, bounds, &[], 1.0);
+        ensure!(layer.player.is_none());
         Ok(())
     }
 }

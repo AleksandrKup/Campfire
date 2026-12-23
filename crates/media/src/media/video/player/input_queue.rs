@@ -10,6 +10,12 @@ use std::{
 };
 
 pub(super) const CAPACITY: usize = 16;
+// A cold hardware decoder can take longer than the 16-packet input queue
+// covers at 60 Hz. Keep at most one half-second GOP of *compressed* video
+// while the first keyframe is in the decoder. Never wait for this to fill.
+const STARTUP_FRAMES: usize = 30;
+const STARTUP_BYTES: usize = 4 * 1024 * 1024;
+const STARTUP_WINDOW: Duration = Duration::from_millis(500);
 
 pub(super) struct QueuedFrame {
     pub(super) bytes: Bytes,
@@ -27,11 +33,33 @@ pub(super) struct InputQueue {
 #[derive(Default)]
 struct QueueState {
     frames: VecDeque<QueuedFrame>,
+    startup: Option<Instant>,
     dropped_tail: bool,
     closed: bool,
 }
 
+impl QueueState {
+    fn can_hold_during_startup(&self, frame: &QueuedFrame) -> bool {
+        !frame.keyframe
+            && self.frames.len() < STARTUP_FRAMES
+            && self.startup.is_some_and(|start| {
+                frame.arrival.saturating_duration_since(start) < STARTUP_WINDOW
+            })
+            && self
+                .frames
+                .iter()
+                .map(|queued| queued.bytes.len())
+                .sum::<usize>()
+                + frame.bytes.len()
+                <= STARTUP_BYTES
+    }
+}
+
 impl InputQueue {
+    pub(super) fn starting_decoder(&self, arrival: Instant) {
+        self.state.lock().unwrap().startup = Some(arrival);
+    }
+
     pub(super) fn set_decoder_needs_keyframe(&self, needed: bool) {
         self.decoder_needs_keyframe.store(needed, Ordering::Release);
     }
@@ -46,7 +74,10 @@ impl InputQueue {
             return (0, false);
         }
         let mut skipped = 0;
-        if state.dropped_tail || state.frames.len() == CAPACITY {
+        if state.dropped_tail
+            || (state.frames.len() >= CAPACITY && !state.can_hold_during_startup(&frame))
+        {
+            state.startup = None;
             let keep_from = if frame.keyframe {
                 state.frames.len()
             } else if !state.dropped_tail
@@ -80,7 +111,12 @@ impl InputQueue {
         } else {
             self.ready.wait_while(state, is_empty).unwrap()
         };
-        state.frames.pop_front().ok_or(if state.closed {
+        let next = state.frames.pop_front();
+        if state.frames.len() < CAPACITY {
+            // The decoder has caught up. Later stalls use normal live recovery.
+            state.startup = None;
+        }
+        next.ok_or(if state.closed {
             RecvTimeoutError::Disconnected
         } else {
             RecvTimeoutError::Timeout

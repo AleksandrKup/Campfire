@@ -234,6 +234,8 @@ pub(crate) mod video {
     pub(crate) use campfire_media::video::EncodedVideoPacket;
     mod player {
         mod tests {
+            slot_case!(unit, cold_decoder_keeps_one_bounded_group_then_resumes_live_limits);
+
             slot_case!(
                 unit,
                 overflow_keeps_the_latest_valid_keyframe_and_following_frames

@@ -10,7 +10,7 @@ struct Source {
 
 impl VideoSource for Source {
     fn prepare(&self, _: &str, _: Instant) -> Option<Duration> {
-        None
+        Some(Duration::from_micros(16_667))
     }
     fn record_draw(&self, _: &str, frame: u64) {
         self.drawn.lock().unwrap().push(frame);
@@ -136,6 +136,68 @@ fn exercise_renderer_with_paint_hook(
 
 #[path = "raster_multiwindow_tests.rs"]
 mod multiwindow;
+
+#[test]
+fn redraws_follow_the_visible_video_owner_and_stop_for_a_clipped_tile() {
+    let video = LiveVideo::new(Arc::new(Source {
+        frame: Mutex::new(None),
+        drawn: Mutex::new(Vec::new()),
+    }));
+    let mut tile: Element<'_, ()> = video.tile("peer");
+    let mut tree = Tree::new(tile.as_widget());
+    let size = Size::new(640., 360.);
+    let renderer = Renderer::Secondary(iced_tiny_skia::Renderer::new(Font::DEFAULT, 16.into()));
+    let node =
+        tile.as_widget_mut()
+            .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, size));
+    let now = Instant::now();
+    let visible = Rectangle::with_size(size);
+    let mut redraw = |tree: &mut Tree, viewport| {
+        let mut messages = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+        tile.as_widget_mut().update(
+            tree,
+            &Event::Window(window::Event::RedrawRequested(now)),
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut shell,
+            &viewport,
+        );
+        shell.redraw_request()
+    };
+    let due = window::RedrawRequest::At(now + Duration::from_micros(16_667));
+    assert_eq!(redraw(&mut tree, visible), due);
+    assert_eq!(
+        redraw(&mut tree, Rectangle { x: 640., ..visible }),
+        window::RedrawRequest::Wait
+    );
+    #[cfg(windows)]
+    {
+        struct Playing(&'static str);
+        impl NativeLayer for Playing {
+            fn paint(
+                &mut self,
+                _: &str,
+                _: TileBounds,
+                _: &[campfire_application::live_video::TileOcclusion],
+                _: f32,
+            ) {
+            }
+            fn drives_playback(&self, peer: &str) -> bool {
+                self.0 == peer
+            }
+        }
+        for (peer, expected) in [("peer", window::RedrawRequest::Wait), ("replaced", due)] {
+            tree.state
+                .downcast_ref::<TileState>()
+                .layer
+                .replace(Some(Box::new(Playing(peer))));
+            assert_eq!(redraw(&mut tree, visible), expected);
+        }
+    }
+}
 
 #[cfg(windows)]
 #[test]

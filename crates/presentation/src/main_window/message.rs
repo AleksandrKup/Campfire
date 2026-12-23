@@ -84,6 +84,7 @@ pub(super) enum Message {
     ReturnToChat,
     CallEscape(window::Id),
     EventsReady,
+    VideoReady,
     Tick,
     GeometryReady,
     GeometryTick,
@@ -111,6 +112,7 @@ impl Message {
                 | Self::LocalShortcut(..)
                 | Self::ToggleMenu(_)
                 | Self::EventsReady
+                | Self::VideoReady
                 | Self::Tick
                 | Self::GeometryReady
                 | Self::GeometryTick

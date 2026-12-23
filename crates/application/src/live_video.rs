@@ -10,7 +10,12 @@ pub struct RasterFrame {
 
 /// The desktop media adapter replaces its latest frame without growing a UI queue.
 pub trait VideoSource: Send + Sync {
-    /// Select the due frame for this tile at the repaint timestamp.
+    /// Window wake for a first picture, a resumed stream or a change of renderer.
+    fn repaint_signal(&self) -> Option<std::sync::Arc<dyn crate::session::EventSignal>> {
+        None
+    }
+
+    /// Select a due picture. None means the source will wake the next paint.
     fn prepare(&self, peer: &str, now: std::time::Instant) -> Option<std::time::Duration>;
     fn record_draw(&self, peer: &str, frame_id: u64);
     fn raster(&self, peer: &str) -> Option<RasterFrame>;
@@ -30,6 +35,11 @@ pub trait NativeScene {
 pub trait NativeLayer {
     /// Presents the newest native texture at logical window coordinates.
     fn paint(&mut self, peer: &str, bounds: TileBounds, occlusions: &[TileOcclusion], zoom: f32);
+
+    /// The layer advances its own swapchain and wakes the window on handoff.
+    fn drives_playback(&self, _peer: &str) -> bool {
+        false
+    }
 }
 
 #[cfg(windows)]

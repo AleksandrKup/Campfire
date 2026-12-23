@@ -152,6 +152,7 @@ impl Player {
                             receiver.set_decoder_needs_keyframe(true);
                             return Ok(None);
                         }
+                        receiver.starting_decoder(arrival);
                         decoder = Some(RemoteDecoder::start(
                             &control,
                             #[cfg(windows)]
@@ -402,6 +403,52 @@ pub(crate) mod tests {
         input.queue.set_decoder_needs_keyframe(false);
         assert!(!input.submit(packet(4, false, false)));
     }
+    pub fn cold_decoder_keeps_one_bounded_group_then_resumes_live_limits() {
+        let capacity = CAPACITY as u64;
+        let start = Instant::now();
+        let input = test_input();
+        let submit = |sequence, delay_ms| {
+            input.queue.submit(QueuedFrame {
+                bytes: packet(sequence, sequence == 0, sequence == 0),
+                arrival: start + Duration::from_millis(delay_ms),
+                keyframe: sequence == 0,
+            })
+        };
+        let initial = || {
+            assert_eq!(submit(0, 0), (0, false));
+            let first = input.queue.recv(Some(Duration::ZERO)).unwrap();
+            input.queue.starting_decoder(first.arrival);
+            for sequence in 1..=capacity {
+                assert_eq!(submit(sequence, sequence * 1_000 / 60), (0, false));
+            }
+        };
+        initial();
+        for sequence in (capacity + 1)..30 {
+            assert_eq!(submit(sequence, sequence * 1_000 / 60), (0, false));
+        }
+        assert_eq!(queued_sequences(&input), (1..30).collect::<Vec<_>>());
+        // After catching up, even an immediate burst must use the live limit.
+        for sequence in 30..30 + capacity {
+            assert_eq!(submit(sequence, 490), (0, false));
+        }
+        assert_eq!(submit(30 + capacity, 490), (1, true));
+        assert_eq!(queued_sequences(&input).len(), CAPACITY);
+        initial();
+        assert_eq!(submit(capacity + 1, 501), (1, true));
+        assert_eq!(queued_sequences(&input).len(), CAPACITY);
+        initial();
+        let oversized = QueuedFrame {
+            bytes: Bytes::from(vec![0; 4 * 1024 * 1024]),
+            arrival: start + Duration::from_millis(300),
+            keyframe: false,
+        };
+        assert_eq!(input.queue.submit(oversized), (1, true));
+        assert_eq!(queued_sequences(&input).len(), CAPACITY);
+        initial();
+        assert_eq!(submit(0, 300), (CAPACITY, false));
+        assert_eq!(queued_sequences(&input), [0]);
+    }
+
     pub fn overflow_keeps_the_latest_valid_keyframe_and_following_frames() {
         let capacity = CAPACITY as u64;
         for (keyframes, last_sequence) in [(&[0, 5, 12][..], capacity), (&[capacity], capacity + 1)]

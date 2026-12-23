@@ -73,6 +73,12 @@ impl LiveVideo {
         }
     }
 
+    pub(crate) fn repaint_signal(
+        &self,
+    ) -> Option<Arc<dyn campfire_application::session::EventSignal>> {
+        self.source.repaint_signal()
+    }
+
     /// Use the same frames in a new window with its own native scene.
     pub(crate) fn for_window(&self) -> Self {
         Self {
@@ -109,6 +115,13 @@ impl LiveVideo {
     #[cfg(windows)]
     pub(crate) fn set_zoom(&self, zoom: f32) {
         self.zoom.set(zoom);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_visible(&self, visible: bool) {
+        if let Some(scene) = self.scene.as_ref() {
+            scene.set_visible(visible);
+        }
     }
 
     #[cfg(windows)]
@@ -203,27 +216,38 @@ impl<M> Widget<M, Theme, Renderer> for Tile<'_> {
 
     fn update(
         &mut self,
-        _: &mut Tree,
+        tree: &mut Tree,
         event: &Event,
-        _: Layout<'_>,
+        layout: Layout<'_>,
         _: mouse::Cursor,
         _: &Renderer,
         _: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
-        _: &Rectangle,
+        viewport: &Rectangle,
     ) {
-        #[cfg(windows)]
-        if matches!(self.layer, Layer::RasterUnderChrome) {
+        let Event::Window(window::Event::RedrawRequested(now)) = event else {
+            return;
+        };
+        if layout.bounds().intersection(viewport).is_none() {
             return;
         }
-        if let Event::Window(window::Event::RedrawRequested(now)) = event {
-            let cadence = Duration::from_micros(16_667);
-            let delay = self
-                .video
-                .source
-                .prepare(self.peer, *now)
-                .unwrap_or(cadence);
-            shell.request_redraw_at(*now + delay.min(cadence));
+        let state = tree.state.downcast_ref::<TileState>();
+        // A final asynchronous raster upload may outlive the stream's last frame.
+        if state.raster.borrow().is_pending() {
+            shell.request_redraw_at(*now + Duration::from_micros(16_667));
+        }
+        #[cfg(windows)]
+        if matches!(self.layer, Layer::RasterUnderChrome)
+            || state
+                .layer
+                .borrow()
+                .as_ref()
+                .is_some_and(|layer| layer.drives_playback(self.peer))
+        {
+            return;
+        }
+        if let Some(delay) = self.video.source.prepare(self.peer, *now) {
+            shell.request_redraw_at(*now + delay);
         }
     }
 

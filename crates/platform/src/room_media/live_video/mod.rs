@@ -1,15 +1,22 @@
 //! Latest-frame delivery. Raster conversion runs outside the room controller and GUI.
-use campfire_application::live_video::{RasterFrame, VideoSource};
-use campfire_media::video::{DecodedVideoFrame, Picture};
+use campfire_application::{
+    live_video::{RasterFrame, VideoSource},
+    playback::DecoderFactory,
+    session::{EventSignal, NextEvent},
+};
+use campfire_media::video::{DecodedVideoFrame, Picture, Player, PlayerWorkers};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock, Weak, mpsc},
+    time::{Duration, Instant},
 };
 
 #[cfg(windows)]
 pub(super) mod composition;
 #[cfg(windows)]
 mod d3d11_video;
+#[cfg(windows)]
+mod presenter;
 #[cfg(feature = "ui-fixture")]
 pub(super) mod ui_fixture;
 
@@ -22,6 +29,10 @@ enum Frame {
 #[derive(Default)]
 struct Slot {
     playout: Option<campfire_media::video::FramePlayout>,
+    waiting_for_frame: bool,
+    raster_activity: Option<Instant>,
+    #[cfg(windows)]
+    clock: Arc<presenter::FrameClock>,
     visible: Option<Frame>,
     pending: Option<Arc<DecodedVideoFrame>>,
     #[cfg(windows)]
@@ -32,6 +43,63 @@ struct Slot {
     raster_drawn: bool,
 }
 
+impl Slot {
+    fn wake_if_idle(&mut self, paints: &PaintSignal) {
+        if std::mem::take(&mut self.waiting_for_frame) {
+            paints.request();
+        }
+    }
+
+    fn raster_ready(&mut self, image: RasterFrame, paints: &PaintSignal) {
+        self.visible = Some(Frame::Raster(image));
+        self.raster_activity = Some(Instant::now());
+        self.wake_if_idle(paints);
+    }
+
+    fn next_paint(&mut self, now: Instant, deadline: Option<Duration>) -> Option<Duration> {
+        // Keep the raster upload pipeline primed across normal inter-frame gaps.
+        // Do not schedule a permanent 60 Hz timer when a stream goes quiet.
+        const FRAME: Duration = Duration::from_micros(16_667);
+        let recent = self
+            .raster_activity
+            .is_some_and(|last| now.saturating_duration_since(last) < Duration::from_millis(100));
+        let next = if recent {
+            Some(deadline.unwrap_or(FRAME).min(FRAME))
+        } else {
+            deadline
+        };
+        // Decoder notifications take the same slot lock after pushing to the
+        // playout queue. They cannot race between selecting a frame and arming.
+        self.waiting_for_frame = next.is_none();
+        next
+    }
+}
+
+#[derive(Default)]
+struct PaintSignal(tokio::sync::Notify);
+
+impl PaintSignal {
+    fn request(&self) {
+        self.0.notify_one();
+    }
+}
+
+impl EventSignal for PaintSignal {
+    fn next(&self) -> NextEvent<'_> {
+        Box::pin(self.0.notified())
+    }
+
+    fn begin_drain(&self) {}
+}
+
+#[cfg(windows)]
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // A presenter waiting on a silent stream holds only a weak slot reference.
+        self.clock.changed();
+    }
+}
+
 type StreamSlot = Arc<Mutex<Slot>>;
 type ConversionQueue = mpsc::SyncSender<Weak<Mutex<Slot>>>;
 
@@ -39,6 +107,7 @@ type ConversionQueue = mpsc::SyncSender<Weak<Mutex<Slot>>>;
 struct Mailbox {
     streams: Mutex<HashMap<String, StreamSlot>>,
     conversion: OnceLock<std::io::Result<ConversionQueue>>,
+    paints: Arc<PaintSignal>,
 }
 
 #[derive(Default, Clone)]
@@ -54,18 +123,29 @@ impl LiveFrames {
             .cloned()
     }
 
-    pub(super) fn watch(&self, peer: &str, playout: campfire_media::video::FramePlayout) {
+    pub(super) fn start_player(&self, peer: &str, workers: &PlayerWorkers) -> Player {
+        let slot = Arc::new(Mutex::new(Slot::default()));
+        let destination = Arc::downgrade(&slot);
+        let paints = self.0.paints.clone();
+        let player = workers.start_decoder(move |_| {
+            if let Some(slot) = destination.upgrade() {
+                let mut latest = slot.lock().unwrap_or_else(|error| error.into_inner());
+                #[cfg(windows)]
+                latest.clock.changed();
+                latest.wake_if_idle(&paints);
+            }
+        });
+        {
+            let mut latest = slot.lock().unwrap_or_else(|error| error.into_inner());
+            latest.playout = Some(player.frames());
+            latest.waiting_for_frame = true;
+        }
         self.0
             .streams
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(
-                peer.to_owned(),
-                Arc::new(Mutex::new(Slot {
-                    playout: Some(playout),
-                    ..Slot::default()
-                })),
-            );
+            .insert(peer.to_owned(), slot);
+        player
     }
 
     #[cfg(any(feature = "test-support", all(windows, feature = "ui-fixture")))]
@@ -80,22 +160,38 @@ impl LiveFrames {
             .clone();
         let mut latest = slot.lock().unwrap_or_else(|error| error.into_inner());
         self.publish_to(&slot, &mut latest, frame);
+        latest.wake_if_idle(&self.0.paints);
+        #[cfg(windows)]
+        latest.clock.changed();
+    }
+
+    fn select_due(&self, slot: &StreamSlot, latest: &mut Slot, now: Instant) -> Option<Duration> {
+        let (frame, next) = latest.playout.as_ref()?.take_due(now);
+        if let Some(frame) = frame {
+            self.publish_to(slot, latest, frame);
+        }
+        next
     }
 
     fn publish_to(&self, slot: &StreamSlot, latest: &mut Slot, frame: Arc<DecodedVideoFrame>) {
         #[cfg(windows)]
         if frame.surface().native().is_some() {
+            latest.raster_activity = None;
             latest.last_native = frame.frame_id();
             latest.fallback_native = None;
             latest.raster_drawn = false;
             latest.visible = Some(Frame::Native(frame));
             return;
         }
+        latest.raster_activity = Some(Instant::now());
         if latest.pending.replace(frame).is_some() {
             return;
         }
         // One queued wake per peer, however many frames arrive during conversion.
-        let queue = self.0.conversion.get_or_init(start_converter);
+        let queue = self
+            .0
+            .conversion
+            .get_or_init(|| start_converter(self.0.paints.clone()));
         if !queue
             .as_ref()
             .is_ok_and(|queue| queue.try_send(Arc::downgrade(slot)).is_ok())
@@ -113,6 +209,21 @@ impl LiveFrames {
     }
 
     #[cfg(windows)]
+    fn wake_presenters(&self) {
+        let streams = self
+            .0
+            .streams
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for slot in streams.values() {
+            slot.lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clock
+                .changed();
+        }
+    }
+
+    #[cfg(windows)]
     fn native(&self, peer: &str) -> Option<Arc<DecodedVideoFrame>> {
         let slot = self.slot(peer)?;
         let slot = slot.lock().unwrap_or_else(|error| error.into_inner());
@@ -125,7 +236,7 @@ impl LiveFrames {
     }
 }
 
-fn start_converter() -> std::io::Result<ConversionQueue> {
+fn start_converter(paints: Arc<PaintSignal>) -> std::io::Result<ConversionQueue> {
     let (queue, requests) = mpsc::sync_channel::<Weak<Mutex<Slot>>>(64);
     // The receiver exits when the last workspace/window releases the mailbox.
     std::thread::Builder::new()
@@ -164,15 +275,23 @@ fn start_converter() -> std::io::Result<ConversionQueue> {
                 #[cfg(windows)]
                 if let Some(Frame::Native(previous)) = slot.visible.take() {
                     slot.fallback_native = Some(previous);
+                    // The decoder may be silent by the time conversion finishes.
+                    // Wake the native presenters so the completed raster handoff
+                    // does not depend on another packet or a user input event.
+                    slot.clock.changed();
                 }
-                slot.visible = Some(Frame::Raster(image));
+                slot.raster_ready(image, &paints);
             }
         })?;
     Ok(queue)
 }
 
 impl VideoSource for LiveFrames {
-    fn prepare(&self, peer: &str, now: std::time::Instant) -> Option<std::time::Duration> {
+    fn repaint_signal(&self) -> Option<Arc<dyn EventSignal>> {
+        Some(self.0.paints.clone())
+    }
+
+    fn prepare(&self, peer: &str, now: Instant) -> Option<Duration> {
         let slot = self.slot(peer)?;
         let mut latest = slot.lock().unwrap_or_else(|error| error.into_inner());
         #[cfg(windows)]
@@ -183,11 +302,8 @@ impl VideoSource for LiveFrames {
             latest.fallback_native = None;
             latest.raster_drawn = false;
         }
-        let (frame, next) = latest.playout.as_ref()?.take_due(now);
-        if let Some(frame) = frame {
-            self.publish_to(&slot, &mut latest, frame);
-        }
-        next
+        let next = self.select_due(&slot, &mut latest, now);
+        latest.next_paint(now, next)
     }
 
     fn record_draw(&self, peer: &str, frame_id: u64) {
@@ -244,6 +360,8 @@ pub(super) mod fixture_cases {
     use std::time::{Duration, Instant};
 
     pub fn live_tile_receives_source_pixels_and_unwatch_releases_the_slot() {
+        use std::task::{Context, Waker};
+
         let frames = LiveFrames::default();
         let size = moq_video::Size::new(32, 16);
         let surface = moq_video::Surface::rgba(&[235, 25, 20, 255].repeat(32 * 16), size).unwrap();
@@ -263,7 +381,26 @@ pub(super) mod fixture_cases {
         assert_eq!((image.width, image.height), (32, 16));
         let pixels = image.pixels;
         assert!(pixels[0] > 200 && pixels[1] < 50 && pixels[2] < 50 && pixels[3] == 255);
+        let paused = Instant::now() + Duration::from_secs(2);
+        assert_eq!(
+            frames.prepare("first", paused),
+            None,
+            "A still picture kept polling"
+        );
+        let paints = frames.repaint_signal().unwrap();
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(paints.next().as_mut().poll(&mut context).is_pending());
+        let replacement =
+            moq_video::Surface::rgba(&[50, 235, 20, 255].repeat(32 * 16), size).unwrap();
+        frames.publish(
+            "first",
+            campfire_media::test_support::decoded_frame(replacement),
+        );
+        assert!(paints.next().as_mut().poll(&mut context).is_ready());
+        assert!(paints.next().as_mut().poll(&mut context).is_pending());
+        assert!(frames.prepare("first", Instant::now()).is_some());
         frames.remove("first");
         assert!(frames.raster("first").is_none());
+        assert!(frames.prepare("first", Instant::now()).is_none());
     }
 }

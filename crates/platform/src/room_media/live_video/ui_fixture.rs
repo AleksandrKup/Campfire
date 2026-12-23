@@ -1,5 +1,5 @@
 //! Moving source pixels for the isolated stream-menu fixture; no capture devices.
-use super::{Frame, LiveFrames, RasterFrame};
+use super::{LiveFrames, RasterFrame};
 use anyhow::{Context, Result};
 use std::{
     sync::mpsc,
@@ -133,12 +133,15 @@ fn raster(
         }
         slot.lock()
             .unwrap_or_else(|error| error.into_inner())
-            .visible = Some(Frame::Raster(RasterFrame {
-            id: frame_number,
-            pixels: pixels.into(),
-            width: WIDTH,
-            height: HEIGHT,
-        }));
+            .raster_ready(
+                RasterFrame {
+                    id: frame_number,
+                    pixels: pixels.into(),
+                    width: WIDTH,
+                    height: HEIGHT,
+                },
+                &frames.0.paints,
+            );
         mark_ready(ready);
         if !next_frame(stopped, started) {
             break;

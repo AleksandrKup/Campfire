@@ -3,7 +3,7 @@ use bytes::Bytes;
 use campfire_application::{
     capture_catalog::{CaptureCatalog, PreviewFrame, ScreenSource},
     devices::DeviceCatalog,
-    playback::{DecoderFactory, FrameSource},
+    playback::FrameSource,
     screen_share::{ScreenAudioSelection, ShareQuality, VideoPacketSink},
 };
 use campfire_audio::desktop_capture::{self, Capture, PreparedSource};
@@ -121,8 +121,7 @@ impl platform::RoomMedia for RoomMedia {
     }
 
     fn start_player(&self, peer: &str) -> Box<dyn platform::StreamPlayer> {
-        let player = self.players.start_decoder(|_| {});
-        self.frames.watch(peer, player.frames());
+        let player = self.frames.start_player(peer, &self.players);
         Box::new(StreamPlayer { player })
     }
     fn remove_frame(&self, peer: &str) {
