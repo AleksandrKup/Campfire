@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "target": "x86_64-unknown-linux-gnu",
-  "cargo_lock_sha256": "e22c189a99740c328c97348af9ddfcbde1c331770a08872f7cc3ff495a578045",
+  "cargo_lock_sha256": "aefdd61e9e789857c955c101a810f49892647b392fb7e1482431cbb9395acb6a",
   "scope": "Campfire and resolved Linux default-feature dependencies including build and dev tools, registry packages, pinned local vendors and embedded models",
   "packages": [
     {
@@ -1455,7 +1455,7 @@
     },
     {
       "name": "campfire",
-      "version": "0.2.23",
+      "version": "0.2.24",
       "license_expression": "Apache-2.0",
       "declared_authors": [],
       "notices": [

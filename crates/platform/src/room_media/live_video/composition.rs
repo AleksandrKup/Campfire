@@ -1,9 +1,11 @@
 //! Present decoder textures inside Iced windows without a CPU readback.
+mod cutouts;
 use super::{LiveFrames, StreamSlot, presenter::Presenter};
 use anyhow::Result;
 use campfire_application::live_video::{NativeLayer, NativeScene, TileBounds, TileOcclusion};
 use campfire_media::NativePicture;
 use campfire_media::video::DecodedVideoFrame;
+use cutouts::Geometry;
 use std::{
     rc::Rc,
     sync::{
@@ -155,119 +157,18 @@ struct Player {
     window: Rc<WindowScene>,
     peer: String,
     visual: IDCompositionVisual,
-    regions: Vec<VisualRegion>,
     transform: IDCompositionScaleTransform,
+    #[cfg(feature = "test-support")]
     chain: IDXGISwapChain1,
     presenter: Presenter,
     placement: Option<Placement>,
 }
 
 struct Placement {
+    geometry: Geometry,
     pixels: f32,
     bounds: TileBounds,
     occlusions: Vec<TileOcclusion>,
-}
-
-struct VisualRegion {
-    visual: IDCompositionVisual,
-    clip: IDCompositionRectangleClip,
-}
-
-#[derive(Clone, Copy)]
-struct Edges {
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
-}
-
-impl Edges {
-    /// Integer pixel bands stay inside the rounded Iced background. Keeping a bounded
-    /// number of bands avoids adding a visual per pixel at high DPI.
-    fn rounded_interior(self, radius: f32) -> Vec<Self> {
-        let radius = radius
-            .ceil()
-            .min(((self.right - self.left).min(self.bottom - self.top) * 0.5).floor())
-            .max(0.0);
-        if radius == 0.0 {
-            return vec![self];
-        }
-        let steps = (radius as usize).min(8);
-        let mut bands = Vec::with_capacity(steps * 2 + 1);
-        if self.bottom - self.top > radius * 2.0 {
-            bands.push(Self {
-                top: self.top + radius,
-                bottom: self.bottom - radius,
-                ..self
-            });
-        }
-        for step in 0..steps {
-            let start = (radius * step as f32 / steps as f32).floor();
-            let end = (radius * (step + 1) as f32 / steps as f32).floor();
-            let distance = radius - start;
-            let inset = (radius - (radius * radius - distance * distance).max(0.0).sqrt()).ceil();
-            if self.left + inset >= self.right - inset {
-                continue;
-            }
-            bands.push(Self {
-                left: self.left + inset,
-                right: self.right - inset,
-                top: self.top + start,
-                bottom: self.top + end,
-            });
-            bands.push(Self {
-                left: self.left + inset,
-                right: self.right - inset,
-                top: self.bottom - end,
-                bottom: self.bottom - start,
-            });
-        }
-        bands
-    }
-
-    fn intersection(self, other: Self) -> Option<Self> {
-        let overlap = Self {
-            left: self.left.max(other.left),
-            top: self.top.max(other.top),
-            right: self.right.min(other.right),
-            bottom: self.bottom.min(other.bottom),
-        };
-        (overlap.left < overlap.right && overlap.top < overlap.bottom).then_some(overlap)
-    }
-
-    fn subtract(self, mask: Self, visible: &mut Vec<Self>) {
-        let Some(overlap) = self.intersection(mask) else {
-            visible.push(self);
-            return;
-        };
-        let pieces = [
-            Self {
-                bottom: overlap.top,
-                ..self
-            },
-            Self {
-                top: overlap.bottom,
-                ..self
-            },
-            Self {
-                right: overlap.left,
-                top: overlap.top,
-                bottom: overlap.bottom,
-                ..self
-            },
-            Self {
-                left: overlap.right,
-                top: overlap.top,
-                bottom: overlap.bottom,
-                ..self
-            },
-        ];
-        visible.extend(
-            pieces
-                .into_iter()
-                .filter(|piece| piece.left < piece.right && piece.top < piece.bottom),
-        );
-    }
 }
 
 impl Player {
@@ -294,7 +195,7 @@ impl Player {
                 BufferCount: 2,
                 Scaling: DXGI_SCALING_STRETCH,
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-                AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
                 ..Default::default()
             };
             let chain =
@@ -309,13 +210,17 @@ impl Player {
             )?;
             let visual = window.device.CreateVisual()?;
             let transform = window.device.CreateScaleTransform()?;
+            // Bind once. Hover, popups and slider motion must never detach
+            // this surface or multiply it into separately clipped visuals.
+            visual.SetTransform(&transform)?;
+            visual.SetContent(&chain)?;
             window.root.AddVisual(&visual, true, None)?;
             Ok(Self {
                 window,
                 peer: peer.into(),
                 visual,
-                regions: Vec::new(),
                 transform,
+                #[cfg(feature = "test-support")]
                 chain,
                 presenter,
                 placement: None,
@@ -339,109 +244,35 @@ impl Player {
         }) {
             return Ok(());
         }
-        let fit =
-            (bounds.width / source.width() as f32).min(bounds.height / source.height() as f32);
-        let x = (bounds.x + (bounds.width - source.width() as f32 * fit) * 0.5) * pixels;
-        let y = (bounds.y + (bounds.height - source.height() as f32 * fit) * 0.5) * pixels;
-        let scale = fit * pixels;
-        let mut clips = vec![Edges {
-            left: 0.0,
-            top: 0.0,
-            right: source.width() as f32,
-            bottom: source.height() as f32,
-        }];
-        // The window's native plane is drawn over Iced. Each clipped visual
-        // samples the same GPU swapchain, leaving only the control bounds visible below.
-        if scale > 0.0 {
-            let mut pieces = Vec::new();
-            for occlusion in occlusions {
-                let mask = occlusion.bounds;
-                let rounded = occlusion.corner_radius > 0.0;
-                let area = Edges {
-                    left: if rounded {
-                        (mask.x * pixels).ceil()
-                    } else {
-                        (mask.x * pixels).floor()
-                    },
-                    top: if rounded {
-                        (mask.y * pixels).ceil()
-                    } else {
-                        (mask.y * pixels).floor()
-                    },
-                    right: if rounded {
-                        ((mask.x + mask.width) * pixels).floor()
-                    } else {
-                        ((mask.x + mask.width) * pixels).ceil()
-                    },
-                    bottom: if rounded {
-                        ((mask.y + mask.height) * pixels).floor()
-                    } else {
-                        ((mask.y + mask.height) * pixels).ceil()
-                    },
-                };
-                let masks = if rounded {
-                    area.rounded_interior(occlusion.corner_radius * pixels)
-                } else {
-                    vec![area]
-                };
-                for mask in masks {
-                    let area = Edges {
-                        left: (mask.left - x) / scale,
-                        top: (mask.top - y) / scale,
-                        right: (mask.right - x) / scale,
-                        bottom: (mask.bottom - y) / scale,
-                    };
-                    for clip in clips.drain(..) {
-                        clip.subtract(area, &mut pieces);
-                    }
-                    std::mem::swap(&mut clips, &mut pieces);
-                }
+        let geometry = Geometry::fitted(bounds, pixels, source.width(), source.height());
+        if self
+            .placement
+            .as_ref()
+            .is_none_or(|old| old.geometry != geometry)
+        {
+            unsafe {
+                self.transform.SetScaleX2(geometry.scale)?;
+                self.transform.SetScaleY2(geometry.scale)?;
+                self.visual.SetOffsetX2(geometry.x)?;
+                self.visual.SetOffsetY2(geometry.y)?;
+                self.window.device.Commit()?;
             }
-        } else {
-            clips.clear();
         }
-        self.set_regions(&clips, x, y, scale)?;
+        self.presenter
+            .set_cutouts(geometry.cutouts(occlusions, pixels));
         self.placement = Some(Placement {
+            geometry,
             pixels,
             bounds,
             occlusions: occlusions.to_vec(),
         });
         Ok(())
     }
-
-    fn set_regions(&mut self, clips: &[Edges], x: f32, y: f32, scale: f32) -> Result<()> {
-        unsafe {
-            self.transform.SetScaleX2(scale)?;
-            self.transform.SetScaleY2(scale)?;
-            for region in self.regions.drain(clips.len().min(self.regions.len())..) {
-                self.visual.RemoveVisual(&region.visual)?;
-            }
-            while self.regions.len() < clips.len() {
-                let visual = self.window.device.CreateVisual()?;
-                let clip = self.window.device.CreateRectangleClip()?;
-                visual.SetTransform(&self.transform)?;
-                visual.SetClip(&clip)?;
-                visual.SetContent(&self.chain)?;
-                self.visual.AddVisual(&visual, true, None)?;
-                self.regions.push(VisualRegion { visual, clip });
-            }
-            for (region, area) in self.regions.iter().zip(clips) {
-                region.clip.SetLeft2(area.left)?;
-                region.clip.SetTop2(area.top)?;
-                region.clip.SetRight2(area.right)?;
-                region.clip.SetBottom2(area.bottom)?;
-                region.visual.SetOffsetX2(x)?;
-                region.visual.SetOffsetY2(y)?;
-            }
-            self.window.device.Commit()?;
-        }
-        Ok(())
-    }
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
-        // Detaching the visual also removes it when Iced hides a tile under a modal.
+        // An actual unwatch or a change of video device releases the plane.
         unsafe {
             let _ = self.window.root.RemoveVisual(&self.visual);
             let _ = self.window.device.Commit();
@@ -557,10 +388,7 @@ pub(in crate::room_media) mod fixture_cases {
         loop {
             layer.present("fixture", &frame, bounds, &[occlusion], 1.0)?;
             let player = layer.player.as_ref().context("Native layer missing")?;
-            ensure!(
-                player.regions.len() == 4,
-                "Video must surround the tile controls"
-            );
+            ensure!(unsafe { player.chain.GetDesc1()? }.AlphaMode == DXGI_ALPHA_MODE_PREMULTIPLIED);
             if unsafe { player.chain.GetLastPresentCount()? } > 0 {
                 break;
             }
@@ -598,10 +426,7 @@ pub(in crate::room_media) mod fixture_cases {
             .player
             .as_ref()
             .context("Rounded native layer missing")?;
-        ensure!(
-            player.regions.len() > 4,
-            "Rounded controls need corner video regions"
-        );
+        let video_surface = player.visual.clone();
         ensure!(
             campfire_application::live_video::VideoSource::raster(&layer.frames, "fixture")
                 .is_none(),
@@ -610,7 +435,7 @@ pub(in crate::room_media) mod fixture_cases {
         // A paused producer must retain the presented texture while menus, size,
         // and scale change. Rebuilding the swapchain here would flash the avatar.
         let chain = player.chain.clone();
-        let presents = unsafe { chain.GetLastPresentCount()? };
+
         for iteration in 0..120 {
             let zoom = if iteration % 2 == 0 { 1.0 } else { 1.5 };
             let masks = if iteration % 3 == 0 {
@@ -627,9 +452,66 @@ pub(in crate::room_media) mod fixture_cases {
                 player.chain == chain,
                 "A redraw recreated the video swapchain"
             );
-            ensure!(unsafe { chain.GetLastPresentCount()? } == presents);
+            ensure!(
+                player.visual == video_surface,
+                "Layout replaced the native visual"
+            );
         }
 
+        // Fullscreen on a 1920×1080 display. The call toolbar uses the bottom 68 px.
+        let fullscreen = TileBounds {
+            x: 74.67,
+            y: 8.0,
+            width: 1770.66,
+            height: 996.0,
+        };
+        let mask = |x, y, width, height, corner_radius| TileOcclusion {
+            bounds: TileBounds {
+                x,
+                y,
+                width,
+                height,
+            },
+            corner_radius,
+        };
+        let controls = [
+            mask(78.67, 12.0, 25.0, 25.0, 0.0),
+            mask(1781.33, 12.0, 60.0, 21.0, 0.0),
+            mask(78.67, 971.0, 87.0, 24.0, 0.0),
+            mask(1799.33, 966.0, 42.0, 34.0, 9.0),
+        ];
+        let tooltip = [mask(1020.0, 989.0, 220.0, 32.0, 0.0)];
+        let moves: [&[TileOcclusion]; 4] = [&controls, &[], &tooltip, &[]];
+        // Exercise the real GPU worker with a paused producer too: a mask
+        // change repaints once, identical subsequent motions must do no work.
+        for path in moves.into_iter().cycle().take(120) {
+            let previous = unsafe { chain.GetLastPresentCount()? };
+            layer.paint("fixture", fullscreen, path, 1.0);
+            let player = layer.player.as_ref().context("lost visual")?;
+            ensure!(player.chain == chain && player.visual == video_surface);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while unsafe { chain.GetLastPresentCount()? } == previous {
+                ensure!(
+                    Instant::now() < deadline,
+                    "Hover was not applied to the paused frame"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let idle = unsafe { chain.GetLastPresentCount()? };
+        for _ in 0..1000 {
+            layer.paint("fixture", fullscreen, &[], 1.0);
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        ensure!(
+            unsafe { chain.GetLastPresentCount()? } == idle,
+            "Identical input repainted the video"
+        );
+        eprintln!(
+            "Fullscreen hover: 120 mask changes, same visual and swapchain, no idle presents"
+        );
+        // Exercise the real video processor's alpha output, including old drivers.
+        super::super::d3d11_video::verify_mask_pixels(frame.surface().native().unwrap())?;
         // A fallback frame is not ready to replace the native plane until Iced
         // finishes its asynchronous upload and acknowledges the raster draw.
         use campfire_application::live_video::VideoSource;
@@ -672,22 +554,23 @@ pub(in crate::room_media) mod fixture_cases {
         );
         layer.frames.remove("fixture");
         ensure!(layer.frames.raster("fixture").is_none());
-        timed_playback_without_window_paints(&scene, &mut layer, bounds)?;
+        timed_playback(&scene, &mut layer, fullscreen, moves)?;
         Ok(())
     }
 
-    fn timed_playback_without_window_paints(
+    fn timed_playback(
         scene: &Scene,
         layer: &mut Layer,
         bounds: TileBounds,
+        hover_path: [&[TileOcclusion]; 4],
     ) -> Result<()> {
         use campfire_application::live_video::VideoSource;
         use campfire_media::video::PlayerWorkers;
         let size = Size::new(3840, 2160);
         // Encode first, then drive the actual decoder and its bounded playout
         // queue at 60 Hz. Encoder throughput is not a property of presentation.
-        let packets = encode_frames(size, 144)?;
-        ensure!(packets.len() >= 140);
+        let packets = encode_frames(size, 264)?;
+        ensure!(packets.len() >= 260);
         let mut packets = packets.into_iter();
         let workers = PlayerWorkers::default();
         let peer = "scheduled";
@@ -721,6 +604,33 @@ pub(in crate::room_media) mod fixture_cases {
             "4K60 playout stalled without a UI repaint"
         );
         ensure!(sample.dropped.decode_errors == 0 && sample.presented_fps > 0);
+
+        let visual = layer.player.as_ref().unwrap().visual.clone();
+        let initial = player.statistics().playback_details();
+        let start = Instant::now();
+        for (index, packet) in packets.by_ref().take(120).enumerate() {
+            let due = start + Duration::from_micros(index as u64 * 1_000_000 / 60);
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            player.submit(packet);
+            // Change the overlay even more often than a normal pointer crossing.
+            layer.paint(peer, bounds, hover_path[index % hover_path.len()], 1.0);
+            let current = layer.player.as_ref().context("missing moving video")?;
+            ensure!(current.chain == chain && current.visual == visual);
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        let after = unsafe { chain.GetLastPresentCount()? };
+        let details = player.statistics().playback_details();
+        let decoded = details.frames - initial.frames;
+        let skipped = details.dropped.before_present - initial.dropped.before_present;
+        eprintln!(
+            "4K60 during fullscreen hover: {decoded}/120 decoded, {skipped} replaced, {} FPS shown, {} FPS decoded",
+            details.presented_fps, details.decoded_fps
+        );
+        ensure!(details.dropped.decode_errors == 0 && decoded.saturating_sub(skipped) >= 108);
+        ensure!(
+            details.presented_fps > 0 && details.presented_fps <= details.decoded_fps + 2,
+            "Mask changes must not inflate stream FPS"
+        );
 
         scene.set_visible(false);
         for packet in packets {
@@ -784,86 +694,5 @@ pub(in crate::room_media) mod fixture_cases {
         layer.paint(peer, bounds, &[], 1.0);
         ensure!(layer.player.is_none());
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Edges;
-
-    fn contains(area: Edges, x: f32, y: f32) -> bool {
-        x >= area.left && x < area.right && y >= area.top && y < area.bottom
-    }
-
-    #[test]
-    fn rounded_control_cutout_preserves_corners_without_overlapping_video_regions() {
-        let tile = Edges {
-            left: 0.0,
-            top: 0.0,
-            right: 200.0,
-            bottom: 100.0,
-        };
-        let controls = Edges {
-            left: 40.0,
-            top: 30.0,
-            right: 160.0,
-            bottom: 64.0,
-        };
-        let masks = controls.rounded_interior(9.0);
-        assert!(
-            masks.len() <= 17,
-            "bounded independently of video resolution"
-        );
-        let mut visible = vec![tile];
-        for mask in &masks {
-            let mut pieces = Vec::new();
-            for region in visible {
-                region.subtract(*mask, &mut pieces);
-            }
-            visible = pieces;
-        }
-        assert!(
-            visible.iter().any(|area| contains(*area, 40.5, 30.5)),
-            "video fills the outer corner"
-        );
-        assert!(
-            !visible.iter().any(|area| contains(*area, 100.5, 30.5)),
-            "top edge of the controls stays readable"
-        );
-        assert!(
-            !visible.iter().any(|area| contains(*area, 41.5, 47.5)),
-            "side edge of the controls stays readable"
-        );
-        for row in 0..100 {
-            for column in 0..200 {
-                let x = column as f32 + 0.5;
-                let y = row as f32 + 0.5;
-                let covers = visible
-                    .iter()
-                    .chain(&masks)
-                    .filter(|area| contains(**area, x, y))
-                    .count();
-                assert_eq!(covers, 1, "no gaps or overlapping clips at {x},{y}");
-            }
-        }
-    }
-
-    #[test]
-    fn rounded_control_masks_stay_bounded_at_high_dpi_and_with_small_controls() {
-        for (width, height, radius) in [(400.0, 100.0, 40.0), (12.0, 12.0, 9.0), (4.0, 3.0, 9.0)] {
-            let masks = Edges {
-                left: 0.0,
-                top: 0.0,
-                right: width,
-                bottom: height,
-            }
-            .rounded_interior(radius);
-            assert!(masks.len() <= 17);
-            for area in masks {
-                assert!(area.left >= 0.0 && area.right <= width);
-                assert!(area.top >= 0.0 && area.bottom <= height);
-                assert!(area.left < area.right && area.top < area.bottom);
-            }
-        }
     }
 }

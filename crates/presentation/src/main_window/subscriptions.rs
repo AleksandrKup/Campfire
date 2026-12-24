@@ -28,32 +28,6 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
         || state.close_request.is_some();
     let fullscreen = state.call_panel.grid.is_fullscreen();
     Subscription::batch([
-        if state.animate_welcome() {
-            time::every(Duration::from_millis(33)).map(Message::WelcomeFrame)
-        } else {
-            Subscription::none()
-        },
-        if fullscreen {
-            iced::event::listen_with(|event, _, id| match event {
-                iced::Event::Mouse(
-                    iced::mouse::Event::CursorMoved { .. }
-                    | iced::mouse::Event::ButtonPressed(_)
-                    | iced::mouse::Event::ButtonReleased(_)
-                    | iced::mouse::Event::WheelScrolled { .. },
-                )
-                | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. }) => {
-                    Some(Message::CallGridActivity(id))
-                }
-                _ => None,
-            })
-        } else {
-            Subscription::none()
-        },
-        if fullscreen && state.call_panel.toolbar_needs_tick() {
-            time::every(Duration::from_millis(150)).map(Message::CallGridIdle)
-        } else {
-            Subscription::none()
-        },
         state
             .chat_web
             .subscription(state.window)

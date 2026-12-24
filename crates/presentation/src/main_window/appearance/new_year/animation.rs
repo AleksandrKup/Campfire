@@ -1,4 +1,4 @@
-//! A single redraw request drives the visible room. The welcome page already
+//! The garland drives the room and connection pages. The welcome page already
 //! has a clock for its fire. Neither case publishes messages for the ornaments.
 
 use super::{GOLD, Rgb, SNOW, bulbs};
@@ -24,7 +24,7 @@ pub(super) fn seconds(frame: u64) -> f32 {
 
 #[derive(Clone, Copy)]
 pub(super) enum Scene {
-    Lights { in_room: bool },
+    Lights { schedule_redraw: bool },
     Clearing,
     Spruce,
 }
@@ -127,7 +127,13 @@ impl<Message> canvas::Program<Message> for Animation {
             state.frame = frame;
             state.geometry.clear();
         }
-        matches!(self.scene, Scene::Lights { in_room: true }).then(|| {
+        matches!(
+            self.scene,
+            Scene::Lights {
+                schedule_redraw: true
+            }
+        )
+        .then(|| {
             canvas::Action::request_redraw_at(
                 self.start + Duration::from_millis((frame + 1) * STEP_MS),
             )

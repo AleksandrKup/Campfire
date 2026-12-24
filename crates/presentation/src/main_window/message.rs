@@ -9,11 +9,9 @@ use campfire_application::{
     room::TextChannel, room::VoiceRequest,
 };
 use iced::window;
-use std::time::Instant;
 
 #[derive(Clone, Debug)]
 pub(super) enum Message {
-    WelcomeFrame(Instant),
     ChatWeb(chat_web::Action),
     ChatMedia(chat_media::Message),
     ChatMentions(chat_mentions::Message),
@@ -77,10 +75,8 @@ pub(super) enum Message {
     OpenStreamWindow(String),
     CloseMissedCalls,
     CallFullscreen,
-    CallGridActivity(window::Id),
-    CallGridPointer(bool),
+    CallToolbarVisible(bool),
     CallStageResize(f32),
-    CallGridIdle(Instant),
     ReturnToChat,
     CallEscape(window::Id),
     EventsReady,
@@ -104,7 +100,6 @@ impl Message {
         !matches!(
             self,
             Self::TalkInput(..)
-                | Self::WelcomeFrame(_)
                 | Self::ChatWeb(..)
                 | Self::Contacts(contacts::Message::Web(..))
                 | Self::Overlay(..)
@@ -122,9 +117,7 @@ impl Message {
                 | Self::SaveSidebar
                 | Self::Library(_)
                 | Self::Contacts(contacts::Message::Search(_) | contacts::Message::Library(_))
-                | Self::CallGridActivity(..)
-                | Self::CallGridPointer(..)
-                | Self::CallGridIdle(..)
+                | Self::CallToolbarVisible(..)
                 | Self::CallStageResize(..)
                 | Self::WindowResized(..)
                 | Self::WindowFocused(..)

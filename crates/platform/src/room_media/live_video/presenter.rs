@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, RECT},
     Graphics::{
         Direct3D11::ID3D11Device,
         Dxgi::{DXGI_ERROR_WAS_STILL_DRAWING, DXGI_PRESENT_DO_NOT_WAIT, IDXGISwapChain1},
@@ -71,6 +71,7 @@ struct Playback {
     visible: Arc<AtomicBool>,
     last_frame: AtomicU64,
     clock: Arc<FrameClock>,
+    cutouts: Mutex<Option<Arc<[RECT]>>>,
     slot: Weak<Mutex<Slot>>,
 }
 
@@ -100,6 +101,7 @@ impl Presenter {
             visible,
             last_frame: AtomicU64::new(initial_frame),
             clock,
+            cutouts: Mutex::new(None),
             slot: Arc::downgrade(slot),
         });
         let worker = playback.clone();
@@ -137,6 +139,22 @@ impl Presenter {
             && (self.running() || self.playback.last_frame.load(Ordering::Acquire) == frame_id)
     }
 
+    // Only the most recent mask matters. Waking a paused stream refreshes
+    // its last texture, without waiting for a new packet or touching Iced.
+    pub(super) fn set_cutouts(&self, rectangles: Vec<RECT>) {
+        let mut current = self
+            .playback
+            .cutouts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if current.as_deref() == Some(rectangles.as_slice()) {
+            return;
+        }
+        *current = Some(rectangles.into());
+        drop(current);
+        self.playback.clock.changed();
+    }
+
     pub(super) fn running(&self) -> bool {
         self.playback.running.load(Ordering::Acquire)
     }
@@ -159,11 +177,23 @@ impl Playback {
         chain: IDXGISwapChain1,
     ) {
         let mut last_presented = None;
+        let mut last_cutouts = None;
         loop {
             let revision = self.clock.snapshot();
             if !self.running.load(Ordering::Acquire) {
                 return;
             }
+            let cutouts = self
+                .cutouts
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone();
+            let Some(cutouts) = cutouts else {
+                // Initial layout has not yet been submitted. Do not send an
+                // unmasked frame over an open menu.
+                self.clock.wait(revision, None);
+                continue;
+            };
             let Some(slot) = self.slot.upgrade() else {
                 return;
             };
@@ -197,8 +227,14 @@ impl Playback {
                     .wait(revision, Some(now + Duration::from_millis(150)));
                 continue;
             }
-            if last_presented != Some(frame.frame_id()) {
-                if let Err(error) = self.present(&frame, source, &converter, &target, &chain) {
+            let new_picture = last_presented != Some(frame.frame_id());
+            let mask_changed = last_cutouts
+                .as_ref()
+                .is_none_or(|previous| !Arc::ptr_eq(previous, &cutouts));
+            if new_picture || mask_changed {
+                if let Err(error) =
+                    self.present(&frame, source, &converter, &target, &chain, &cutouts)
+                {
                     if self.running.load(Ordering::Acquire) && frame.request_cpu_presentation() {
                         eprintln!("D3D11 frame presentation: {error:#}");
                     }
@@ -208,7 +244,8 @@ impl Playback {
                     return;
                 }
                 last_presented = Some(frame.frame_id());
-                if let Some(playout) = playout {
+                last_cutouts = Some(cutouts);
+                if new_picture && let Some(playout) = playout {
                     playout.record_draw(frame.frame_id());
                 }
             }
@@ -223,13 +260,14 @@ impl Playback {
         converter: &VideoProcessor,
         target: &VideoTarget,
         chain: &IDXGISwapChain1,
+        cutouts: &[RECT],
     ) -> Result<()> {
         let color = frame
             .surface()
             .color()
             .unwrap_or_else(|| moq_video::Color::infer(frame.size()));
         // Keep both the decoder texture and its input view alive until completion.
-        let _input = converter.submit(source, color, target)?;
+        let _input = converter.submit(source, color, target, cutouts)?;
         let deadline = Instant::now() + Duration::from_secs(1);
         while !converter.wait_for_completion()? {
             ensure!(

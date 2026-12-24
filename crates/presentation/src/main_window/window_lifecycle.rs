@@ -82,11 +82,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         let Some(effect) = self.call_panel.grid.update(action) else {
             return Task::none();
         };
-        if effect.enabled {
-            self.call_panel.reveal_toolbar();
-        } else {
-            self.call_panel.clear_toolbar();
-        }
+        self.call_panel.toolbar_visible = effect.enabled;
         self.apply_main_mode(effect.enabled)
     }
 

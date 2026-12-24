@@ -8,12 +8,10 @@ use campfire_application::{
 };
 use iced::{
     Alignment, Element, Font, Length, Padding, font,
-    widget::{
-        Column, button, column, container, mouse_area, responsive, row, rule, scrollable, space,
-        text,
-    },
+    widget::{Column, button, column, container, responsive, row, rule, scrollable, space, text},
 };
 
+mod fullscreen;
 pub(super) mod selection;
 pub(super) mod stage;
 
@@ -74,8 +72,7 @@ pub(super) struct Panel {
     pub(super) snapshot: Snapshot,
     pub(super) voice_page: bool,
     pub(super) inline_height: Option<f32>,
-    toolbar_until: Option<std::time::Instant>,
-    toolbar_hovered: bool,
+    pub(super) toolbar_visible: bool,
     pub(super) selection: Option<selection::Selection>,
     pub(super) streams_only: bool,
     pub(super) layout_pending: bool,
@@ -178,37 +175,7 @@ impl Panel {
         self.tile_menu = None;
         self.tile_menu_statistics = false;
         self.voice_page = false;
-        self.toolbar_until = None;
-        self.toolbar_hovered = false;
-    }
-
-    pub(super) fn toolbar_visible(&self) -> bool {
-        self.toolbar_until.is_some() || self.toolbar_hovered
-    }
-
-    pub(super) fn toolbar_needs_tick(&self) -> bool {
-        self.toolbar_until.is_some() && !self.toolbar_hovered
-    }
-
-    pub(super) fn reveal_toolbar(&mut self) {
-        self.toolbar_until =
-            Some(std::time::Instant::now() + std::time::Duration::from_millis(2500));
-    }
-
-    pub(super) fn hover_toolbar(&mut self, hovered: bool) {
-        self.toolbar_hovered = hovered;
-        self.reveal_toolbar();
-    }
-
-    pub(super) fn expire_toolbar(&mut self, now: std::time::Instant) {
-        if !self.toolbar_hovered && self.toolbar_until.is_some_and(|until| now >= until) {
-            self.toolbar_until = None;
-        }
-    }
-
-    pub(super) fn clear_toolbar(&mut self) {
-        self.toolbar_until = None;
-        self.toolbar_hovered = false;
+        self.toolbar_visible = false;
     }
 }
 
@@ -242,19 +209,10 @@ pub(super) fn fullscreen_view<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
     modal_visible: bool,
 ) -> Element<'_, Message> {
-    let controls: Element<'_, Message> = if state.call_panel.toolbar_visible() || modal_visible {
-        container(
-            mouse_area(toolbar_dock(state, true))
-                .on_enter(Message::CallGridPointer(true))
-                .on_exit(Message::CallGridPointer(false)),
-        )
-        .center_x(Length::Fill)
-        .padding(Padding::from([0.0, 12.0]).top(6.0))
-        .into()
-    } else {
-        space().height(54).into()
-    };
-    container(column![stage::view(state, None), controls,])
+    let controls = fullscreen::dock(state.call_panel.toolbar_visible, modal_visible, || {
+        toolbar_dock(state, true)
+    });
+    container(column![stage::view(state, None), controls])
         .padding(Padding::ZERO.bottom(14))
         .width(Length::Fill)
         .height(Length::Fill)

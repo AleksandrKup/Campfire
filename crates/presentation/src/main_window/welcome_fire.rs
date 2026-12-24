@@ -1,35 +1,58 @@
 use super::Message;
-use iced::{Color, Element, Point, Rectangle, Renderer, Theme, Vector, mouse, widget::canvas};
+use iced::{
+    Color, Element, Event, Point, Rectangle, Renderer, Theme, Vector, mouse, widget::canvas, window,
+};
+use std::time::{Duration, Instant};
 
-pub(super) fn view(seconds: f32) -> Element<'static, Message> {
-    canvas::Canvas::new(Fire { seconds })
+pub(super) fn view(start: Option<Instant>) -> Element<'static, Message> {
+    canvas::Canvas::new(Fire { start })
         .width(128)
         .height(112)
         .into()
 }
 
 struct Fire {
-    seconds: f32,
+    start: Option<Instant>,
 }
 
 impl canvas::Program<Message> for Fire {
-    type State = ();
+    type State = f32;
+
+    fn update(
+        &self,
+        seconds: &mut Self::State,
+        event: &Event,
+        _: Rectangle,
+        _: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        let Event::Window(window::Event::RedrawRequested(now)) = event else {
+            return None;
+        };
+        let start = self.start?;
+        *seconds = now.saturating_duration_since(start).as_secs_f32();
+        // Keep the fire and the winter scenery moving without sending a
+        // message that rebuilds the entire workspace on every frame.
+        Some(canvas::Action::request_redraw_at(
+            *now + Duration::from_millis(33),
+        ))
+    }
 
     fn draw(
         &self,
-        _state: &(),
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
+        let seconds = if self.start.is_some() { *state } else { 0.0 };
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let base = Point::new(bounds.width / 2.0, bounds.height - 19.0);
         for radius in [48.0, 39.0, 30.0] {
             frame.fill(
                 &canvas::Path::circle(
                     base + Vector::new(0.0, -18.0),
-                    radius + (self.seconds * 3.1).sin(),
+                    radius + (seconds * 3.1).sin(),
                 ),
                 Color::from_rgba8(255, 124, 39, 0.045),
             );
@@ -52,8 +75,8 @@ impl canvas::Program<Message> for Fire {
             (-3.0, 45.0, 13.0, 5.0, 2.6, Color::from_rgb8(255, 215, 100)),
             (4.0, 25.0, 11.0, -4.0, 4.1, Color::from_rgb8(255, 239, 163)),
         ] {
-            let sway = lean + (self.seconds * speed + horizontal).sin() * 7.0;
-            let height = height + (self.seconds * speed * 1.7 + horizontal).sin() * 5.0;
+            let sway = lean + (seconds * speed + horizontal).sin() * 7.0;
+            let height = height + (seconds * speed * 1.7 + horizontal).sin() * 5.0;
             let root = base + Vector::new(horizontal, 0.0);
             let outline = canvas::Path::new(|path| {
                 path.move_to(root);
@@ -105,8 +128,8 @@ impl canvas::Program<Message> for Fire {
         }
         for index in 0..7 {
             let index = index as f32;
-            let progress = (self.seconds * 0.32 + index * 0.147).fract();
-            let horizontal = (self.seconds * 1.4 + index * 2.1).sin() * 9.0 + (index - 3.0) * 7.0;
+            let progress = (seconds * 0.32 + index * 0.147).fract();
+            let horizontal = (seconds * 1.4 + index * 2.1).sin() * 9.0 + (index - 3.0) * 7.0;
             frame.fill(
                 &canvas::Path::circle(
                     base + Vector::new(horizontal, -32.0 - progress * 52.0),

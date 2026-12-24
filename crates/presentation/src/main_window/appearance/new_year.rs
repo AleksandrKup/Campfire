@@ -29,7 +29,7 @@ fn bulbs() -> impl Iterator<Item = (f32, f32, Rgb)> {
 /// Occupies only the existing padding above the first navigation item.
 pub(in crate::main_window) fn garland<'a, Message: 'a>(
     clock: Option<Instant>,
-    in_room: bool,
+    schedule_redraw: bool,
 ) -> Element<'a, Message> {
     static LIGHT_STRAND: LazyLock<image::Handle> = LazyLock::new(|| {
         let mut art = Artwork::new(240, 12);
@@ -49,7 +49,7 @@ pub(in crate::main_window) fn garland<'a, Message: 'a>(
         .width(Length::Fill)
         .height(12)
         .content_fit(ContentFit::Fill);
-    Scene::Lights { in_room }.decorate(strand.into(), clock)
+    Scene::Lights { schedule_redraw }.decorate(strand.into(), clock)
 }
 
 const SPRUCE_HEIGHT: u32 = 144;
@@ -322,7 +322,7 @@ mod tests {
     fn render(clock: Option<Instant>, now: Instant) -> (Vec<u8>, window::RedrawRequest) {
         let content: Element<'_, _> = column![
             garland(clock, true),
-            clearing(welcome_fire::view(0.0), clock),
+            clearing(welcome_fire::view(None), clock),
             spruce(clock),
         ]
         .width(260)
@@ -495,6 +495,37 @@ mod tests {
                 "missing lights or fire in columns {left}..{right}"
             );
         }
+    }
+
+    #[test]
+    fn welcome_clock_advances_visible_decorations_without_rebuilding_the_room() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let size = Size::new(260, 160);
+        let scene = |clock, now| {
+            paint(
+                column![
+                    garland(clock, false),
+                    clearing(welcome_fire::view(clock), clock)
+                ]
+                .into(),
+                now,
+                size,
+            )
+        };
+        let (first, request) = scene(Some(start), start);
+        assert_eq!(
+            request,
+            window::RedrawRequest::At(start + Duration::from_millis(33))
+        );
+        let next = start + Duration::from_millis(750);
+        let (later, _) = scene(Some(start), next);
+        let strand_end = 12 * 260 * 4;
+        assert_ne!(first[..strand_end], later[..strand_end]);
+        assert_ne!(first[strand_end..], later[strand_end..]);
+        let (still, request) = scene(None, start);
+        assert_eq!(request, window::RedrawRequest::Wait);
+        assert_eq!(still, scene(None, next).0);
     }
 
     #[test]
