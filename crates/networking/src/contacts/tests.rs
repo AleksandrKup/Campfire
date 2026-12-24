@@ -23,7 +23,7 @@ pub(crate) fn shared_udp_port_keeps_contacts_available_before_during_and_after_a
     let host_directory = root.join("host");
     let guest_directory = root.join("guest");
     for directory in [&host_directory, &guest_directory] {
-        std::fs::create_dir_all(directory)?;
+        std::fs::create_dir_all(directory.join("Chats"))?;
     }
     // Both keys already exist, as they do in an upgraded portable profile.
     let identities = crate::test_support::identity_store();
@@ -109,6 +109,7 @@ pub(crate) fn shared_udp_port_keeps_contacts_available_before_during_and_after_a
     }) else {
         unreachable!()
     };
+    let room_id = invite.room_id();
     assert_eq!(invite.host.id, host_room_key);
     assert_eq!(invite.host.addrs, host_address.addrs);
     // The matching contact is on the shared authenticated endpoint, but
@@ -135,20 +136,32 @@ pub(crate) fn shared_udp_port_keeps_contacts_available_before_during_and_after_a
     host_handle
         .commands
         .blocking_send(RoomCommand::AdmissionDecision { id, allow: true })?;
-    room_event(
-        &guest_handle,
-        &|event| matches!(event, RoomEvent::Members(members) if members.len() == 2),
-    );
+    // Admission completes independently at each end. The sender only
+    // broadcasts to peers already registered in its own room.
+    for handle in [&guest_handle, &host_handle] {
+        room_event(
+            handle,
+            &|event| matches!(event, RoomEvent::Members(members) if members.len() == 2),
+        );
+    }
     host_handle.commands.blocking_send(RoomCommand::Text {
         channel: Default::default(),
         text: "Сообщение в комнате".into(),
         media: None,
         reply_to: None,
     })?;
-    room_event(
-        &guest_handle,
-        &|event| matches!(event, RoomEvent::Message(message) if message.text == "Сообщение в комнате"),
-    );
+    for (handle, directory) in [
+        (&guest_handle, &guest_directory),
+        (&host_handle, &host_directory),
+    ] {
+        room_event(
+            handle,
+            &|event| matches!(event, RoomEvent::Message(message) if message.text == "Сообщение в комнате"),
+        );
+        let history = crate::history::new_storage(directory.join("Chats")).load(&room_id)?;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].message.text, "Сообщение в комнате");
+    }
 
     let check_direct = |text: &str| -> Result<()> {
         let message = compose_message(text)?;
