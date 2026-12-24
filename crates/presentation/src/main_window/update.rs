@@ -163,7 +163,7 @@ fn update_inner<
                 return window::size(id).map(move |size| Message::WindowResized(id, size));
             }
         }
-        Message::GeometryTick if state.close_request.is_none() => {
+        Message::GeometryTick if state.geometry_dirty && state.close_request.is_none() => {
             if let Some(id) = state.window {
                 return state.capture_geometry(id);
             }
@@ -1028,7 +1028,11 @@ fn update_inner<
                 ]);
             }
         }
+        Message::WindowMoved(id) if state.window == Some(id) => {
+            state.geometry_dirty = true;
+        }
         Message::WindowResized(id, size) if state.window == Some(id) => {
+            state.geometry_dirty = true;
             call_panel::stage::update(state, call_panel::stage::Action::Dismiss);
             let scale = state.settings.interface_preferences().scale.factor();
             state.window_width = size.width * scale;

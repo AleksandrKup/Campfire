@@ -85,6 +85,7 @@ pub(super) enum Message {
     GeometryReady,
     GeometryTick,
     GeometryObserved(Option<campfire_application::desktop::window_geometry::Geometry>),
+    WindowMoved(window::Id),
     WindowResized(window::Id, iced::Size),
     WindowFocused(window::Id, bool),
     CloseRequested(window::Id),
@@ -119,6 +120,7 @@ impl Message {
                 | Self::Contacts(contacts::Message::Search(_) | contacts::Message::Library(_))
                 | Self::CallToolbarVisible(..)
                 | Self::CallStageResize(..)
+                | Self::WindowMoved(_)
                 | Self::WindowResized(..)
                 | Self::WindowFocused(..)
                 | Self::TimelineScroll(..)

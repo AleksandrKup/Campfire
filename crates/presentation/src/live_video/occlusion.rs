@@ -22,6 +22,8 @@ pub(crate) enum OverlayPlacement {
     ContextMenu(iced::Point),
 }
 
+const MODAL_SHADE: f32 = 0.64;
+
 pub(super) fn overlay<'a, Message: 'a>(
     content: Element<'a, Message>,
     panel: Option<Element<'a, Message>>,
@@ -37,7 +39,7 @@ pub(super) fn overlay<'a, Message: 'a>(
                 container(panel)
                     .padding(16)
                     .center(Length::Fill)
-                    .style(|_| container::background(Color::BLACK.scale_alpha(0.64))),
+                    .style(|_| container::background(Color::BLACK.scale_alpha(MODAL_SHADE))),
             ),
             OverlayPlacement::Center => opaque(container(panel).center(Length::Fill)),
             OverlayPlacement::Right => container(opaque(panel))
@@ -60,6 +62,7 @@ pub(super) fn overlay<'a, Message: 'a>(
         content,
         registry,
         popups: super::popup::Cache::default(),
+        shade: matches!(placement, OverlayPlacement::CenterModal),
         // These placements contain an appearance::dialog panel; the search
         // drawer is the sole square-edged panel. Share the actual style radius.
         corner_radius: match placement {
@@ -75,6 +78,8 @@ pub(super) fn overlay<'a, Message: 'a>(
 #[derive(Clone, Default)]
 pub(super) struct Registry {
     bounds: Rc<RefCell<Vec<Mask>>>,
+    #[cfg(windows)]
+    dimmed: Rc<Cell<bool>>,
     #[cfg(windows)]
     collecting_popups: Rc<Cell<bool>>,
 }
@@ -130,6 +135,67 @@ impl Registry {
 
     pub(super) fn with_bounds(&self, paint: impl FnOnce(&[Mask])) {
         paint(&self.bounds.borrow());
+    }
+
+    #[cfg(windows)]
+    pub(super) fn decoration_regions(
+        &self,
+        area: Rectangle,
+    ) -> (f32, Vec<campfire_application::live_video::TileBounds>) {
+        use campfire_application::live_video::TileBounds;
+        let mut visible = vec![area];
+        for mask in self.bounds.borrow().iter() {
+            if !mask.bounds.intersects(&area) {
+                continue;
+            }
+            let mut pieces = Vec::new();
+            for region in visible {
+                let Some(hole) = region.intersection(&mask.bounds) else {
+                    pieces.push(region);
+                    continue;
+                };
+                // Disjoint rectangles: no double-bright seam at a panel corner.
+                let mut add = |x, y, width, height| {
+                    if width > 0. && height > 0. {
+                        pieces.push(Rectangle {
+                            x,
+                            y,
+                            width,
+                            height,
+                        });
+                    }
+                };
+                add(region.x, region.y, region.width, hole.y - region.y);
+                let below = hole.y + hole.height;
+                add(
+                    region.x,
+                    below,
+                    region.width,
+                    region.y + region.height - below,
+                );
+                add(region.x, hole.y, hole.x - region.x, hole.height);
+                let right = hole.x + hole.width;
+                add(right, hole.y, region.x + region.width - right, hole.height);
+            }
+            visible = pieces;
+        }
+        let opacity = if self.dimmed.get() {
+            1. - MODAL_SHADE
+        } else {
+            1.
+        };
+        (
+            opacity,
+            visible
+                .into_iter()
+                .map(|piece| TileBounds {
+                    x: piece.x - area.x,
+                    y: piece.y - area.y,
+                    width: piece.width,
+                    height: piece.height,
+                })
+                .collect(),
+        )
     }
 
     #[cfg(windows)]
@@ -189,6 +255,7 @@ struct Occluded<'a, Message> {
     registry: Registry,
     popups: super::popup::Cache,
     corner_radius: f32,
+    shade: bool,
 }
 
 #[cfg(windows)]
@@ -250,9 +317,28 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Occluded<'_, Mess
         shell: &mut iced::advanced::Shell<'_, Message>,
         viewport: &iced::Rectangle,
     ) {
+        let redraw = matches!(
+            event,
+            iced::Event::Window(iced::window::Event::RedrawRequested(_))
+        );
+        let previous = self.registry.dimmed.get();
+        let _scopes = redraw.then(|| {
+            let mask = panel_bounds(layout, viewport, self.corner_radius);
+            self.registry
+                .dimmed
+                .set(previous || self.shade && mask.is_some());
+            (
+                self.registry.enter(mask),
+                self.popups.with_bounds(|bounds| {
+                    self.registry
+                        .enter_many(bounds.iter().copied().map(Mask::from))
+                }),
+            )
+        });
         self.content.as_widget_mut().update(
             tree, event, layout, cursor, renderer, clipboard, shell, viewport,
         );
+        self.registry.dimmed.set(previous);
     }
 
     fn draw(
@@ -322,6 +408,41 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Occluded<'_, Mess
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn modal_shades_the_outer_scene_and_never_draws_through_overlapping_panels() {
+        let masks = Registry::default();
+        let scene = Rectangle::new(Point::new(40., 20.), Size::new(140., 90.));
+        let (_, initial) = masks.decoration_regions(scene);
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].x, 0.);
+        let first = Rectangle::new(Point::new(60., 40.), Size::new(40., 30.));
+        let second = Rectangle::new(Point::new(70., 60.), Size::new(120., 70.));
+        {
+            let _guard = masks.enter_many([Mask::from(first), Mask::from(second)]);
+            masks.dimmed.set(true);
+            let (opacity, regions) = masks.decoration_regions(scene);
+            assert_eq!(opacity, 1. - MODAL_SHADE);
+            for y in 0..90 {
+                for x in 0..140 {
+                    let p = Point::new(x as f32 + 0.5, y as f32 + 0.5);
+                    let window_point = Point::new(scene.x + p.x, scene.y + p.y);
+                    let covered = first.contains(window_point) || second.contains(window_point);
+                    let coverage = regions
+                        .iter()
+                        .filter(|b| {
+                            p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height
+                        })
+                        .count();
+                    assert_eq!(coverage, usize::from(!covered));
+                }
+            }
+        }
+        let _guard = masks.enter(Some(Mask::from(scene)));
+        assert!(masks.decoration_regions(scene).1.is_empty());
+    }
+
     use iced::{
         Point, Size,
         advanced::{Widget, layout::Node, renderer, widget::Tree},

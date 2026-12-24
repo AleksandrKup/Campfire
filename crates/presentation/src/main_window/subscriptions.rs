@@ -78,12 +78,34 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
             event => local_shortcuts::listen(event, id),
         }),
         window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
-        time::every(Duration::from_millis(350)).map(|_| Message::GeometryTick),
+        // A geometry query and its reply both repaint the window. Only arm
+        // the timer after a move or resize, coalescing successive events during a drag.
+        if !state.geometry_ready
+            || state.tray_visibility.is_hidden()
+            || state.close_request.is_some()
+            || fullscreen
+        {
+            Subscription::none()
+        } else if state.geometry_dirty {
+            time::every(Duration::from_millis(350)).map(|_| Message::GeometryTick)
+        } else {
+            iced::event::listen_with(|event, _, id| {
+                matches!(event, iced::Event::Window(window::Event::Moved(_)))
+                    .then_some(Message::WindowMoved(id))
+            })
+        },
         window::close_requests().map(Message::CloseRequested),
         room_files::file_drop(),
         state.drafts.save_tick().map(|()| Message::Tick),
         if pending_work {
             time::every(PENDING_WORK_INTERVAL).map(|_| Message::Tick)
+        } else if state.room.is_some()
+            && state.transition.is_none()
+            && state.chat_actions.needs_context_retry()
+        {
+            // A failed archive read cannot retry during backoff. Do not
+            // invalidate the entire chat every 90 ms while it waits.
+            time::every(chat_actions::CONTEXT_RETRY_INTERVAL).map(|_| Message::Tick)
         } else {
             Subscription::none()
         },

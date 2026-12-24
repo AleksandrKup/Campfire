@@ -51,6 +51,30 @@ pub(crate) struct LiveVideo {
 }
 
 #[cfg(windows)]
+#[derive(Clone)]
+pub(crate) struct Composition {
+    pub(crate) scene: std::rc::Rc<dyn NativeScene>,
+    pub(crate) zoom: f32,
+    masks: occlusion::Registry,
+}
+
+#[cfg(windows)]
+impl Composition {
+    #[cfg(test)]
+    pub(crate) fn for_test(scene: std::rc::Rc<dyn NativeScene>) -> Self {
+        Self {
+            scene,
+            zoom: 1.,
+            masks: Default::default(),
+        }
+    }
+
+    pub(crate) fn decoration_regions(&self, area: Rectangle) -> (f32, Vec<TileBounds>) {
+        self.masks.decoration_regions(area)
+    }
+}
+
+#[cfg(windows)]
 pub(crate) fn window_handle(id: window::Id) -> iced::Task<Option<isize>> {
     window::run(id, |window| match window.window_handle().ok()?.as_raw() {
         window::raw_window_handle::RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
@@ -127,6 +151,15 @@ impl LiveVideo {
     #[cfg(windows)]
     pub(crate) fn uses_native_composition(&self) -> bool {
         self.scene.is_some()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn composition(&self) -> Option<Composition> {
+        Some(Composition {
+            scene: self.scene.clone()?,
+            zoom: self.zoom.get(),
+            masks: self.occlusions.clone(),
+        })
     }
 
     pub(crate) fn tile<'a, M: 'a>(&'a self, peer: &'a str) -> Element<'a, M> {

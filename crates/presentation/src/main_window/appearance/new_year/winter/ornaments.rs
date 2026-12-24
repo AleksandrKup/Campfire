@@ -110,31 +110,30 @@ fn holly(frame: &mut Frame, anchor: Point, scale: f32) {
     }
 }
 
-pub(super) fn hanging(frame: &mut Frame, place: Place, seconds: f32) {
-    if place == Place::Corner {
-        hang(
-            frame,
-            Point::new(17., 8.),
-            24.,
-            7.,
-            Some(JADE),
-            seconds + 0.9,
-        );
-        hang(frame, Point::new(39., 7.), 34., 9., Some(RUBY), seconds);
-        return;
-    }
-    if place == Place::Rail {
-        if frame.height() > 125. {
-            hang(frame, Point::new(16., 15.), 49., 9., Some(RUBY), seconds);
-            hang(frame, Point::new(43., 23.), 68., 8., None, seconds + 1.6);
+pub(super) fn placements(
+    place: Place,
+    size: Size,
+    mut add: impl FnMut(Point, f32, f32, Option<Rgb>, f32),
+) {
+    match place {
+        Place::Corner => {
+            add(Point::new(17., 8.), 24., 7., Some(JADE), 0.9);
+            add(Point::new(39., 7.), 34., 9., Some(RUBY), 0.);
         }
+        Place::Rail if size.height > 125. => {
+            add(Point::new(16., 15.), 49., 9., Some(RUBY), 0.);
+            add(Point::new(43., 23.), 68., 8., None, 1.6);
+        }
+        _ => {}
+    }
+    if place != Place::Welcome {
         return;
     }
-    let scale = scale(frame.size());
+    let scale = scale(size);
     if scale < 0.24 {
         return;
     }
-    let width = frame.width();
+    let width = size.width;
     for (offset, side, phase, color) in [(0., 1., 0., RUBY), (width, -1., 2.6, JADE)] {
         let anchor = |x, y| Point::new(offset + side * x * scale, y * scale);
         for (x, y, length, radius, glass) in [
@@ -143,28 +142,58 @@ pub(super) fn hanging(frame: &mut Frame, place: Place, seconds: f32) {
             (146., 19., 76., 16., None),
             (196., 4., 45., 8., Some(if side > 0. { JADE } else { RUBY })),
         ] {
-            hang(
-                frame,
+            add(
                 anchor(x, y),
                 length * scale,
                 radius * scale,
                 glass,
-                seconds + phase + x * 0.12,
-            );
-        }
-        for (x, y) in [(12., 65.), (78., 38.), (101., 22.), (172., 9.), (22., 8.)] {
-            shine(
-                frame,
-                anchor(x, y),
-                GOLD,
-                5.6 * scale,
-                0.48 + 0.46 * (seconds * 2.15 + phase + x * 0.13).cos(),
+                phase + x * 0.12,
             );
         }
     }
 }
 
-fn hang(frame: &mut Frame, anchor: Point, length: f32, radius: f32, glass: Option<Rgb>, time: f32) {
+pub(super) fn lights(size: Size, mut add: impl FnMut(Point, f32, f32)) {
+    let scale = scale(size);
+    if scale < 0.24 {
+        return;
+    }
+    for (offset, side, phase) in [(0., 1., 0.), (size.width, -1., 2.6)] {
+        let anchor = |x, y| Point::new(offset + side * x * scale, y * scale);
+        for (x, y) in [(12., 65.), (78., 38.), (101., 22.), (172., 9.), (22., 8.)] {
+            add(anchor(x, y), 5.6 * scale, phase + x * 0.13);
+        }
+    }
+}
+
+pub(super) fn hanging(frame: &mut Frame, place: Place, seconds: f32) {
+    placements(
+        place,
+        frame.size(),
+        |anchor, length, radius, glass, phase| {
+            hang(frame, anchor, length, radius, glass, seconds + phase);
+        },
+    );
+    if place == Place::Welcome {
+        lights(frame.size(), |center, radius, phase| {
+            shine(
+                frame,
+                center,
+                GOLD,
+                radius,
+                0.48 + 0.46 * (seconds * 2.15 + phase).cos(),
+            );
+        });
+    }
+}
+pub(super) fn hang(
+    frame: &mut Frame,
+    anchor: Point,
+    length: f32,
+    radius: f32,
+    glass: Option<Rgb>,
+    time: f32,
+) {
     let angle = 0.052 * (time * 1.27).sin() + 0.014 * (time * 0.64).sin();
     let center = anchor + Vector::new(length * angle.sin(), length * angle.cos());
     line(frame, anchor, center, 1., tint([249, 207, 128], 0.73));

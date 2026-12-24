@@ -68,19 +68,24 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         self.transition == Some(RoomTransition::Opening) && !self.room_entry.is_open()
     }
 
-    pub(super) fn decoration_clock(&self) -> Option<std::time::Instant> {
+    pub(super) fn animation_clock(&self) -> appearance::Clock {
         let preferences = self.settings.interface_preferences();
         let visible = !self.tray_visibility.is_hidden()
             && self.close_request.is_none()
             && !self.contacts.is_open()
             && !self.call_panel.grid.is_fullscreen();
-        animate_scene(
+        let start = animate_scene(
             preferences.appearance.theme,
             visible,
             preferences.reduced_motion,
             self.transition.is_none() && self.focused && self.room_input_available(),
         )
-        .then_some(self.welcome_start)
+        .then_some(self.welcome_start);
+        appearance::Clock {
+            start,
+            #[cfg(windows)]
+            target: start.and_then(|_| self.live_video.composition()),
+        }
     }
 }
 
@@ -295,8 +300,8 @@ fn view<Workspace: RoomWorkspace, Exporter>(
         ),
         Some(room) => chat::view(state, room, modal_visible),
         None => {
-            let clock = state.decoration_clock();
-            let mut fire = welcome_fire::view(clock);
+            let clock = state.animation_clock();
+            let mut fire = welcome_fire::view(clock.clone());
             if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
                 fire = appearance::new_year::clearing(fire, clock);
             }
@@ -442,16 +447,13 @@ fn empty_workspace<'a, Workspace: RoomWorkspace, Exporter>(
         body = body.push(chat::notice(status.text(), state.copy.dismiss_notice));
     }
     let controls = container(content).center(Length::Fill).padding(24);
-    let center: Element<'a, Message> =
-        if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
-            iced::widget::stack![
-                appearance::new_year::sky(state.decoration_clock()),
-                controls
-            ]
-            .into()
-        } else {
-            controls.into()
-        };
+    let center: Element<'a, Message> = if state.settings.interface_preferences().appearance.theme
+        == ThemeChoice::NewYear
+    {
+        iced::widget::stack![appearance::new_year::sky(state.animation_clock()), controls].into()
+    } else {
+        controls.into()
+    };
     container(body.push(center))
         .style(appearance::workspace)
         .into()

@@ -106,6 +106,8 @@ pub(super) struct State {
     references: HashMap<MessageTarget, Option<RoomMessage>>,
 }
 
+pub(super) const CONTEXT_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+
 impl State {
     pub(super) fn refresh_context<'a>(
         &mut self,
@@ -155,7 +157,7 @@ impl State {
         }) {
             Ok(()) => self.loading_context = Some(ticket),
             Err(error) => {
-                self.context_retry = Some(Instant::now() + Duration::from_secs(2));
+                self.context_retry = Some(Instant::now() + CONTEXT_RETRY_INTERVAL);
                 self.context_error = Some(error);
             }
         }
@@ -227,8 +229,14 @@ impl State {
     }
 
     pub(super) fn needs_pin_refresh(&self) -> bool {
-        (self.refresh_shared || self.context_retry.is_some() && self.loading_context.is_none())
+        self.refresh_shared && !self.pending
+    }
+
+    pub(super) fn needs_context_retry(&self) -> bool {
+        self.context_retry.is_some()
+            && self.loading_context.is_none()
             && !self.pending
+            && self.dialog.is_none()
     }
 
     pub(super) fn update(&mut self, message: Message) -> Option<ChatAction> {
@@ -317,7 +325,7 @@ impl State {
                     }
                 }
                 Err(error) => {
-                    self.context_retry = Some(Instant::now() + Duration::from_secs(2));
+                    self.context_retry = Some(Instant::now() + CONTEXT_RETRY_INTERVAL);
                     self.context_error = Some(error);
                 }
             }
@@ -952,7 +960,13 @@ mod tests {
         }));
         assert!(!state.context_loaded);
         assert!(!state.references.contains_key(&target()));
-        assert!(state.context_retry.is_some());
+        assert!(state.needs_context_retry());
+        assert!(
+            !state.needs_pin_refresh(),
+            "retrying a read must not start a fast poll"
+        );
+        state.loading_context = Some(2);
+        assert!(!state.needs_context_retry());
         assert!(!state.is_busy());
     }
 
@@ -1058,5 +1072,6 @@ mod tests {
         assert_eq!(state.menu_target(), Some(&target()));
         assert_eq!(state.menu_anchor(), Some(anchor));
         assert!(!state.needs_pin_refresh());
+        assert!(!state.needs_context_retry());
     }
 }

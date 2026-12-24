@@ -1,6 +1,8 @@
 //! The welcome scene is behind the controls. Room decorations stay inside
 //! the free part of the room rail; chat and video never get a snow layer.
 mod forest;
+#[cfg(windows)]
+mod motion;
 mod ornaments;
 mod snow;
 
@@ -13,7 +15,6 @@ use iced::{
     widget::canvas::{self, Frame, Path, Stroke, gradient},
     window,
 };
-use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -24,27 +25,29 @@ enum Place {
 
 struct Winter {
     place: Place,
-    clock: Option<Instant>,
+    clock: super::Clock,
 }
 
 /// The title is laid out first. If it needs this space, the artwork
 /// shrinks away instead of wrapping or truncating the participant count.
 pub(in crate::main_window) fn corner<'a, Message: 'a>(
-    clock: Option<Instant>,
+    clock: impl Into<super::Clock>,
 ) -> Element<'a, Message> {
     canvas::Canvas::new(Winter {
         place: Place::Corner,
-        clock,
+        clock: clock.into(),
     })
     .width(64)
     .height(Length::Fill)
     .into()
 }
 
-pub(in crate::main_window) fn sky<'a, Message: 'a>(clock: Option<Instant>) -> Element<'a, Message> {
+pub(in crate::main_window) fn sky<'a, Message: 'a>(
+    clock: impl Into<super::Clock>,
+) -> Element<'a, Message> {
     canvas::Canvas::new(Winter {
         place: Place::Welcome,
-        clock,
+        clock: clock.into(),
     })
     .width(Length::Fill)
     .height(Length::Fill)
@@ -52,11 +55,11 @@ pub(in crate::main_window) fn sky<'a, Message: 'a>(clock: Option<Instant>) -> El
 }
 
 pub(in crate::main_window) fn over_tree<'a, Message: 'a>(
-    clock: Option<Instant>,
+    clock: impl Into<super::Clock>,
 ) -> Element<'a, Message> {
     canvas::Canvas::new(Winter {
         place: Place::Rail,
-        clock,
+        clock: clock.into(),
     })
     .width(Length::Fill)
     .height(Length::Fill)
@@ -68,6 +71,8 @@ struct Layers {
     frame: u64,
     still: canvas::Cache,
     moving: canvas::Cache,
+    #[cfg(windows)]
+    layer: super::super::motion::Layer<Place>,
 }
 
 impl<Message> canvas::Program<Message> for Winter {
@@ -77,16 +82,43 @@ impl<Message> canvas::Program<Message> for Winter {
         &self,
         state: &mut Layers,
         event: &Event,
-        _: Rectangle,
+        _bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            #[cfg(windows)]
+            if state.layer.update(
+                self.clock
+                    .target
+                    .as_ref()
+                    .filter(|_| self.visible(_bounds.size())),
+                self.place,
+                _bounds,
+                *now,
+                || {
+                    let elapsed = now.saturating_duration_since(self.clock.start.unwrap_or(*now));
+                    motion::sprites(self.place, _bounds.size(), elapsed.as_secs_f32())
+                },
+            ) {
+                return None;
+            }
             let frame = self
                 .clock
+                .start
                 .map_or(0, |start| super::animation::frame_number(start, *now));
             if state.frame != frame {
                 state.frame = frame;
                 state.moving.clear();
+            }
+            #[cfg(windows)]
+            if self.clock.target.is_some()
+                && self.visible(_bounds.size())
+                && _bounds.width >= 1.
+                && _bounds.height >= 1.
+            {
+                return Some(canvas::Action::request_redraw_at(
+                    *now + std::time::Duration::from_millis(50),
+                ));
             }
         }
         // The campfire or the sidebar strand schedules the only redraw.
@@ -102,7 +134,7 @@ impl<Message> canvas::Program<Message> for Winter {
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let size = bounds.size();
-        if self.place == Place::Corner && (size.width < 62. || size.height < 54.) {
+        if !self.visible(size) {
             return Vec::new();
         }
         let time = super::animation::seconds(state.frame);
@@ -112,6 +144,10 @@ impl<Message> canvas::Program<Message> for Winter {
             }
             ornaments::branches(frame, self.place);
         });
+        #[cfg(windows)]
+        if state.layer.active() {
+            return vec![still];
+        }
         let moving = state.moving.draw(renderer, size, |frame| {
             if self.place == Place::Welcome {
                 forest::lights(frame, time);
@@ -120,6 +156,12 @@ impl<Message> canvas::Program<Message> for Winter {
             ornaments::hanging(frame, self.place, time);
         });
         vec![still, moving]
+    }
+}
+
+impl Winter {
+    fn visible(&self, size: Size) -> bool {
+        self.place != Place::Corner || (size.width >= 62. && size.height >= 54.)
     }
 }
 

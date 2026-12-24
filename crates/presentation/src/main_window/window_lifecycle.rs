@@ -55,6 +55,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         {
             return Task::none();
         }
+        self.geometry_dirty = false;
         self.geometry_pending = true;
         window_geometry::capture(
             id,

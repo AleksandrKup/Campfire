@@ -280,6 +280,7 @@ pub fn run_main_window<
                 room_search: String::new(),
                 geometry: setup.geometry,
                 geometry_ready: false,
+                geometry_dirty: false,
                 geometry_pending: false,
                 #[cfg(windows)]
                 native_placement: setup.native_placement,
@@ -394,6 +395,7 @@ struct MainWindow<Workspace, Exporter> {
     room_search: String,
     geometry: Option<campfire_application::desktop::window_geometry::Geometry>,
     geometry_ready: bool,
+    geometry_dirty: bool,
     geometry_pending: bool,
     #[cfg(windows)]
     native_placement: window_geometry::Native,

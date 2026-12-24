@@ -117,7 +117,7 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
         iced::widget::stack![
             controls,
             // The rail above the tree is free of interactive controls here.
-            container(appearance::new_year::over_tree(state.decoration_clock()))
+            container(appearance::new_year::over_tree(state.animation_clock()))
                 .height(Length::Fill)
                 .width(Length::Fill)
                 .padding(
@@ -129,7 +129,7 @@ pub(super) fn room_rail<Workspace: RoomWorkspace, Exporter>(
                         )
                         .bottom(appearance::new_year::TREE_HEIGHT)
                 ),
-            container(appearance::new_year::spruce(state.decoration_clock()))
+            container(appearance::new_year::spruce(state.animation_clock()))
                 .align_bottom(Length::Fill)
                 .width(Length::Fill),
         ]
@@ -272,7 +272,7 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
     let mut body = iced::widget::stack![container(main).padding(12).height(Length::Fill)];
     if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
         body = body.push(appearance::new_year::garland(
-            state.decoration_clock(),
+            state.animation_clock(),
             // While opening a room the welcome fire is absent, so the lights
             // must schedule redraws even before the room has connected.
             state.room.is_some() || state.opening_room_page(),

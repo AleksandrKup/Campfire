@@ -1,5 +1,6 @@
 //! Present decoder textures inside Iced windows without a CPU readback.
 mod cutouts;
+mod motion;
 use super::{LiveFrames, StreamSlot, presenter::Presenter};
 use anyhow::Result;
 use campfire_application::live_video::{NativeLayer, NativeScene, TileBounds, TileOcclusion};
@@ -30,6 +31,7 @@ struct WindowScene {
     device: IDCompositionDevice,
     target: IDCompositionTarget,
     root: IDCompositionVisual,
+    sprites: std::cell::RefCell<std::rc::Weak<motion::Surfaces>>,
     visible: Arc<AtomicBool>,
 }
 
@@ -53,6 +55,7 @@ impl Scene {
                 device,
                 target,
                 root,
+                sprites: Default::default(),
                 visible: Arc::new(AtomicBool::new(true)),
             }
         };
@@ -64,6 +67,14 @@ impl Scene {
 }
 
 impl NativeScene for Scene {
+    fn animate(
+        &self,
+        regions: &[TileBounds],
+        sprites: &[campfire_application::live_video::motion::Sprite],
+    ) -> Option<Box<dyn campfire_application::live_video::motion::Layer>> {
+        motion::attach(&self.window, regions, sprites).ok()
+    }
+
     fn set_visible(&self, visible: bool) {
         if self.window.visible.load(Ordering::Acquire) == visible {
             return;
@@ -364,6 +375,41 @@ pub(in crate::room_media) mod fixture_cases {
             scene.window.visible.load(Ordering::Acquire),
             "Could not restore the native video scene"
         );
+        // Keep the native motion layer on the same composition target as video.
+        // Changes to the modal veil must not restart the frame presenter.
+        use campfire_application::live_video::motion::{Curve, Sprite};
+        let scene_region = TileBounds {
+            x: 0.,
+            y: 0.,
+            width: 64.,
+            height: 128.,
+        };
+        let marker = Sprite {
+            width: 2,
+            height: 2,
+            pixels: vec![255; 16],
+            left: Curve::Sine {
+                mean: 20.,
+                amplitude: 4.,
+                radians_per_second: 2.,
+                phase: 0.,
+            },
+            top: Curve::Loop {
+                start: 0.,
+                distance: 80.,
+                period: 0.4,
+                progress: 0.25,
+            },
+            opacity: Curve::Fixed(1.),
+            transform: None,
+        };
+        let mut motion = scene
+            .animate(&[scene_region], &[marker])
+            .context("Could not create native ornament")?;
+        ensure!(motion.place(scene_region, 1., 1.));
+        let uploads = scene.window.sprites.borrow().clone();
+        ensure!(uploads.upgrade().is_some());
+
         let mut layer = Layer {
             frames,
             window: scene.window.clone(),
@@ -438,6 +484,11 @@ pub(in crate::room_media) mod fixture_cases {
 
         for iteration in 0..120 {
             let zoom = if iteration % 2 == 0 { 1.0 } else { 1.5 };
+            ensure!(motion.place(
+                scene_region,
+                zoom,
+                if iteration % 2 == 0 { 1. } else { 0.36 }
+            ));
             let masks = if iteration % 3 == 0 {
                 std::slice::from_ref(&rounded)
             } else {
@@ -510,6 +561,8 @@ pub(in crate::room_media) mod fixture_cases {
         eprintln!(
             "Fullscreen hover: 120 mask changes, same visual and swapchain, no idle presents"
         );
+        drop(motion);
+        ensure!(uploads.upgrade().is_none());
         // Exercise the real video processor's alpha output, including old drivers.
         super::super::d3d11_video::verify_mask_pixels(frame.surface().native().unwrap())?;
         // A fallback frame is not ready to replace the native plane until Iced

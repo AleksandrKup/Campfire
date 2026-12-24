@@ -13,6 +13,8 @@ use iced::{
 use std::time::{Duration, Instant};
 
 const STEP_MS: u64 = 50;
+pub(super) const TREE_LIGHTS: [(f32, f32); 5] =
+    [(26., 69.), (42., 89.), (22., 92.), (16., 110.), (49., 114.)];
 
 pub(super) fn frame_number(start: Instant, now: Instant) -> u64 {
     now.saturating_duration_since(start).as_millis() as u64 / STEP_MS
@@ -22,7 +24,7 @@ pub(super) fn seconds(frame: u64) -> f32 {
     (frame * STEP_MS) as f32 / 1000.
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Scene {
     Lights { schedule_redraw: bool },
     Clearing,
@@ -33,16 +35,22 @@ impl Scene {
     pub(super) fn decorate<'a, Message: 'a>(
         self,
         background: Element<'a, Message>,
-        clock: Option<Instant>,
+        clock: impl Into<super::Clock>,
     ) -> Element<'a, Message> {
-        let Some(start) = clock else {
+        let clock = clock.into();
+        let Some(start) = clock.start else {
             return background;
         };
         stack![
             background,
-            canvas::Canvas::new(Animation { scene: self, start })
-                .width(Length::Fill)
-                .height(Length::Fill)
+            canvas::Canvas::new(Animation {
+                scene: self,
+                start,
+                #[cfg(windows)]
+                target: clock.target
+            })
+            .width(Length::Fill)
+            .height(Length::Fill)
         ]
         .into()
     }
@@ -79,11 +87,7 @@ impl Scene {
                     9.,
                     0.6 + 0.4 * (seconds * 2.).cos(),
                 );
-                for (index, (left, top)) in
-                    [(26., 69.), (42., 89.), (22., 92.), (16., 110.), (49., 114.)]
-                        .into_iter()
-                        .enumerate()
-                {
+                for (index, (left, top)) in TREE_LIGHTS.into_iter().enumerate() {
                     let intensity = 0.5 + 0.5 * (seconds * 2.7 + index as f32 * 1.63).sin();
                     shine(
                         frame,
@@ -101,12 +105,16 @@ impl Scene {
 struct Animation {
     scene: Scene,
     start: Instant,
+    #[cfg(windows)]
+    target: Option<super::super::motion::Target>,
 }
 
 #[derive(Default)]
 struct State {
     frame: u64,
     geometry: canvas::Cache,
+    #[cfg(windows)]
+    layer: super::super::motion::Layer<Scene>,
 }
 
 impl<Message> canvas::Program<Message> for Animation {
@@ -116,24 +124,39 @@ impl<Message> canvas::Program<Message> for Animation {
         &self,
         state: &mut State,
         event: &Event,
-        _: Rectangle,
+        _bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
         let Event::Window(window::Event::RedrawRequested(now)) = event else {
             return None;
         };
+        #[cfg(windows)]
+        if state
+            .layer
+            .update(self.target.as_ref(), self.scene, _bounds, *now, || {
+                super::motion::lights(
+                    self.scene,
+                    _bounds.size(),
+                    now.saturating_duration_since(self.start).as_secs_f32(),
+                )
+            })
+        {
+            return None;
+        }
         let frame = frame_number(self.start, *now);
         if state.frame != frame {
             state.frame = frame;
             state.geometry.clear();
         }
-        matches!(
+        let drive = matches!(
             self.scene,
             Scene::Lights {
                 schedule_redraw: true
             }
-        )
-        .then(|| {
+        );
+        #[cfg(windows)]
+        let drive = drive || self.target.is_some();
+        drive.then(|| {
             canvas::Action::request_redraw_at(
                 self.start + Duration::from_millis((frame + 1) * STEP_MS),
             )
@@ -148,6 +171,10 @@ impl<Message> canvas::Program<Message> for Animation {
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
+        #[cfg(windows)]
+        if state.layer.active() {
+            return vec![];
+        }
         let seconds = seconds(state.frame);
         vec![state.geometry.draw(renderer, bounds.size(), |frame| {
             self.scene.paint(frame, seconds)

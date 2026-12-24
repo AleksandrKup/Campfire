@@ -14,7 +14,7 @@ fn opacity(size: Size, place: Place, point: Point) -> f32 {
     fade * (dx.max(dy) / 48.).clamp(0., 1.)
 }
 
-fn crystal(frame: &mut Frame, point: Point, radius: f32, angle: f32, alpha: f32) {
+pub(super) fn crystal(frame: &mut Frame, point: Point, radius: f32, angle: f32, alpha: f32) {
     let shape = Path::new(|path| {
         for arm in 0..6 {
             let (sin, cos) = (angle + arm as f32 * TAU / 6.).sin_cos();
@@ -36,14 +36,17 @@ fn crystal(frame: &mut Frame, point: Point, radius: f32, angle: f32, alpha: f32)
     );
 }
 
-pub(super) fn paint(frame: &mut Frame, place: Place, seconds: f32) {
-    let size = frame.size();
-    let count = match place {
-        Place::Corner => return,
+pub(super) fn count(size: Size, place: Place) -> usize {
+    match place {
+        Place::Corner => 0,
         Place::Welcome => ((size.width * size.height / 3900.) as usize).clamp(32, 300),
         Place::Rail => ((size.height / 16.) as usize).min(60),
-    };
-    for index in 0..count {
+    }
+}
+
+pub(super) fn paint(frame: &mut Frame, place: Place, seconds: f32) {
+    let size = frame.size();
+    for index in 0..count(size, place) {
         let seed = index as f32 + 0.5;
         let depth = (seed * 0.618034).fract();
         let phase = seed * 2.731;

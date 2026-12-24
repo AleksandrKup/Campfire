@@ -1,8 +1,12 @@
 //! Shared Iced palettes and styles for the desktop interface.
 
 mod avatar;
+mod clock;
 pub(crate) mod fields;
 mod icons;
+pub(super) use clock::Clock;
+#[cfg(windows)]
+pub(super) mod motion;
 pub(super) mod new_year;
 
 pub(super) use avatar::{DisplayAvatar, avatar};
