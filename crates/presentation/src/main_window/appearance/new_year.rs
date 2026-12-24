@@ -29,7 +29,7 @@ fn bulbs() -> impl Iterator<Item = (f32, f32, Rgb)> {
 /// Occupies only the existing padding above the first navigation item.
 pub(in crate::main_window) fn garland<'a, Message: 'a>(
     clock: Option<Instant>,
-    in_room: bool,
+    schedule_redraw: bool,
 ) -> Element<'a, Message> {
     static LIGHT_STRAND: LazyLock<image::Handle> = LazyLock::new(|| {
         let mut art = Artwork::new(240, 12);
@@ -49,7 +49,7 @@ pub(in crate::main_window) fn garland<'a, Message: 'a>(
         .width(Length::Fill)
         .height(12)
         .content_fit(ContentFit::Fill);
-    Scene::Lights { in_room }.decorate(strand.into(), clock)
+    Scene::Lights { schedule_redraw }.decorate(strand.into(), clock)
 }
 
 const SPRUCE_HEIGHT: u32 = 144;

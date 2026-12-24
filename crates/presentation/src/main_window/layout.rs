@@ -64,10 +64,13 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && (self.overlay.show_call_chat || !self.call_stage_active())
     }
 
+    pub(super) fn opening_room_page(&self) -> bool {
+        self.transition == Some(RoomTransition::Opening) && !self.room_entry.is_open()
+    }
+
     pub(super) fn decoration_clock(&self) -> Option<std::time::Instant> {
         let preferences = self.settings.interface_preferences();
-        let visible = self.transition.is_none()
-            && !self.tray_visibility.is_hidden()
+        let visible = !self.tray_visibility.is_hidden()
             && self.close_request.is_none()
             && !self.contacts.is_open()
             && !self.call_panel.grid.is_fullscreen();
@@ -75,7 +78,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             preferences.appearance.theme,
             visible,
             preferences.reduced_motion,
-            self.focused && self.room_input_available(),
+            self.transition.is_none() && self.focused && self.room_input_available(),
         )
         .then_some(self.welcome_start)
     }
@@ -277,8 +280,8 @@ fn view<Workspace: RoomWorkspace, Exporter>(
             page
         };
     }
-    let content = match (&state.room, state.transition) {
-        (_, Some(RoomTransition::Opening)) if !state.room_entry.is_open() => empty_workspace(
+    let content = match &state.room {
+        _ if state.opening_room_page() => empty_workspace(
             state,
             column![
                 text(copy.opening).size(19),
@@ -290,8 +293,8 @@ fn view<Workspace: RoomWorkspace, Exporter>(
             .spacing(12)
             .into(),
         ),
-        (Some(room), _) => chat::view(state, room, modal_visible),
-        (None, _) => {
+        Some(room) => chat::view(state, room, modal_visible),
+        None => {
             let clock = state.decoration_clock();
             let mut fire = welcome_fire::view(clock);
             if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
@@ -439,17 +442,16 @@ fn empty_workspace<'a, Workspace: RoomWorkspace, Exporter>(
         body = body.push(chat::notice(status.text(), state.copy.dismiss_notice));
     }
     let controls = container(content).center(Length::Fill).padding(24);
-    let center: Element<'a, Message> = if state.transition.is_none()
-        && state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear
-    {
-        iced::widget::stack![
-            appearance::new_year::sky(state.decoration_clock()),
-            controls
-        ]
-        .into()
-    } else {
-        controls.into()
-    };
+    let center: Element<'a, Message> =
+        if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
+            iced::widget::stack![
+                appearance::new_year::sky(state.decoration_clock()),
+                controls
+            ]
+            .into()
+        } else {
+            controls.into()
+        };
     container(body.push(center))
         .style(appearance::workspace)
         .into()

@@ -273,7 +273,9 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
     if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
         body = body.push(appearance::new_year::garland(
             state.decoration_clock(),
-            state.room.is_some(),
+            // While opening a room the welcome fire is absent, so the lights
+            // must schedule redraws even before the room has connected.
+            state.room.is_some() || state.opening_room_page(),
         ));
     }
     let controls = column![
