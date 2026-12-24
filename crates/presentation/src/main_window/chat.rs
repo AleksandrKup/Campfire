@@ -866,7 +866,7 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
         .height(navigation::HEADER_HEIGHT);
     if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
         header = header.push(
-            container(appearance::new_year::corner(state.decoration_clock()))
+            container(appearance::new_year::corner(state.animation_clock()))
                 .align_right(Length::Fill)
                 .clip(true),
         );

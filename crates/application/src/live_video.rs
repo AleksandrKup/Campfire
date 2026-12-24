@@ -26,9 +26,20 @@ pub trait VideoSource: Send + Sync {
 }
 
 #[cfg(windows)]
+pub mod motion;
+
+#[cfg(windows)]
 pub trait NativeScene {
     fn layer(&self) -> Box<dyn NativeLayer>;
     fn set_visible(&self, visible: bool);
+    /// Keep a small, clipped animation running without waking the main window.
+    fn animate(
+        &self,
+        _regions: &[TileBounds],
+        _sprites: &[motion::Sprite],
+    ) -> Option<Box<dyn motion::Layer>> {
+        None
+    }
 }
 
 #[cfg(windows)]

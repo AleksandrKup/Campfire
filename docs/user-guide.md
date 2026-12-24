@@ -27,7 +27,7 @@
 Подставьте точное имя файла своего выпуска.
 
 ```bash
-sudo apt install ./Campfire-v0.2.24-ubuntu-24.04-amd64.deb
+sudo apt install ./Campfire-v0.2.25-ubuntu-24.04-amd64.deb
 ```
 
 Запустите Campfire через меню приложений или командой `campfire`. При первом запуске обёртка копирует

@@ -1,5 +1,6 @@
 //! Present decoder textures inside Iced windows without a CPU readback.
 mod cutouts;
+mod motion;
 use super::{LiveFrames, StreamSlot, presenter::Presenter};
 use anyhow::Result;
 use campfire_application::live_video::{NativeLayer, NativeScene, TileBounds, TileOcclusion};
@@ -30,6 +31,7 @@ struct WindowScene {
     device: IDCompositionDevice,
     target: IDCompositionTarget,
     root: IDCompositionVisual,
+    sprites: std::cell::RefCell<std::rc::Weak<motion::Surfaces>>,
     visible: Arc<AtomicBool>,
 }
 
@@ -53,6 +55,7 @@ impl Scene {
                 device,
                 target,
                 root,
+                sprites: Default::default(),
                 visible: Arc::new(AtomicBool::new(true)),
             }
         };
@@ -64,6 +67,14 @@ impl Scene {
 }
 
 impl NativeScene for Scene {
+    fn animate(
+        &self,
+        regions: &[TileBounds],
+        sprites: &[campfire_application::live_video::motion::Sprite],
+    ) -> Option<Box<dyn campfire_application::live_video::motion::Layer>> {
+        motion::attach(&self.window, regions, sprites).ok()
+    }
+
     fn set_visible(&self, visible: bool) {
         if self.window.visible.load(Ordering::Acquire) == visible {
             return;
@@ -364,6 +375,22 @@ pub(in crate::room_media) mod fixture_cases {
             scene.window.visible.load(Ordering::Acquire),
             "Could not restore the native video scene"
         );
+        // Keep the native motion layer on the same composition target as video.
+        // Changes to the modal veil must not restart the frame presenter.
+        let scene_region = TileBounds {
+            x: 0.,
+            y: 0.,
+            width: 64.,
+            height: 128.,
+        };
+        let ornaments = animated_ornaments();
+        let mut motion = scene
+            .animate(&[scene_region], &ornaments)
+            .context("Could not create native ornament")?;
+        ensure!(motion.place(scene_region, 1., 1.));
+        let uploads = scene.window.sprites.borrow().clone();
+        ensure!(uploads.upgrade().is_some());
+
         let mut layer = Layer {
             frames,
             window: scene.window.clone(),
@@ -438,6 +465,11 @@ pub(in crate::room_media) mod fixture_cases {
 
         for iteration in 0..120 {
             let zoom = if iteration % 2 == 0 { 1.0 } else { 1.5 };
+            ensure!(motion.place(
+                scene_region,
+                zoom,
+                if iteration % 2 == 0 { 1. } else { 0.36 }
+            ));
             let masks = if iteration % 3 == 0 {
                 std::slice::from_ref(&rounded)
             } else {
@@ -554,8 +586,59 @@ pub(in crate::room_media) mod fixture_cases {
         );
         layer.frames.remove("fixture");
         ensure!(layer.frames.raster("fixture").is_none());
+        // Keep all ornaments running through 4K60, hover and hide/restore.
         timed_playback(&scene, &mut layer, fullscreen, moves)?;
+        drop(motion);
+        ensure!(
+            uploads.upgrade().is_none(),
+            "motion uploads survived the final layer"
+        );
         Ok(())
+    }
+
+    fn animated_ornaments() -> Vec<campfire_application::live_video::motion::Sprite> {
+        use campfire_application::live_video::motion::{Curve, Sprite, Transform};
+        (0..96)
+            .map(|index| {
+                let progress = index as f32 / 96.;
+                let wave = |mean, amplitude| Curve::Sine {
+                    mean,
+                    amplitude,
+                    radians_per_second: 2.,
+                    phase: progress * std::f32::consts::TAU,
+                };
+                let pivot = [2., 2.];
+                let transform = match index % 4 {
+                    0 => None,
+                    1 => Some(Transform::Rotate {
+                        pivot,
+                        degrees: wave(0., 25.),
+                    }),
+                    2 => Some(Transform::Scale {
+                        pivot,
+                        factor: wave(1., 0.1),
+                    }),
+                    _ => Some(Transform::ShearStretch {
+                        skew: wave(0., 0.1),
+                        height: wave(1., 0.1),
+                    }),
+                };
+                Sprite {
+                    width: 8,
+                    height: 8,
+                    pixels: vec![255; 8 * 8 * 4],
+                    left: wave(6. + (index % 8) as f32 * 6., 4.),
+                    top: Curve::Loop {
+                        start: 0.,
+                        distance: 120.,
+                        period: 1.5,
+                        progress,
+                    },
+                    opacity: wave(0.5, 0.5),
+                    transform,
+                }
+            })
+            .collect()
     }
 
     fn timed_playback(

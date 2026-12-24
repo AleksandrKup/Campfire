@@ -231,22 +231,20 @@ fn cabin(frame: &mut Frame) {
     }
 }
 
+pub(super) const STARS: [(f32, f32); 5] = [
+    (0.27, 128.),
+    (0.43, 74.),
+    (0.685, 76.),
+    (0.74, 143.),
+    (0.34, 163.),
+];
 pub(super) fn lights(frame: &mut Frame, seconds: f32) {
     let size = frame.size();
     let scale = scale(size);
     if scale < 0.24 {
         return;
     }
-    for (index, (fraction, top)) in [
-        (0.27, 128.),
-        (0.43, 74.),
-        (0.685, 76.),
-        (0.74, 143.),
-        (0.34, 163.),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, (fraction, top)) in STARS.into_iter().enumerate() {
         let phase = index as f32 * 1.93;
         shine(
             frame,
@@ -272,6 +270,9 @@ pub(super) fn lights(frame: &mut Frame, seconds: f32) {
         }
     }
     let breeze = (seconds * 0.84).sin() * 4.;
+    smoke(frame, at, breeze);
+}
+pub(super) fn smoke(frame: &mut Frame, at: impl Fn(f32, f32) -> Point, breeze: f32) {
     let smoke = Path::new(|path| {
         path.move_to(at(16., -56.));
         path.bezier_curve_to(

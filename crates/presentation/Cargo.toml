@@ -19,6 +19,7 @@ unicode-segmentation = "1"
 [target.'cfg(windows)'.dependencies]
 # Iced tries wgpu first and can still open the window if Direct3D 12 fails.
 iced = { workspace = true, features = ["tiny-skia", "wgpu-bare"] }
+iced_tiny_skia = "=0.14.1"
 wgpu = { version = "27.0", default-features = false, features = ["dx12"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

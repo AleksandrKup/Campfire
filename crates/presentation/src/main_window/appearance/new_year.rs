@@ -1,7 +1,10 @@
 //! Static artwork is rasterized once. Only the light and snow layers move.
 
 mod animation;
+#[cfg(windows)]
+mod motion;
 mod winter;
+use super::Clock;
 use animation::Scene;
 pub(in crate::main_window) use winter::{corner, over_tree, sky};
 
@@ -9,10 +12,13 @@ use iced::{
     ContentFit, Element, Length,
     widget::{container, image, stack},
 };
-use std::{sync::LazyLock, time::Instant};
+use std::sync::LazyLock;
+#[cfg(test)]
+use std::time::Instant;
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Transform};
 
 type Rgb = [u8; 3];
+
 const GOLD: Rgb = [255, 202, 102];
 const SNOW: Rgb = [208, 242, 240];
 const LIGHTS: [Rgb; 4] = [GOLD, [244, 99, 98], [112, 221, 193], [255, 234, 184]];
@@ -28,7 +34,7 @@ fn bulbs() -> impl Iterator<Item = (f32, f32, Rgb)> {
 
 /// Occupies only the existing padding above the first navigation item.
 pub(in crate::main_window) fn garland<'a, Message: 'a>(
-    clock: Option<Instant>,
+    clock: impl Into<Clock>,
     schedule_redraw: bool,
 ) -> Element<'a, Message> {
     static LIGHT_STRAND: LazyLock<image::Handle> = LazyLock::new(|| {
@@ -65,7 +71,7 @@ pub(in crate::main_window) fn fits_below_rooms(height: f32, room_count: usize) -
 }
 
 pub(in crate::main_window) fn spruce<'a, Message: 'a>(
-    clock: Option<Instant>,
+    clock: impl Into<Clock>,
 ) -> Element<'a, Message> {
     static TREE: LazyLock<image::Handle> = LazyLock::new(|| {
         let mut art = Artwork::new(64, SPRUCE_HEIGHT);
@@ -151,7 +157,7 @@ pub(in crate::main_window) fn spruce<'a, Message: 'a>(
 /// Keep the animated fire separate from the cached scenery.
 pub(in crate::main_window) fn clearing<'a, Message: 'a>(
     fire: Element<'a, Message>,
-    clock: Option<Instant>,
+    clock: impl Into<Clock>,
 ) -> Element<'a, Message> {
     static FOREST: LazyLock<image::Handle> = LazyLock::new(|| {
         let mut art = Artwork::new(260, 112);
