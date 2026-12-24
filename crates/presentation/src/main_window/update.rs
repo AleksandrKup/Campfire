@@ -381,20 +381,14 @@ fn update_inner<
         Message::CallFullscreen => {
             return state.call_fullscreen(crate::calls::Message::ToggleFullscreen);
         }
-        Message::CallGridActivity(id)
-            if state.window == Some(id) && state.call_panel.grid.is_fullscreen() =>
-        {
-            state.call_panel.reveal_toolbar();
-        }
-        Message::CallGridPointer(hovered) if state.call_panel.grid.is_fullscreen() => {
-            state.call_panel.hover_toolbar(hovered);
+        Message::CallToolbarVisible(visible) if state.call_panel.grid.is_fullscreen() => {
+            state.call_panel.toolbar_visible = visible;
         }
         Message::CallStageResize(delta) if delta.is_finite() && state.call_chat_visible() => {
             let height = state.call_grid_height();
             state.call_panel.inline_height = Some(height + delta);
             state.call_panel.inline_height = Some(state.call_grid_height());
         }
-        Message::CallGridIdle(now) => state.call_panel.expire_toolbar(now),
         Message::CallEscape(id) if state.stream_window.matches_window(id) => {
             return state.stream_window.close();
         }
@@ -754,11 +748,6 @@ fn update_inner<
                     campfire_application::room::management::Request::CopyInvitation,
                 ),
             );
-        }
-        Message::WelcomeFrame(now) => {
-            state.welcome_frame = now
-                .saturating_duration_since(state.welcome_start)
-                .as_secs_f32();
         }
         Message::RoomManagement(action) => {
             if matches!(

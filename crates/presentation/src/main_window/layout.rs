@@ -64,21 +64,31 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && (self.overlay.show_call_chat || !self.call_stage_active())
     }
 
-    pub(super) fn animate_welcome(&self) -> bool {
-        self.room.is_none() && self.decoration_clock().is_some()
-    }
-
     pub(super) fn decoration_clock(&self) -> Option<std::time::Instant> {
-        (self.focused
-            && self.transition.is_none()
+        let preferences = self.settings.interface_preferences();
+        let visible = self.transition.is_none()
             && !self.tray_visibility.is_hidden()
             && self.close_request.is_none()
             && !self.contacts.is_open()
-            && !self.call_panel.grid.is_fullscreen()
-            && self.room_input_available()
-            && !self.settings.interface_preferences().reduced_motion)
-            .then_some(self.welcome_start)
+            && !self.call_panel.grid.is_fullscreen();
+        animate_scene(
+            preferences.appearance.theme,
+            visible,
+            preferences.reduced_motion,
+            self.focused && self.room_input_available(),
+        )
+        .then_some(self.welcome_start)
     }
+}
+
+// Winter decorations share one monotonic clock, even across focus and dialog changes.
+fn animate_scene(
+    theme: ThemeChoice,
+    visible: bool,
+    reduced_motion: bool,
+    interactive: bool,
+) -> bool {
+    visible && !reduced_motion && (theme == ThemeChoice::NewYear || interactive)
 }
 
 pub(super) fn window_view<Workspace: RoomWorkspace, Exporter>(
@@ -282,14 +292,10 @@ fn view<Workspace: RoomWorkspace, Exporter>(
         ),
         (Some(room), _) => chat::view(state, room, modal_visible),
         (None, _) => {
-            let seconds = if state.animate_welcome() {
-                state.welcome_frame
-            } else {
-                0.0
-            };
-            let mut fire = welcome_fire::view(seconds);
+            let clock = state.decoration_clock();
+            let mut fire = welcome_fire::view(clock);
             if state.settings.interface_preferences().appearance.theme == ThemeChoice::NewYear {
-                fire = appearance::new_year::clearing(fire, state.decoration_clock());
+                fire = appearance::new_year::clearing(fire, clock);
             }
             empty_workspace(
                 state,
@@ -447,4 +453,31 @@ fn empty_workspace<'a, Workspace: RoomWorkspace, Exporter>(
     container(body.push(center))
         .style(appearance::workspace)
         .into()
+}
+
+#[test]
+fn winter_keeps_moving_behind_dialogs_and_when_unfocused_but_respects_reduced_motion() {
+    for interactive in [true, false] {
+        assert!(animate_scene(
+            ThemeChoice::NewYear,
+            true,
+            false,
+            interactive
+        ));
+        for theme in [ThemeChoice::Black, ThemeChoice::Classic, ThemeChoice::Slate] {
+            assert_eq!(animate_scene(theme, true, false, interactive), interactive);
+        }
+        assert!(!animate_scene(
+            ThemeChoice::NewYear,
+            false,
+            false,
+            interactive
+        ));
+        assert!(!animate_scene(
+            ThemeChoice::NewYear,
+            true,
+            true,
+            interactive
+        ));
+    }
 }
