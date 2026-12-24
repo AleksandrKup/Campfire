@@ -377,34 +377,15 @@ pub(in crate::room_media) mod fixture_cases {
         );
         // Keep the native motion layer on the same composition target as video.
         // Changes to the modal veil must not restart the frame presenter.
-        use campfire_application::live_video::motion::{Curve, Sprite};
         let scene_region = TileBounds {
             x: 0.,
             y: 0.,
             width: 64.,
             height: 128.,
         };
-        let marker = Sprite {
-            width: 2,
-            height: 2,
-            pixels: vec![255; 16],
-            left: Curve::Sine {
-                mean: 20.,
-                amplitude: 4.,
-                radians_per_second: 2.,
-                phase: 0.,
-            },
-            top: Curve::Loop {
-                start: 0.,
-                distance: 80.,
-                period: 0.4,
-                progress: 0.25,
-            },
-            opacity: Curve::Fixed(1.),
-            transform: None,
-        };
+        let ornaments = animated_ornaments();
         let mut motion = scene
-            .animate(&[scene_region], &[marker])
+            .animate(&[scene_region], &ornaments)
             .context("Could not create native ornament")?;
         ensure!(motion.place(scene_region, 1., 1.));
         let uploads = scene.window.sprites.borrow().clone();
@@ -561,8 +542,6 @@ pub(in crate::room_media) mod fixture_cases {
         eprintln!(
             "Fullscreen hover: 120 mask changes, same visual and swapchain, no idle presents"
         );
-        drop(motion);
-        ensure!(uploads.upgrade().is_none());
         // Exercise the real video processor's alpha output, including old drivers.
         super::super::d3d11_video::verify_mask_pixels(frame.surface().native().unwrap())?;
         // A fallback frame is not ready to replace the native plane until Iced
@@ -607,8 +586,59 @@ pub(in crate::room_media) mod fixture_cases {
         );
         layer.frames.remove("fixture");
         ensure!(layer.frames.raster("fixture").is_none());
+        // Keep all ornaments running through 4K60, hover and hide/restore.
         timed_playback(&scene, &mut layer, fullscreen, moves)?;
+        drop(motion);
+        ensure!(
+            uploads.upgrade().is_none(),
+            "motion uploads survived the final layer"
+        );
         Ok(())
+    }
+
+    fn animated_ornaments() -> Vec<campfire_application::live_video::motion::Sprite> {
+        use campfire_application::live_video::motion::{Curve, Sprite, Transform};
+        (0..96)
+            .map(|index| {
+                let progress = index as f32 / 96.;
+                let wave = |mean, amplitude| Curve::Sine {
+                    mean,
+                    amplitude,
+                    radians_per_second: 2.,
+                    phase: progress * std::f32::consts::TAU,
+                };
+                let pivot = [2., 2.];
+                let transform = match index % 4 {
+                    0 => None,
+                    1 => Some(Transform::Rotate {
+                        pivot,
+                        degrees: wave(0., 25.),
+                    }),
+                    2 => Some(Transform::Scale {
+                        pivot,
+                        factor: wave(1., 0.1),
+                    }),
+                    _ => Some(Transform::ShearStretch {
+                        skew: wave(0., 0.1),
+                        height: wave(1., 0.1),
+                    }),
+                };
+                Sprite {
+                    width: 8,
+                    height: 8,
+                    pixels: vec![255; 8 * 8 * 4],
+                    left: wave(6. + (index % 8) as f32 * 6., 4.),
+                    top: Curve::Loop {
+                        start: 0.,
+                        distance: 120.,
+                        period: 1.5,
+                        progress,
+                    },
+                    opacity: wave(0.5, 0.5),
+                    transform,
+                }
+            })
+            .collect()
     }
 
     fn timed_playback(
