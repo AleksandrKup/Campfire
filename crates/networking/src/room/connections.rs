@@ -11,7 +11,10 @@ use tokio::sync::mpsc;
 const FIRST_ROOM_FRAME_TIMEOUT: Duration = Duration::from_secs(8);
 pub(crate) mod pending;
 mod streams;
-pub(super) use streams::ChatIntake;
+pub(super) use streams::{CHAT_DRAIN_TIMEOUT, ChatIntake};
+
+/// Only active, authorized connection instances receive pending revisions.
+pub(super) type FinalRevisions = BTreeMap<usize, Arc<[crate::chat::revisions::MessageChange]>>;
 pub(crate) mod transport;
 #[cfg(feature = "test-support")]
 use crate::reconnect_fixture;
@@ -52,7 +55,10 @@ pub(super) enum LinkStep {
     Confirmed {
         sender: mpsc::Sender<RoomMessage>,
         chat_sender: mpsc::Sender<RoomMessage>,
-        accepted: tokio::sync::oneshot::Sender<ChatIntake>,
+        accepted: tokio::sync::oneshot::Sender<(
+            ChatIntake,
+            tokio::sync::watch::Receiver<FinalRevisions>,
+        )>,
     },
 }
 
@@ -602,7 +608,7 @@ async fn establish_handshake(
         .await?;
     #[cfg(feature = "test-support")]
     progress(SetupPhase::ActorAcceptance);
-    let Ok(intake) = activated.await else {
+    let Ok((intake, finish_writes)) = activated.await else {
         return Ok(false);
     };
     tokio::spawn(async move {
@@ -612,7 +618,7 @@ async fn establish_handshake(
             internal: &internal,
             intake,
         };
-        let _ = inbox.run(roster, control, chat).await;
+        let _ = inbox.run(roster, control, chat, finish_writes).await;
         let access_decision = super::access::decision_from_close(&connection);
         let delegation = super::delegations::decision_from_close(&connection);
         // The actor processes the accepted tail before removing this link.

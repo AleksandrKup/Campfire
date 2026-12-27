@@ -10,12 +10,12 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
-use tokio::sync::mpsc;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, watch};
 
 const LINK_QUEUE: usize = 128;
 const LEGACY_CHAT_RESERVE: usize = 8;
-const CHAT_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+pub(in crate::room) const CHAT_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 const CHAT_HEADER: &[u8; 4] = b"CFM1";
 
 #[derive(Clone)]
@@ -112,10 +112,53 @@ impl Wire {
     async fn write(
         mut stream: SendStream,
         mut outgoing: mpsc::Receiver<RoomMessage>,
+        mut finish: Option<(usize, watch::Receiver<super::FinalRevisions>)>,
     ) -> Result<()> {
-        while let Some(message) = outgoing.recv().await {
+        let mut last_chat = None;
+        let mut final_changes = None;
+        loop {
+            let next = if final_changes.is_none()
+                && let Some((id, closing)) = &mut finish
+            {
+                tokio::select! {
+                    changed = closing.changed() => {
+                        changed?;
+                        let Some(changes) = closing.borrow().get(id).cloned() else {
+                            return Ok(());
+                        };
+                        final_changes = Some(changes);
+                        outgoing.close();
+                        continue;
+                    }
+                    message = outgoing.recv() => message,
+                }
+            } else {
+                outgoing.recv().await
+            };
+            let Some(message) = next else { break };
+            // Only interrupt the wait between records. A partly transmitted
+            // length prefix or payload cannot be safely resumed.
             write_wire(&mut stream, &message).await?;
+            if is_chat(&message) {
+                last_chat = Some(Instant::now());
+            }
         }
+        if let Some(changes) = final_changes {
+            // The final batch follows the queued records even when the link
+            // queue was full at the instant the user closed the room.
+            for change in changes.iter() {
+                write_wire(&mut stream, &RoomMessage::ChangeMessage(change.clone())).await?;
+            }
+            if !changes.is_empty()
+                || last_chat.is_some_and(|sent| sent.elapsed() < CHAT_DRAIN_TIMEOUT)
+            {
+                stream.finish()?;
+                // This confirms transport receipt, not persistence at the peer.
+                let _ = stream.stopped().await?;
+            }
+        }
+        // The room waits once for all receivers, including any slow links.
+        drop(finish);
         Ok(())
     }
 }
@@ -173,19 +216,20 @@ impl Inbox<'_> {
         control: Wire,
         chat: Option<Wire>,
         pending: mpsc::Sender<RoomMessage>,
+        finish_writes: watch::Receiver<super::FinalRevisions>,
     ) -> Result<()> {
-        let control_writer = Wire::write(control.send, control.outgoing);
+        let finish_writes = (self.connection.stable_id(), finish_writes);
         if let Some(chat) = chat {
             tokio::select! {
                 result = self.read_control(control.receive) => result,
                 result = self.read_chat(chat.receive, pending, false) => result,
-                result = control_writer => result,
-                result = Wire::write(chat.send, chat.outgoing) => result,
+                result = Wire::write(control.send, control.outgoing, None) => result,
+                result = Wire::write(chat.send, chat.outgoing, Some(finish_writes)) => result,
             }
         } else {
             tokio::select! {
                 result = self.read_chat(control.receive, pending, true) => result,
-                result = control_writer => result,
+                result = Wire::write(control.send, control.outgoing, Some(finish_writes)) => result,
             }
         }
     }
@@ -195,6 +239,7 @@ impl Inbox<'_> {
         roster: RoomMessage,
         control: Wire,
         chat: Option<Wire>,
+        finish_writes: watch::Receiver<super::FinalRevisions>,
     ) -> Result<()> {
         self.forward(roster).await?;
         // Legacy peers multiplex control with chat. Only those links need
@@ -214,8 +259,7 @@ impl Inbox<'_> {
         tokio::pin!(delivery);
         let mut shutdown = self.intake.shutdown.clone();
         let result = tokio::select! {
-            _ = shutdown.wait_for(|stopping| *stopping) => return Ok(()),
-            result = self.transfer(control, chat, pending) => result,
+            result = self.transfer(control, chat, pending, finish_writes) => result,
             _ = self.connection.closed() => Ok(()),
             result = &mut delivery => return result,
         };

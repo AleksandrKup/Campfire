@@ -760,6 +760,9 @@ pub(crate) fn message_changes_bind_the_author_to_the_connection_and_deliver_edit
     host.commands
         .blocking_send(Command::ChangeMessage(deletion))
         .unwrap();
+    // Closing immediately after a local deletion must give the live peer
+    // a chance to receive it, without waiting for a later room command.
+    host.stop_and_wait().unwrap();
     let Event::MessageChanged { author, change } = event_matching(
         &guest,
         |event| matches!(event, Event::MessageChanged { author, change } if author == &host_id && matches!(change.operation, MessageOperation::Delete)),
@@ -769,9 +772,7 @@ pub(crate) fn message_changes_bind_the_author_to_the_connection_and_deliver_edit
     change.apply_to(&author, &mut received).unwrap();
     assert!(received.is_deleted() && received.text.is_empty());
     guest.commands.blocking_send(Command::Stop).unwrap();
-    host.commands.blocking_send(Command::Stop).unwrap();
     guest.stop_and_wait().unwrap();
-    host.stop_and_wait().unwrap();
     drop(guest);
     drop(host);
     assert!(root.starts_with(crate::storage::test_fixture_root()));

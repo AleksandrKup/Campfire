@@ -336,6 +336,7 @@ pub(super) async fn run_room_service(
     };
     let mut chat_events = chat_events.ordered(intake.clone());
     let mut chat_senders = BTreeMap::<String, mpsc::Sender<RoomMessage>>::new();
+    let finish_writes = tokio::sync::watch::channel(super::connections::FinalRevisions::new()).0;
     let mut creator_roster_pending = false;
     let mut last_sent_roster: Option<Vec<iroh::EndpointAddr>> = None;
     #[cfg(feature = "test-support")]
@@ -1064,7 +1065,7 @@ pub(super) async fn run_room_service(
                     member.presence.set_voice_route(member.presence.voice_route());
                     member.presence.normalize_stream_viewers(member.address.id);
                     // Start reading control messages only for the connection kept in the roster.
-                    if !acknowledge_candidate(&connection, peers.get(&id).map(|(_, current, _)| current), accepted, intake.clone()) {
+                    if !acknowledge_candidate(&connection, peers.get(&id).map(|(_, current, _)| current), accepted, (intake.clone(), finish_writes.subscribe())) {
                         continue;
                     }
                     if first_automatic_entry
@@ -1478,7 +1479,43 @@ pub(super) async fn run_room_service(
         mapping.request_stop();
     }
     connecting.cancel_all();
-    file_transfers.stop(&mut commands).await;
+    // A close request can overtake commands accepted by the session. Edits
+    // and deletions have already been saved locally by the time they arrive.
+    commands.close();
+    let leaving = *shutdown.borrow() && !admission.access.is_revoked(own.address.id);
+    let mut pending_downloads = Vec::new();
+    let mut pending_changes = Vec::new();
+    while let Ok(command) = commands.try_recv() {
+        match command {
+            Command::Download { request, .. } => pending_downloads.push(request),
+            Command::ChangeMessage(change) if leaving && change.validate().is_ok() => {
+                pending_changes.push(change);
+            }
+            _ => {}
+        }
+    }
+    let finish_chat = async {
+        if leaving {
+            let revisions: std::sync::Arc<[_]> = pending_changes.into();
+            let final_revisions = peers
+                .values()
+                .filter(|(member, _, _)| !admission.access.is_revoked(member.address.id))
+                .map(|(_, connection, _)| (connection.stable_id(), revisions.clone()))
+                .collect();
+            finish_writes.send_replace(final_revisions);
+            let _ = tokio::time::timeout(
+                super::connections::CHAT_DRAIN_TIMEOUT,
+                finish_writes.closed(),
+            )
+            .await;
+        }
+        // The transfer cleanup and router can take longer. Neither may
+        // prolong delivery past the deadline or keep a revoked link alive.
+        for (_, connection, _) in peers.values() {
+            connection.close(0u32.into(), b"room closed");
+        }
+    };
+    tokio::join!(finish_chat, file_transfers.stop(pending_downloads));
     if let Err(error) = directory.flush() {
         eprintln!("room discovery cache: {error}");
     }
@@ -1486,11 +1523,7 @@ pub(super) async fn run_room_service(
     if let Some(mapping) = router_mapping {
         mapping.finish().await;
     }
-    if incoming_room.is_some() {
-        for (_, connection, _) in peers.values() {
-            connection.close(0u32.into(), b"room closed");
-        }
-    } else {
+    if incoming_room.is_none() {
         endpoint.close().await;
     }
     Ok(())

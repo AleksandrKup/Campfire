@@ -1,4 +1,4 @@
-use super::super::{Command, Event, InternalRoomEvent, Member, random_id, timestamp};
+use super::super::{Event, InternalRoomEvent, Member, random_id, timestamp};
 use super::ConnectedPeers;
 use crate::{
     chat::{ChatMessage, MAX_CHAT_MESSAGE_BYTES},
@@ -271,8 +271,7 @@ impl<Storage: OutgoingAttachments + DownloadStorage + LocalCopies + Clone + 'sta
         message
     }
 
-    pub(super) async fn stop(&mut self, commands: &mut mpsc::Receiver<Command>) {
-        commands.close();
+    pub(super) async fn stop(&mut self, pending_downloads: Vec<DownloadRequest>) {
         for download in self.downloads.values() {
             download.progress.pause_download();
         }
@@ -285,11 +284,8 @@ impl<Storage: OutgoingAttachments + DownloadStorage + LocalCopies + Clone + 'sta
         for (_, download) in self.downloads.drain() {
             let _ = download.worker.await;
         }
-        // The shutdown signal can beat commands that the session already queued.
-        while let Ok(command) = commands.try_recv() {
-            if let Command::Download { request, .. } = command {
-                request.discard_cancelled(&self.storage).await;
-            }
+        for request in pending_downloads {
+            request.discard_cancelled(&self.storage).await;
         }
     }
 }
