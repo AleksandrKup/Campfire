@@ -280,7 +280,12 @@ pub fn screen_audio_masks_short_loss_and_reorders_packets_without_interface_poll
         }
     }
 
-    for sequence in 0..8 {
+    // A replay of an already played or already queued packet from the
+    // old source must not eat the first packet of its replacement.
+    input.submit(screen_audio_datagram(2, 0, old_sample));
+    input.submit(screen_audio_datagram(1, 0, new_sample));
+    input.submit(screen_audio_datagram(1, 37, new_sample));
+    for sequence in 1..8 {
         input.submit(screen_audio_datagram(2, sequence, old_sample));
     }
     input.submit(screen_audio_datagram(1, 60, new_sample));

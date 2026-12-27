@@ -234,14 +234,19 @@ impl ScreenAudioBuffer {
     }
 
     pub(super) fn insert(&mut self, packet: ScreenAudioPacket) {
-        self.candidate = None;
         let sequence = packet.sequence;
         if self.played_through.is_some_and(|played| sequence <= played) {
             self.statistics.late_or_repeated_packets =
                 self.statistics.late_or_repeated_packets.saturating_add(1);
             return;
         }
-        self.packets.entry(sequence).or_insert(packet.payload);
+        let std::collections::btree_map::Entry::Vacant(slot) = self.packets.entry(sequence) else {
+            self.statistics.late_or_repeated_packets =
+                self.statistics.late_or_repeated_packets.saturating_add(1);
+            return;
+        };
+        slot.insert(packet.payload);
+        self.candidate = None;
         self.needs_preroll_check = true;
         let latest = *self.packets.last_key_value().unwrap().0;
         let oldest = latest.saturating_sub(MAX_PACKETS as u64 - 1);
