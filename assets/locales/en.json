@@ -769,7 +769,7 @@
     "the_start_date_must_be_on_or_before_the": "The start date must be on or before the end date",
     "the_state_of_tracked_git_files_is_unknown": "The state of tracked Git files is unknown.",
     "there_is_no_one_to_call_members_are_already": "There is no one to call. Members are already in the call or unavailable.",
-    "these_limits_apply_to_the_combined_target_video_bitrate": "These limits apply to the combined target video bitrate shared among viewers. Set the minimum to 0 to disable it. Still images may use less bandwidth.",
+    "these_limits_apply_to_the_combined_target_video_bitrate": "Viewers share the video bitrate. Audio uses additional bandwidth. If the connection is congested, set the minimum to 0 to let the bitrate drop further.",
     "this_contact_key_is_already_saved_verify_the_profile": "This contact key is already saved. Verify the profile separately because the room key changed.",
     "this_message_is_unavailable_for_reactions": "This message is unavailable for reactions",
     "this_setting_applies_to_messages_and_reactions_in_every": "This setting applies to messages and reactions in every room on this PC and keeps attachments and drafts. Retention uses receipt time for new messages and reactions, and message time for older history.",
