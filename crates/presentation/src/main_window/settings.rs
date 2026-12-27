@@ -26,7 +26,7 @@ pub use status::StatusCopy;
 pub use storage::StorageCopy;
 pub use voice::VoiceSettingsCopy;
 
-use super::appearance;
+use super::{Visibility, appearance};
 use crate::{
     BuildInformationCopy, LicenseNoticesCopy, ProfileCopy, build_information, license_notices,
     profile,
@@ -100,6 +100,10 @@ pub(super) enum Screen {
     BuildInformation,
     Diagnostics,
     Licenses,
+}
+
+fn voice_meter_visible(screen: Option<Screen>, tray: &Visibility) -> bool {
+    screen == Some(Screen::Voice) && !tray.is_hidden()
 }
 
 impl Screen {
@@ -280,9 +284,11 @@ impl<Exporter> Panels<Exporter> {
         self.voice.cancel_monitor();
     }
 
-    pub(super) fn needs_poll(&self) -> bool {
+    pub(super) fn needs_poll(&self, tray: &Visibility) -> bool {
         self.is_saving_profile()
-            || self.voice.needs_poll(self.screen == Some(Screen::Voice))
+            || self
+                .voice
+                .needs_poll(voice_meter_visible(self.screen, tray))
             || self.avatar.is_busy()
             || self.backup.is_pending()
             || self.devices.pending()
@@ -367,9 +373,9 @@ impl<Exporter> Panels<Exporter> {
             .then(|| result.map(|()| self.profile.saved_language()))
     }
 
-    pub(super) fn poll_voice(&mut self, workspace: &mut impl VoiceWorkspace) {
+    pub(super) fn poll_voice(&mut self, workspace: &mut impl VoiceWorkspace, tray: &Visibility) {
         self.voice
-            .poll(workspace, self.screen == Some(Screen::Voice));
+            .poll(workspace, voice_meter_visible(self.screen, tray));
     }
 
     pub(super) fn set_playing_game(&mut self, title: Option<String>, error: Option<String>) {

@@ -9,10 +9,50 @@ use iroh::{
     Endpoint,
     endpoint::{Connection, Side},
 };
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use tokio::sync::mpsc;
 
 pub(super) type ConnectedPeers = BTreeMap<String, (Member, Connection, mpsc::Sender<RoomMessage>)>;
+
+/// Only one end arbitrates crossed dials. If both ends kept the first hello
+/// they saw, they could choose opposite connections. Holding this claim up to
+/// confirmation prevents two links for one visit from exchanging both rosters
+/// and replacing the route after the first voice frame has already been sent.
+#[derive(Default)]
+pub(super) struct RosterClaims(HashMap<(iroh::PublicKey, Visit), std::sync::Weak<Side>>);
+
+impl RosterClaims {
+    pub(super) fn cancel_outgoing(&mut self) {
+        // A cancelled dial may still own its token in a queued Confirmed
+        // event. The actor will reject it by AttemptId on receipt.
+        self.0
+            .retain(|_, pending| pending.upgrade().is_some_and(|side| *side == Side::Server));
+    }
+
+    pub(super) fn acquire(
+        &mut self,
+        own: iroh::PublicKey,
+        peer: iroh::PublicKey,
+        visit: Option<Visit>,
+        active: Option<Visit>,
+        setup: Option<&std::sync::Arc<Side>>,
+    ) -> bool {
+        // Older peers may select a direction before confirming the link.
+        // Leave the original tie-break intact for them, even with a visit.
+        let (Some(visit), Some(setup)) = (visit.filter(|_| own > peer), setup) else {
+            return true;
+        };
+        if active == Some(visit) {
+            return false;
+        }
+        self.0.retain(|_, pending| pending.strong_count() > 0);
+        let std::collections::hash_map::Entry::Vacant(slot) = self.0.entry((peer, visit)) else {
+            return false;
+        };
+        slot.insert(std::sync::Arc::downgrade(setup));
+        true
+    }
+}
 
 pub(super) struct CheckedEntry {
     pub(super) first_automatic_entry: bool,

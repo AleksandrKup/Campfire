@@ -331,8 +331,9 @@ pub(super) async fn run_room_service(
         MAX_PENDING_INCOMING_ROOM_CONNECTIONS,
     ));
     let mut peers = ConnectedPeers::new();
+    let mut roster_claims = peers::RosterClaims::default();
     let intake = super::connections::ChatIntake {
-        destination: chat_events.clone(),
+        destination: chat_events.destination.clone(),
         history: history.clone(),
         edits_full,
     };
@@ -618,7 +619,7 @@ pub(super) async fn run_room_service(
                             )).await;
                         }
                     }
-                    let _ = chat_events.send(Event::Message(message)).await;
+                    chat_events.send(Event::Message(message)).await;
                 }
                 Some(Command::ChangeMessage(change)) => {
                     if change.validate().is_err() {
@@ -634,7 +635,7 @@ pub(super) async fn run_room_service(
                             let _ = events.send(Event::Status(Notice::QueueFull(Delivery::Revision))).await;
                         }
                     }
-                    let _ = chat_events.send(Event::MessageChanged { author: own_id.clone(), change }).await;
+                    chat_events.send(Event::MessageChanged { author: own_id.clone(), change }).await;
                 }
                 Some(Command::Reaction(change)) => {
                     if !change.is_valid(crate::chat::reactions::valid_reaction_author) {
@@ -646,7 +647,7 @@ pub(super) async fn run_room_service(
                             let _ = events.send(Event::Status(Notice::QueueFull(Delivery::Reaction))).await;
                         }
                     }
-                    let _ = chat_events.send(Event::Reaction { actor: own_id.clone(), change }).await;
+                    chat_events.send(Event::Reaction { actor: own_id.clone(), change }).await;
                 }
                 Some(Command::OfferFiles { paths, clipboard_images, channel, text }) => {
                     file_transfers.prepare(paths, clipboard_images, channel, text, &internal, &events).await;
@@ -870,6 +871,7 @@ pub(super) async fn run_room_service(
                 }
                 Some(Command::NetworkChanged) => {
                     connecting.cancel_all();
+                    roster_claims.cancel_outgoing();
                     if let Some(mapping) = router_mapping.as_ref() {
                         mapping.network_changed();
                     }
@@ -1003,6 +1005,22 @@ pub(super) async fn run_room_service(
                     };
                     let (sender, chat_sender, accepted) = match step {
                         LinkStep::Bootstrap(reply) => {
+                            let active = peers.get(&id)
+                                .filter(|(_, connection, _)| connection.close_reason().is_none())
+                                .and_then(|(member, _, _)| member.presence.visit);
+                            if !roster_claims.acquire(
+                                own.address.id,
+                                link.member.address.id,
+                                link.member.presence.visit,
+                                active,
+                                link.setup.as_ref(),
+                            ) {
+                                if let Some(attempt) = &link.attempt {
+                                    connecting.complete(&id, attempt);
+                                }
+                                link.connection.close(0u32.into(), b"duplicate");
+                                continue;
+                            }
                             let mut roster = super::connections::connected_roster(&own, &peers);
                             roster.retain(|entry| entry.address.id != link.member.address.id);
                             roster.extend(super::connections::discovery_roster(std::iter::once(&link.member)));
@@ -1156,8 +1174,8 @@ pub(super) async fn run_room_service(
                             let _ = events.send(Event::Status(Notice::QueueFull(Delivery::Files))).await;
                         }
                     }
-                    let _ = chat_events.send(Event::Message(message)).await;
-                    let _ = chat_events.send(Event::FileOfferFinished { success: true }).await;
+                    chat_events.send(Event::Message(message)).await;
+                    chat_events.send(Event::FileOfferFinished { success: true }).await;
                 }
                 InternalRoomEvent::VerifiedFile { id, result } => {
                     file_transfers.finish_verification(&id);
@@ -1247,7 +1265,8 @@ pub(super) async fn run_room_service(
                     presence_delivery.pending.remove(&id);
                     screen_egress.remove(&id);
                     chat_senders.remove(&id);
-                    if peers.remove(&id).is_some() {
+                    if let Some((_, connection, _)) = peers.remove(&id) {
+                        connection.close(0u32.into(), b"link ended");
                         last_sent_roster = None;
                         #[cfg(feature = "test-support")]
                         crate::reconnect_fixture::record_room_link_lost(endpoint.id(), &id);
@@ -1308,7 +1327,7 @@ pub(super) async fn run_room_service(
                 }
                 InternalRoomEvent::Chat(id, _, message, permit) => {
                     if let Some(event) = peer_messages::chat_event(id, message, &peers) {
-                        permit.send(event);
+                        chat_events.commit(permit, event);
                     }
                 }
                 InternalRoomEvent::Received(id, _, message) => {

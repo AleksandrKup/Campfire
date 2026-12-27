@@ -1,14 +1,26 @@
 use super::{
     MAX_VISIBLE_MESSAGES, MainWindow, Message, RoomTransition, SavedRoom, Status, chat,
-    chat_actions, reactions, room_management,
+    chat_actions, reactions, room_drafts::Drafts, room_management,
 };
 use campfire_application::{
-    calls as call_workspace, chat::room_files::Destination as FileDestination,
-    history::retention::Event as RetentionEvent, notifications, room::RoomEvent,
-    room::RoomWorkspace, room::notice::Notice,
+    calls as call_workspace, chat::drafts::RoomDraftSnapshot,
+    chat::room_files::Destination as FileDestination, history::retention::Event as RetentionEvent,
+    notifications, room::RoomEvent, room::RoomWorkspace, room::notice::Notice,
 };
 use iced::Task;
 use std::{collections::HashMap, time::Instant};
+
+fn restore_composer(
+    drafts: &mut Drafts,
+    sending: &mut bool,
+    room_id: String,
+    snapshot: RoomDraftSnapshot,
+) {
+    // Answering a call can replace the session without a preceding Left.
+    // Its last message is drained in the background without a SendAccepted.
+    *sending = false;
+    drafts.restore(room_id, snapshot);
+}
 
 impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     pub(super) fn apply_room_event(&mut self, event: RoomEvent) -> Option<notifications::Delivery> {
@@ -144,7 +156,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     .skip(count)
                     .map(|message| chat::TimelineEntry::new(message, &self.time_zone, &[]))
                     .collect();
-                self.drafts.restore(room.id.clone(), drafts);
+                restore_composer(&mut self.drafts, &mut self.sending, room.id.clone(), drafts);
                 self.chat_actions = chat_actions::State::new(room.can_manage_shared_pins);
                 self.files.set_destination(Some(FileDestination {
                     room_id: room.id.clone(),
@@ -413,17 +425,18 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             }
             RoomEvent::ReactionFailed { error, local } => self.reactions.failed(error, local),
             RoomEvent::Files(event) => self.files.apply(event),
-            RoomEvent::SendAccepted => {
+            RoomEvent::SendAccepted if self.sending => {
                 self.drafts.edit(String::new());
                 self.chat_mentions.close();
                 self.chat_actions.clear_reply();
                 self.chat_media.clear_selection();
                 self.sending = false;
             }
-            RoomEvent::SendFailed(error) => {
+            RoomEvent::SendFailed(error) if self.sending => {
                 self.sending = false;
                 self.status = Some(Status::error(error, self.copy.room_status));
             }
+            RoomEvent::SendAccepted | RoomEvent::SendFailed(_) => {}
         }
         None
     }
@@ -455,4 +468,19 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             Task::future(self.notification_publisher.clone().deliver(delivery)).discard()
         })
     }
+}
+
+#[test]
+fn answering_a_call_releases_the_previous_send_and_restores_the_new_draft() {
+    let mut drafts = Drafts::default();
+    drafts.restore("chat".into(), RoomDraftSnapshot::default());
+    drafts.edit("Waiting for storage".into());
+    let mut sending = true;
+    let mut incoming = RoomDraftSnapshot::default();
+    incoming.texts[0] = "Unsent in the call".into();
+
+    restore_composer(&mut drafts, &mut sending, "call".into(), incoming);
+
+    assert!(!sending);
+    assert_eq!(drafts.text(), "Unsent in the call");
 }

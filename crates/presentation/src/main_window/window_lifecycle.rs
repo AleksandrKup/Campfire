@@ -14,6 +14,12 @@ pub(super) enum ExitRequest {
 }
 
 impl ExitRequest {
+    fn may_finish_changes(self, busy: bool, state: HistoryWriteState) -> bool {
+        !busy
+            || self == Self::Confirmed
+            || matches!(state, HistoryWriteState::Full | HistoryWriteState::Retrying)
+    }
+
     fn after_history_check(self, state: HistoryWriteState) -> Self {
         match (self, state) {
             (Self::Confirmed, _) | (_, HistoryWriteState::Idle) => Self::Confirmed,
@@ -28,6 +34,10 @@ fn exit_preserves_queued_history_until_recovered_or_explicitly_discarded() {
     use ExitRequest::{AwaitingHistory, Checking, Confirmed};
     use HistoryWriteState::{Full, Idle, Retrying, Writing};
 
+    assert!(!Checking.may_finish_changes(true, Writing));
+    assert!(!Checking.may_finish_changes(true, Idle));
+    assert!(Checking.may_finish_changes(true, Retrying));
+    assert!(Confirmed.may_finish_changes(true, Writing));
     assert_eq!(Checking.after_history_check(Idle), Confirmed);
     assert_eq!(Checking.after_history_check(Writing), Checking);
     for failure in [Retrying, Full] {
@@ -74,13 +84,16 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && !self.library_pending
             && !self.geometry_pending
             && !self.sending
-            && !self.chat_actions.is_busy()
             && !self.reactions.is_busy()
             && !self.files.is_sending()
             && !self.call_panel.layout_pending
             && self.drafts.flush(&mut self.workspace, true) != Err(QueueUnavailable::Full)
         {
-            match request.after_history_check(self.workspace.history_write_state()) {
+            let history = self.workspace.history_write_state();
+            if !request.may_finish_changes(self.chat_actions.is_busy(), history) {
+                return Task::none();
+            }
+            match request.after_history_check(history) {
                 ExitRequest::Checking => return Task::none(),
                 ExitRequest::AwaitingHistory => {
                     if request == ExitRequest::AwaitingHistory {

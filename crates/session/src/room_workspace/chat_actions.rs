@@ -2,6 +2,7 @@ use super::{Controller, Output, Session};
 use crate::{
     chat::{
         ChatMessage, MessageKey,
+        reactions::{ReactionChange, ReactionState},
         revisions::{MessageChange, MessageOperation},
     },
     profile_settings::Settings,
@@ -17,8 +18,8 @@ use campfire_application::{
 };
 use campfire_infrastructure::storage::{JsonSaveOutcome, save_json_with_outcome};
 use campfire_networking::{
-    history::{HistoryService, SaveEvent},
-    room::Command,
+    history::{HistoryService, Index, SaveEvent, Startup},
+    room::{Command, Event},
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -49,10 +50,14 @@ impl Changes {
     }
 
     fn poll_save(&mut self, room: &str, history: &HistoryService) -> Option<(bool, SaveEvent)> {
-        if let Some(active) = &self.active {
+        if let Some(active) = &mut self.active {
             let event = active.job.poll()?;
             let local = active.local;
-            self.active = None;
+            if matches!(event, SaveEvent::Retrying) {
+                active.retrying = true;
+            } else {
+                self.active = None;
+            }
             return Some((local, event));
         }
         let pending = self.pending.pop_front()?;
@@ -60,6 +65,7 @@ impl Changes {
             Ok(job) => {
                 self.active = Some(ActiveChange {
                     local: pending.local,
+                    retrying: false,
                     job,
                 });
                 None
@@ -71,65 +77,234 @@ impl Changes {
     pub(super) fn has_capacity(&self) -> bool {
         self.pending.len() < MAX_PENDING_CHANGES
     }
+
+    fn queue_remote(&mut self, index: &Index, author: String, change: MessageChange) {
+        if index
+            .row(&MessageKey::from_parts(&author, &change.message_id))
+            .is_some()
+        {
+            self.pending.push_back(PendingChange {
+                author,
+                change,
+                local: false,
+            });
+        }
+    }
 }
 
-/// Jobs already accepted from a room outlive its transport. Neither a lost
-/// connection nor a quick room switch should cancel an in-progress deletion.
+/// A room can disconnect while a chat message is still being written. Keep
+/// its receiver, but release all media, connection and playback resources.
 #[derive(Default)]
-pub(super) struct RetiredWrites(HashMap<String, Changes>);
+pub(super) struct RetiredWrites(Vec<RetiredRoom>);
 
-impl RetiredWrites {
-    fn retain(&mut self, room_id: String, mut changes: Changes) {
-        if changes.saving() {
-            changes.context = None;
-            changes.publications.clear();
-            self.0.insert(room_id, changes);
+type RemainingHistory = Box<dyn FnOnce(&str) -> Option<anyhow::Result<Startup>> + Send>;
+
+#[derive(Default)]
+struct RetiredHistory {
+    index: Index,
+    reactions: ReactionState,
+    startup: Option<RemainingHistory>,
+}
+
+struct RetiredRoom {
+    id: String,
+    own_id: String,
+    changes: Changes,
+    archive: RetiredHistory,
+    events: Receiver<Event>,
+    waiters: Vec<mpsc::Sender<()>>,
+}
+
+impl RetiredRoom {
+    fn reaction(
+        &mut self,
+        history: &HistoryService,
+        actor: String,
+        change: ReactionChange,
+        report: &mut impl FnMut(RoomEvent),
+    ) {
+        let local = actor == self.own_id;
+        if let Err(error) = self.archive.reactions.record(
+            history,
+            &self.id,
+            &self.archive.index,
+            actor,
+            change,
+            local,
+        ) {
+            // A retired session must never complete an action in the new room.
+            report(RoomEvent::ReactionFailed {
+                error,
+                local: false,
+            });
         }
     }
 
-    pub(super) fn resume(&mut self, room_id: &str) -> Changes {
-        self.0.remove(room_id).unwrap_or_default()
+    fn drain(&mut self, history: &HistoryService, report: &mut impl FnMut(RoomEvent)) -> bool {
+        // Process a bounded batch. If a save is slow, leave later changes in
+        // the bounded receiver and let the writer apply backpressure.
+        for _ in 0..MAX_PENDING_CHANGES {
+            if !self.changes.has_capacity() {
+                return false;
+            }
+            let (author, change) = match self.events.try_recv() {
+                Ok(Event::MessageChanged { author, change }) => (author, change),
+                Ok(Event::Message(message)) => {
+                    if self
+                        .archive
+                        .index
+                        .add(&message, None, crate::clock::timestamp())
+                    {
+                        for (actor, change) in self
+                            .archive
+                            .reactions
+                            .take_pending(&MessageKey::from(&message))
+                        {
+                            self.reaction(history, actor, change, report);
+                        }
+                        continue;
+                    }
+                    let Ok(Some(change)) = MessageChange::from_snapshot(&message) else {
+                        continue;
+                    };
+                    (message.author, change)
+                }
+                Ok(Event::Ready { own_id, .. }) => {
+                    self.own_id = own_id;
+                    // Closing while opening can leave Ready itself in the queue.
+                    if let Some(startup) = self.archive.startup.take() {
+                        if let Some(Ok(snapshot)) = startup(&self.id) {
+                            self.archive.index = snapshot.index;
+                        }
+                        if let Some(event) = self.archive.reactions.load_for_room(
+                            history,
+                            &self.id,
+                            &self.archive.index,
+                        ) {
+                            report(event);
+                        }
+                    }
+                    continue;
+                }
+                Ok(Event::Reaction { actor, change }) => {
+                    self.reaction(history, actor, change, report);
+                    continue;
+                }
+                Ok(_) => continue,
+                Err(TryRecvError::Disconnected) => return true,
+                Err(TryRecvError::Empty) => return false,
+            };
+            // Local changes were persisted before being published.
+            if author != self.own_id {
+                self.changes
+                    .queue_remote(&self.archive.index, author, change);
+            }
+        }
+        false
+    }
+}
+
+impl RetiredWrites {
+    fn retain(
+        &mut self,
+        id: String,
+        own_id: String,
+        mut changes: Changes,
+        archive: RetiredHistory,
+        events: Receiver<Event>,
+    ) {
+        changes.context = None;
+        changes.publications.clear();
+        self.0.push(RetiredRoom {
+            id,
+            own_id,
+            changes,
+            archive,
+            events,
+            waiters: Vec::new(),
+        });
+    }
+
+    /// Reopening only waits for prior sessions of the same room. The
+    /// receiver disconnects after the last applicable worker has finished.
+    pub(super) fn wait_for(&mut self, id: &str) -> Option<Receiver<()>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut waiting = false;
+        for previous in self.0.iter_mut().filter(|room| room.id == id) {
+            previous.waiters.push(sender.clone());
+            waiting = true;
+        }
+        waiting.then_some(receiver)
     }
 
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    pub(super) fn poll(&mut self, history: &HistoryService) {
-        self.0.retain(|room, changes| {
-            while let Some((_, event)) = changes.poll_save(room, history) {
-                if let SaveEvent::Failed(error) = event {
-                    eprintln!("finish room history: {error}");
+    fn poll(&mut self, history: &HistoryService, exiting: bool, mut report: impl FnMut(RoomEvent)) {
+        self.0.retain_mut(|room| {
+            let finished = room.drain(history, &mut report);
+            while let Some((_, event)) = room.changes.poll_save(&room.id, history) {
+                match event {
+                    SaveEvent::Saved(message) if message.is_deleted() => room
+                        .archive
+                        .index
+                        .mark_deleted(&MessageKey::from(message.as_ref())),
+                    SaveEvent::Retrying => report(RoomEvent::Status(Notice::HistoryWritePending)),
+                    SaveEvent::Failed(error) => {
+                        eprintln!("finish room history: {error}");
+                        report(RoomEvent::Status(Notice::RevisionFailed));
+                    }
+                    _ => {}
                 }
             }
-            changes.saving()
+            // The desktop has confirmed exit. Cancel only a known failed write,
+            // never a slow first attempt or an ordinary rewrite conflict.
+            if exiting && room.changes.active.as_ref().is_some_and(|job| job.retrying) {
+                room.changes.active = None;
+            }
+            !finished || room.changes.saving()
         });
     }
 }
 
 impl Controller {
     pub(super) fn retire_room(&mut self) {
+        self.history_activity.retire();
         if let Some(mut session) = self.room.take()
-            && let Some(room) = session.room.take()
+            && let Some(id) = session
+                .room
+                .take()
+                .map(|room| room.id)
+                .or_else(|| session.opening_room_id.take())
         {
-            self.retired_writes
-                .retain(room.id, std::mem::take(&mut session.message_changes));
+            self.retired_writes.retain(
+                id,
+                std::mem::take(&mut session.own_id),
+                std::mem::take(&mut session.message_changes),
+                RetiredHistory {
+                    index: std::mem::take(&mut session.index),
+                    reactions: std::mem::take(&mut session.reactions),
+                    startup: session.invite.is_none().then(|| {
+                        Box::new(session.connection.remaining_history()) as RemainingHistory
+                    }),
+                },
+                session.connection.take_remaining_events(),
+            );
         }
     }
 
+    pub(super) fn poll_retired_writes(&mut self) {
+        self.retired_writes
+            .poll(&self.history, false, |event| self.output.send(event));
+    }
+
     pub(super) fn finish_history(&mut self) {
-        use std::time::{Duration, Instant};
-        let deadline = Instant::now() + Duration::from_secs(5);
         while !self.retired_writes.is_empty() {
-            self.retired_writes.poll(&self.history);
-            if self.retired_writes.is_empty() {
-                break;
+            self.retired_writes.poll(&self.history, true, |_| {});
+            if !self.retired_writes.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            if Instant::now() >= deadline {
-                eprintln!("message changes still busy at exit");
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
         }
         if !self.history.flush_pending_messages() {
             eprintln!("could not save pending room history on exit");
@@ -145,6 +320,7 @@ struct PendingChange {
 
 struct ActiveChange {
     local: bool,
+    retrying: bool,
     job: Box<dyn MessageChangeJob<Event = SaveEvent>>,
 }
 
@@ -391,18 +567,8 @@ impl Session {
     }
 
     pub(super) fn queue_change(&mut self, author: String, change: MessageChange) {
-        // poll_room reserves space before consuming a network event.
-        if self
-            .index
-            .row(&MessageKey::from_parts(&author, &change.message_id))
-            .is_some()
-        {
-            self.message_changes.pending.push_back(PendingChange {
-                author,
-                change,
-                local: false,
-            });
-        }
+        self.message_changes
+            .queue_remote(&self.index, author, change);
     }
 
     pub(super) fn poll_changes(
@@ -428,6 +594,7 @@ impl Session {
                         output.send(RoomEvent::ChatAction(Ok(ChatActionResult::Changed)));
                     }
                 }
+                SaveEvent::Retrying => output.send(RoomEvent::Status(Notice::HistoryWritePending)),
                 SaveEvent::Failed(error) => report_change_error(output, local, &error),
             }
         }
@@ -620,6 +787,7 @@ pub(super) mod context_tests {
     use std::time::{Duration, Instant};
 
     pub fn closing_a_room_finishes_accepted_message_changes() -> anyhow::Result<()> {
+        use campfire_application::history::HistoryWriteState;
         let directory = campfire_infrastructure::storage::test_fixture_root()
             .join(campfire_infrastructure::random_id());
         std::fs::create_dir_all(&directory)?;
@@ -630,6 +798,13 @@ pub(super) mod context_tests {
             "id": "test", "author": "author", "name": "Name", "timestamp": 1, "text": "first"
         }))?;
         storage.append(&room, &message, 1)?;
+        let archive = RetiredHistory {
+            index: storage.build_timeline(&room)?.index,
+            ..Default::default()
+        };
+        let journal = directory.join(format!("{room}.jsonl"));
+        let offline = directory.join("unavailable.jsonl");
+        std::fs::rename(&journal, &offline)?;
         let mut changes = Changes::default();
         for operation in [
             MessageOperation::Edit {
@@ -645,22 +820,161 @@ pub(super) mod context_tests {
                 local: false,
             });
         }
-        // The edit is in flight and the deletion is waiting when the room closes.
+        // The edit is in flight. Its subsequent deletion is accepted but
+        // still in the event bridge when the room is closed.
+        let deletion = changes.pending.pop_back().unwrap();
         assert!(changes.poll_save(&room, &history).is_none());
         let mut retired = RetiredWrites::default();
-        retired.retain(room.clone(), changes);
-        assert!(retired.resume("another").has_capacity());
+        let (late, events) = mpsc::sync_channel(1);
+        retired.retain(room.clone(), "self".into(), changes, archive, events);
+        assert!(retired.wait_for("another").is_none());
+        let reopening = retired.wait_for(&room).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !retired.is_empty() {
+        let mut retrying = false;
+        while !retrying {
             assert!(Instant::now() < deadline);
-            retired.poll(&history);
+            retired.poll(&history, false, |event| {
+                assert!(matches!(
+                    event,
+                    RoomEvent::Status(Notice::HistoryWritePending)
+                ));
+                retrying = true;
+            });
             std::thread::sleep(Duration::from_millis(2));
         }
+        assert_eq!(history.write_state(), HistoryWriteState::Retrying);
+        assert!(matches!(reopening.try_recv(), Err(TryRecvError::Empty)));
+        late.send(Event::MessageChanged {
+            author: deletion.author.clone(),
+            change: deletion.change.clone(),
+        })
+        .ok()
+        .unwrap();
+        drop(late);
+        retired.poll(&history, false, |_| {
+            panic!("a retry must not report a terminal failure")
+        });
+        assert!(matches!(reopening.try_recv(), Err(TryRecvError::Empty)));
+        std::fs::rename(&offline, &journal)?;
+        while !retired.is_empty() {
+            assert!(Instant::now() < deadline);
+            retired.poll(&history, false, |_| {
+                panic!("the journal is available again")
+            });
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(matches!(
+            reopening.try_recv(),
+            Err(TryRecvError::Disconnected)
+        ));
         let rows = storage.load(&room)?;
         assert_eq!(rows.len(), 1);
         assert!(rows[0].message.is_deleted());
         assert!(rows[0].message.text.is_empty());
+        assert_eq!(history.write_state(), HistoryWriteState::Idle);
+
+        // A confirmed exit can still cancel a retry while the disk stays offline.
+        std::fs::rename(&journal, &offline)?;
+        let mut changes = Changes::default();
+        changes.pending.push_back(deletion);
+        retired.retain(
+            room,
+            "self".into(),
+            changes,
+            RetiredHistory::default(),
+            mpsc::channel().1,
+        );
+        let mut notices = 0;
+        while !retired.is_empty() {
+            assert!(Instant::now() < deadline);
+            retired.poll(&history, true, |event| {
+                assert!(matches!(
+                    event,
+                    RoomEvent::Status(Notice::HistoryWritePending)
+                ));
+                notices += 1;
+            });
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(notices, 1);
+        assert_eq!(history.write_state(), HistoryWriteState::Idle);
+        retiring_reactions_finish_before_reopening(&directory, &storage, &history)?;
         std::fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    fn retiring_reactions_finish_before_reopening(
+        directory: &Path,
+        storage: &campfire_networking::history::HistoryStorage,
+        history: &HistoryService,
+    ) -> anyhow::Result<()> {
+        use crate::chat::reactions::ReactionEmoji;
+        let room = "e".repeat(64);
+        let actor = campfire_networking::identity::peer_id(&[17; 32]).to_string();
+        let original: ChatMessage = serde_json::from_value(serde_json::json!({
+            "id": "known", "author": actor, "name": "Name", "timestamp": 1, "text": "first"
+        }))?;
+        storage.append(&room, &original, 1)?;
+        let mut archive = RetiredHistory {
+            index: storage.build_timeline(&room)?.index,
+            ..Default::default()
+        };
+        assert!(
+            archive
+                .reactions
+                .load_for_room(history, &room, &archive.index)
+                .is_none()
+        );
+        let mut late = original.clone();
+        late.id = "later".into();
+        storage.append(&room, &late, 2)?;
+        let mut deleted = late.clone();
+        deleted.id = "deleted".into();
+        let change =
+            crate::chat::revisions::new_message_change(&deleted, &actor, MessageOperation::Delete)?;
+        change.apply_to(&actor, &mut deleted)?;
+        storage.append(&room, &deleted, 3)?;
+        let reaction = |message: &ChatMessage| Event::Reaction {
+            actor: actor.clone(),
+            change: ReactionChange {
+                target: MessageKey::from(message),
+                emoji: ReactionEmoji::Fire,
+                enabled: true,
+            },
+        };
+        let (sender, events) = mpsc::channel();
+        for event in [
+            reaction(&original),
+            reaction(&original),
+            reaction(&late),
+            Event::Message(late.clone()),
+            Event::Message(deleted.clone()),
+            reaction(&deleted),
+        ] {
+            sender.send(event).ok().unwrap();
+        }
+        drop(sender);
+        let mut retired = RetiredWrites::default();
+        retired.retain(
+            room.clone(),
+            "self".into(),
+            Changes::default(),
+            archive,
+            events,
+        );
+        let reopening = retired.wait_for(&room).unwrap();
+        retired.poll(history, false, |_| panic!("unexpected reaction error"));
+        assert!(matches!(
+            reopening.try_recv(),
+            Err(TryRecvError::Disconnected)
+        ));
+        let book = storage.load_reactions_matching(&room, |_| true)?.book;
+        for message in [&original, &late] {
+            assert!(book.contains(&MessageKey::from(message), ReactionEmoji::Fire, &actor));
+        }
+        assert!(!book.contains(&MessageKey::from(&deleted), ReactionEmoji::Fire, &actor));
+        let journal = directory.join("Reactions").join(format!("{room}.jsonl"));
+        assert_eq!(std::fs::read_to_string(journal)?.lines().count(), 2);
         Ok(())
     }
 

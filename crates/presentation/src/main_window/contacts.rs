@@ -26,6 +26,7 @@ use iced::{
 use std::collections::{HashMap, HashSet};
 
 mod directory;
+mod history;
 use directory::FriendDirectory;
 const MESSAGES_PER_PAGE: usize = 80;
 
@@ -131,6 +132,7 @@ pub(super) struct Panel {
     presence: HashMap<ContactId, ProfilePresence>,
     unread: HashSet<ContactId>,
     conversation: Option<Conversation>,
+    drafts: HashMap<ContactId, (String, DraftState)>,
     show_friend_list: bool,
     error: Option<Error>,
     requests: Vec<FriendRequest>,
@@ -149,36 +151,15 @@ struct Removal {
     block: bool,
 }
 
-struct DisplayedEntry {
-    entry: Entry,
-    body: super::chat_web::Formatted,
-    time: Option<String>,
-}
-impl From<Entry> for DisplayedEntry {
-    fn from(entry: Entry) -> Self {
-        let body = super::chat_web::Formatted::parse(&entry.message.text);
-        let time = i64::try_from(entry.message.timestamp)
-            .ok()
-            .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
-            .map(|timestamp| {
-                timestamp
-                    .to_zoned(jiff::tz::TimeZone::system())
-                    .strftime("%d.%m.%Y %H:%M")
-                    .to_string()
-            });
-        Self { entry, body, time }
-    }
-}
-
 struct Conversation {
     contact: ContactId,
-    entries: Vec<DisplayedEntry>,
+    entries: Vec<Entry>,
     loading: bool,
     read_failed: bool,
     sending: Option<SendKind>,
     draft: text_editor::Content,
     draft_state: DraftState,
-    page: usize,
+    page: history::Page,
     actions_open: bool,
     at_bottom: bool,
 }
@@ -206,7 +187,7 @@ impl Conversation {
             sending: None,
             draft: text_editor::Content::new(),
             draft_state: DraftState::Empty,
-            page: 0,
+            page: history::Page::default(),
             actions_open: false,
             at_bottom: true,
         }
@@ -214,18 +195,6 @@ impl Conversation {
 
     fn busy(&self) -> bool {
         self.loading || self.sending.is_some()
-    }
-
-    fn apply_entry(&mut self, entry: Entry) {
-        match self
-            .entries
-            .iter_mut()
-            .find(|saved| saved.entry.same_message(&entry))
-        {
-            Some(saved) if saved.entry.delivery != Delivery::Delivered => *saved = entry.into(),
-            Some(_) => {}
-            None => self.entries.push(entry.into()),
-        }
     }
 
     fn edit(&mut self, action: text_editor::Action) {
@@ -246,6 +215,23 @@ impl Conversation {
 }
 
 impl Panel {
+    fn select_conversation(&mut self, contact: ContactId) {
+        if let Some(previous) = self.conversation.take()
+            && previous.draft_state != DraftState::Empty
+        {
+            self.drafts.insert(
+                previous.contact,
+                (previous.draft.text(), previous.draft_state),
+            );
+        }
+        let mut next = Conversation::new(contact);
+        if let Some((text, state)) = self.drafts.remove(&contact) {
+            next.draft = text_editor::Content::with_text(&text);
+            next.draft_state = state;
+        }
+        self.conversation = Some(next);
+    }
+
     pub(super) fn friend_by_peer(&self, peer: &str) -> Option<&Friend> {
         self.friends.by_peer(peer)
     }
@@ -309,7 +295,7 @@ impl Panel {
             && !self.show_friend_list
             && self.conversation.as_ref().is_some_and(|conversation| {
                 &conversation.contact == contact
-                    && conversation.page == 0
+                    && conversation.latest()
                     && conversation.at_bottom
                     && !conversation.loading
             })
@@ -420,7 +406,7 @@ impl Panel {
                     match workspace.try_contact_request(Request::ReadHistory(contact)) {
                         Ok(()) => {
                             self.error = None;
-                            self.conversation = Some(Conversation::new(contact));
+                            self.select_conversation(contact);
                             self.show_friend_list = false;
                         }
                         Err(error) => self.error = Some(Error::Queue(error)),
@@ -450,7 +436,6 @@ impl Panel {
                     Message::Retry(index) => conversation
                         .entries
                         .get(index)
-                        .map(|displayed| &displayed.entry)
                         .filter(|entry| entry.delivery == Delivery::Pending)
                         .map(|entry| {
                             (
@@ -462,14 +447,11 @@ impl Panel {
                             )
                         }),
                     Message::Older => {
-                        if (conversation.page + 1) * MESSAGES_PER_PAGE < conversation.entries.len()
-                        {
-                            conversation.page += 1;
-                        }
+                        conversation.older();
                         None
                     }
                     Message::Newer => {
-                        conversation.page = conversation.page.saturating_sub(1);
+                        conversation.newer();
                         None
                     }
                     _ => None,
@@ -518,6 +500,7 @@ impl Panel {
                 self.online.retain(|contact| has_friend(*contact));
                 self.presence.retain(|contact, _| has_friend(*contact));
                 self.unread.retain(|contact| has_friend(*contact));
+                self.drafts.retain(|contact, _| has_friend(*contact));
                 if self
                     .conversation
                     .as_ref()
@@ -562,13 +545,7 @@ impl Panel {
                     conversation.loading = false;
                     match entries {
                         Ok(entries) => {
-                            let live = std::mem::replace(
-                                &mut conversation.entries,
-                                entries.into_iter().map(DisplayedEntry::from).collect(),
-                            );
-                            for entry in live {
-                                conversation.apply_entry(entry.entry);
-                            }
+                            conversation.receive_history(entries);
                         }
                         Err(error) => {
                             conversation.read_failed = true;
@@ -605,7 +582,7 @@ impl Panel {
                             if matches!(kind, Some(SendKind::Draft)) {
                                 conversation.draft = text_editor::Content::new();
                                 conversation.draft_state = DraftState::Empty;
-                                conversation.page = 0;
+                                conversation.show_latest();
                             }
                         }
                         Err(error) => self.error = Some(error),
@@ -1233,22 +1210,14 @@ impl Panel {
                     .on_press(Message::Reload(conversation.contact)),
             );
         }
-        let review_end = conversation
-            .entries
-            .len()
-            .saturating_sub(conversation.page * MESSAGES_PER_PAGE);
-        let review_start = review_end.saturating_sub(MESSAGES_PER_PAGE);
+        let review_start = conversation.range().start;
         let mut history = column![].spacing(10).padding([0, 10]);
         if conversation.loading {
             history = history.push(text(copy.loading));
         } else if conversation.entries.is_empty() && !conversation.read_failed {
             history = history.push(text(copy.no_messages));
         }
-        for (index, displayed) in conversation.entries[review_start..review_end]
-            .iter()
-            .enumerate()
-        {
-            let entry = &displayed.entry;
+        for (index, (entry, displayed)) in conversation.visible_entries().enumerate() {
             let author = if entry.delivery == Delivery::Received {
                 name
             } else {
@@ -1285,7 +1254,7 @@ impl Panel {
                 );
             }
         }
-        if review_start > 0 || conversation.page > 0 {
+        if review_start > 0 || !conversation.latest() {
             page = page.push(
                 row![
                     button(copy.older)
@@ -1293,7 +1262,7 @@ impl Panel {
                         .on_press_maybe((review_start > 0).then_some(Message::Older)),
                     button(copy.newer)
                         .style(appearance::quiet)
-                        .on_press_maybe((conversation.page > 0).then_some(Message::Newer)),
+                        .on_press_maybe((!conversation.latest()).then_some(Message::Newer)),
                 ]
                 .spacing(8),
             );
@@ -1434,6 +1403,27 @@ mod tests {
         assert_eq!(conversation.draft.text(), "Unsent draft");
         assert_eq!(conversation.entries.len(), 1);
         assert_eq!(workspace.requests.len(), 1, "history was loaded only once");
+    }
+
+    #[test]
+    fn unsent_direct_text_follows_the_friend_until_they_are_removed() {
+        let first = [1; 32];
+        let second = [2; 32];
+        let mut panel = Panel::default();
+        panel.select_conversation(first);
+        let conversation = panel.conversation.as_mut().unwrap();
+        conversation.draft = text_editor::Content::with_text("first draft");
+        conversation.draft_state = DraftState::Ready;
+        panel.select_conversation(second);
+        assert!(panel.conversation.as_ref().unwrap().draft.text().is_empty());
+        panel.select_conversation(first);
+        let restored = panel.conversation.as_ref().unwrap();
+        assert_eq!(restored.draft.text(), "first draft");
+        assert!(restored.draft_state == DraftState::Ready);
+        panel.select_conversation(second);
+        panel.apply(Event::Friends(Vec::new()));
+        assert!(panel.drafts.is_empty());
+        assert!(panel.conversation.is_none());
     }
 
     #[test]

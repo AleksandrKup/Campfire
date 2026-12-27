@@ -24,6 +24,9 @@ pub(super) struct Handshake {
 }
 
 pub(super) struct Candidate {
+    // Lives exactly as long as this setup, including cancellation while
+    // waiting for the remote roster.
+    pub(super) setup: Option<Arc<iroh::endpoint::Side>>,
     pub(super) attempt: Option<AttemptId>,
     pub(super) authorization: Option<super::admission::Permit>,
     pub(super) automatic_admission_deadline: Option<u64>,
@@ -529,6 +532,10 @@ async fn establish_handshake(
     internal
         .send(InternalRoomEvent::Candidate {
             link: Box::new(Candidate {
+                // Some pre-0.2.25 clients already send a visit identifier
+                // but publish the peer before confirming its roster. Only
+                // negotiated two-stream clients guarantee the two-phase setup.
+                setup: chat_stream.then(|| Arc::new(connection.side())),
                 attempt,
                 authorization,
                 automatic_admission_deadline,
@@ -598,15 +605,20 @@ async fn establish_handshake(
         }
         let access_decision = super::access::decision_from_close(&connection);
         let delegation = super::delegations::decision_from_close(&connection);
-        let _ = internal
+        // Keep the link valid until the actor processes messages queued
+        // before Disconnected. Closing here would race its active-link check.
+        if internal
             .send(InternalRoomEvent::Disconnected(
                 id,
                 connection.stable_id(),
                 access_decision,
                 delegation,
             ))
-            .await;
-        connection.close(0u32.into(), b"link ended");
+            .await
+            .is_err()
+        {
+            connection.close(0u32.into(), b"room ended");
+        }
     });
     Ok(true)
 }

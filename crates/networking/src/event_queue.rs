@@ -37,7 +37,17 @@ pub(super) fn dispatch<Event: Send + 'static>(
 pub(super) fn deliver<Event>(
     ready: &SyncSender<Event>,
     shutdown: &watch::Receiver<bool>,
+    event: Event,
+) {
+    deliver_until(ready, event, || {
+        *shutdown.borrow() || shutdown.has_changed().is_err()
+    });
+}
+
+pub(super) fn deliver_until<Event>(
+    ready: &SyncSender<Event>,
     mut event: Event,
+    stop: impl Fn() -> bool,
 ) {
     loop {
         match ready.try_send(event) {
@@ -45,7 +55,7 @@ pub(super) fn deliver<Event>(
             Err(TrySendError::Full(waiting)) => {
                 // The owner can disappear without sending an explicit stop (e.g. a
                 // failed connection setup). Never strand a full queue in that case.
-                if *shutdown.borrow() || shutdown.has_changed().is_err() {
+                if stop() {
                     return;
                 }
                 event = waiting;

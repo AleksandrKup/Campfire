@@ -60,13 +60,18 @@ impl Controller {
             self.endpoint_mode,
             members,
             RoomStorage {
+                previous_writes: room_id
+                    .as_deref()
+                    .and_then(|id| self.retired_writes.wait_for(id)),
                 resume,
                 history: Some(self.history.clone()),
                 attachments: self.attachment_files.clone(),
                 identity_store: self.identity_store.clone(),
             },
         );
+        *self.history_activity.backlog.lock().unwrap() = Some(connection.chat_backlog());
         self.room = Some(Session {
+            opening_room_id: room_id,
             resume_voice: None,
             connection,
             name,

@@ -1,7 +1,10 @@
 use super::{Audio, AudioPacketSender};
 use crate::voice_codec::FRAME_SAMPLES as VOICE_SAMPLES_PER_PACKET;
 use anyhow::{Result, ensure};
-use std::sync::atomic::Ordering;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 mod worker;
 
@@ -14,6 +17,7 @@ pub(super) struct MicrophonePacketizer {
     pending: Vec<i16>,
     sequence: u64,
     generation: u64,
+    capturing: bool,
     controls: worker::CaptureControls,
     worker: worker::CaptureWorker,
     limiter: super::limiter::PeakLimiter,
@@ -22,13 +26,14 @@ pub(super) struct MicrophonePacketizer {
 impl MicrophonePacketizer {
     pub(super) fn new(
         audio: &Audio,
+        muted: Arc<AtomicBool>,
         sender: impl AudioPacketSender,
         rate: u32,
         channels: usize,
     ) -> Result<Self> {
         ensure!(channels > 0, "У микрофона нет входных каналов");
         let controls = worker::CaptureControls {
-            muted: audio.muted.clone(),
+            muted,
             deafened: audio.deafened.clone(),
             generation: audio.capture_generation.clone(),
             level: audio.level.clone(),
@@ -60,6 +65,7 @@ impl MicrophonePacketizer {
             channels,
             pending: Vec::with_capacity(VOICE_SAMPLES_PER_PACKET),
             sequence: 0,
+            capturing: false,
             generation: controls.generation.load(Ordering::Acquire),
             controls,
             worker,
@@ -74,7 +80,15 @@ impl MicrophonePacketizer {
         convert: impl Fn(T) -> f32,
     ) {
         let generation = self.controls.generation.load(Ordering::Acquire);
-        if self.generation != generation || self.controls.silent() {
+        let silent = self.controls.silent();
+        // A staged microphone is already playing but still muted. It must not
+        // clear the live device's meter while preferences are being saved.
+        // On a real mute transition flush the packetizer exactly once.
+        if silent && !self.capturing {
+            return;
+        }
+        self.capturing = !silent;
+        if self.generation != generation || silent {
             self.pending.clear();
             self.resampler.reset();
             self.limiter.reset();
@@ -84,7 +98,7 @@ impl MicrophonePacketizer {
             self.controls.level.store(0, Ordering::Relaxed);
             self.generation = generation;
             self.worker.discard_pending();
-            if self.controls.silent() {
+            if silent {
                 return;
             }
         }

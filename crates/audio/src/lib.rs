@@ -108,6 +108,26 @@ pub mod test_support {
         old_health.fail();
         assert!(audio.take_error().is_some());
         assert!(audio.take_error().is_none());
+        // Simulate an unplugged headset and a second microphone disappearing
+        // after another output has opened. No input device is opened here.
+        let previous_enabled = audio.output.enabled.clone();
+        let mut pending = audio.prepare_device_change(Some(""))?;
+        let staged = pending.output.as_ref().unwrap().1.enabled.clone();
+        assert!(!staged.load(Ordering::Acquire));
+        assert!(
+            pending
+                .prepare_input(|_| true, "invalid-device-id")
+                .is_err()
+        );
+        drop(pending);
+        assert!(!staged.load(Ordering::Acquire));
+        assert!(Arc::ptr_eq(&old_health, &audio.output.health));
+        assert!(Arc::ptr_eq(&previous_enabled, &audio.output.enabled));
+        assert!(audio.output_device_id.is_empty());
+        assert!(Arc::ptr_eq(
+            &screen,
+            &audio.screen_inputs.lock().unwrap()["friend"]
+        ));
         audio
             .output_recovery
             .due(true, Instant::now() - Duration::from_secs(1));
@@ -207,6 +227,83 @@ pub struct Audio {
     speech_activity: Arc<AtomicBool>,
     input_clipped: Arc<AtomicBool>,
 }
+
+struct PreparedInput {
+    stream: Stream,
+    health: Arc<device_recovery::DeviceHealth>,
+    muted: Arc<AtomicBool>,
+    #[cfg(feature = "test-support")]
+    id: String,
+}
+
+/// Open both streams while retaining the current devices and subscriptions.
+/// Dropping an uncommitted selection never routes sound to the new devices.
+#[must_use]
+pub struct DeviceChange<'a> {
+    audio: &'a mut Audio,
+    output: Option<(String, PreparedOutput)>,
+    input: Option<PreparedInput>,
+}
+
+impl DeviceChange<'_> {
+    pub fn prepare_input(&mut self, sender: impl AudioPacketSender, input_id: &str) -> Result<()> {
+        let health = Arc::default();
+        let muted = Arc::new(AtomicBool::new(true));
+        let stream =
+            self.audio
+                .prepare_microphone(sender, input_id, Arc::clone(&health), muted.clone())?;
+        stream.play()?;
+        self.input = Some(PreparedInput {
+            stream,
+            health,
+            muted,
+            #[cfg(feature = "test-support")]
+            id: input_id.to_owned(),
+        });
+        Ok(())
+    }
+
+    pub fn commit(self) {
+        let audio = self.audio;
+        if let Some((id, output)) = self.output {
+            audio.output.pause();
+            audio.echo_reference.clear();
+            audio.playback_control.start_replacement(
+                audio.output.health.failed(),
+                &audio.voice_inbox,
+                &audio.screen_inputs,
+                || output.enable(),
+            );
+            audio.output = output;
+            audio.output_device_id = id;
+            audio.output_recovery = Default::default();
+        }
+        if let Some(input) = self.input {
+            let was_muted = audio.muted.swap(true, Ordering::AcqRel);
+            audio.capture_generation.fetch_add(1, Ordering::AcqRel);
+            audio.input = Some(input.stream);
+            // The old callback is gone. Keep its failure isolated from the
+            // replacement, which is still muted until the handoff completes.
+            audio
+                .capture_error
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            audio.input_health = input.health;
+            audio.input_recovery = Default::default();
+            #[cfg(feature = "test-support")]
+            {
+                audio.input_device_id = Some(input.id);
+            }
+            audio.level.store(0, Ordering::Relaxed);
+            audio.speech_activity.store(false, Ordering::Relaxed);
+            audio.input_clipped.store(false, Ordering::Relaxed);
+            audio.muted = input.muted;
+            audio.muted.store(was_muted, Ordering::Release);
+        }
+    }
+}
+
 impl Audio {
     pub fn input_level(&self) -> f32 {
         f32::from_bits(self.level.load(Ordering::Relaxed))
@@ -239,7 +336,8 @@ impl Audio {
             deafened.clone(),
             echo_reference.clone(),
         )?;
-        output.start()?;
+        output.start_silent()?;
+        output.enable();
         Ok(Self {
             voice_volumes: Arc::default(),
             input: None,
@@ -296,45 +394,42 @@ impl Audio {
         self.input_device_id.as_deref()
     }
     pub fn change_output(&mut self, output_id: &str) -> Result<()> {
-        if self.output_device_id == output_id && !self.output.health.failed() {
-            return Ok(());
-        }
-        let replacement = PreparedOutput::prepare(
-            output_id,
-            self.mixer.clone(),
-            self.playback_control.clone(),
-            self.voice_inbox.clone(),
-            self.deafened.clone(),
-            self.echo_reference.clone(),
-        )?;
-        self.output.pause();
-        self.echo_reference.clear();
-        if let Err(error) = self.playback_control.start_replacement(
-            self.output.health.failed(),
-            &self.voice_inbox,
-            &self.screen_inputs,
-            || replacement.start(),
-        ) {
-            if let Err(rollback) = self.output.start() {
-                return Err(error.context(format!(
-                    "Не удалось восстановить прежнее устройство: {rollback}"
-                )));
-            }
-            return Err(error);
-        }
-        self.output = replacement;
-        self.output_device_id = output_id.to_owned();
-        self.output_recovery = Default::default();
+        self.prepare_device_change(Some(output_id))?.commit();
         Ok(())
     }
+
+    pub fn prepare_device_change(&mut self, output_id: Option<&str>) -> Result<DeviceChange<'_>> {
+        let output = if let Some(id) = output_id
+            && (self.output_device_id != id || self.output.health.failed())
+        {
+            let output = PreparedOutput::prepare(
+                id,
+                self.mixer.clone(),
+                self.playback_control.clone(),
+                self.voice_inbox.clone(),
+                self.deafened.clone(),
+                self.echo_reference.clone(),
+            )?;
+            output.start_silent()?;
+            Some((id.to_owned(), output))
+        } else {
+            None
+        };
+        Ok(DeviceChange {
+            audio: self,
+            output,
+            input: None,
+        })
+    }
+
     pub fn microphone(
         &mut self,
         sender: impl AudioPacketSender,
         input_id: &str,
         enabled: bool,
     ) -> Result<()> {
-        self.capture_generation.fetch_add(1, Ordering::AcqRel);
         if !enabled {
+            self.capture_generation.fetch_add(1, Ordering::AcqRel);
             self.input.take();
             self.capture_error
                 .lock()
@@ -351,31 +446,10 @@ impl Audio {
             self.input_clipped.store(false, Ordering::Relaxed);
             return Ok(());
         }
-        let was_muted = self.muted.swap(true, Ordering::Relaxed);
-        let result = (|| -> Result<()> {
-            let health = Arc::default();
-            let stream = self.prepare_microphone(sender, input_id, Arc::clone(&health))?;
-            stream.play()?;
-            self.input = Some(stream);
-            // Both streams are muted during replacement. The old callback has
-            // now been dropped, so discard only its pending processing notice.
-            self.capture_error
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
-            self.input_health = health;
-            self.input_recovery = Default::default();
-            #[cfg(feature = "test-support")]
-            {
-                self.input_device_id = Some(input_id.to_owned());
-            }
-            self.level.store(0, Ordering::Relaxed);
-            self.speech_activity.store(false, Ordering::Relaxed);
-            self.input_clipped.store(false, Ordering::Relaxed);
-            Ok(())
-        })();
-        self.muted.store(was_muted, Ordering::Relaxed);
-        result
+        let mut change = self.prepare_device_change(None)?;
+        change.prepare_input(sender, input_id)?;
+        change.commit();
+        Ok(())
     }
 
     /// Reopen failed devices on the session worker, preserving the existing

@@ -233,43 +233,37 @@ impl WorkspaceVoice {
         self.state
     }
 
-    /// Switch streams on the existing mixer and preserve the room voice route.
-    pub(crate) fn change_devices(
+    /// Keep the previous streams and voice route until both devices and the
+    /// profile save succeed. The old headset may no longer be possible to open.
+    pub(super) fn prepare_devices(
         &mut self,
         connection: &RoomConnection,
         previous: &Preferences,
         next: &Preferences,
-    ) -> Result<(), SaveError> {
+    ) -> Result<Option<campfire_audio::DeviceChange<'_>>, SaveError> {
         let Some(audio) = &mut self.audio else {
-            return Ok(());
+            return Ok(None);
         };
-        let output_changed = previous.output_device != next.output_device;
-        if output_changed {
-            audio.change_output(&next.output_device).map_err(|error| {
-                eprintln!("output device: {error:#}");
-                SaveError::OutputDevice
-            })?;
-        }
+        let output =
+            (previous.output_device != next.output_device).then_some(next.output_device.as_str());
+        let mut change = audio.prepare_device_change(output).map_err(|error| {
+            eprintln!("output device: {error:#}");
+            SaveError::OutputDevice
+        })?;
         // Watching a screen can keep the output alive outside a voice channel.
         // Saving a device preference must not start capture in that case.
-        if !needs_microphone(self.state) || previous.input_device == next.input_device {
-            return Ok(());
+        if needs_microphone(self.state) && previous.input_device != next.input_device {
+            change
+                .prepare_input(
+                    connection.voice_sender().capture_sender(),
+                    &next.input_device,
+                )
+                .map_err(|error| {
+                    eprintln!("input device: {error:#}");
+                    SaveError::InputDevice
+                })?;
         }
-
-        let result = audio.microphone(
-            connection.voice_sender().capture_sender(),
-            &next.input_device,
-            true,
-        );
-        if let Err(error) = result {
-            eprintln!("input device: {error:#}");
-            if output_changed && let Err(error) = audio.change_output(&previous.output_device) {
-                eprintln!("restore output device: {error:#}");
-                self.stop(connection);
-            }
-            return Err(SaveError::InputDevice);
-        }
-        Ok(())
+        Ok(Some(change))
     }
 
     pub(crate) fn apply(

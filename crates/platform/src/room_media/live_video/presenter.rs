@@ -71,8 +71,38 @@ struct Playback {
     visible: Arc<AtomicBool>,
     last_frame: AtomicU64,
     clock: Arc<FrameClock>,
-    cutouts: Mutex<Option<Arc<[RECT]>>>,
+    cutouts: Mutex<Option<Arc<Mask>>>,
     slot: Weak<Mutex<Slot>>,
+}
+
+#[derive(PartialEq)]
+enum Mask {
+    Covered(RECT),
+    Visible(Vec<RECT>),
+}
+
+impl Mask {
+    fn new((width, height): (u32, u32), rectangles: Vec<RECT>) -> Self {
+        // These are already clipped to the fitted video in source pixels.
+        // Require a solid cover, not the bounding box of a rounded dialog.
+        let full = RECT {
+            left: 0,
+            top: 0,
+            right: width as i32,
+            bottom: height as i32,
+        };
+        if rectangles.contains(&full) {
+            Self::Covered(full)
+        } else {
+            Self::Visible(rectangles)
+        }
+    }
+
+    fn needs_present(&self, previous: Option<&Self>, new_picture: bool) -> bool {
+        // set_cutouts retains the same Arc while the projected mask is unchanged.
+        previous.is_none_or(|old| !std::ptr::eq(old, self))
+            || (new_picture && matches!(self, Self::Visible(_)))
+    }
 }
 
 pub(super) struct Presenter {
@@ -142,15 +172,16 @@ impl Presenter {
     // Only the most recent mask matters. Waking a paused stream refreshes
     // its last texture, without waiting for a new packet or touching Iced.
     pub(super) fn set_cutouts(&self, rectangles: Vec<RECT>) {
+        let mask = Mask::new(self.size, rectangles);
         let mut current = self
             .playback
             .cutouts
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if current.as_deref() == Some(rectangles.as_slice()) {
+        if current.as_deref() == Some(&mask) {
             return;
         }
-        *current = Some(rectangles.into());
+        *current = Some(Arc::new(mask));
         drop(current);
         self.playback.clock.changed();
     }
@@ -218,7 +249,10 @@ impl Playback {
                 return;
             }
             self.last_frame.store(frame.frame_id(), Ordering::Release);
-            if !self.visible.load(Ordering::Acquire) {
+            let new_picture = last_presented != Some(frame.frame_id());
+            if !self.visible.load(Ordering::Acquire)
+                || !cutouts.needs_present(last_cutouts.as_deref(), new_picture)
+            {
                 self.clock.wait(revision, deadline);
                 continue;
             }
@@ -227,28 +261,23 @@ impl Playback {
                     .wait(revision, Some(now + Duration::from_millis(150)));
                 continue;
             }
-            let new_picture = last_presented != Some(frame.frame_id());
-            let mask_changed = last_cutouts
-                .as_ref()
-                .is_none_or(|previous| !Arc::ptr_eq(previous, &cutouts));
-            if new_picture || mask_changed {
-                if let Err(error) =
-                    self.present(&frame, source, &converter, &target, &chain, &cutouts)
-                {
-                    if self.running.load(Ordering::Acquire) && frame.request_cpu_presentation() {
-                        eprintln!("D3D11 frame presentation: {error:#}");
-                    }
-                    return;
+            if let Err(error) = self.present(&frame, source, &converter, &target, &chain, &cutouts)
+            {
+                if self.running.load(Ordering::Acquire) && frame.request_cpu_presentation() {
+                    eprintln!("D3D11 frame presentation: {error:#}");
                 }
-                if !self.running.load(Ordering::Acquire) {
-                    return;
-                }
+                return;
+            }
+            if !self.running.load(Ordering::Acquire) {
+                return;
+            }
+            if new_picture && matches!(*cutouts, Mask::Visible(_)) {
                 last_presented = Some(frame.frame_id());
-                last_cutouts = Some(cutouts);
-                if new_picture && let Some(playout) = playout {
+                if let Some(playout) = playout {
                     playout.record_draw(frame.frame_id());
                 }
             }
+            last_cutouts = Some(cutouts);
             self.clock.wait(revision, deadline);
         }
     }
@@ -260,14 +289,23 @@ impl Playback {
         converter: &VideoProcessor,
         target: &VideoTarget,
         chain: &IDXGISwapChain1,
-        cutouts: &[RECT],
+        cutouts: &Mask,
     ) -> Result<()> {
-        let color = frame
-            .surface()
-            .color()
-            .unwrap_or_else(|| moq_video::Color::infer(frame.size()));
         // Keep both the decoder texture and its input view alive until completion.
-        let _input = converter.submit(source, color, target, cutouts)?;
+        let _input = match cutouts {
+            Mask::Covered(full) => {
+                // Clear the old plane once, without first converting a hidden frame.
+                converter.submit_mask(target, std::slice::from_ref(full))?;
+                None
+            }
+            Mask::Visible(rectangles) => {
+                let color = frame
+                    .surface()
+                    .color()
+                    .unwrap_or_else(|| moq_video::Color::infer(frame.size()));
+                Some(converter.submit(source, color, target, rectangles)?)
+            }
+        };
         let deadline = Instant::now() + Duration::from_secs(1);
         while !converter.wait_for_completion()? {
             ensure!(
@@ -287,5 +325,39 @@ impl Playback {
             std::thread::sleep(Duration::from_millis(1));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn covered_tile_clears_once_and_repaints_even_on_a_paused_stream() {
+        let size = (3840, 2160);
+        let full = RECT {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2160,
+        };
+        let edge = RECT {
+            right: 3839,
+            ..full
+        };
+        let shown = Mask::new(size, vec![]);
+        let partial = Mask::new(size, vec![edge]);
+        let hidden = Mask::new(size, vec![edge, full]);
+
+        assert!(hidden.needs_present(None, false));
+        assert!(hidden.needs_present(Some(&partial), false));
+        assert!(!hidden.needs_present(Some(&hidden), true));
+        assert!(!hidden.needs_present(Some(&hidden), false));
+        assert!(partial.needs_present(Some(&hidden), false));
+        assert!(!partial.needs_present(Some(&partial), false));
+        assert!(partial.needs_present(Some(&partial), true));
+        assert!(shown.needs_present(Some(&hidden), false));
+        let larger_source = Mask::new((4096, 2160), vec![full]);
+        assert!(larger_source.needs_present(Some(&larger_source), true));
     }
 }

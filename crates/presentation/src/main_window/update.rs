@@ -949,7 +949,9 @@ fn update_inner<
             {
                 state.close_request = state.window.map(|_| ExitRequest::Confirmed);
             }
-            state.settings.poll_voice(&mut state.workspace);
+            state
+                .settings
+                .poll_voice(&mut state.workspace, &state.tray_visibility);
             if let Some(id) = state.settings.poll_storage() {
                 state.files.forget_local_copy(&id);
             }
@@ -1146,6 +1148,13 @@ fn apply_shortcut<Workspace: RoomWorkspace + ProfileWorkspace, Exporter>(
         }
         ShortcutAction::Overlay => update_overlay(state, Some(game_overlay::Action::Toggle)),
         ShortcutAction::Chat => {
+            if restore_call_for_chat(&mut state.call_panel, &mut state.tray_visibility) {
+                if state.call_stage_active() {
+                    state.contacts.close_page();
+                }
+                state.overlay.reveal_chat();
+                return state.apply_main_mode(false).chain(state.restore_main());
+            }
             let toggle = update_overlay(state, Some(game_overlay::Action::ToggleChat));
             Task::batch([toggle, state.restore_main()])
         }
@@ -1154,6 +1163,46 @@ fn apply_shortcut<Workspace: RoomWorkspace + ProfileWorkspace, Exporter>(
             let fullscreen = state.call_fullscreen(crate::calls::Message::ToggleFullscreen);
             restore.chain(fullscreen)
         }
+    }
+}
+
+// A hidden chat cannot be toggled by looking at its saved preference alone.
+// Consume the tray transition here so restore_main only focuses the window
+// after the single switch to windowed mode, even for a hidden fullscreen call.
+fn restore_call_for_chat(call: &mut call_panel::Panel, tray: &mut super::Visibility) -> bool {
+    if !tray.restored() && !call.grid.is_fullscreen() {
+        return false;
+    }
+    call.grid.update(crate::calls::Message::ExitFullscreen);
+    call.toolbar_visible = false;
+    true
+}
+
+#[test]
+fn chat_shortcut_reveals_from_fullscreen_or_tray_then_toggles_normally() {
+    use crate::calls::Message as Call;
+
+    for (fullscreen, hidden) in [(true, false), (false, true), (true, true), (false, false)] {
+        let mut call = call_panel::Panel::default();
+        call.grid.update(Call::ToggleFocus("peer".into()));
+        if fullscreen {
+            call.grid.update(Call::ToggleFullscreen);
+            call.toolbar_visible = true;
+        }
+        let mut tray = super::Visibility::default();
+        if hidden {
+            tray.set_can_hide(true);
+            tray.set_available(true);
+            assert!(tray.hide_on_close(true));
+        }
+
+        assert_eq!(
+            restore_call_for_chat(&mut call, &mut tray),
+            fullscreen || hidden
+        );
+        assert!(!tray.is_hidden() && !call.grid.is_fullscreen() && !call.toolbar_visible);
+        assert_eq!(call.grid.focused_stream(), Some("peer"));
+        assert!(!restore_call_for_chat(&mut call, &mut tray));
     }
 }
 

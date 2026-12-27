@@ -113,8 +113,38 @@ pub struct Setup {
     pub updater: Option<Arc<dyn campfire_application::updates::Backend>>,
 }
 
+/// The UI checks this only for shutdown. Each room has a distinct backlog,
+/// so dropping a failed room can never keep a later session busy.
+#[derive(Default)]
+struct HistoryActivity {
+    backlog: std::sync::Mutex<Option<campfire_networking::room::ChatBacklog>>,
+    processing: std::sync::atomic::AtomicBool,
+}
+
+impl HistoryActivity {
+    fn pending(&self) -> bool {
+        self.backlog
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|chat| chat.pending())
+            || self.processing.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn set_processing(&self, busy: bool) {
+        self.processing
+            .store(busy, std::sync::atomic::Ordering::Release);
+    }
+
+    fn retire(&self) {
+        self.set_processing(true);
+        self.backlog.lock().unwrap().take();
+    }
+}
+
 pub struct DesktopRoomWorkspace {
     history: HistoryService,
+    history_activity: Arc<HistoryActivity>,
     handoff: handoff::Requests,
     worker: Worker<Intent>,
     input_level:
@@ -241,6 +271,7 @@ struct Controller {
     unread_pending: Option<Instant>,
     file_jobs: files::FileJobs,
     retired_writes: chat_actions::RetiredWrites,
+    history_activity: Arc<HistoryActivity>,
     history: HistoryService,
     attachment_files: LocalAttachments,
     identity_store: Arc<dyn IdentityStore>,
@@ -253,6 +284,7 @@ struct Controller {
 }
 
 struct Session {
+    opening_room_id: Option<String>,
     resume_voice: Option<VoiceChannel>,
     policy: management::Policy,
     timeline: timeline::Reads,
@@ -438,15 +470,14 @@ impl Controller {
             self.poll_contacts();
             self.poll_friend_avatars();
             self.poll_room();
-            // While opening, the new initial timeline may already be in
-            // flight. Resume its matching jobs at Ready before polling them.
-            if !self
-                .room
-                .as_ref()
-                .is_some_and(|session| session.room.is_none())
-            {
-                self.retired_writes.poll(&self.history);
-            }
+            self.poll_retired_writes();
+            self.history_activity.set_processing(
+                !self.retired_writes.is_empty()
+                    || self
+                        .room
+                        .as_ref()
+                        .is_some_and(|room| room.message_changes.busy_for_update()),
+            );
             self.poll_timeline();
             self.persist_unread(false);
             let level = self
@@ -504,8 +535,8 @@ impl Controller {
         self.stop_retention();
         self.cancel_calls();
         self.retire_room();
-        let _ = self.contacts.stop_and_wait();
         self.finish_history();
+        let _ = self.contacts.stop_and_wait();
     }
 }
 

@@ -50,6 +50,12 @@ pub(in crate::room_media::live_video) fn verify_mask_pixels(
     }
     let readback = readback.context("Test staging texture")?;
     let mut reference = None;
+    let full = RECT {
+        left: 0,
+        top: 0,
+        right: source.width() as i32,
+        bottom: source.height() as i32,
+    };
     for fallback in [false, true] {
         if fallback {
             converter.mask = MaskWriter::copy_fallback(device, &context)?;
@@ -58,9 +64,13 @@ pub(in crate::room_media::live_video) fn verify_mask_pixels(
             MaskWriter::Clear(_) => "ClearView",
             MaskWriter::Copy { .. } => "copy",
         };
-        for visible in [false, true, false] {
-            let masks: &[RECT] = if visible { &[HOLE] } else { &[] };
-            let _input = converter.submit(source, Color::Bt709Limited, &target, masks)?;
+        for mask in [None, Some(full), Some(HOLE), None] {
+            let _input = if mask == Some(full) {
+                converter.submit_mask(&target, mask.as_slice())?;
+                None
+            } else {
+                Some(converter.submit(source, Color::Bt709Limited, &target, mask.as_slice())?)
+            };
             let deadline = Instant::now() + Duration::from_secs(2);
             while !converter.wait_for_completion()? {
                 ensure!(Instant::now() < deadline, "Mask test conversion timeout");
@@ -74,17 +84,17 @@ pub(in crate::room_media::live_video) fn verify_mask_pixels(
             for (index, pixel) in pixels.iter().enumerate() {
                 let x = (index as u32 % SAMPLE) as i32;
                 let y = (index as u32 / SAMPLE) as i32;
-                let covered = visible
-                    && (HOLE.left..HOLE.right).contains(&x)
-                    && (HOLE.top..HOLE.bottom).contains(&y);
+                let covered = mask.is_some_and(|area| {
+                    (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y)
+                });
                 let expected = if covered { [0; 4] } else { original[index] };
                 ensure!(
                     *pixel == expected,
-                    "{backend} visibility {visible}: unexpected {pixel:?} at {x},{y}, expected {expected:?}"
+                    "{backend} mask {mask:?}: unexpected {pixel:?} at {x},{y}, expected {expected:?}"
                 );
             }
         }
-        eprintln!("GPU mask {backend}: opaque -> transparent controls only -> original pixels");
+        eprintln!("GPU mask {backend}: opaque -> fully hidden -> controls only -> original pixels");
     }
     Ok(())
 }

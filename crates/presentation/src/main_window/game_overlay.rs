@@ -92,6 +92,64 @@ pub(super) enum Action {
     ToggleChat,
 }
 
+#[derive(Default)]
+struct Visibility {
+    shown: bool,
+    pending: Option<iced::task::Handle>,
+}
+
+impl Visibility {
+    fn reset(&mut self) {
+        if let Some(previous) = self.pending.take() {
+            previous.abort();
+        }
+        self.shown = false;
+    }
+
+    fn sync(
+        &mut self,
+        shown: bool,
+        resize: Task<Message>,
+        apply: impl FnOnce(bool) -> Task<Message>,
+    ) -> Task<Message> {
+        if self.shown == shown {
+            return resize;
+        }
+        // A resize may still be awaiting native bounds when the call changes.
+        // Cancel only the stale show/hide command, preserving the layout work.
+        self.reset();
+        self.shown = shown;
+        let (command, handle) = apply(shown).abortable();
+        self.pending = Some(handle);
+        resize.chain(command)
+    }
+}
+
+#[test]
+fn a_late_resize_cannot_hide_a_reopened_overlay_or_show_a_closed_one() {
+    let apply = |shown| Task::done(Message::Overlay(Action::Enabled(shown)));
+    let mut visibility = Visibility::default();
+    for delayed in [false, true] {
+        let _initial = visibility.sync(!delayed, Task::none(), apply);
+        let (resize, preparing) = Task::perform(std::future::pending::<()>(), |_| {
+            Message::Overlay(Action::Done)
+        })
+        .abortable();
+        let _waiting = visibility.sync(delayed, resize, apply);
+        let stale = visibility.pending.clone().unwrap();
+        let _latest = visibility.sync(!delayed, Task::none(), apply);
+        let current = visibility.pending.clone().unwrap();
+
+        assert!(stale.is_aborted());
+        assert!(!preparing.is_aborted());
+        assert_eq!(visibility.shown, !delayed);
+        let _unchanged = visibility.sync(!delayed, Task::none(), |_| unreachable!());
+        assert!(!current.is_aborted());
+        visibility.reset();
+        assert!(current.is_aborted());
+    }
+}
+
 pub(super) struct Panel {
     pub(super) id: Option<window::Id>,
     pub(super) theme: Theme,
@@ -109,7 +167,7 @@ pub(super) struct Panel {
     reset_position: bool,
     preview: bool,
     ready: bool,
-    visible: bool,
+    visibility: Visibility,
     work_height: Option<f32>,
     layout: Option<(Size, f32)>,
     save_after: Option<Instant>,
@@ -149,7 +207,7 @@ impl Panel {
             reset_position: false,
             preview: false,
             ready: false,
-            visible: false,
+            visibility: Visibility::default(),
             work_height: None,
             layout: None,
             save_after: None,
@@ -185,7 +243,7 @@ impl Panel {
     }
 
     pub(super) fn is_visible(&self) -> bool {
-        self.ready && self.visible
+        self.ready && self.visibility.shown
     }
 
     pub(super) fn needs_poll(&self) -> bool {
@@ -320,7 +378,7 @@ impl Panel {
                 };
             }
             #[cfg(target_os = "linux")]
-            Action::CheckBounds(id) if self.id == Some(id) && self.ready && self.visible => {
+            Action::CheckBounds(id) if self.id == Some(id) && self.is_visible() => {
                 return prepare(self.platform.clone(), id, self.header_height() * self.zoom);
             }
             #[cfg(target_os = "linux")]
@@ -341,7 +399,7 @@ impl Panel {
                     self.window_failed = true;
                 }
             },
-            Action::Moved(id, point) if self.id == Some(id) && self.visible => {
+            Action::Moved(id, point) if self.id == Some(id) && self.visibility.shown => {
                 self.remember_position(point);
             }
             Action::Drag(id) if self.id == Some(id) => return window::drag(id),
@@ -420,7 +478,7 @@ impl Panel {
         let window_task = match (required, self.id) {
             (false, Some(id)) => {
                 self.id = None;
-                self.visible = false;
+                self.visibility.reset();
                 self.ready = false;
                 self.work_height = None;
                 self.layout = None;
@@ -480,12 +538,9 @@ impl Panel {
                 } else {
                     Task::none()
                 };
-                if self.visible != visible {
-                    self.visible = visible;
-                    resize.chain(set_visibility(&self.platform, id, visible))
-                } else {
-                    resize
-                }
+                self.visibility.sync(visible, resize, |shown| {
+                    set_visibility(&self.platform, id, shown)
+                })
             }
             _ => Task::none(),
         };

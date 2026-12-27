@@ -247,6 +247,7 @@ impl Controller {
     }
     fn history_ready_for_restart(&self) -> bool {
         self.retired_writes.is_empty()
+            && !self.history_activity.pending()
             && self.history.write_state() == HistoryWriteState::Idle
             && !self.room.as_ref().is_some_and(|room| {
                 room.message_changes.busy_for_update() || room.pending_send.is_some()

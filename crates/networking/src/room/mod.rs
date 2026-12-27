@@ -41,6 +41,7 @@ pub(crate) mod discovery;
 #[cfg(feature = "test-support")]
 pub(crate) mod discovery_tests;
 pub(crate) mod event_bridge;
+pub use event_bridge::ChatBacklog;
 #[cfg(feature = "test-support")]
 mod fixture_activity;
 #[cfg(feature = "test-support")]
@@ -289,6 +290,7 @@ pub struct RoomHandle {
     contact_address: tokio::sync::watch::Sender<Option<EndpointAddr>>,
     pub events: standard_channel::Receiver<Event>,
     initial_history: event_bridge::InitialHistory,
+    pub(crate) chat_backlog: ChatBacklog,
     pub(crate) edits_full: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub audio: VoiceSender,
     pub audio_events: VoiceEvents,
@@ -304,6 +306,18 @@ pub struct RoomHandle {
     pub video_send_pressure: Arc<VideoSendPressure>,
 }
 impl RoomHandle {
+    pub(crate) fn take_remaining_events(&mut self) -> standard_channel::Receiver<Event> {
+        self.initial_history.retain_on_close();
+        std::mem::replace(&mut self.events, standard_channel::channel().1)
+    }
+
+    pub(crate) fn remaining_history(
+        &self,
+    ) -> impl FnOnce(&str) -> Option<Result<crate::history::Startup>> + Send + 'static + use<> {
+        let initial = self.initial_history.clone();
+        move |id| initial.take(id)
+    }
+
     pub fn take_initial_history(&self, room_id: &str) -> Option<Result<crate::history::Startup>> {
         self.initial_history.take(room_id)
     }
@@ -397,7 +411,7 @@ struct RoomChannels {
     shutdown: tokio::sync::watch::Receiver<bool>,
     contact_address: tokio::sync::watch::Receiver<Option<EndpointAddr>>,
     events: mpsc::Sender<Event>,
-    chat_events: mpsc::Sender<Event>,
+    chat_events: event_bridge::ChatSender,
     audio: voice::VoiceQueueReceiver,
     audio_events: voice::VoiceDelivery,
     voice_route: voice::LocalVoiceRoute,
@@ -410,6 +424,8 @@ struct RoomChannels {
 }
 /// Profile services used by a room session and its background worker.
 pub struct RoomStorage {
+    /// Dropped by the previous session once its final chat edits have settled.
+    pub previous_writes: Option<standard_channel::Receiver<()>>,
     pub resume: Option<RoomContinuation>,
     pub history: Option<crate::history::HistoryService>,
     pub attachments: LocalAttachments,
@@ -424,6 +440,7 @@ impl RoomStorage {
     ) -> Self {
         Self {
             history,
+            previous_writes: None,
             resume: None,
             attachments: LocalAttachments::new(settings.with_file_name("Files")),
             identity_store: crate::test_support::identity_store(),
@@ -535,6 +552,7 @@ fn start_with_private_members(
     let (shutdown, shutdown_requested) = tokio::sync::watch::channel(false);
     let (contact_address, contact_updates) = tokio::sync::watch::channel(None);
     let RoomStorage {
+        previous_writes,
         resume,
         history,
         attachments,
@@ -551,7 +569,9 @@ fn start_with_private_members(
         history.clone(),
         shutdown_requested.clone(),
         initial_history.clone(),
+        previous_writes,
     );
+    let chat_backlog = chat_events.backlog.clone();
     let (audio, audio_receiver) = VoiceSender::channel(8);
     let voice_route = audio.local_route();
     let event_route = voice_route.clone();
@@ -632,6 +652,7 @@ fn start_with_private_members(
         contact_address,
         events: event_receiver,
         initial_history,
+        chat_backlog,
         edits_full,
         audio,
         audio_events: audio_event_receiver,

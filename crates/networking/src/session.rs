@@ -169,8 +169,27 @@ impl RoomConnection {
         }
     }
 
-    pub fn try_room_event(&self) -> Result<room::Event, std::sync::mpsc::TryRecvError> {
-        self.runtime.events.try_recv()
+    /// Keep processing accepted edits after the media session has closed.
+    pub fn take_remaining_events(&mut self) -> std::sync::mpsc::Receiver<room::Event> {
+        self.runtime.take_remaining_events()
+    }
+
+    pub fn chat_backlog(&self) -> room::ChatBacklog {
+        self.runtime.chat_backlog.clone()
+    }
+
+    pub fn try_room_event(
+        &self,
+        on_chat: impl FnOnce(),
+    ) -> Result<room::Event, std::sync::mpsc::TryRecvError> {
+        let event = self.runtime.events.try_recv()?;
+        if event.is_chat_record() {
+            // Publish busy before acknowledging the last record. Exit must
+            // never observe a gap between the inbox and an asynchronous edit.
+            on_chat();
+            self.runtime.chat_backlog.delivered(&event);
+        }
+        Ok(event)
     }
 
     pub fn commands(&self) -> &dyn CommandSink<room::Command> {
@@ -197,6 +216,13 @@ impl RoomConnection {
 
     pub fn publish_contact(&self, address: iroh::EndpointAddr) {
         self.runtime.publish_contact(address);
+    }
+
+    pub fn remaining_history(
+        &self,
+    ) -> impl FnOnce(&str) -> Option<anyhow::Result<crate::history::Startup>> + Send + 'static + use<>
+    {
+        self.runtime.remaining_history()
     }
 
     pub fn take_initial_history(

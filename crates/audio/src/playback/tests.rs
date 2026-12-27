@@ -116,15 +116,12 @@ fn failing_output_discards_old_media_before_the_first_replacement_callback() {
                 channel.samples.extend([[0.25; 2]; 20]);
             }
         }
-        control
-            .start_replacement(failed, &inbox, &screens, || {
-                let mut first = [0.0; 8];
-                output.render_output(&mut first, 0, |sample| sample);
-                assert!(first.iter().all(|sample| (*sample == 0.0) == failed));
-                inbox.receive("fresh".into(), &voice_packet(42, 0), 100);
-                Ok(())
-            })
-            .unwrap();
+        control.start_replacement(failed, &inbox, &screens, || {
+            let mut first = [0.0; 8];
+            output.render_output(&mut first, 0, |sample| sample);
+            assert!(first.iter().all(|sample| (*sample == 0.0) == failed));
+            inbox.receive("fresh".into(), &voice_packet(42, 0), 100);
+        });
         output.render_output(&mut [], 0, |sample| sample);
         let mut channels = output.mixer.lock().unwrap();
         assert!(channels.contains_key("screen:peer"));

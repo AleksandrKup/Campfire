@@ -19,18 +19,15 @@ use super::playback::{Mixer, MixerControl, OutputMixer};
 #[path = "devices/linux.rs"]
 mod linux;
 
-// A synchronous start error may never reach the driver's error callback.
-// This applies to both the replacement and the previous stream on rollback.
+// The driver may invoke the output callback before play() returns. A staged
+// device must produce silence until the entire selection is committed.
 fn start_output<E>(
     enabled: &AtomicBool,
     health: &super::device_recovery::DeviceHealth,
     play: impl FnOnce() -> Result<(), E>,
 ) -> Result<(), E> {
-    enabled.store(true, Ordering::Relaxed);
-    play().inspect_err(|_| {
-        enabled.store(false, Ordering::Relaxed);
-        health.fail();
-    })
+    enabled.store(false, Ordering::Release);
+    play().inspect_err(|_| health.fail())
 }
 
 pub(super) struct PreparedOutput {
@@ -108,9 +105,12 @@ impl PreparedOutput {
             health,
         })
     }
-    pub(super) fn start(&self) -> Result<()> {
+    pub(super) fn start_silent(&self) -> Result<()> {
         start_output(&self.enabled, &self.health, || self.stream.play())?;
         Ok(())
+    }
+    pub(super) fn enable(&self) {
+        self.enabled.store(true, Ordering::Release);
     }
     pub(super) fn pause(&self) {
         self.enabled.store(false, Ordering::Relaxed);
@@ -123,12 +123,14 @@ impl Audio {
         sender: impl super::AudioPacketSender,
         input_id: &str,
         health: Arc<super::device_recovery::DeviceHealth>,
+        muted: Arc<AtomicBool>,
     ) -> Result<Stream> {
         let input =
             find_device(input_id, Host::default_input_device)?.context("Микрофон не найден")?;
         let config = input.default_input_config()?;
         let mut capture = MicrophonePacketizer::new(
             self,
+            muted,
             sender,
             config.sample_rate(),
             config.channels() as usize,
@@ -254,26 +256,27 @@ fn cpal_devices(host: &Host, include: impl Fn(&cpal::DeviceId) -> bool) -> Resul
 
 #[cfg(test)]
 #[test]
-fn output_start_and_rollback_failures_schedule_retry_without_a_callback() {
+fn staged_output_is_silent_during_start_and_after_an_aborted_selection() {
     use super::device_recovery::{DeviceHealth, Retry};
     use std::time::{Duration, Instant};
 
     let enabled = AtomicBool::new(false);
-    let previous = DeviceHealth::default();
-    let replacement = DeviceHealth::default();
-    for health in [&replacement, &previous] {
-        assert!(start_output(&enabled, health, || Err(())).is_err());
-        assert!(!enabled.load(Ordering::Relaxed));
-        assert!(health.failed());
-        assert!(health.take_notice());
-        assert!(!health.take_notice());
-    }
+    let failed = DeviceHealth::default();
+    assert!(start_output(&enabled, &failed, || Err(())).is_err());
+    assert!(!enabled.load(Ordering::Acquire));
+    assert!(failed.failed());
+    assert!(failed.take_notice());
+    assert!(!failed.take_notice());
     let now = Instant::now();
     let mut retry = Retry::default();
-    assert!(!retry.due(previous.failed(), now));
-    assert!(retry.due(previous.failed(), now + Duration::from_secs(1)));
+    assert!(!retry.due(failed.failed(), now));
+    assert!(retry.due(failed.failed(), now + Duration::from_secs(1)));
     let restored = DeviceHealth::default();
-    start_output(&enabled, &restored, || Ok::<_, ()>(())).unwrap();
-    assert!(enabled.load(Ordering::Relaxed));
+    start_output(&enabled, &restored, || {
+        assert!(!enabled.load(Ordering::Acquire));
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+    assert!(!enabled.load(Ordering::Acquire));
     assert!(!restored.failed());
 }

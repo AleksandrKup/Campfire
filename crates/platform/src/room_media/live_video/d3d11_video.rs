@@ -157,11 +157,18 @@ impl VideoProcessor {
             );
             ManuallyDrop::drop(&mut stream.pInputSurface);
             result.context("Converting the D3D11 video texture")?;
-            self.mask.apply(target, cutouts);
-            self.dxgi_device
-                .EnqueueSetEvent(HANDLE(self.completion.as_raw_handle()))?;
+            self.submit_mask(target, cutouts)?;
             Ok(input_view)
         }
+    }
+
+    pub(super) fn submit_mask(&self, target: &VideoTarget, cutouts: &[RECT]) -> Result<()> {
+        self.mask.apply(target, cutouts);
+        unsafe {
+            self.dxgi_device
+                .EnqueueSetEvent(HANDLE(self.completion.as_raw_handle()))?;
+        }
+        Ok(())
     }
 
     /// Only the presentation worker waits here, never the window thread.

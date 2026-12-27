@@ -719,6 +719,7 @@ fn legacy_chat_roundtrip(
     guest: iroh::EndpointId,
     send: &mut iroh::endpoint::SendStream,
     receive: &mut iroh::endpoint::RecvStream,
+    finish: bool,
 ) -> anyhow::Result<()> {
     use super::{
         RoomMessage,
@@ -744,7 +745,7 @@ fn legacy_chat_roundtrip(
     ensure!(message.text == "old wire");
     host.edits_full.store(true, Ordering::Release);
     runtime.block_on(async {
-        write_wire(send, &RoomMessage::Text(message)).await?;
+        write_wire(send, &RoomMessage::Text(message.clone())).await?;
         write_wire(
             send,
             &RoomMessage::Presence(super::Presence {
@@ -752,7 +753,17 @@ fn legacy_chat_roundtrip(
                 ..Default::default()
             }),
         )
-        .await
+        .await?;
+        if finish {
+            for number in 0..4 {
+                let mut tail = message.clone();
+                tail.id = super::random_id();
+                tail.text = format!("tail {number}");
+                write_wire(send, &RoomMessage::Text(tail)).await?;
+            }
+            send.finish()?;
+        }
+        Ok::<_, anyhow::Error>(())
     })?;
     let guest_id = guest.to_string();
     super::tests::event_matching(host, |event| {
@@ -764,6 +775,17 @@ fn legacy_chat_roundtrip(
         host,
         |event| matches!(event, Event::Message(message) if message.author == guest_id && message.text == "old wire"),
     );
+    if finish {
+        for number in 0..4 {
+            let event = super::tests::event_matching(
+                host,
+                |event| matches!(event, Event::Message(message) if message.author == guest_id),
+            );
+            ensure!(
+                matches!(event, Event::Message(message) if message.text == format!("tail {number}"))
+            );
+        }
+    }
     Ok(())
 }
 
@@ -843,7 +865,7 @@ pub(crate) fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale
     }]);
     runtime.block_on(write_wire(&mut send, &confirmation))?;
     members(&host, 2);
-    legacy_chat_roundtrip(&runtime, &host, guest.id(), &mut send, &mut receive)?;
+    legacy_chat_roundtrip(&runtime, &host, guest.id(), &mut send, &mut receive, false)?;
     stop(host);
     drop((send, receive, connection));
 
@@ -875,7 +897,7 @@ pub(crate) fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale
     let mut recovered = recovered;
     if let Ok((_, send, receive)) = &mut recovered {
         members(&host, 2);
-        legacy_chat_roundtrip(&runtime, &host, guest.id(), send, receive)?;
+        legacy_chat_roundtrip(&runtime, &host, guest.id(), send, receive, true)?;
     }
     stop(host);
     runtime.block_on(guest.close());

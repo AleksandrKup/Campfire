@@ -146,7 +146,7 @@ impl Inbox<'_> {
     // Once that reserve fills, apply backpressure instead of losing records.
     async fn read_legacy(&self, mut stream: RecvStream) -> Result<()> {
         let (pending, mut backlog) = mpsc::channel(LEGACY_CHAT_RESERVE);
-        let reader = async {
+        let reader = async move {
             loop {
                 let message = read_wire(&mut stream).await?;
                 if is_chat(&message) {
@@ -162,9 +162,17 @@ impl Inbox<'_> {
             }
             Ok(())
         };
+        tokio::pin!(delivery);
         tokio::select! {
-            result = reader => result,
-            result = delivery => result,
+            result = reader => {
+                // A FIN closes this direction of the stream, not the room.
+                // The reader has dropped its sender. Drain the bounded prefix
+                // of complete records in order before announcing disconnect.
+                // An actual connection close still cancels the entire inbox.
+                delivery.await?;
+                result
+            },
+            result = &mut delivery => result,
         }
     }
 

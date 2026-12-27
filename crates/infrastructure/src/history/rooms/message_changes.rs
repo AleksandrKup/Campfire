@@ -20,6 +20,8 @@ pub enum SaveEvent<R: Reply> {
     Saved(Box<ChatMessage<R>>),
     /// The current revision already covers this replay or stale change.
     Unchanged,
+    /// Sent once on a storage failure. The worker keeps the same revision.
+    Retrying,
     Failed(String),
 }
 
@@ -76,8 +78,22 @@ impl<R: Reply> MessageChangeJob<R> {
         let worker = std::thread::Builder::new()
             .name("campfire-message-change".into())
             .spawn(move || {
+                let mut retrying = None;
                 let result = save_with_retry(&stopped, || {
-                    save_change(&storage, &room_id, &author, &change, &stopped, || {}, || {})
+                    let result =
+                        save_change(&storage, &room_id, &author, &change, &stopped, || {}, || {});
+                    if let Err(error) = &result
+                        && error.is::<std::io::Error>()
+                    {
+                        if retrying.is_none() {
+                            eprintln!("retrying message revision: {error:#}");
+                            retrying = Some(storage.retrying_change());
+                            let _ = sender.send(SaveEvent::Retrying);
+                        }
+                        // Reuse the interruptible backoff for concurrent rewrites.
+                        return Err(HistoryBusy.into());
+                    }
+                    result
                 });
                 let event = match result {
                     Ok(saved) if saved.changed => SaveEvent::Saved(Box::new(saved.message)),

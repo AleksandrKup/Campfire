@@ -513,10 +513,11 @@ pub(in crate::room_media) mod fixture_cases {
             mask(1799.33, 966.0, 42.0, 34.0, 9.0),
         ];
         let tooltip = [mask(1020.0, 989.0, 220.0, 32.0, 0.0)];
-        let moves: [&[TileOcclusion]; 4] = [&controls, &[], &tooltip, &[]];
+        let cover = [mask(0.0, 0.0, 1920.0, 1080.0, 0.0)];
+        let paused_moves: [&[TileOcclusion]; 6] = [&controls, &[], &tooltip, &cover, &tooltip, &[]];
         // Exercise the real GPU worker with a paused producer too: a mask
         // change repaints once, identical subsequent motions must do no work.
-        for path in moves.into_iter().cycle().take(120) {
+        for path in paused_moves.into_iter().cycle().take(120) {
             let previous = unsafe { chain.GetLastPresentCount()? };
             layer.paint("fixture", fullscreen, path, 1.0);
             let player = layer.player.as_ref().context("lost visual")?;
@@ -587,7 +588,12 @@ pub(in crate::room_media) mod fixture_cases {
         layer.frames.remove("fixture");
         ensure!(layer.frames.raster("fixture").is_none());
         // Keep all ornaments running through 4K60, hover and hide/restore.
-        timed_playback(&scene, &mut layer, fullscreen, moves)?;
+        timed_playback(
+            &scene,
+            &mut layer,
+            fullscreen,
+            [&controls, &[], &tooltip, &[]],
+        )?;
         drop(motion);
         ensure!(
             uploads.upgrade().is_none(),
@@ -652,8 +658,8 @@ pub(in crate::room_media) mod fixture_cases {
         let size = Size::new(3840, 2160);
         // Encode first, then drive the actual decoder and its bounded playout
         // queue at 60 Hz. Encoder throughput is not a property of presentation.
-        let packets = encode_frames(size, 264)?;
-        ensure!(packets.len() >= 260);
+        let packets = encode_frames(size, 294)?;
+        ensure!(packets.len() >= 290);
         let mut packets = packets.into_iter();
         let workers = PlayerWorkers::default();
         let peer = "scheduled";
@@ -715,6 +721,43 @@ pub(in crate::room_media) mod fixture_cases {
             "Mask changes must not inflate stream FPS"
         );
 
+        // Keep the window active and cover just this tile. The first transparent
+        // present hides it. Decode must keep up, with no more presents until
+        // the dialog goes away, including when the sender has since paused.
+        let cover = [TileOcclusion {
+            bounds,
+            corner_radius: 0.0,
+        }];
+        layer.paint(peer, bounds, &cover, 1.0);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { chain.GetLastPresentCount()? } == after {
+            ensure!(Instant::now() < deadline, "Covered video did not clear");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let hidden = unsafe { chain.GetLastPresentCount()? };
+        for packet in packets.by_ref().take(30) {
+            player.submit(packet);
+            layer.paint(peer, bounds, &cover, 1.0);
+            std::thread::sleep(Duration::from_millis(17));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let decoded = player.statistics().playback_details().frames - details.frames;
+        let redraws = unsafe { chain.GetLastPresentCount()? } - hidden;
+        eprintln!("4K60 covered tile: {decoded}/30 decoded, {redraws} additional presents");
+        ensure!(
+            decoded >= 27 && redraws == 0,
+            "Covered tile still presenting or decoder stalled"
+        );
+        layer.paint(peer, bounds, &[], 1.0);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { chain.GetLastPresentCount()? } == hidden {
+            ensure!(
+                Instant::now() < deadline,
+                "Uncover required an additional packet"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let after = unsafe { chain.GetLastPresentCount()? };
         scene.set_visible(false);
         for packet in packets {
             player.submit(packet);

@@ -185,6 +185,36 @@ pub(crate) fn crossed_dials_choose_the_same_connection_at_both_ends() {
     assert_eq!(Visit::prefers(None, Some(moved)), None);
     assert_eq!(Visit::prefers(Some(returned), Some(Visit::fresh())), None);
 
+    let [mut high, mut low] = std::array::from_fn(|_| iroh::SecretKey::generate().public());
+    if low > high {
+        std::mem::swap(&mut high, &mut low);
+    }
+    let mut claims = super::peers::RosterClaims::default();
+    let setup = std::sync::Arc::new(Side::Client);
+    let other = std::sync::Arc::new(Side::Server);
+    assert!(claims.acquire(high, low, Some(first), None, Some(&setup)));
+    assert!(!claims.acquire(high, low, Some(first), None, Some(&other)));
+    assert!(claims.acquire(low, high, Some(first), None, Some(&other)));
+    drop(setup); // A cancelled or timed-out exchange does not block retry.
+    assert!(claims.acquire(high, low, Some(first), None, Some(&other)));
+    drop(other);
+    let next = std::sync::Arc::new(Side::Client);
+    assert!(!claims.acquire(high, low, Some(first), Some(first), Some(&next)));
+    assert!(claims.acquire(high, low, Some(moved), Some(first), Some(&next)));
+    assert!(claims.acquire(high, low, None, None, Some(&next)));
+    // A previous one-stream implementation may activate on hello.
+    assert!(claims.acquire(high, low, Some(first), Some(first), None));
+    // NetworkChanged invalidates pending dials even if a stale confirmation
+    // remains in the queue, while incoming setups stay valid.
+    let incoming = std::sync::Arc::new(Side::Server);
+    claims.cancel_outgoing();
+    assert!(claims.acquire(high, low, Some(moved), None, Some(&incoming)));
+    // A delayed setup on the previous device cannot displace this visit.
+    let delayed = std::sync::Arc::new(Side::Server);
+    assert!(claims.acquire(high, low, Some(first), None, Some(&delayed)));
+    claims.cancel_outgoing();
+    assert!(!claims.acquire(high, low, Some(moved), None, Some(&next)));
+
     let opposite = |side| match side {
         Side::Client => Side::Server,
         Side::Server => Side::Client,

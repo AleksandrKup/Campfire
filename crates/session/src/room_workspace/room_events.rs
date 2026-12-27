@@ -20,7 +20,10 @@ impl Controller {
             // An event can carry one revision, including a replayed snapshot.
             // Leave it in the bounded transport queue while storage catches up.
             // Voice, video and the active write are still polled below.
-            let event = match session.connection.try_room_event() {
+            let event = match session
+                .connection
+                .try_room_event(|| self.history_activity.set_processing(true))
+            {
                 Ok(event) => event,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -237,7 +240,7 @@ impl Controller {
                     .flatten()
                     .map(|record| session.message_view(record.message))
                     .collect();
-                session.message_changes = self.retired_writes.resume(&id);
+                session.opening_room_id = None;
                 session.room = Some(room.clone());
                 session.room_name_pending = true;
                 let selected = self

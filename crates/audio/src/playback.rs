@@ -338,14 +338,14 @@ impl MixerControl {
         previous_failed: bool,
         voice: &super::voice_inbox::VoiceInbox,
         screens: &Mutex<HashMap<String, Arc<ScreenAudioInput>>>,
-        start: impl FnOnce() -> anyhow::Result<()>,
-    ) -> anyhow::Result<()> {
-        // A driver can run the first output callback before play() returns.
+        enable: impl FnOnce(),
+    ) {
+        // Flush before the first audible callback on the new device.
         // A normal device switch has no outage and should preserve playout.
         if previous_failed {
             self.discard_playback(voice, screens);
         }
-        start()
+        enable()
     }
 
     // Keep an edge separate from the current mute state. A quick mute/unmute
@@ -530,7 +530,7 @@ impl OutputMixer {
         playback_delay_ms: i32,
         convert: impl Fn(f32) -> T,
     ) {
-        if self.channels == 0 || !self.enabled.load(Ordering::Relaxed) {
+        if self.channels == 0 || !self.enabled.load(Ordering::Acquire) {
             self.limiter.reset();
             data.fill(convert(0.0));
             return;

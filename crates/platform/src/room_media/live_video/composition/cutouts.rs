@@ -152,6 +152,26 @@ mod tests {
     }
 
     #[test]
+    fn resizing_the_tile_reprojects_full_coverage_at_each_scale() {
+        let panel = [mask(0., 0., 664., 384., 9.)];
+        let small = mask(12., 12., 640., 360., 0.).bounds;
+        let large = mask(12., 12., 1280., 720., 0.).bounds;
+        let full = RECT {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2160,
+        };
+        for pixels in [1., 1.25, 2.] {
+            let projected =
+                |tile| Geometry::fitted(tile, pixels, 3840, 2160).cutouts(&panel, pixels);
+            assert!(projected(small).contains(&full));
+            let partial = projected(large);
+            assert!(!partial.is_empty() && !partial.contains(&full));
+        }
+    }
+
+    #[test]
     fn rounded_control_cutout_preserves_corners_without_overlapping_video_regions() {
         let tile = mask(0., 0., 200., 100., 0.).bounds;
         let fitted = Geometry::fitted(tile, 1., 200, 100);

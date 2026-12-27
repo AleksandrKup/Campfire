@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex, TryLockError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
@@ -25,6 +25,7 @@ struct Writer {
 pub(super) struct PendingHistory<R: Reply> {
     writer: Mutex<Writer>,
     messages: Mutex<PendingMessages<R>>,
+    retrying_changes: AtomicUsize,
 }
 
 impl<R: Reply> Default for PendingHistory<R> {
@@ -32,6 +33,7 @@ impl<R: Reply> Default for PendingHistory<R> {
         Self {
             writer: Mutex::default(),
             messages: Mutex::default(),
+            retrying_changes: AtomicUsize::new(0),
         }
     }
 }
@@ -44,13 +46,28 @@ impl<R: Reply> HistoryStorage<R> {
         let pending = self.pending.messages.lock().unwrap();
         if pending.values().map(VecDeque::len).sum::<usize>() >= RETRY_HIGH_WATER_MARK {
             HistoryWriteState::Full
-        } else if !pending.is_empty() {
+        } else if !pending.is_empty() || self.pending.retrying_changes.load(Ordering::Acquire) != 0
+        {
             HistoryWriteState::Retrying
         } else if writer.is_err() {
             HistoryWriteState::Writing
         } else {
             HistoryWriteState::Idle
         }
+    }
+
+    /// Keep a failed rewrite visible to the exit check until this worker
+    /// succeeds, returns a permanent error or is explicitly cancelled.
+    pub(super) fn retrying_change(&self) -> impl Drop + '_ {
+        struct Retry<'a>(&'a AtomicUsize);
+        impl Drop for Retry<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Release);
+            }
+        }
+        let count = &self.pending.retrying_changes;
+        count.fetch_add(1, Ordering::Release);
+        Retry(count)
     }
 
     fn has_pending_messages(&self, room: &str) -> bool {
@@ -286,6 +303,9 @@ pub mod test_support {
                 match job.poll() {
                     Some(SaveEvent::Saved(_)) => break true,
                     Some(SaveEvent::Unchanged) => break false,
+                    Some(SaveEvent::Retrying) => {
+                        panic!("a queued revision should not need disk I/O")
+                    }
                     Some(SaveEvent::Failed(error)) => panic!("{error}"),
                     None => {
                         assert!(std::time::Instant::now() < deadline);

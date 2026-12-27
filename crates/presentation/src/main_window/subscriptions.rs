@@ -18,7 +18,7 @@ impl Hash for Events {
 pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
 ) -> Subscription<Message> {
-    let pending_work = state.settings.needs_poll()
+    let pending_work = state.settings.needs_poll(&state.tray_visibility)
         || state.participant_voice.needs_poll()
         || state.overlay.needs_poll()
         || state.history_search.is_busy()
