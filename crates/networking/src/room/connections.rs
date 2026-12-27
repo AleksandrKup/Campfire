@@ -18,6 +18,19 @@ use crate::reconnect_fixture;
 #[cfg(feature = "test-support")]
 use pending::SetupPhase;
 pub(super) use pending::{AttemptId, PendingConnections};
+
+// A peer may leave after writing its last complete record. Local closes,
+// revocations and protocol errors must still invalidate the reader immediately.
+pub(super) fn may_finish_chat(connection: &Connection) -> bool {
+    match connection.close_reason() {
+        None => true,
+        Some(iroh::endpoint::ConnectionError::ApplicationClosed(close)) => {
+            close.error_code == 0u32.into()
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Handshake {
     pub(super) member: Member,
@@ -595,18 +608,14 @@ async fn establish_handshake(
     tokio::spawn(async move {
         let inbox = streams::Inbox {
             id: &id,
-            connection_id: connection.stable_id(),
+            connection: &connection,
             internal: &internal,
             intake,
         };
-        tokio::select! {
-            _ = inbox.run(roster, control, chat) => {}
-            _ = connection.closed() => {}
-        }
+        let _ = inbox.run(roster, control, chat).await;
         let access_decision = super::access::decision_from_close(&connection);
         let delegation = super::delegations::decision_from_close(&connection);
-        // Keep the link valid until the actor processes messages queued
-        // before Disconnected. Closing here would race its active-link check.
+        // The actor processes the accepted tail before removing this link.
         if internal
             .send(InternalRoomEvent::Disconnected(
                 id,

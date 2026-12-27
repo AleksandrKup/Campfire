@@ -719,7 +719,7 @@ fn legacy_chat_roundtrip(
     guest: iroh::EndpointId,
     send: &mut iroh::endpoint::SendStream,
     receive: &mut iroh::endpoint::RecvStream,
-    finish: bool,
+    close: Option<&iroh::endpoint::Connection>,
 ) -> anyhow::Result<()> {
     use super::{
         RoomMessage,
@@ -746,6 +746,14 @@ fn legacy_chat_roundtrip(
     host.edits_full.store(true, Ordering::Release);
     runtime.block_on(async {
         write_wire(send, &RoomMessage::Text(message.clone())).await?;
+        for number in 0..4 {
+            let mut tail = message.clone();
+            tail.id = super::random_id();
+            tail.text = format!("tail {number}");
+            write_wire(send, &RoomMessage::Text(tail)).await?;
+        }
+        // On this single stream, seeing the presence proves the receiver
+        // decoded the entire preceding tail while its archive was paused.
         write_wire(
             send,
             &RoomMessage::Presence(super::Presence {
@@ -754,13 +762,7 @@ fn legacy_chat_roundtrip(
             }),
         )
         .await?;
-        if finish {
-            for number in 0..4 {
-                let mut tail = message.clone();
-                tail.id = super::random_id();
-                tail.text = format!("tail {number}");
-                write_wire(send, &RoomMessage::Text(tail)).await?;
-            }
+        if close.is_none() {
             send.finish()?;
         }
         Ok::<_, anyhow::Error>(())
@@ -770,22 +772,34 @@ fn legacy_chat_roundtrip(
         assert!(!matches!(event, Event::Message(message) if message.author == guest_id));
         matches!(event, Event::Members(members) if members.iter().any(|member| member.address.id == guest && member.presence.muted))
     });
-    host.edits_full.store(false, Ordering::Release);
-    super::tests::event_matching(
-        host,
-        |event| matches!(event, Event::Message(message) if message.author == guest_id && message.text == "old wire"),
-    );
-    if finish {
-        for number in 0..4 {
-            let event = super::tests::event_matching(
-                host,
-                |event| matches!(event, Event::Message(message) if message.author == guest_id),
-            );
+    if let Some(connection) = close {
+        connection.close(0u32.into(), b"room closed");
+        // Observe the close at the receiver before lifting backpressure.
+        // Waiting for Members here would wait for the drain itself.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let phase = fixture_snapshot(host, Duration::from_millis(500))
+                .map_err(anyhow::Error::msg)?
+                .phase;
+            if phase.ends_with(", closing") {
+                break;
+            }
             ensure!(
-                matches!(event, Event::Message(message) if message.text == format!("tail {number}"))
+                std::time::Instant::now() < deadline,
+                "Expected peer close: {phase}"
             );
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
+    host.edits_full.store(false, Ordering::Release);
+    for expected in ["old wire", "tail 0", "tail 1", "tail 2", "tail 3"] {
+        let event = super::tests::event_matching(
+            host,
+            |event| matches!(event, Event::Message(message) if message.author == guest_id),
+        );
+        ensure!(matches!(event, Event::Message(message) if message.text == expected));
+    }
+    members(host, 1);
     Ok(())
 }
 
@@ -865,7 +879,7 @@ pub(crate) fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale
     }]);
     runtime.block_on(write_wire(&mut send, &confirmation))?;
     members(&host, 2);
-    legacy_chat_roundtrip(&runtime, &host, guest.id(), &mut send, &mut receive, false)?;
+    legacy_chat_roundtrip(&runtime, &host, guest.id(), &mut send, &mut receive, None)?;
     stop(host);
     drop((send, receive, connection));
 
@@ -895,9 +909,9 @@ pub(crate) fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale
         .context("Creator did not recover using the authenticated direct path")?
     });
     let mut recovered = recovered;
-    if let Ok((_, send, receive)) = &mut recovered {
+    if let Ok((connection, send, receive)) = &mut recovered {
         members(&host, 2);
-        legacy_chat_roundtrip(&runtime, &host, guest.id(), send, receive, true)?;
+        legacy_chat_roundtrip(&runtime, &host, guest.id(), send, receive, Some(connection))?;
     }
     stop(host);
     runtime.block_on(guest.close());

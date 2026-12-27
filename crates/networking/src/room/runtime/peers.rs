@@ -123,8 +123,13 @@ pub(super) fn event_uses_active_connection(
     peers: &ConnectedPeers,
 ) -> bool {
     match event {
+        InternalRoomEvent::Chat(id, connection_id, _, _) => {
+            peers.get(id).is_some_and(|(_, connection, _)| {
+                connection.stable_id() == *connection_id
+                    && super::super::connections::may_finish_chat(connection)
+            })
+        }
         InternalRoomEvent::Received(id, connection_id, _)
-        | InternalRoomEvent::Chat(id, connection_id, _, _)
         | InternalRoomEvent::VideoKeyframeRequested(id, connection_id) => {
             peers.get(id).is_some_and(|(_, connection, _)| {
                 connection.stable_id() == *connection_id && connection.close_reason().is_none()

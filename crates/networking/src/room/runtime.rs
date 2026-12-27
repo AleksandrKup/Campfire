@@ -332,6 +332,7 @@ pub(super) async fn run_room_service(
         destination: chat_events.destination.clone(),
         history: history.clone(),
         edits_full,
+        shutdown: shutdown.clone(),
     };
     let mut chat_senders = BTreeMap::<String, mpsc::Sender<RoomMessage>>::new();
     let mut creator_roster_pending = false;
@@ -886,8 +887,11 @@ pub(super) async fn run_room_service(
                 Some(Command::InspectFixtureConnections(reply)) => {
                     let _ = reply.send(super::fixture_activity::FixtureSnapshot {
                         runtime_id: tokio::runtime::Handle::current().id(),
-                        phase: format!("members={}, approvals={}, outgoing={:?}",
-                            peers.len() + 1, pending_admissions.len(), connecting.fixture_phases()),
+                        phase: format!("members={}, approvals={}, outgoing={:?}{}",
+                            peers.len() + 1, pending_admissions.len(), connecting.fixture_phases(),
+                            if peers.values().any(|(_, link, _)| link.close_reason().is_some()) {
+                                ", closing"
+                            } else { "" }),
                         socket: super::fixture_activity::SocketActivity::read(&endpoint),
                         incoming: fixture_incoming,
                         last_incoming:fixture_last_incoming.clone(),
@@ -1362,6 +1366,16 @@ pub(super) async fn run_room_service(
                     let _ = events.send(Event::Status(status)).await;
                 }
                 InternalRoomEvent::Chat(id, _, message, permit) => {
+                    // A clean remote close may race a revocation while its
+                    // already-decoded records wait for room in the archive.
+                    if let Some((member, connection, _)) = peers.get(&id)
+                        && connection.close_reason().is_some()
+                        && (admission.access.is_revoked(own.address.id)
+                            || active_authorizations.get(&id).is_some_and(|permit|
+                                admission.ensure_active_authority(permit, member.address.id).is_err()))
+                    {
+                        continue;
+                    }
                     if let Some(event) = peer_messages::chat_event(id, message, &peers) {
                         chat_events.commit(permit, event);
                     }

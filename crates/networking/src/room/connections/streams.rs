@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 
 const LINK_QUEUE: usize = 128;
 const LEGACY_CHAT_RESERVE: usize = 8;
+const CHAT_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 const CHAT_HEADER: &[u8; 4] = b"CFM1";
 
 #[derive(Clone)]
@@ -22,6 +23,7 @@ pub(in crate::room) struct ChatIntake {
     pub(in crate::room) history: Option<crate::history::HistoryService>,
     pub(in crate::room) destination: mpsc::Sender<crate::room::Event>,
     pub(in crate::room) edits_full: Arc<AtomicBool>,
+    pub(in crate::room) shutdown: tokio::sync::watch::Receiver<bool>,
 }
 
 impl ChatIntake {
@@ -116,63 +118,71 @@ impl Wire {
 
 pub(super) struct Inbox<'a> {
     pub(super) id: &'a str,
-    pub(super) connection_id: usize,
+    pub(super) connection: &'a Connection,
     pub(super) internal: &'a mpsc::Sender<InternalRoomEvent>,
     pub(super) intake: ChatIntake,
 }
 
 impl Inbox<'_> {
     async fn forward(&self, message: RoomMessage) -> Result<()> {
+        let connection_id = self.connection.stable_id();
         let event = if is_chat(&message) {
             let permit = self.intake.reserve().await?;
-            InternalRoomEvent::Chat(self.id.to_owned(), self.connection_id, message, permit)
+            InternalRoomEvent::Chat(self.id.to_owned(), connection_id, message, permit)
         } else {
-            InternalRoomEvent::Received(self.id.to_owned(), self.connection_id, message)
+            InternalRoomEvent::Received(self.id.to_owned(), connection_id, message)
         };
         self.internal.send(event).await?;
         Ok(())
     }
 
-    async fn read(&self, mut stream: RecvStream, chat: bool) -> Result<()> {
+    async fn read_control(&self, mut stream: RecvStream) -> Result<()> {
         loop {
             let message = read_wire(&mut stream).await?;
-            ensure!(is_chat(&message) == chat, "unexpected room stream");
+            ensure!(!is_chat(&message), "unexpected room stream");
             self.forward(message).await?;
         }
     }
 
-    // Older versions use a single reliable stream. Read ahead by a bounded
-    // number of chat records so an occasional slow write doesn't freeze calls.
-    // Once that reserve fills, apply backpressure instead of losing records.
-    async fn read_legacy(&self, mut stream: RecvStream) -> Result<()> {
-        let (pending, mut backlog) = mpsc::channel(LEGACY_CHAT_RESERVE);
-        let reader = async move {
-            loop {
-                let message = read_wire(&mut stream).await?;
-                if is_chat(&message) {
-                    pending.send(message).await?;
-                } else {
-                    self.forward(message).await?;
-                }
-            }
-        };
-        let delivery = async {
-            while let Some(message) = backlog.recv().await {
+    async fn read_chat(
+        &self,
+        mut stream: RecvStream,
+        pending: mpsc::Sender<RoomMessage>,
+        legacy: bool,
+    ) -> Result<()> {
+        loop {
+            // Once decoded, a record must enter the queue without another
+            // cancellation point, even when the writer is waiting for space.
+            let slot = pending.reserve().await?;
+            let message = read_wire(&mut stream).await?;
+            if is_chat(&message) {
+                slot.send(message);
+            } else {
+                ensure!(legacy, "unexpected room stream");
                 self.forward(message).await?;
             }
-            Ok(())
-        };
-        tokio::pin!(delivery);
-        tokio::select! {
-            result = reader => {
-                // A FIN closes this direction of the stream, not the room.
-                // The reader has dropped its sender. Drain the bounded prefix
-                // of complete records in order before announcing disconnect.
-                // An actual connection close still cancels the entire inbox.
-                delivery.await?;
-                result
-            },
-            result = &mut delivery => result,
+        }
+    }
+
+    async fn transfer(
+        &self,
+        control: Wire,
+        chat: Option<Wire>,
+        pending: mpsc::Sender<RoomMessage>,
+    ) -> Result<()> {
+        let control_writer = Wire::write(control.send, control.outgoing);
+        if let Some(chat) = chat {
+            tokio::select! {
+                result = self.read_control(control.receive) => result,
+                result = self.read_chat(chat.receive, pending, false) => result,
+                result = control_writer => result,
+                result = Wire::write(chat.send, chat.outgoing) => result,
+            }
+        } else {
+            tokio::select! {
+                result = self.read_chat(control.receive, pending, true) => result,
+                result = control_writer => result,
+            }
         }
     }
 
@@ -183,19 +193,37 @@ impl Inbox<'_> {
         chat: Option<Wire>,
     ) -> Result<()> {
         self.forward(roster).await?;
-        let control_writer = Wire::write(control.send, control.outgoing);
-        if let Some(chat) = chat {
-            tokio::select! {
-                result = self.read(control.receive, false) => result,
-                result = self.read(chat.receive, true) => result,
-                result = control_writer => result,
-                result = Wire::write(chat.send, chat.outgoing) => result,
-            }
+        // Legacy peers multiplex control with chat. Only those links need
+        // extra read-ahead to keep calls responsive during a slow write.
+        let capacity = if chat.is_some() {
+            1
         } else {
+            LEGACY_CHAT_RESERVE
+        };
+        let (pending, mut backlog) = mpsc::channel(capacity);
+        let delivery = async {
+            while let Some(message) = backlog.recv().await {
+                self.forward(message).await?;
+            }
+            Ok(())
+        };
+        tokio::pin!(delivery);
+        let mut shutdown = self.intake.shutdown.clone();
+        let result = tokio::select! {
+            _ = shutdown.wait_for(|stopping| *stopping) => return Ok(()),
+            result = self.transfer(control, chat, pending) => result,
+            _ = self.connection.closed() => Ok(()),
+            result = &mut delivery => return result,
+        };
+        // The transfer (including its sole sender) is gone. Keep the same
+        // delivery future so the record waiting for a permit is not lost.
+        // One deadline for the entire tail bounds disconnect latency.
+        if super::may_finish_chat(self.connection) {
             tokio::select! {
-                result = self.read_legacy(control.receive) => result,
-                result = control_writer => result,
+                _ = shutdown.wait_for(|stopping| *stopping) => return Ok(()),
+                drained = tokio::time::timeout(CHAT_DRAIN_TIMEOUT, delivery) => drained??,
             }
         }
+        result
     }
 }
