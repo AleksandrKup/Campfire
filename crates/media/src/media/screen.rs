@@ -292,11 +292,15 @@ impl Sharing {
                                 {
                                     encoder.take();
                                 }
+                                // Use the same audience snapshot throughout this frame.
+                                // A new software encoder cannot change its opening rate
+                                // until its first frame has actually been submitted.
+                                let starting_encoder = encoder.is_none();
                                 let active_encoder = match encoder.as_mut() {
                                     Some(active) => active,
                                     None => {
                                         let bitrate = adaptive
-                                            .prepare_encoder(&counters, send_pressure.feedback());
+                                            .prepare_encoder(&counters, feedback);
                                         let prepared = VideoEncoder::for_sharing(
                                             &frame,
                                             quality.frames_per_second,
@@ -314,7 +318,7 @@ impl Sharing {
                                     }
                                 };
                                 let selected_mode = if hevc_encoder_failed && quality.encoder == campfire_application::screen_share::EncoderMode::Automatic { campfire_application::screen_share::EncoderMode::Hardware } else { selected_mode };
-                                if waiting.is_none() {
+                                if !starting_encoder && waiting.is_none() {
                                     adaptive.adjust_encoder(
                                         active_encoder,
                                         &counters,
@@ -329,18 +333,18 @@ impl Sharing {
                                             )
                                         },
                                     ).map_err(encoder_failure)?;
-                                    if feedback.keyframe_request != requested_cut {
-                                        active_encoder.request_keyframe();
-                                    }
                                 }
                                 let first_attempt = feedback.keyframe_request != requested_cut;
+                                if first_attempt && waiting.is_none() {
+                                    active_encoder.request_keyframe();
+                                }
                                 requested_cut = feedback.keyframe_request;
                                 let flush_if_buffered = replaying || first_attempt || waiting.is_some();
                                 let packets = match active_encoder.encode_for_share(&frame, flush_if_buffered) {
                                     Ok(packets) => packets,
                                     Err(_) if quality.encoder == campfire_application::screen_share::EncoderMode::Automatic && selected_mode == campfire_application::screen_share::EncoderMode::HardwareHevc => {
                                         hevc_encoder_failed = true;
-                                        let bitrate = adaptive.prepare_encoder(&counters, send_pressure.feedback());
+                                        let bitrate = adaptive.prepare_encoder(&counters, feedback);
                                         let mut fallback = VideoEncoder::for_sharing(&frame, quality.frames_per_second, bitrate, campfire_application::screen_share::EncoderMode::Hardware, idle).map_err(encoder_failure)?;
                                         let packets = fallback.encode_for_share(&frame, flush_if_buffered).map_err(encoder_failure)?;
                                         counters.set_encoder(fallback.backend_name());
