@@ -16,6 +16,7 @@ use super::is_keyframe;
 use super::{EncodedVideoPacket, validate_dimensions};
 use campfire_networking::video_wire::VideoCodec;
 
+mod first_picture;
 mod parameters;
 use parameters::PacketParameters;
 
@@ -376,6 +377,7 @@ pub struct VideoDecoder {
     session: Option<u64>,
     last: Option<u64>,
     waiting_key: bool,
+    first_picture: first_picture::FirstPicture,
     skipped_packets: u64,
     id: u64,
     cpu_presentation: Arc<AtomicBool>,
@@ -389,6 +391,7 @@ impl VideoDecoder {
             session: None,
             last: None,
             waiting_key: true,
+            first_picture: first_picture::FirstPicture::default(),
             skipped_packets: 0,
             id: 0,
             cpu_presentation: Arc::new(AtomicBool::new(false)),
@@ -491,7 +494,8 @@ impl VideoDecoder {
             );
             self.waiting_key = true;
         }
-        if self.waiting_key {
+        let opening = self.waiting_key;
+        if opening {
             if !packet.keyframe {
                 self.skipped_packets = self.skipped_packets.saturating_add(1);
                 return Ok(vec![]);
@@ -555,22 +559,32 @@ impl VideoDecoder {
         self.last = Some(packet.sequence);
         let decoder = &mut self.inner.as_mut().context("Декодер не запущен")?.inner;
         let hardware = decoder.name() != "openh264";
-        let mut frames = decoder
-            .decode(
-                &packet.payload,
-                moq_net::Timestamp::from_micros(packet.timestamp)?,
-                packet.keyframe,
-            )
+        let timestamp = moq_net::Timestamp::from_micros(packet.timestamp)?;
+        let mut run = |step| {
+            match step {
+                first_picture::Step::Submit => {
+                    decoder.decode(&packet.payload, timestamp, packet.keyframe)
+                }
+                first_picture::Step::Drain => decoder.flush(),
+            }
             .map_err(|error| {
                 if hardware {
                     anyhow::Error::new(DecoderBackendFailure(error.into()))
                 } else {
                     error.into()
                 }
-            })?;
-        if drain && frames.is_empty() {
-            frames = decoder.flush()?;
-        }
+            })
+        };
+        let frames = if hardware && !drain {
+            self.first_picture.decode(opening, run)?
+        } else {
+            let frames = run(first_picture::Step::Submit)?;
+            if drain && frames.is_empty() {
+                run(first_picture::Step::Drain)?
+            } else {
+                frames
+            }
+        };
         for frame in &frames {
             let size = frame.size();
             validate_dimensions(size.width, size.height)?;

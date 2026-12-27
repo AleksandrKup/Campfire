@@ -50,15 +50,31 @@ pub fn linux_codec_worker_decodes_packets_without_stdout_interference() -> anyho
     let size = Size::new(640, 360);
     let surface = Surface::I420(I420::new(size, vec![128; I420::len(size)?])?);
     let mut encoder = VideoEncoder::with_mode(640, 360, 30, 1_000_000, EncoderMode::Software)?;
-    let frame = Frame::new(surface, moq_net::Timestamp::from_micros(0)?);
-    let mut packets = encoder.encode(&frame)?;
+    let mut frame = Frame::new(surface, moq_net::Timestamp::from_micros(0)?);
+    let mut packets = Vec::new();
+    for index in 0..12 {
+        frame.timestamp = moq_net::Timestamp::from_micros(index * 33_333)?;
+        packets.extend(encoder.encode(&frame)?);
+    }
     packets.extend(encoder.flush()?);
-    assert_eq!(packets.len(), 1);
+    assert_eq!(packets.len(), 12);
     let control = Control::default();
     let mut decoder = RemoteDecoder::start(&control)?;
-    let decoded = decoder.decode(&packets[0], false)?;
-    assert_eq!(decoded.frames, 1);
-    assert_eq!(decoded.frame.unwrap().size(), size);
+    let first = decoder.decode(&packets[0], false)?;
+    assert_eq!(first.frames, 1);
+    let frame = first.frame.unwrap();
+    assert_eq!(frame.size(), size);
+    let mut previous = frame.timestamp_us;
+    for packet in &packets[1..] {
+        let decoded = decoder.decode(packet, false)?;
+        assert_eq!(decoded.skipped, 0);
+        if let Some(frame) = decoded.frame {
+            assert_eq!(frame.size(), size);
+            assert!(frame.timestamp_us > previous);
+            previous = frame.timestamp_us;
+        }
+    }
+    assert!(previous > frame.timestamp_us);
     Ok(())
 }
 
@@ -163,14 +179,20 @@ fn hevc_roundtrip(size: Size) -> anyhow::Result<()> {
     let control = Control::default();
     let mut decoder = RemoteDecoder::start(&control, Arc::new(PresentationDevices::default()))?;
     let mut decoded = 0;
-    for packet in packets {
+    let mut previous = None;
+    for (index, packet) in packets.into_iter().enumerate() {
         let output = decoder.decode(&packet, false)?;
+        if index == 0 {
+            anyhow::ensure!(output.frames == 1, "First HEVC keyframe was not displayed");
+        }
         decoded += output.frames;
         if let Some(frame) = output.frame {
             anyhow::ensure!(frame.size() == size);
+            anyhow::ensure!(previous.is_none_or(|last| frame.timestamp_us > last));
+            previous = Some(frame.timestamp_us);
         }
     }
-    anyhow::ensure!(decoded > 0);
+    anyhow::ensure!(decoded > 1);
     let mut fallback = VideoEncoder::with_mode(
         size.width,
         size.height,
