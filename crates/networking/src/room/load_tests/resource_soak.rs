@@ -43,6 +43,29 @@ impl Config {
     }
 }
 
+fn report_sample(sample: &Sample) -> Result<()> {
+    println!("CAMPFIRE_SOAK_SAMPLE {}", serde_json::to_string(sample)?);
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // Private RSS also includes already freed blocks held in glibc arenas.
+        // Observe the allocator without trimming it or changing the pass criteria.
+        // SAFETY: mallinfo2 has no arguments and returns a snapshot by value.
+        let heap = unsafe { libc::mallinfo2() };
+        println!(
+            "CAMPFIRE_SOAK_HEAP {}",
+            serde_json::json!({
+                "round": sample.round,
+                "allocated_bytes": heap.uordblks,
+                "free_bytes": heap.fordblks,
+                "mapped_bytes": heap.hblkhd,
+                "free_blocks": heap.ordblks,
+                "threads": crate::process_resources::current_process_thread_count().ok(),
+            })
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn repeated_sessions_release_transport_resources() -> Result<()> {
     let config = Config::load()?;
     let started = Instant::now();
@@ -53,12 +76,12 @@ pub(crate) fn repeated_sessions_release_transport_resources() -> Result<()> {
     std::thread::sleep(Duration::from_millis(config.settle_milliseconds));
     let baseline = Sample::read(0, started)?;
     let mut samples = vec![baseline.clone()];
-    println!("CAMPFIRE_SOAK_SAMPLE {}", serde_json::to_string(&baseline)?);
+    report_sample(&baseline)?;
     for round in 1..=config.rounds {
         run_mesh_scenario(config.peers);
         std::thread::sleep(Duration::from_millis(config.settle_milliseconds));
         let sample = Sample::read(round, started)?;
-        println!("CAMPFIRE_SOAK_SAMPLE {}", serde_json::to_string(&sample)?);
+        report_sample(&sample)?;
         samples.push(sample);
     }
     let final_sample = samples.last().expect("Baseline and measured rounds exist");
@@ -76,6 +99,18 @@ pub(crate) fn repeated_sessions_release_transport_resources() -> Result<()> {
             "scope":"loopback transport, Opus packets, file snapshots, synthetic video packets; no WASAPI/GPU/GUI or WAN"
         }))?
     );
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // This is a separate observation after all samples are final. Both
+        // thresholds below still use the original, unmodified measurement.
+        // SAFETY: malloc_trim is thread-safe and takes only a padding size.
+        unsafe { libc::malloc_trim(0) };
+        let released = Sample::read(config.rounds, started)?;
+        println!(
+            "CAMPFIRE_SOAK_AFTER_TRIM {}",
+            serde_json::to_string(&released)?
+        );
+    }
     ensure!(
         handle_growth <= 32,
         "Число дескрипторов после циклов выросло на {handle_growth}; требуется расследование"
