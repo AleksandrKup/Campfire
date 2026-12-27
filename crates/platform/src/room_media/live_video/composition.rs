@@ -534,7 +534,9 @@ pub(in crate::room_media) mod fixture_cases {
             }
             Ok(())
         };
-        await_layout(layer.player.as_ref().context("missing paused layer")?)?;
+        let paused = layer.player.as_ref().context("missing paused layer")?;
+        await_layout(paused)?;
+        let paused_frames = paused.presenter.presented_frames();
         // Exercise the real GPU worker with a paused producer too: a mask
         // change repaints once, identical subsequent motions must do no work.
         for path in paused_moves.into_iter().cycle().take(120) {
@@ -543,6 +545,10 @@ pub(in crate::room_media) mod fixture_cases {
             let player = layer.player.as_ref().context("lost visual")?;
             ensure!(player.chain == chain && player.visual == video_surface);
             await_layout(player)?;
+            ensure!(
+                player.presenter.presented_frames() == paused_frames,
+                "A mask-only redraw counted as a new video frame"
+            );
             ensure!(
                 unsafe { chain.GetLastPresentCount()? } == previous.wrapping_add(1),
                 "A new mask must repaint the paused frame exactly once"
@@ -760,9 +766,11 @@ pub(in crate::room_media) mod fixture_cases {
             ensure!(Instant::now() < deadline, "Native playout did not start");
             std::thread::sleep(Duration::from_millis(2));
         }
-        let chain = layer.player.as_ref().unwrap().chain.clone();
+        let native = layer.player.as_ref().context("missing native player")?;
+        let chain = native.chain.clone();
         std::thread::sleep(Duration::from_millis(200));
         let before = unsafe { chain.GetLastPresentCount()? };
+        let initial_frames = native.presenter.presented_frames();
         let start = Instant::now();
         for (index, packet) in packets.by_ref().take(120).enumerate() {
             let due = start + Duration::from_micros(index as u64 * 1_000_000 / 60);
@@ -772,6 +780,8 @@ pub(in crate::room_media) mod fixture_cases {
         std::thread::sleep(Duration::from_millis(120));
         let after = unsafe { chain.GetLastPresentCount()? };
         let presented = after - before;
+        let before_hover = native.presenter.presented_frames();
+        let without_hover = before_hover - initial_frames;
         let sample = player.statistics().playback_sample();
         eprintln!("4K60 without Iced redraws: {presented}/120 presents, {sample:?}");
         ensure!(
@@ -780,7 +790,7 @@ pub(in crate::room_media) mod fixture_cases {
         );
         ensure!(sample.dropped.decode_errors == 0 && sample.presented_fps > 0);
 
-        let visual = layer.player.as_ref().unwrap().visual.clone();
+        let visual = native.visual.clone();
         let initial = player.statistics().playback_details();
         let start = Instant::now();
         for (index, packet) in packets.by_ref().take(120).enumerate() {
@@ -800,6 +810,15 @@ pub(in crate::room_media) mod fixture_cases {
         eprintln!(
             "4K60 during fullscreen hover: {decoded}/120 decoded, {skipped} replaced, {} FPS shown, {} FPS decoded",
             details.presented_fps, details.decoded_fps
+        );
+        let native = layer.player.as_ref().context("missing moving video")?;
+        let with_hover = native.presenter.presented_frames() - before_hover;
+        eprintln!(
+            "4K60 unique frames presented: {without_hover}/120 without hover, {with_hover}/120 with hover"
+        );
+        ensure!(
+            without_hover >= 108 && with_hover >= 108,
+            "Expected at least 108 unique video frames presented in each 120-frame interval"
         );
         ensure!(details.dropped.decode_errors == 0 && decoded.saturating_sub(skipped) >= 108);
         ensure!(

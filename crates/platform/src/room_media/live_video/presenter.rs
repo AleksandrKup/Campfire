@@ -74,6 +74,8 @@ struct Playback {
     cutouts: Mutex<Option<Arc<Mask>>>,
     #[cfg(feature = "test-support")]
     processed_revision: AtomicU64,
+    #[cfg(feature = "test-support")]
+    presented_frames: AtomicU64,
     slot: Weak<Mutex<Slot>>,
 }
 
@@ -138,6 +140,8 @@ impl Presenter {
             cutouts: Mutex::new(None),
             #[cfg(feature = "test-support")]
             processed_revision: AtomicU64::new(u64::MAX),
+            #[cfg(feature = "test-support")]
+            presented_frames: AtomicU64::new(0),
             slot: Arc::downgrade(slot),
         });
         let worker = playback.clone();
@@ -195,6 +199,11 @@ impl Presenter {
     #[cfg(feature = "test-support")]
     pub(super) fn caught_up(&self) -> bool {
         self.playback.processed_revision.load(Ordering::Acquire) == self.playback.clock.snapshot()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn presented_frames(&self) -> u64 {
+        self.playback.presented_frames.load(Ordering::Acquire)
     }
 
     pub(super) fn running(&self) -> bool {
@@ -290,6 +299,9 @@ impl Playback {
             }
             if new_picture && matches!(*cutouts, Mask::Visible(_)) {
                 last_presented = Some(frame.frame_id());
+                // Count a successful Present once per picture, excluding mask-only redraws.
+                #[cfg(feature = "test-support")]
+                self.presented_frames.fetch_add(1, Ordering::Release);
                 if let Some(playout) = playout {
                     playout.record_draw(frame.frame_id());
                 }
