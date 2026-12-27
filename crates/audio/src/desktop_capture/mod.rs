@@ -104,32 +104,26 @@ impl Capture {
         let capture_drops = dropped_packets.clone();
         let thread = std::thread::spawn(move || {
             let source = Arc::new(source);
-            while !flag.load(Ordering::Relaxed) && !sender.is_closed() {
-                let Some(epoch) = audience() else {
-                    std::thread::park_timeout(std::time::Duration::from_millis(40));
-                    continue;
-                };
-                let active = || {
-                    !flag.load(Ordering::Relaxed)
-                        && !sender.is_closed()
-                        && audience() == Some(epoch)
-                };
-                // A new audience starts a fresh device session. No PCM, mixer backlog
-                // or application monitoring survives a stretch without any viewers.
-                if let Err(error) = run(
-                    source.clone(),
-                    PacketOutput {
-                        sender: sender.clone(),
-                        audience: epoch,
-                        stopped: flag.clone(),
-                    },
-                    &active,
-                    capture_drops.clone(),
-                ) {
-                    eprintln!("screen audio: {error:#}");
-                    let _ = error_sender.send(format!("Звук демонстрации недоступен: {error:#}"));
-                    break;
-                }
+            let result = capture_audiences(
+                || flag.load(Ordering::Relaxed) || sender.is_closed(),
+                audience,
+                |epoch, resuming, active| {
+                    run(
+                        source.clone(),
+                        PacketOutput {
+                            sender: sender.clone(),
+                            audience: epoch,
+                            stopped: flag.clone(),
+                        },
+                        active,
+                        capture_drops.clone(),
+                        resuming,
+                    )
+                },
+            );
+            if let Err(error) = result {
+                eprintln!("screen audio: {error:#}");
+                let _ = error_sender.send(format!("Звук демонстрации недоступен: {error:#}"));
             }
         });
         Self {
@@ -148,6 +142,29 @@ impl Drop for Capture {
             let _ = thread.join();
         }
     }
+}
+
+fn capture_audiences(
+    stopped: impl Fn() -> bool,
+    audience: impl Fn() -> Option<u64>,
+    mut capture: impl FnMut(u64, bool, &dyn Fn() -> bool) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut resuming = false;
+    while !stopped() {
+        let Some(epoch) = audience() else {
+            std::thread::park_timeout(std::time::Duration::from_millis(40));
+            continue;
+        };
+        let active = || !stopped() && audience() == Some(epoch);
+        // A new audience starts a fresh device session. A late device error
+        // from the previous session must not disable its replacement.
+        let result = capture(epoch, resuming, &active);
+        if active() {
+            return result;
+        }
+        resuming = true;
+    }
+    Ok(())
 }
 
 fn submit_packet(output: &PacketOutput, packet: Vec<u8>, dropped: &AtomicU64) -> bool {
@@ -172,6 +189,7 @@ fn run(
     output: PacketOutput,
     active: &dyn Fn() -> bool,
     dropped_packets: Arc<AtomicU64>,
+    _resuming: bool,
 ) -> Result<()> {
     use std::collections::VecDeque;
 
@@ -233,6 +251,32 @@ fn run(
     })();
     let _ = client.stop_stream();
     result
+}
+
+#[cfg(test)]
+#[test]
+fn a_late_capture_error_does_not_disable_the_returning_viewer() {
+    let audience = std::cell::Cell::new(Some(7));
+    let mut attempts = Vec::new();
+    let result = capture_audiences(
+        || false,
+        || audience.get(),
+        |epoch, resuming, active| {
+            attempts.push((epoch, resuming));
+            assert!(active());
+            if epoch == 7 {
+                audience.set(None);
+                assert!(!active());
+                audience.set(Some(8));
+                assert!(!active());
+                anyhow::bail!("expired capture");
+            }
+            assert_eq!(attempts.len(), 2);
+            anyhow::bail!("current capture");
+        },
+    );
+    assert_eq!(attempts, [(7, false), (8, true)]);
+    assert_eq!(result.unwrap_err().to_string(), "current capture");
 }
 
 #[cfg(test)]
