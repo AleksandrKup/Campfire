@@ -305,6 +305,7 @@ pub fn closing_a_shared_window_reports_the_source_end() -> Result<()> {
     // The local decoder is tested separately. Count packets leaving the encoder.
     window.still.store(false, Ordering::Release);
     let mut count_packets = |label: &str| -> Result<u32> {
+        let started_at = std::time::SystemTime::now();
         let start = Instant::now();
         let warmup = Duration::from_millis(500);
         let mut count = 0;
@@ -323,6 +324,17 @@ pub fn closing_a_shared_window_reports_the_source_end() -> Result<()> {
                 Err(_) => anyhow::bail!("4K capture stopped during {label}"),
             }
         }
+        // Correlate this synthetic source with the test process's GPU engine
+        // counters without adding timing or device queries to normal capture.
+        println!(
+            "CAMPFIRE_ENCODER_SAMPLE {}",
+            serde_json::json!({
+                "label": label,
+                "start_ms": (started_at + warmup).duration_since(std::time::UNIX_EPOCH)?.as_millis(),
+                "duration_ms": start.elapsed().saturating_sub(warmup).as_millis(),
+                "packets": count,
+            })
+        );
         Ok(count)
     };
     pressure.set_local_preview(true);
