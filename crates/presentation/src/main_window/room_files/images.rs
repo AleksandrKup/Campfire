@@ -1,5 +1,5 @@
 //! Keep the measured inline size when a clipped image releases its GPU texture.
-use super::{FileInfo, Message, RoomFilesCopy, SessionId, appearance};
+use super::{FileInfo, Message, RoomFilesCopy, SessionId, Surface, appearance};
 use campfire_application::chat::room_files::{AttachmentImages, FileTarget, ImageSize};
 use iced::{
     ContentFit, Element, Length, Task,
@@ -20,10 +20,10 @@ pub(in crate::main_window) struct Source {
 }
 #[derive(Clone, Debug)]
 pub(in crate::main_window) enum Action {
-    Visible(SessionId, Source),
+    Visible(SessionId, Surface, Source),
     Expand(SessionId, Source),
     Loaded(SessionId, Option<Picture>),
-    Hidden(SessionId, FileTarget),
+    Hidden(SessionId, Surface, FileTarget),
 }
 #[derive(Debug, Clone)]
 pub(in crate::main_window) struct Picture {
@@ -36,7 +36,7 @@ pub(super) struct Images {
     textures: VecDeque<(Source, Picture)>,
     sizes: HashMap<String, (Source, Option<(u32, u32)>)>,
     size_order: VecDeque<String>,
-    queue: VecDeque<Source>,
+    queue: VecDeque<PendingInline>,
     active: Option<Decode>,
     viewer: Option<(Source, Viewer)>,
     expand: bool,
@@ -45,6 +45,13 @@ enum Viewer {
     Loading,
     Ready(Picture),
     Failed,
+}
+
+// The same file can be on screen in the chat and in the attachment list.
+// A single decode serves both. Only cancel a pending decode when both leave.
+struct PendingInline {
+    source: Source,
+    visible: [bool; 2],
 }
 
 struct Decode {
@@ -61,13 +68,23 @@ impl Images {
         self.viewer = None;
         self.expand = false;
     }
+    pub(super) fn hide(&mut self, surface: Surface, hidden: impl Fn(&FileTarget) -> bool) {
+        self.queue.retain_mut(|request| {
+            if hidden(&request.source.target) {
+                request.visible[surface as usize] = false;
+            }
+            request.visible.contains(&true)
+        });
+    }
+
     pub(super) fn invalidate(&mut self, predicate: impl Fn(&FileTarget) -> bool) {
         self.textures
             .retain(|(source, _)| !predicate(&source.target));
         self.sizes
             .retain(|_, (source, _)| !predicate(&source.target));
         self.size_order.retain(|id| self.sizes.contains_key(id));
-        self.queue.retain(|source| !predicate(&source.target));
+        self.queue
+            .retain(|request| !predicate(&request.source.target));
         if let Some(active) = &mut self.active
             && predicate(&active.source.target)
         {
@@ -91,6 +108,7 @@ impl Images {
         &'a self,
         row: Element<'a, Message>,
         session: SessionId,
+        surface: Surface,
         source: Source,
         completed: Option<SessionId>,
     ) -> Element<'a, Message> {
@@ -127,15 +145,17 @@ impl Images {
         sensor(content)
             .key((
                 session,
+                surface as usize,
                 source.target.clone(),
                 source.file.sha256.clone(),
                 completed,
             ))
             .on_hide(Message::Image(Action::Hidden(
                 session,
+                surface,
                 source.target.clone(),
             )))
-            .on_show(move |_| Message::Image(Action::Visible(session, source.clone())))
+            .on_show(move |_| Message::Image(Action::Visible(session, surface, source.clone())))
             .anticipate(100.0)
             .into()
     }
@@ -204,28 +224,34 @@ impl Images {
         backend: &dyn AttachmentImages,
     ) -> Task<Message> {
         match action {
-            Action::Visible(id, source) if Some(id) == session => {
+            Action::Visible(id, surface, source) if Some(id) == session => {
                 if let Some(position) = self.textures.iter().position(|(other, _)| other == &source)
                 {
                     if let Some(entry) = self.textures.remove(position) {
                         self.textures.push_back(entry);
                     }
+                } else if let Some(request) = self
+                    .queue
+                    .iter_mut()
+                    .find(|request| request.source == source)
+                {
+                    request.visible[surface as usize] = true;
                 } else if self.queue.len() < MAX_INLINE_IMAGES
-                    && !self.queue.contains(&source)
-                    && self
-                        .active
-                        .as_ref()
-                        .is_none_or(|job| job.stale || job.source != source)
+                    && self.active.as_ref().is_none_or(|job| {
+                        job.stale || job.size != ImageSize::Inline || job.source != source
+                    })
                     && !self
                         .sizes
                         .get(&source.file.id)
                         .is_some_and(|(other, size)| other == &source && size.is_none())
                 {
-                    self.queue.push_back(source);
+                    let mut visible = [false; 2];
+                    visible[surface as usize] = true;
+                    self.queue.push_back(PendingInline { source, visible });
                 }
             }
-            Action::Hidden(id, target) if Some(id) == session => {
-                self.queue.retain(|source| source.target != target);
+            Action::Hidden(id, surface, target) if Some(id) == session => {
+                self.hide(surface, |candidate| *candidate == target);
             }
             Action::Expand(id, source) if Some(id) == session => {
                 self.viewer = Some((source, Viewer::Loading));
@@ -281,8 +307,8 @@ impl Images {
         {
             self.expand = false;
             (source.clone(), ImageSize::Viewer)
-        } else if let Some(source) = self.queue.pop_front() {
-            (source, ImageSize::Inline)
+        } else if let Some(request) = self.queue.pop_front() {
+            (request.source, ImageSize::Inline)
         } else {
             return Task::none();
         };
@@ -352,14 +378,14 @@ mod tests {
         let mut images = Images::default();
         for index in 0..3 {
             let _task = images.update(
-                Action::Visible(session, source(index)),
+                Action::Visible(session, Surface::Chat, source(index)),
                 Some(session),
                 &PendingLoad,
             );
         }
         let first = images.active.as_ref().unwrap().ticket;
         let _task = images.update(
-            Action::Hidden(session, source(1).target),
+            Action::Hidden(session, Surface::Chat, source(1).target),
             Some(session),
             &PendingLoad,
         );
@@ -376,6 +402,63 @@ mod tests {
     }
 
     #[test]
+    fn closing_or_scrolling_one_view_keeps_the_other_views_image_queued() {
+        for hide in [Surface::Chat, Surface::Catalog] {
+            let session = SessionId::unique();
+            let mut images = Images::default();
+            for action in [
+                Action::Visible(session, Surface::Chat, source(0)),
+                Action::Visible(session, Surface::Chat, source(1)),
+                Action::Visible(session, Surface::Catalog, source(1)),
+                Action::Visible(session, Surface::Catalog, source(2)),
+                Action::Hidden(session, hide, source(1).target),
+            ] {
+                let _task = images.update(action, Some(session), &PendingLoad);
+            }
+            if matches!(hide, Surface::Catalog) {
+                images.hide(Surface::Catalog, |_| true);
+                assert_eq!(images.queue.len(), 1);
+            } else {
+                assert_eq!(images.queue.len(), 2);
+            }
+            let first = images.active.as_ref().unwrap().ticket;
+            let _task = images.update(
+                Action::Loaded(first, Some(picture(10))),
+                Some(session),
+                &PendingLoad,
+            );
+            assert_eq!(images.active.as_ref().unwrap().source, source(1));
+        }
+    }
+
+    #[test]
+    fn loading_a_large_view_does_not_consume_the_inline_request() {
+        let session = SessionId::unique();
+        let mut images = Images::default();
+        let _task = images.update(
+            Action::Expand(session, source(1)),
+            Some(session),
+            &PendingLoad,
+        );
+        let first = images.active.as_ref().unwrap().ticket;
+        let _task = images.update(
+            Action::Visible(session, Surface::Chat, source(1)),
+            Some(session),
+            &PendingLoad,
+        );
+        images.close();
+        let _task = images.update(
+            Action::Loaded(first, Some(picture(50))),
+            Some(session),
+            &PendingLoad,
+        );
+        let inline = images.active.as_ref().unwrap();
+        assert_eq!(inline.size, ImageSize::Inline);
+        assert_eq!(inline.source, source(1));
+        assert!(images.viewer.is_none());
+    }
+
+    #[test]
     fn texture_budget_allows_small_images_and_keeps_recently_viewed_ones() {
         let mut images = Images::default();
         for index in 0..80 {
@@ -383,7 +466,11 @@ mod tests {
         }
         assert_eq!(images.textures.len(), MAX_INLINE_IMAGES);
         let id = SessionId::unique();
-        let _task = images.update(Action::Visible(id, source(16)), Some(id), &PendingLoad);
+        let _task = images.update(
+            Action::Visible(id, Surface::Chat, source(16)),
+            Some(id),
+            &PendingLoad,
+        );
         images.cache_texture(source(80), picture(40));
         assert!(images.textures.iter().any(|(s, _)| *s == source(16)));
         assert!(!images.textures.iter().any(|(s, _)| *s == source(17)));

@@ -122,15 +122,20 @@ fn visible_window<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
     id: window::Id,
 ) -> Element<'_, Message> {
+    let confirm_exit = state.window == Some(id)
+        && state.close_request == Some(super::window_lifecycle::ExitRequest::AwaitingHistory);
     if state.window == Some(id)
+        && !confirm_exit
         && let Some(panel) = state.settings.standby()
     {
         return panel.map(Message::Settings);
     }
-    let content = window_content(state, id);
-    let panel = if state.window == Some(id)
-        && state.close_request == Some(super::window_lifecycle::ExitRequest::AwaitingHistory)
-    {
+    let content = super::context_menu::window_input(
+        window_content(state, id),
+        confirm_exit,
+        menu_at_window_pointer,
+    );
+    let panel = if confirm_exit {
         Some(unsaved_history())
     } else if state.hovering_files == Some(id) {
         let hint = if state.accepts_dropped_files(id) {
@@ -147,10 +152,9 @@ fn visible_window<Workspace: RoomWorkspace, Exporter>(
     } else {
         None
     };
-    let content = state
+    state
         .live_video
-        .overlay(content, panel, VideoOverlayPlacement::CenterModal);
-    super::context_menu::with_window_pointer(content, menu_at_window_pointer)
+        .overlay(content, panel, VideoOverlayPlacement::CenterModal)
 }
 
 fn unsaved_history() -> Element<'static, Message> {

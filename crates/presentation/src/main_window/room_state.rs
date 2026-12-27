@@ -21,7 +21,8 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     // Dropping another attachment is valid in the file selection dialog.
     // Other modal windows and call menus block both drops and room actions.
     pub(super) fn room_controls_available(&self) -> bool {
-        !self.call_panel.dialog_or_menu_open()
+        self.close_request.is_none()
+            && !self.call_panel.dialog_or_menu_open()
             && !self.chat_web.is_open()
             && !self.room_entry.is_open()
             && !self.room_management.open

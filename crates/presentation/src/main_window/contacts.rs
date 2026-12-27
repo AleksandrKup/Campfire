@@ -1274,43 +1274,56 @@ impl Panel {
                 );
             }
         }
-        if review_start > 0 || !conversation.latest() {
-            page = page.push(
+        conversation.form(copy, page, history)
+    }
+}
+
+impl Conversation {
+    fn form<'a>(
+        &'a self,
+        copy: ContactsCopy,
+        mut heading: iced::widget::Column<'a, Message>,
+        history: iced::widget::Column<'a, Message>,
+    ) -> Element<'a, Message> {
+        let has_older = self.range().start > 0;
+        if has_older || !self.latest() {
+            heading = heading.push(
                 row![
                     button(copy.older)
                         .style(appearance::quiet)
-                        .on_press_maybe((review_start > 0).then_some(Message::Older)),
+                        .on_press_maybe(has_older.then_some(Message::Older)),
                     button(copy.newer)
                         .style(appearance::quiet)
-                        .on_press_maybe((!conversation.latest()).then_some(Message::Newer)),
+                        .on_press_maybe((!self.latest()).then_some(Message::Newer)),
                 ]
                 .spacing(8),
             );
         }
-        let mut draft = text_editor(&conversation.draft)
+        let mut draft = text_editor(&self.draft)
             .style(appearance::fields::text_editor)
             .placeholder(copy.draft)
             .height(88)
             .key_binding(direct_key_binding);
-        if !conversation.busy() {
+        if !self.busy() {
             draft = draft.on_action(Message::Edit);
         }
-        if conversation.draft_state == DraftState::TooLong {
-            page = page.push(text(copy.message_too_long));
+        if self.draft_state == DraftState::TooLong {
+            heading = heading.push(text(copy.message_too_long));
         }
-        let ready = !conversation.busy() && conversation.draft_state == DraftState::Ready;
-        page.push(
+        let ready = !self.busy() && self.draft_state == DraftState::Ready;
+        // Keep the scrollable and editor in the same widget slots when the
+        // first new message adds navigation to a partially filled page.
+        column![
+            heading,
             scrollable(history)
                 .id(Id::new(HISTORY_ID))
                 .style(appearance::fields::scrollable)
                 .anchor_bottom()
                 .on_scroll(Message::Scrolled)
                 .height(Length::Fill),
-        )
-        .push(draft)
-        .push(
+            draft,
             container(
-                button(if conversation.sending.is_some() {
+                button(if self.sending.is_some() {
                     copy.sending
                 } else {
                     copy.send
@@ -1318,8 +1331,9 @@ impl Panel {
                 .style(appearance::accent)
                 .on_press_maybe(ready.then_some(Message::Send)),
             )
-            .align_right(Length::Fill),
-        )
+            .align_right(Length::Fill)
+        ]
+        .spacing(10)
         .height(Length::Fill)
         .into()
     }

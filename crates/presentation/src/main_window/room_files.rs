@@ -482,6 +482,7 @@ impl State {
             Message::Close if !self.is_sending() => {
                 self.selection = None;
                 if self.catalog.take().is_some() {
+                    self.images.hide(Surface::Catalog, |_| true);
                     for file in self.transfers.values_mut() {
                         file.visible[Surface::Catalog as usize] = false;
                     }
@@ -601,6 +602,12 @@ impl State {
                                     file.visible[Surface::Catalog as usize] = false;
                                 }
                             }
+                            self.images.hide(Surface::Catalog, |target| {
+                                !page.entries.iter().any(|entry| {
+                                    entry.message == target.message
+                                        && entry.files.iter().any(|file| file.id == target.file_id)
+                                })
+                            });
                             catalog.page = Some(page);
                         }
                         Err(error) => self.error = Some(error),
@@ -1135,6 +1142,7 @@ impl State {
                 self.images.inline(
                     file_row.into(),
                     session,
+                    surface,
                     source,
                     tracked
                         .filter(|file| file.status == FileStatus::Downloaded)
@@ -1186,7 +1194,12 @@ impl State {
             rows = if let Some(view) = self.view_id.filter(|_| !own) {
                 rows.push(
                     sensor(item)
-                        .key((view, inspect_target.clone(), file.sha256.clone()))
+                        .key((
+                            view,
+                            surface as usize,
+                            inspect_target.clone(),
+                            file.sha256.clone(),
+                        ))
                         .on_hide(Message::Inspect(
                             view,
                             inspect_target.clone(),
