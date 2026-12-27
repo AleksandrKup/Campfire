@@ -72,6 +72,8 @@ struct Playback {
     last_frame: AtomicU64,
     clock: Arc<FrameClock>,
     cutouts: Mutex<Option<Arc<Mask>>>,
+    #[cfg(feature = "test-support")]
+    processed_revision: AtomicU64,
     slot: Weak<Mutex<Slot>>,
 }
 
@@ -99,8 +101,10 @@ impl Mask {
     }
 
     fn needs_present(&self, previous: Option<&Self>, new_picture: bool) -> bool {
-        // set_cutouts retains the same Arc while the projected mask is unchanged.
-        previous.is_none_or(|old| !std::ptr::eq(old, self))
+        // A rapid A → B → A can replace the Arc before the worker sees B.
+        // Keep the common identical-Arc path cheap, and compare geometry only
+        // when the UI actually submitted a different mask.
+        previous.is_none_or(|old| !std::ptr::eq(old, self) && old != self)
             || (new_picture && matches!(self, Self::Visible(_)))
     }
 }
@@ -132,6 +136,8 @@ impl Presenter {
             last_frame: AtomicU64::new(initial_frame),
             clock,
             cutouts: Mutex::new(None),
+            #[cfg(feature = "test-support")]
+            processed_revision: AtomicU64::new(u64::MAX),
             slot: Arc::downgrade(slot),
         });
         let worker = playback.clone();
@@ -186,6 +192,11 @@ impl Presenter {
         self.playback.clock.changed();
     }
 
+    #[cfg(feature = "test-support")]
+    pub(super) fn caught_up(&self) -> bool {
+        self.playback.processed_revision.load(Ordering::Acquire) == self.playback.clock.snapshot()
+    }
+
     pub(super) fn running(&self) -> bool {
         self.playback.running.load(Ordering::Acquire)
     }
@@ -199,6 +210,12 @@ impl Drop for Presenter {
 }
 
 impl Playback {
+    fn finish_iteration(&self, revision: u64, deadline: Option<Instant>) {
+        #[cfg(feature = "test-support")]
+        self.processed_revision.store(revision, Ordering::Release);
+        self.clock.wait(revision, deadline);
+    }
+
     fn run(
         &self,
         window: HWND,
@@ -253,7 +270,7 @@ impl Playback {
             if !self.visible.load(Ordering::Acquire)
                 || !cutouts.needs_present(last_cutouts.as_deref(), new_picture)
             {
-                self.clock.wait(revision, deadline);
+                self.finish_iteration(revision, deadline);
                 continue;
             }
             if unsafe { IsIconic(window) }.as_bool() {
@@ -278,7 +295,7 @@ impl Playback {
                 }
             }
             last_cutouts = Some(cutouts);
-            self.clock.wait(revision, deadline);
+            self.finish_iteration(revision, deadline);
         }
     }
 
@@ -356,6 +373,11 @@ mod tests {
         assert!(partial.needs_present(Some(&hidden), false));
         assert!(!partial.needs_present(Some(&partial), false));
         assert!(partial.needs_present(Some(&partial), true));
+        let same_partial = Mask::new(size, vec![edge]);
+        let same_hidden = Mask::new(size, vec![full]);
+        assert!(!same_partial.needs_present(Some(&partial), false));
+        assert!(same_partial.needs_present(Some(&partial), true));
+        assert!(!same_hidden.needs_present(Some(&hidden), true));
         assert!(shown.needs_present(Some(&hidden), false));
         let larger_source = Mask::new((4096, 2160), vec![full]);
         assert!(larger_source.needs_present(Some(&larger_source), true));

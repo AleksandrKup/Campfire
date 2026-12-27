@@ -521,6 +521,20 @@ pub(in crate::room_media) mod fixture_cases {
         let tooltip = [mask(1020.0, 989.0, 220.0, 32.0, 0.0)];
         let cover = [mask(0.0, 0.0, 1920.0, 1080.0, 0.0)];
         let paused_moves: [&[TileOcclusion]; 6] = [&controls, &[], &tooltip, &cover, &tooltip, &[]];
+        // Rapid zoom changes above may still be in the GPU queue. A present
+        // from the previous layout cannot acknowledge the next mask.
+        let await_layout = |player: &Player| -> Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !player.presenter.caught_up() {
+                ensure!(
+                    player.presenter.running() && Instant::now() < deadline,
+                    "The GPU worker did not apply the current layout"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(())
+        };
+        await_layout(layer.player.as_ref().context("missing paused layer")?)?;
         // Exercise the real GPU worker with a paused producer too: a mask
         // change repaints once, identical subsequent motions must do no work.
         for path in paused_moves.into_iter().cycle().take(120) {
@@ -528,19 +542,17 @@ pub(in crate::room_media) mod fixture_cases {
             layer.paint("fixture", fullscreen, path, 1.0);
             let player = layer.player.as_ref().context("lost visual")?;
             ensure!(player.chain == chain && player.visual == video_surface);
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while unsafe { chain.GetLastPresentCount()? } == previous {
-                ensure!(
-                    Instant::now() < deadline,
-                    "Hover was not applied to the paused frame"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            await_layout(player)?;
+            ensure!(
+                unsafe { chain.GetLastPresentCount()? } == previous.wrapping_add(1),
+                "A new mask must repaint the paused frame exactly once"
+            );
         }
         let idle = unsafe { chain.GetLastPresentCount()? };
         for _ in 0..1000 {
             layer.paint("fixture", fullscreen, &[], 1.0);
         }
+        await_layout(layer.player.as_ref().context("missing idle layer")?)?;
         std::thread::sleep(Duration::from_millis(60));
         ensure!(
             unsafe { chain.GetLastPresentCount()? } == idle,
