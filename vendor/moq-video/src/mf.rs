@@ -2,8 +2,10 @@
 //! hardware encoder backend, and the hardware decoder backend on Windows.
 
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+use windows::core::Interface;
 use windows::Win32::Media::MediaFoundation::{
-	IMFDXGIDeviceManager, MF_VERSION, MFCreateDXGIDeviceManager, MFSTARTUP_FULL, MFShutdown, MFStartup,
+	IMFActivate, IMFDXGIDeviceManager, IMFTransform, MF_VERSION, MFCreateDXGIDeviceManager, MFSTARTUP_FULL, MFShutdown,
+	MFStartup, MFT_MESSAGE_SET_D3D_MANAGER,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
@@ -50,6 +52,59 @@ pub(crate) fn create_d3d_device() -> Result<(ID3D11Device, IMFDXGIDeviceManager)
 	}
 
 	Ok((device, manager))
+}
+
+/// Keep the activation object until shutdown. Merely releasing the transform
+/// can leave the asynchronous event queue running when MFShutdown is called.
+/// The bound D3D manager must outlive the transform even if configuration
+/// fails. Drop this object before the calling thread's ComGuard.
+pub(crate) struct ActivatedTransform {
+	transform: IMFTransform,
+	activation: IMFActivate,
+	manager: Option<IMFDXGIDeviceManager>,
+}
+
+impl ActivatedTransform {
+	pub(crate) fn new(activation: IMFActivate) -> windows::core::Result<Self> {
+		let transform = unsafe { activation.ActivateObject::<IMFTransform>() }?;
+		Ok(Self {
+			transform,
+			activation,
+			manager: None,
+		})
+	}
+
+	pub(crate) fn bind_manager(&mut self, manager: IMFDXGIDeviceManager) -> Result<(), Error> {
+		unsafe {
+			self.transform
+				.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
+				.map_err(|e| mf_err("set D3D manager", e))?;
+		}
+		self.manager = Some(manager);
+		Ok(())
+	}
+}
+
+impl std::ops::Deref for ActivatedTransform {
+	type Target = IMFTransform;
+
+	fn deref(&self) -> &Self::Target {
+		&self.transform
+	}
+}
+
+impl Drop for ActivatedTransform {
+	fn drop(&mut self) {
+		if self.manager.is_some() {
+			// A zero argument unbinds the manager at the end of streaming.
+			unsafe {
+				let _ = self.transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
+			}
+		}
+		if let Err(error) = unsafe { self.activation.ShutdownObject() } {
+			tracing::debug!(%error, "Media Foundation transform shutdown failed");
+		}
+	}
 }
 
 /// COM (MTA) + Media Foundation lifetime for the calling thread, balanced by

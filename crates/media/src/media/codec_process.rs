@@ -163,6 +163,13 @@ fn open_response_pipe(_input: &mut impl Read) -> Result<File> {
 pub fn serve() -> Result<()> {
     let mut input = std::io::stdin().lock();
     let mut output = open_response_pipe(&mut input)?;
+    // Do not tear down the platform between two hardware transforms, or
+    // while the screen source is still shutting down on another thread.
+    #[cfg(windows)]
+    {
+        moq_video::with_media_foundation(|| serve_requests(&mut input, &mut output))
+    }
+    #[cfg(not(windows))]
     serve_requests(&mut input, &mut output)
 }
 

@@ -229,7 +229,7 @@ impl AdaptiveBitrate {
             // Some encoders only accept increases up to their opening bitrate.
             // The replacement begins a new decodable session with a keyframe.
             match reopen(target) {
-                Ok(replacement) => *encoder = replacement,
+                Ok(replacement) => std::mem::replace(encoder, replacement).retire(),
                 Err(error) if within_limits && target > self.encoder_bits_per_second => {
                     eprintln!("video encoder declined higher bitrate: {error:#}");
                     self.codec_limit_bps = Some(self.encoder_bits_per_second);

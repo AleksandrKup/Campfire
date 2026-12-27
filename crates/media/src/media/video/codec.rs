@@ -249,14 +249,17 @@ impl VideoEncoder {
         self.drain_packets()
     }
 
-    pub(crate) fn is_reusable(&self) -> bool {
-        self.backend_name() == "mediafoundation"
+    /// On a planned stop, let an asynchronous MFT finish outstanding GPU
+    /// work on its owner thread. The retiring audience must not see the
+    /// tail. A driver error falls back to the backend's cancellation path.
+    pub(crate) fn retire(self) {
+        if self.is_reusable() {
+            let _ = self.inner.finish();
+        }
     }
 
-    pub(crate) fn park(mut self, idle: &mut IdleCodec<Self>) {
-        if self.is_reusable() && self.inner.flush().is_ok() {
-            idle.store(self);
-        }
+    pub(crate) fn is_reusable(&self) -> bool {
+        self.backend_name() == "mediafoundation"
     }
 }
 

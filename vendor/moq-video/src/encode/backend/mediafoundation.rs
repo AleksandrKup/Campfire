@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::{
 	CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVGOPSize,
 	CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFDXGIDeviceManager, IMFMediaBuffer,
-	IMFMediaEvent, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, METransformDrainComplete,
+	IMFMediaEvent, IMFMediaEventGenerator, IMFMediaType, IMFSample, METransformDrainComplete,
 	METransformHaveOutput, METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT,
 	MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_EVENT_FLAG_NONE, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
 	MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE,
@@ -32,8 +32,9 @@ use windows::Win32::Media::MediaFoundation::{
 	MF_TRANSFORM_ASYNC_UNLOCK, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType,
 	MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFNominalRange_0_255, MFNominalRange_16_235,
 	MFSampleExtension_Discontinuity, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
-	MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
-	MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+	MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+	MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
+	MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
 	MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC,
 	MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoPrimaries_SMPTE170M,
 	MFVideoTransFunc_709, MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709, eAVEncCommonRateControlMode_CBR,
@@ -45,7 +46,7 @@ use windows::core::{GUID, Interface};
 use super::super::encoder::{Codec, Config, Gop};
 use super::{Backend, Encoded};
 use crate::frame::{Surface, interleave_uv};
-use crate::mf::{ComGuard, mf_err, pack_2x32};
+use crate::mf::{ActivatedTransform, ComGuard, mf_err, pack_2x32};
 use crate::{Color, Error, Frame};
 
 pub(crate) const NAME: &str = "mediafoundation";
@@ -57,9 +58,10 @@ pub(crate) const NAME: &str = "mediafoundation";
 const HNS_PER_SEC: i64 = 10_000_000;
 
 pub(crate) struct MediaFoundation {
-	transform: IMFTransform,
+	// Release the extra transform interfaces before detaching its device.
 	events: IMFMediaEventGenerator,
 	codec_api: ICodecAPI,
+	transform: ActivatedTransform,
 	codec: Codec,
 	width: u32,
 	height: u32,
@@ -97,8 +99,6 @@ pub(crate) struct MediaFoundation {
 	/// more access units than we fed it frames. Repeating a time is far kinder to a
 	/// consumer than the jump to zero the alternative would produce.
 	last_timestamp: Option<Timestamp>,
-	/// Kept alive for the MFT's lifetime once a texture frame binds a device.
-	_manager: Option<IMFDXGIDeviceManager>,
 	_com: ComGuard,
 }
 
@@ -131,9 +131,9 @@ impl MediaFoundation {
 			"opened encoder"
 		);
 		Ok(Box::new(Self {
-			transform,
 			events,
 			codec_api,
+			transform,
 			codec: config.codec,
 			width: config.width,
 			height: config.height,
@@ -153,7 +153,6 @@ impl MediaFoundation {
 			sample_index: 0,
 			pending: VecDeque::new(),
 			last_timestamp: None,
-			_manager: None,
 			_com: com,
 		}))
 	}
@@ -164,14 +163,7 @@ impl MediaFoundation {
 		// Bind the frame's D3D11 device when it's a texture, so the MFT reads the
 		// captured surface directly. A CPU frame runs the MFT in system memory.
 		if let Surface::Texture(texture) = frame {
-			let manager = device_manager(&texture.device)?;
-			let raw = manager.as_raw() as usize;
-			unsafe {
-				self.transform
-					.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, raw)
-					.map_err(|e| mf_err("set D3D manager", e))?;
-			}
-			self._manager = Some(manager);
+			self.transform.bind_manager(device_manager(&texture.device)?)?;
 		}
 
 		self.configure_codec_api()?;
@@ -183,9 +175,10 @@ impl MediaFoundation {
 			self.transform
 				.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
 				.map_err(|e| mf_err("begin streaming", e))?;
-			self.transform
-				.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
-				.map_err(|e| mf_err("start of stream", e))?;
+			if let Err(error) = self.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0) {
+				let _ = self.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+				return Err(mf_err("start of stream", error));
+			}
 		}
 		self.started = true;
 		Ok(())
@@ -582,6 +575,22 @@ impl MediaFoundation {
 	}
 }
 
+impl Drop for MediaFoundation {
+	fn drop(&mut self) {
+		if self.started {
+			// There is no consumer for predictions left in flight. Cancel them
+			// before ActivatedTransform shuts the event queue down. Do not start
+			// another stream or wait for a drain event during cancellation.
+			unsafe {
+				if !self.drained {
+					let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+				}
+				let _ = self.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+			}
+		}
+	}
+}
+
 impl Backend for MediaFoundation {
 	fn encode(&mut self, frame: &Frame, cut: bool) -> Result<Vec<Encoded>, Error> {
 		if !self.started {
@@ -633,12 +642,18 @@ impl Backend for MediaFoundation {
 					.map_err(|e| mf_err("start of stream", e))?;
 			}
 			self.needs_input = false;
+			self.drained = false;
 			self.discontinuity = true;
 		}
 		Ok(out)
 	}
 
 	fn finish(&mut self) -> Result<Vec<Encoded>, Error> {
+		// A forced first picture may already have drained this MFT. Until
+		// ProcessInput accepts another sample there is no second tail to await.
+		if self.discontinuity && self.pending.is_empty() {
+			return Ok(Vec::new());
+		}
 		self.drain()
 	}
 
@@ -668,7 +683,7 @@ impl Backend for MediaFoundation {
 }
 
 /// Pick the first hardware encoder MFT (NV12 in, `subtype` out).
-fn enumerate_encoder(subtype: GUID) -> Result<IMFTransform, Error> {
+fn enumerate_encoder(subtype: GUID) -> Result<ActivatedTransform, Error> {
 	let input = MFT_REGISTER_TYPE_INFO {
 		guidMajorType: MFMediaType_Video,
 		guidSubtype: MFVideoFormat_NV12,
@@ -696,13 +711,11 @@ fn enumerate_encoder(subtype: GUID) -> Result<IMFTransform, Error> {
 	}
 
 	let entries = unsafe { std::slice::from_raw_parts_mut(activates, count as usize) };
-	let mut transform: Option<IMFTransform> = None;
+	let mut transform = None;
 	for slot in entries.iter_mut() {
 		let Some(activate) = slot.take() else { continue };
-		if transform.is_none()
-			&& let Ok(mft) = unsafe { activate.ActivateObject::<IMFTransform>() }
-		{
-			transform = Some(mft);
+		if transform.is_none() {
+			transform = ActivatedTransform::new(activate).ok();
 		}
 	}
 	unsafe {

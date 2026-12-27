@@ -250,7 +250,11 @@ impl Sharing {
                                 }, if last_surface.is_some() && waiting.is_none() => {
                                     if !replay {
                                         // WGC may stop returning frames while the source is minimized.
-                                        encoder = None;
+                                        // A driver can block in shutdown just as it can in encode.
+                                        let _encoding = progress.begin();
+                                        if let Some(active) = encoder.take() {
+                                            active.retire();
+                                        }
                                         adaptive.pause(&counters);
                                         continue;
                                     }
@@ -261,21 +265,23 @@ impl Sharing {
                                 let feedback = send_pressure.feedback();
                                 if waiting.is_none() && !feedback.video_requested() {
                                     // Do not drain queued predictions to a new audience.
-                                    if encoder.take().is_some() {
+                                    if let Some(active) = encoder.take() {
+                                        let _encoding = progress.begin();
+                                        active.retire();
                                         adaptive.pause(&counters);
                                     }
                                     last_surface = Some(frame);
                                     continue;
                                 }
                                 drop(last_surface.take());
-                                if replaying {
-                                    encoder = None;
+                                let _encoding = progress.begin();
+                                if replaying && let Some(active) = encoder.take() {
+                                    active.retire();
                                 }
                                 if encoder.is_none() && waiting.is_none() {
                                     adaptive.reset_samples(Instant::now(), feedback);
                                 }
                                 let encoding_started = Instant::now();
-                                let _encoding = progress.begin();
                                 let frame = quality::resize_frame(frame, encoded_size)?;
                                 let compatible = feedback.hevc_compatible;
                                 let selected_mode = match quality.encoder {
@@ -286,11 +292,10 @@ impl Sharing {
                                 if quality.encoder == campfire_application::screen_share::EncoderMode::HardwareHevc && feedback.viewers > 0 && !compatible {
                                     return Err(CaptureError { cause: CaptureFailure::CodecCompatibility, detail: "H.265 не поддерживается всеми зрителями. Выберите автоматический кодек или H.264".into() }.into());
                                 }
-                                if encoder
-                                    .as_ref()
-                                    .is_some_and(|active| !active.matches_input(&frame) || !active.matches_mode(selected_mode))
-                                {
-                                    encoder.take();
+                                if let Some(active) = encoder.take_if(|active| {
+                                    !active.matches_input(&frame) || !active.matches_mode(selected_mode)
+                                }) {
+                                    active.retire();
                                 }
                                 // Use the same audience snapshot throughout this frame.
                                 // A new software encoder cannot change its opening rate
@@ -366,10 +371,10 @@ impl Sharing {
                                 counters.record_encode_time(encoding_started.elapsed());
                                 packets
                             } else {
+                                let _encoding = progress.begin();
                                 let Some(mut completed) = encoder.take() else {
                                     break;
                                 };
-                                let _encoding = progress.begin();
                                 let packets = completed.drain_packets().map_err(encoder_failure)?;
                                 if completed.is_reusable() {
                                     idle.store(completed);
@@ -410,12 +415,29 @@ impl Sharing {
                     }
                 })
             })();
+            // This process owns a single capture. Only a source resize can
+            // reuse its encoder. Flushing here would restart a finished stream.
+            let _shutdown = progress.begin();
+            // WGC can report a closed source either as a capture failure or
+            // through the process stop signal. The encoder is healthy in
+            // both cases. Avoid waiting on a failed encoder.
+            let finish = match &result {
+                Ok(()) => true,
+                Err(error) => error.downcast_ref::<CaptureError>().is_some_and(|capture| {
+                    matches!(
+                        capture.cause,
+                        CaptureFailure::Source | CaptureFailure::PermissionDenied
+                    )
+                }),
+            };
+            if finish && let Some(active) = encoder.take() {
+                active.retire();
+            }
+            drop(encoder);
             if let Err(error) = result {
                 idle.clear();
                 eprintln!("capture: {error:#}");
                 let _ = error_sender.send(capture_failure(error));
-            } else if let Some(encoder) = encoder {
-                encoder.park(idle);
             }
         });
         PendingSharing {
