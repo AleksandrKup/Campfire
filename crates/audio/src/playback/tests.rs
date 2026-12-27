@@ -260,6 +260,54 @@ fn rewatch_accepts_a_continuing_stream_and_ignores_a_late_previous_session() {
 }
 
 #[test]
+fn rewatch_keeps_the_first_frame_across_two_distinct_late_packets_in_either_order() {
+    for arrivals in [[(3, 0), (7, 127), (7, 128)], [(7, 127), (7, 128), (3, 0)]] {
+        let mut output = output_mixer();
+        let input = Arc::new(ScreenAudioInput::new(output.deafened.clone()));
+        output.control.push(PlaybackChange::WatchScreen(
+            "peer".into(),
+            input.clone(),
+            1.0,
+        ));
+        let mut frame = [0.0; 2];
+        for (session, sequence) in arrivals {
+            input.submit(screen_packet(session, sequence));
+            output.render_output(&mut frame, 0, |sample| sample);
+            assert_eq!(frame, [0.0; 2]);
+            assert!(
+                output.mixer.lock().unwrap()["screen:peer"]
+                    .retired_sessions
+                    .is_empty()
+            );
+        }
+        for sequence in 1..8 {
+            input.submit(screen_packet(3, sequence));
+        }
+        output.render_output(&mut frame, 0, |sample| sample);
+        assert!(frame[0] > 0.0);
+        {
+            let mixer = output.mixer.lock().unwrap();
+            let screen = &mixer["screen:peer"];
+            assert_eq!(screen.session, Some(3));
+            assert_eq!(
+                screen
+                    .screen_playback
+                    .as_ref()
+                    .unwrap()
+                    .buffer
+                    .played_through(),
+                Some(0)
+            );
+        }
+        for sequence in 129..137 {
+            input.submit(screen_packet(7, sequence));
+        }
+        output.render_output(&mut frame, 0, |sample| sample);
+        assert_eq!(output.mixer.lock().unwrap()["screen:peer"].session, Some(3));
+    }
+}
+
+#[test]
 fn confirmed_screen_switch_keeps_the_first_packet_across_callbacks() {
     let mut output = output_mixer();
     let input = Arc::new(ScreenAudioInput::new(output.deafened.clone()));

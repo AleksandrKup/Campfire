@@ -80,6 +80,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_sparse_alternate_can_start_on_the_output_clock_after_unmuting() {
+        let mut buffer = ScreenAudioBuffer::default();
+        let mut session = Some(7);
+        let mut samples = VecDeque::new();
+        for sequence in [90, 92, 93, 95] {
+            assert!(
+                buffer
+                    .confirm_switch(ScreenAudioPacket {
+                        session: 3,
+                        sequence,
+                        payload: Bytes::from(vec![32; FRAME_SAMPLES * 4]),
+                    })
+                    .is_none()
+            );
+        }
+        for _ in 0..STARTUP_WAIT_SAMPLES {
+            assert_eq!(buffer.select_start(&mut session), None);
+            buffer.fill(&mut samples);
+            assert!(samples.is_empty());
+        }
+        assert_eq!(buffer.select_start(&mut session), Some(7));
+        buffer.fill(&mut samples);
+        assert_eq!(session, Some(3));
+        assert_eq!(buffer.played_through(), Some(90));
+        assert_eq!(samples.len(), FRAME_SAMPLES);
+    }
+
+    #[test]
     fn underrun_measures_actual_silent_output_and_ignores_initial_preroll() {
         let mut buffer = ScreenAudioBuffer::default();
         let mut samples = VecDeque::new();
@@ -197,6 +225,7 @@ impl ScreenAudioInput {
 #[derive(Default)]
 pub(super) struct ScreenAudioBuffer {
     packets: BTreeMap<u64, Bytes>,
+    alternate_start: Option<(u64, BTreeMap<u64, Bytes>)>,
     candidate: Option<ScreenAudioPacket>,
     next: Option<u64>,
     played_through: Option<u64>,
@@ -211,13 +240,41 @@ pub(super) struct ScreenAudioBuffer {
 }
 
 impl ScreenAudioBuffer {
-    // CFA2 session IDs are random and datagrams can be reordered. After a
-    // rewatch the decoder has no history of the old session, so do not retire
-    // a live stream on the evidence of a single late packet (or its duplicate).
+    // CFA2 IDs are random. After a rewatch either session could be the live
+    // one, so keep one alternative until a stream is actually playable.
+    pub(super) fn select_start(&mut self, current: &mut Option<u64>) -> Option<u64> {
+        if !self.needs_preroll_check {
+            return None;
+        }
+        let (_, packets) = self.alternate_start.as_ref()?;
+        if self.initial_start(packets).is_some() {
+            let (session, packets) = self.alternate_start.take().unwrap();
+            self.packets = packets;
+            return current.replace(session);
+        }
+        self.initial_start(&self.packets)?;
+        self.alternate_start.take().map(|(session, _)| session)
+    }
+
     pub(super) fn confirm_switch(
         &mut self,
         packet: ScreenAudioPacket,
     ) -> Option<(ScreenAudioPacket, ScreenAudioPacket)> {
+        if self.played_through.is_none()
+            && self.candidate.is_none()
+            && (self.alternate_start.is_some() || self.initial_start(&self.packets).is_none())
+        {
+            let (session, packets) = self
+                .alternate_start
+                .get_or_insert_with(|| (packet.session, BTreeMap::new()));
+            if *session != packet.session {
+                packets.clear();
+                *session = packet.session;
+            }
+            self.needs_preroll_check |= Self::queue_packet(packets, None, packet).is_some();
+            return None;
+        }
+        // An established source still switches on two distinct packets.
         if let Some(first) = self.candidate.take()
             && first.session == packet.session
             && first.sequence != packet.sequence
@@ -228,35 +285,20 @@ impl ScreenAudioBuffer {
         None
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn played_through(&self) -> Option<u64> {
         self.played_through
     }
 
     pub(super) fn insert(&mut self, packet: ScreenAudioPacket) {
-        let sequence = packet.sequence;
-        if self.played_through.is_some_and(|played| sequence <= played) {
-            self.statistics.late_or_repeated_packets =
-                self.statistics.late_or_repeated_packets.saturating_add(1);
-            return;
-        }
-        let std::collections::btree_map::Entry::Vacant(slot) = self.packets.entry(sequence) else {
+        let Some(oldest) = Self::queue_packet(&mut self.packets, self.played_through, packet)
+        else {
             self.statistics.late_or_repeated_packets =
                 self.statistics.late_or_repeated_packets.saturating_add(1);
             return;
         };
-        slot.insert(packet.payload);
         self.candidate = None;
         self.needs_preroll_check = true;
-        let latest = *self.packets.last_key_value().unwrap().0;
-        let oldest = latest.saturating_sub(MAX_PACKETS as u64 - 1);
-        while self
-            .packets
-            .first_key_value()
-            .is_some_and(|(&first, _)| first < oldest)
-        {
-            self.packets.pop_first();
-        }
         if self.next.is_some_and(|next| next < oldest) {
             // A stalled device should resume near live audio.
             self.next = None;
@@ -264,6 +306,38 @@ impl ScreenAudioBuffer {
             self.concealed = 0;
             self.recovering = true;
         }
+    }
+
+    fn queue_packet(
+        packets: &mut BTreeMap<u64, Bytes>,
+        played_through: Option<u64>,
+        packet: ScreenAudioPacket,
+    ) -> Option<u64> {
+        if played_through.is_some_and(|played| packet.sequence <= played) {
+            return None;
+        }
+        let std::collections::btree_map::Entry::Vacant(slot) = packets.entry(packet.sequence)
+        else {
+            return None;
+        };
+        slot.insert(packet.payload);
+        let latest = *packets.last_key_value().unwrap().0;
+        let oldest = latest.saturating_sub(MAX_PACKETS as u64 - 1);
+        while packets
+            .first_key_value()
+            .is_some_and(|(&first, _)| first < oldest)
+        {
+            packets.pop_first();
+        }
+        Some(oldest)
+    }
+
+    fn initial_start(&self, packets: &BTreeMap<u64, Bytes>) -> Option<u64> {
+        Self::contiguous_start(packets, PREROLL_PACKETS).or_else(|| {
+            (self.startup_wait_samples >= STARTUP_WAIT_SAMPLES)
+                .then(|| Self::recovery_start(packets))
+                .flatten()
+        })
     }
 
     pub(super) fn fill(&mut self, samples: &mut VecDeque<[f32; 2]>) {
@@ -284,13 +358,9 @@ impl ScreenAudioBuffer {
                     return;
                 }
                 let start = if self.recovering {
-                    self.recovery_start()
+                    Self::recovery_start(&self.packets)
                 } else {
-                    self.contiguous_start(PREROLL_PACKETS).or_else(|| {
-                        (self.startup_wait_samples >= STARTUP_WAIT_SAMPLES)
-                            .then(|| self.recovery_start())
-                            .flatten()
-                    })
+                    self.initial_start(&self.packets)
                 };
                 let Some(first) = start else {
                     self.last_sample = [0.0; 2];
@@ -354,7 +424,7 @@ impl ScreenAudioBuffer {
 
     fn record_silent_sample(&mut self) {
         if self.played_through.is_none()
-            && !self.packets.is_empty()
+            && (!self.packets.is_empty() || self.alternate_start.is_some())
             && self.startup_wait_samples < STARTUP_WAIT_SAMPLES
         {
             self.startup_wait_samples += 1;
@@ -381,13 +451,13 @@ impl ScreenAudioBuffer {
         })
     }
 
-    fn contiguous_start(&self, needed: usize) -> Option<u64> {
-        if self.packets.len() < needed {
+    fn contiguous_start(packets: &BTreeMap<u64, Bytes>, needed: usize) -> Option<u64> {
+        if packets.len() < needed {
             return None;
         }
         let mut previous = None::<u64>;
         let mut count = 0;
-        for &sequence in self.packets.keys() {
+        for &sequence in packets.keys() {
             if previous.and_then(|sequence| sequence.checked_add(1)) != Some(sequence) {
                 count = 0;
             }
@@ -400,11 +470,11 @@ impl ScreenAudioBuffer {
         None
     }
 
-    fn recovery_start(&self) -> Option<u64> {
+    fn recovery_start(packets: &BTreeMap<u64, Bytes>) -> Option<u64> {
         // A few holes in a short run can already be concealed. Requiring a
         // completely intact run here can keep muting an otherwise playable stream.
-        let mut tail = self.packets.keys().skip(RECOVERY_PACKETS - 1);
-        self.packets.keys().copied().find(|first| {
+        let mut tail = packets.keys().skip(RECOVERY_PACKETS - 1);
+        packets.keys().copied().find(|first| {
             tail.next()
                 .is_some_and(|last| last.saturating_sub(*first) < RECOVERY_SPAN_PACKETS)
         })

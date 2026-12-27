@@ -217,7 +217,11 @@ impl PlaybackChannel {
         if self.samples.is_empty()
             && let Some(screen) = &mut self.screen_playback
         {
+            let retired = screen.buffer.select_start(&mut self.session);
             screen.buffer.fill(&mut self.samples);
+            if let Some(session) = retired {
+                self.retire_session(session);
+            }
         }
     }
 
@@ -229,15 +233,19 @@ impl PlaybackChannel {
             return false;
         }
         if let Some(previous) = self.session {
-            const RETIRED_SESSION_LIMIT: usize = 8;
-            if self.retired_sessions.len() == RETIRED_SESSION_LIMIT {
-                self.retired_sessions.pop_front();
-            }
-            self.retired_sessions.push_back(previous);
+            self.retire_session(previous);
         }
         self.clear_decoded_media();
         self.session = Some(session);
         true
+    }
+
+    fn retire_session(&mut self, session: u64) {
+        const RETIRED_SESSION_LIMIT: usize = 8;
+        if self.retired_sessions.len() == RETIRED_SESSION_LIMIT {
+            self.retired_sessions.pop_front();
+        }
+        self.retired_sessions.push_back(session);
     }
 
     fn clear_decoded_media(&mut self) {
