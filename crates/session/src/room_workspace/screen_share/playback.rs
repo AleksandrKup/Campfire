@@ -84,7 +84,11 @@ impl Session {
         connection: &RoomConnection,
         visible: bool,
     ) {
-        self.local_preview_suspended = !visible;
+        let suspended = !visible;
+        if self.local_preview_suspended == suspended {
+            return;
+        }
+        self.local_preview_suspended = suspended;
         let Some(stream) = self.monitors.get(peer).filter(|stream| stream.local) else {
             return;
         };
@@ -548,18 +552,53 @@ pub(in crate::room_workspace) mod tests {
             platform.ui.talk_input(platform.copy.talk_shortcut_label()),
         );
         let (screen, _, pressure) = connection.sharing_output();
-        for start_hidden in [true, false] {
+        let wait_for_picture = |stream: &WatchedStream| -> anyhow::Result<()> {
+            let deadline = Instant::now() + timeout;
+            loop {
+                let picture = stream.player.summary();
+                if picture.width > 0 && picture.height > 0 {
+                    assert_eq!((picture.width, picture.height), (64, 64));
+                    return Ok(());
+                }
+                anyhow::ensure!(
+                    stream.player.take_error().is_none(),
+                    "Preview decoder failed"
+                );
+                anyhow::ensure!(Instant::now() < deadline, "No decoded preview frame");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let settings = Settings::default();
+        for (start_hidden, replace_hidden) in [(true, false), (false, false), (false, true)] {
             session.set_local_preview_visible(&peer, &connection, !start_hidden);
             session
                 .watch(
                     &peer,
                     &connection,
                     &mut voice,
-                    &Settings::default(),
+                    &settings,
                     WatchSource::Local,
                 )
                 .unwrap();
-            session.set_local_preview_visible(&peer, &connection, false);
+            let original = session.monitors[&peer].player.input();
+            if replace_hidden {
+                screen.try_send(packet.clone().into())?;
+                wait_for_picture(&session.monitors[&peer])?;
+                pressure.set_audience(1, false);
+            }
+            if !start_hidden {
+                session.set_local_preview_visible(&peer, &connection, false);
+            }
+            if replace_hidden {
+                let request = pressure.feedback().keyframe_request;
+                let event =
+                    session.preview_own_stream(&peer, &connection, &mut voice, &settings, true);
+                assert!(
+                    matches!(event, Some(Event::Incoming(stream)) if stream.decoded.width == 0)
+                );
+                assert_eq!(pressure.feedback().viewers, 1);
+                assert_eq!(pressure.feedback().keyframe_request, request);
+            }
             let before = pressure.feedback();
             assert!(!before.local_preview);
             screen.try_send(packet.clone().into())?;
@@ -569,24 +608,22 @@ pub(in crate::room_workspace) mod tests {
             );
 
             let stream = &session.monitors[&peer];
+            let hidden = stream.player.input();
+            assert_eq!(original.ptr_eq(&hidden), !replace_hidden);
             assert_eq!(stream.monitor.frames.load(Relaxed), 0);
             let (response, preview) = mpsc::sync_channel(1);
             stream.monitor.request(response);
-            session.set_local_preview_visible(&peer, &connection, true);
             session.set_local_preview_visible(&peer, &connection, true);
             let after = pressure.feedback();
             assert!(after.local_preview);
             assert_eq!(after.keyframe_request, before.keyframe_request + 1);
             screen.try_send(packet.clone().into())?;
             assert_eq!(preview.recv_timeout(timeout)?, packet);
-            let player = &session.monitors[&peer].player;
-            let deadline = Instant::now() + timeout;
-            while player.summary().width == 0 {
-                anyhow::ensure!(player.take_error().is_none(), "Preview decoder failed");
-                anyhow::ensure!(Instant::now() < deadline, "No decoded frame on resume");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert_eq!((player.summary().width, player.summary().height), (64, 64));
+            wait_for_picture(&session.monitors[&peer])?;
+            session.set_local_preview_visible(&peer, &connection, true);
+            assert!(hidden.ptr_eq(&session.monitors[&peer].player.input()));
+            assert_eq!(pressure.feedback().keyframe_request, after.keyframe_request);
+            assert_eq!(pressure.feedback().viewers, before.viewers);
             session.unwatch(&peer, &connection, &mut voice);
             assert!(!pressure.feedback().local_preview);
         }

@@ -379,9 +379,18 @@ impl Session {
         connection: &RoomConnection,
         voice: &mut WorkspaceVoice,
         settings: &Settings,
+        replacing: bool,
     ) -> Option<Event> {
         if settings.hide_own_stream {
             return None;
+        }
+        // A suspended decoder misses the new source's opening keyframe.
+        // Retire its old picture only once the replacement is ready.
+        if replacing
+            && self.local_preview_suspended
+            && self.monitors.get(peer).is_some_and(|stream| stream.local)
+        {
+            self.unwatch(peer, connection, voice);
         }
         Some(
             match self.watch(peer, connection, voice, settings, WatchSource::Local) {
@@ -526,9 +535,9 @@ impl Session {
                     if let Some((PendingVideo::Preparing(pending), preferences, audio)) =
                         self.pending.take()
                     {
-                        self.active = None;
+                        let replacing = self.active.take().is_some();
                         if let Some(event) =
-                            self.preview_own_stream(own_id, connection, voice, settings)
+                            self.preview_own_stream(own_id, connection, voice, settings, replacing)
                         {
                             publish(event);
                         }
