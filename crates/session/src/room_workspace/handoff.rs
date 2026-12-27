@@ -13,7 +13,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{Receiver, RecvTimeoutError},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 #[cfg(feature = "test-support")]
@@ -25,10 +25,18 @@ pub(super) struct Requests {
     restart: Arc<AtomicBool>,
 }
 
+const BIND_WAIT: Duration = Duration::from_secs(5);
+
+struct WaitingForEndpoint {
+    request: Request,
+    deadline: Instant,
+}
+
 pub(super) struct Coordinator {
     pub(super) away: bool,
     state: watch::Sender<Option<Event>>,
     restart: Arc<AtomicBool>,
+    waiting: Option<WaitingForEndpoint>,
     pending: Option<Pending>,
 }
 
@@ -75,6 +83,7 @@ pub(super) fn channel(away: bool) -> (Requests, Coordinator) {
             away,
             state: publish,
             restart,
+            waiting: None,
             pending: None,
         },
     )
@@ -100,8 +109,27 @@ impl Requests {
 
 impl Coordinator {
     pub(super) fn busy(&self) -> bool {
-        self.pending.is_some()
+        self.waiting.is_some() || self.pending.is_some()
     }
+
+    fn resume_when_bound(
+        &mut self,
+        binding: bool,
+        now: Instant,
+    ) -> Result<Option<Request>, Failure> {
+        let Some(waiting) = &self.waiting else {
+            return Ok(None);
+        };
+        if now >= waiting.deadline {
+            self.waiting = None;
+            return Err(Failure::NotReady);
+        }
+        if binding {
+            return Ok(None);
+        }
+        Ok(self.waiting.take().map(|waiting| waiting.request))
+    }
+
     pub(super) fn released(&self) -> bool {
         self.pending
             .as_ref()
@@ -229,6 +257,18 @@ impl Controller {
         if self.updates.installing() {
             return Err(Failure::Busy);
         }
+        // Startup of the shared UDP endpoint runs independently of the UI.
+        // Hold one request in memory without blocking the room or retrying any
+        // connection, code comparison or commit that has already started.
+        if matches!(request, Request::Offer | Request::Connect(_))
+            && self.contacts.handoff_binding_in_progress()
+        {
+            self.handoff.waiting = Some(WaitingForEndpoint {
+                request,
+                deadline: Instant::now() + BIND_WAIT,
+            });
+            return Ok(());
+        }
         handoff::available(directory).map_err(|_| Failure::Busy)?;
         match request {
             Request::Offer if !self.handoff.away => {
@@ -253,6 +293,17 @@ impl Controller {
     }
 
     pub(super) fn poll_handoff(&mut self) {
+        if self.handoff.waiting.is_some() {
+            match self
+                .handoff
+                .resume_when_bound(self.contacts.handoff_binding_in_progress(), Instant::now())
+            {
+                Ok(Some(request)) => self.handoff_request(request),
+                Ok(None) => {}
+                Err(error) => self.fail_handoff(error),
+            }
+            return;
+        }
         let Some(mut pending) = self.handoff.pending.take() else {
             return;
         };
@@ -361,6 +412,7 @@ impl Controller {
     }
 
     pub(super) fn finish_handoff(&mut self) {
+        self.handoff.waiting = None;
         if let Some(pending) = self.handoff.pending.take()
             && pending.role == Role::Receive
             && !pending.released
@@ -368,4 +420,46 @@ impl Controller {
             let _ = handoff::discard_stage(&self.paths.settings);
         }
     }
+}
+
+#[test]
+fn startup_defers_only_one_handoff_and_releases_the_invitation_on_timeout() {
+    use campfire_application::profile::handoff::Invitation;
+    let (_, mut coordinator) = channel(false);
+    let start = Instant::now();
+    let request = || WaitingForEndpoint {
+        request: Request::Connect(Invitation::from_input("synthetic".into())),
+        deadline: start + BIND_WAIT,
+    };
+    coordinator.waiting = Some(request());
+    assert!(coordinator.busy());
+    assert!(
+        coordinator
+            .resume_when_bound(true, start)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        coordinator.resume_when_bound(false, start),
+        Ok(Some(Request::Connect(_)))
+    ));
+    assert!(!coordinator.busy());
+    assert!(
+        coordinator
+            .resume_when_bound(false, start)
+            .unwrap()
+            .is_none()
+    );
+    coordinator.waiting = Some(request());
+    assert!(matches!(
+        coordinator.resume_when_bound(true, start + BIND_WAIT),
+        Err(Failure::NotReady)
+    ));
+    assert!(!coordinator.busy());
+    assert!(
+        coordinator
+            .resume_when_bound(false, start + BIND_WAIT)
+            .unwrap()
+            .is_none()
+    );
 }

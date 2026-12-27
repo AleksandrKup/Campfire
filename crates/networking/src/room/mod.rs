@@ -491,6 +491,34 @@ pub(crate) fn start_shared(
     )
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod runtime_memory {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static ACTIVE_ROOMS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) struct RoomRuntime;
+
+    impl RoomRuntime {
+        pub(super) fn started() -> Self {
+            ACTIVE_ROOMS.fetch_add(1, Ordering::Relaxed);
+            Self
+        }
+    }
+
+    impl Drop for RoomRuntime {
+        fn drop(&mut self) {
+            if ACTIVE_ROOMS.fetch_sub(1, Ordering::Relaxed) == 1 {
+                // glibc keeps arenas from the QUIC workers after they exit.
+                // Reclaim free pages once per group of runtimes, on the closing
+                // worker after Tokio has joined its threads, never on a media tick.
+                // SAFETY: malloc_trim is thread-safe and takes only a padding size.
+                unsafe { libc::malloc_trim(0) };
+            }
+        }
+    }
+}
+
 fn start_with_private_members(
     settings: PathBuf,
     name: String,
@@ -542,6 +570,8 @@ fn start_with_private_members(
     let service_video_send_pressure = video_send_pressure.clone();
     std::thread::spawn(move || {
         let result = (|| -> Result<()> {
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            let _room_runtime = runtime_memory::RoomRuntime::started();
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
